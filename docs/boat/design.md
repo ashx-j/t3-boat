@@ -165,8 +165,11 @@ Proposed:
 - A client tells that a thread waits on a question by its count of pending requests, not by its
   status. After a cold wake T3 marks the run as cancelled and keeps the question. The answer then
   starts a new run that continues with the conversation.
-- A caller retries when the server answers 503. A fork or a cold wake needs about 20 seconds
-  before T3 answers.
+- A caller retries when the server answers 503 or the command line reports no running server. A
+  fork or a cold wake needs about 20 seconds before T3 answers.
+- The client reconnects as soon as it knows the VM is ready. Left alone, the app waits longer
+  between tries the longer a machine is away, and it reconnected 4.5 minutes after a VM was ready.
+- A cloud machine gets a fixed display name, because its hostname changes on a cold wake.
 
 A thread that sets a new timer after every run never reaches the cap. It stays awake while it
 loops.
@@ -226,15 +229,18 @@ Proposed:
 ## Upstream
 
 Any sandbox that sleeps needs two small changes in T3 Code, and both are planned as PRs to
-upstream. A machine can be asleep, where today a stopped machine shows as offline with a
-Reconnect button. A machine can say how to wake it, and T3 does that before it sends a message.
-A discussion that proposes both is drafted and not posted.
+upstream. A machine can be asleep. Today the app says a stopped machine "is reconnecting" and
+then that it "did not answer", with a "Retry now" button, while the thread's working timer keeps
+counting. A machine can say how to wake it, and T3 does that before it sends a message. A
+discussion that proposes both is drafted and not posted.
 
 ## Open design points
 
 - Whether the key is limited to one Boat environment. See [Boat access](#boat-access).
 - How the key travels between the user's machines.
-- How a client pairs with a new VM, and how a second device learns that the VM exists.
+- How a client pairs with a new VM, and how a second device learns that the VM exists. The link
+  that `t3 pair` prints on a VM uses the VM's private address, so T3 has to build the link with
+  the public one.
 - How the template gets a new T3 version without ever starting T3.
 
 ## Evidence
@@ -298,6 +304,22 @@ question pending across a sleep.
   sent with `t3 thread send` started a second run that finished the task with facts from the
   first prompt.
 
+A third round used the T3 web app in a browser, on a VM in an environment other than the default.
+
+- A Claude thread ran to completion there, the same as in the default environment.
+- While the VM slept, the app kept the question card open and showed the banners quoted under
+  [Upstream](#upstream). A request to the VM's address hung for 5 minutes.
+- After a cold wake the app reconnected without a click, but only 4.5 minutes after the VM was
+  ready. Its tries were 70, 132, 221 and about 300 seconds apart. "Retry now" reconnected in 1.5
+  seconds after a short stop.
+- The question card was still open after the cold wake, under a notice that the run was cancelled
+  because the server restarted. One click on an option answered it, and the agent finished the
+  task with facts from the first prompt.
+- The machine's name in the app changed after the cold wake. The environment id stayed the same.
+- On one fork the T3 service stopped once with a configuration error 9 seconds after its start
+  and came back 6 seconds later. The cause is unknown. In that gap `t3 project add` reported
+  success although no server was running.
+
 ### From Boat's docs, not tested
 
 - A fork request takes up to 100 variables and 64 KB in total, plus an idempotency key. It takes
@@ -315,8 +337,8 @@ question pending across a sleep.
 
 ### Not tested yet
 
-- Answering a pending question through the T3 app after a cold wake.
-- A full agent run in an environment other than the default one.
+- "Retry now" after a cold wake, and answering a question while the VM is asleep.
+- Why the T3 service restarted once right after a fork.
 - A wake within 10 minutes that lands on a different machine. Boat says it usually returns the
   same one, so T3 has to handle the cold case every time.
 - The lifetime of the Claude token. The server should read it when each agent session starts, not
