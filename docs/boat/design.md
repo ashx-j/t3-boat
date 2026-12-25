@@ -19,7 +19,7 @@ Decided:
 - Nothing in it is a paid feature for now.
 - A client reaches a cloud VM on Boat's public address. T3's own pairing and sessions are the only
   lock. T3 Connect plays no part.
-- The user connects Claude and Codex in Boat's dashboard, and Boat puts the sign-ins on every VM.
+- The user connects Claude and Codex in Boat's dashboard, and Boat puts the sign-ins on the VMs.
   T3 never reads, copies or stores a sign-in.
 - The first version supports Claude Code and Codex. Antigravity needs one sign-in per VM, Grok
   Build and Muse Code are not on Boat, and nobody has checked Pi.
@@ -43,8 +43,15 @@ Decided:
 
 Proposed:
 
-- T3 asks for a key that is limited to one Boat environment, the one T3 uses. The key then cannot
-  reach the user's other sandboxes.
+- The key carries eight actions: `sandbox.create`, `sandbox.read`, `sandbox.fork`,
+  `sandbox.resume`, `sandbox.stop`, `sandbox.update`, `sandbox.delete-own` and `exec`. A fork
+  needs both `sandbox.create` and `sandbox.fork`.
+
+Whether the key is also limited to one Boat environment is open. A limited key cannot reach the
+user's other sandboxes, but the test found three costs. The template has to sit inside that
+environment. A new environment withholds every sign-in and the VM's own Boat key until its "safe
+for third parties" setting is turned off. A fork or a resume has to name the environment to pick
+up a changed setting. The default environment has none of these costs.
 
 "Sign in with Boat" lost against the key for two reasons. Two places that renew the same sign-in
 end it, so it cannot be copied between machines. An app signed in this way can never create API
@@ -88,7 +95,9 @@ Proposed:
   Their values belong in Boat's environment variables.
 
 A template per project and one template holding every project were both rejected. They store
-gigabytes that GitHub and the package registry already hold.
+gigabytes that GitHub and the package registry already hold. The download is cheap: a large
+monorepo with 1,077 packages went from nothing to installed dependencies in about 25 seconds on
+a `small` VM.
 
 ## Agent files and tools
 
@@ -151,6 +160,13 @@ Proposed:
   key wakes the VM through Boat and then reconnects on the same address.
 - Before it sleeps, a waiting VM publishes what it waits for as labels in Boat. A machine wakes it
   when a timer is due. Waking for a PR event comes later, because that machine has to poll GitHub.
+- A VM sets its labels with the key Boat puts on it. Setting labels replaces all of them, so T3
+  always sends the full set. Boat allows 20 labels, 256 bytes per value and 63 characters per key.
+- A client tells that a thread waits on a question by its count of pending requests, not by its
+  status. After a cold wake T3 marks the run as cancelled and keeps the question. The answer then
+  starts a new run that continues with the conversation.
+- A caller retries when the server answers 503. A fork or a cold wake needs about 20 seconds
+  before T3 answers.
 
 A thread that sets a new timer after every run never reaches the cap. It stays awake while it
 loops.
@@ -216,6 +232,7 @@ A discussion that proposes both is drafted and not posted.
 
 ## Open design points
 
+- Whether the key is limited to one Boat environment. See [Boat access](#boat-access).
 - How the key travels between the user's machines.
 - How a client pairs with a new VM, and how a second device learns that the VM exists.
 - How the template gets a new T3 version without ever starting T3.
@@ -253,6 +270,34 @@ Measured on 2026-12-25 with `small` Boat VMs and stock T3 Code 0.1.17.
   click on a confirmation card in a client, and the source server connects to the destination.
 - T3 rejects an environment link through a proxy that rewrites the address.
 
+A second round on the same day covered labels, a limited key, a cold start of a project and a
+question pending across a sleep.
+
+| Step | Time |
+| --- | --- |
+| Clone that fetches file contents on demand | 6.2 s |
+| Full clone of the same repository | 6.9 s |
+| Node and pnpm install | 6.2 s |
+| Cold `pnpm install` of 1,077 packages | 12.9 s |
+| Wake 60 seconds after the stop | 2.6 s |
+| Wake 13 minutes after the stop | 11.6 s |
+| T3 answers after that cold wake | 19 s |
+
+- A VM set labels on itself with the key Boat put on it, and the labels stayed readable from
+  outside after the VM stopped. The same key was refused on another sandbox.
+- A key limited to one environment listed, forked, labelled, stopped, resumed and deleted VMs in
+  that environment. It was refused on a sandbox in the default environment, and it could not
+  delete a sandbox it had not created.
+- A VM in a new environment had no Claude sign-in, no Codex sign-in, no GitHub token and no Boat
+  key. All four appeared once the environment's "safe for third parties" setting was off and the
+  fork named the environment.
+- The checkout used 154 MB and `node_modules` 1.5 GB.
+- After the warm wake the VM had the same boot and the same Claude process. The question was
+  still pending, and the answer continued the same run.
+- After the cold wake T3 showed the run as cancelled with the question still pending. An answer
+  sent with `t3 thread send` started a second run that finished the task with facts from the
+  first prompt.
+
 ### From Boat's docs, not tested
 
 - A fork request takes up to 100 variables and 64 KB in total, plus an idempotency key. It takes
@@ -266,14 +311,13 @@ Measured on 2026-12-25 with `small` Boat VMs and stock T3 Code 0.1.17.
 - A fork is ready in seconds whatever the disk size, because Boat loads file contents in the
   background. A fork of a running VM uses a background snapshot that can miss the last minute of
   writes.
-- Setting labels on a sandbox replaces all of its labels.
 - Boat refreshes the Claude token before every VM start.
 
 ### Not tested yet
 
-- A VM sets a label on itself.
-- A key limited to one environment forks and wakes VMs in it.
-- The time of a cold clone and install of a large repository on a VM.
-- Whether a turn that was blocked on a question resumes after its VM slept.
+- Answering a pending question through the T3 app after a cold wake.
+- A full agent run in an environment other than the default one.
+- A wake within 10 minutes that lands on a different machine. Boat says it usually returns the
+  same one, so T3 has to handle the cold case every time.
 - The lifetime of the Claude token. The server should read it when each agent session starts, not
   once when the service starts.
