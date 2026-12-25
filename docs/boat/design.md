@@ -1,0 +1,279 @@
+# Cloud threads on Boat
+
+This fork adds cloud threads to T3 Code. You pick Cloud as the machine, the thread runs on a VM in
+your own [Boat](https://boat.dev) account, and the result is there when you come back. It has to
+work for someone who has no always-on machine.
+
+Nothing on this page is built yet. The page records the design so that work can start from it.
+Each section lists what the maintainer decided and what was proposed and not objected to. A
+proposal can still change. [Evidence](#evidence) says what was measured, what comes from Boat's
+docs and what nobody has tested. Rewrite the affected text when a decision changes.
+
+## Ground rules
+
+Decided:
+
+- The fork stays close to upstream T3 Code, with few server changes. T3's internal names stay:
+  `~/.t3`, `T3CODE_`, the `t3` command and `t3code://`.
+- The feature lives in the T3 server. There is no separate program next to a stock server.
+- Nothing in it is a paid feature for now.
+- A client reaches a cloud VM on Boat's public address. T3's own pairing and sessions are the only
+  lock. T3 Connect plays no part.
+- The user connects Claude and Codex in Boat's dashboard, and Boat puts the sign-ins on every VM.
+  T3 never reads, copies or stores a sign-in.
+- The first version supports Claude Code and Codex. Antigravity needs one sign-in per VM, Grok
+  Build and Muse Code are not on Boat, and nobody has checked Pi.
+- Server and app versions do not have to match. The client compares one protocol number and can
+  run the server's self-update on a mismatch. The fork points self-update at its own releases.
+
+Proposed:
+
+- All Boat code sits in its own folder, so a rebase on upstream only conflicts where that code is
+  called.
+
+## Boat access
+
+Decided:
+
+- The user pastes one Boat API key, and T3 copies it to the user's linked machines. Any of those
+  machines can then start and wake VMs.
+- The key stays off thread VMs for now. An agent in a cloud thread cannot start another VM, and its
+  subagents share its VM. Letting VMs start more VMs when one runs out of compute is a topic for
+  later.
+
+Proposed:
+
+- T3 asks for a key that is limited to one Boat environment, the one T3 uses. The key then cannot
+  reach the user's other sandboxes.
+
+"Sign in with Boat" lost against the key for two reasons. Two places that renew the same sign-in
+end it, so it cannot be copied between machines. An app signed in this way can never create API
+keys, so one machine cannot hand a credential to another. A sign-in button can be added later as
+a second way to get a credential.
+
+## VMs and the template
+
+Decided:
+
+- Each top-level thread gets one VM, forked from a stopped template. A top-level thread is one the
+  user starts. Its subagents and child threads run on its VM.
+- The VM starts booting when the user opens a cloud thread and starts typing.
+- The template holds only what cannot be downloaded: T3, the tools the user installed and the
+  user's agent files. It holds no repositories and no dependencies.
+
+Proposed:
+
+- The template never starts T3. A fork copies the template's T3 identity if the template ever ran
+  T3, and a template that never ran it gives each fork its own identity.
+- A machine wakes the template for a moment at least every two weeks. Boat keeps a stopped disk
+  for at least 14 days, and a permanent snapshot needs Boat's $100 plan.
+
+One VM per thread was chosen over one shared cloud machine because every thread gets its own CPU
+and memory, the cost follows use, and one thread cannot disturb another's checkout or processes.
+
+## Getting code onto a VM
+
+Decided:
+
+- Every new thread clones its repository from GitHub. Whatever GitHub does not have travels
+  separately. A project has to be on GitHub to run in the cloud.
+
+Proposed:
+
+- The clone and the project's setup start as soon as the VM boots, before the user sends. The
+  clone fetches file contents on demand, so a long history does not slow it.
+- The bundle from T3's thread move carries what GitHub does not have: unpushed commits,
+  uncommitted changes and untracked files, up to 50 MB.
+- Ignored files such as `.env` do not travel, as in a new worktree on the user's own machine.
+  Their values belong in Boat's environment variables.
+
+A template per project and one template holding every project were both rejected. They store
+gigabytes that GitHub and the package registry already hold.
+
+## Agent files and tools
+
+Decided:
+
+- One machine that the user names is the source for the global agent files. T3 never merges the
+  files of two machines.
+
+Proposed:
+
+- A fixed list travels per harness: global instructions, skills, subagent and command definitions,
+  and T3's MCP server list. Sign-ins, history and sessions sit in the same folders and never
+  travel.
+- The files live in the template. T3 writes a hash of the set as a label on the template in Boat,
+  so a machine can compare without waking anything. A machine updates the template in the
+  background when the files change. A sleeping thread VM gets the new files when it next wakes.
+- Binaries are installed on the template once, by the user or by an agent.
+- Environment variables go into Boat's environment, which puts them on every VM. T3 never copies
+  a variable from the user's machine by itself, because it cannot tell which ones are secrets.
+- An MCP server that is a URL or a command carries over. A server tied to the user's machine, such
+  as a browser or a simulator, cannot work in the cloud, and T3 says so.
+- A check runs a cheap agent thread on the template, walks every skill and MCP server, and lists
+  what is missing.
+
+## Sending a thread
+
+Proposed:
+
+- A plain prompt on pushed code travels inside Boat's fork request. The app can close 0.4 seconds
+  after sending.
+- Attachments and unpushed work go to the VM once it answers. The VM boots while the user types,
+  so it is usually ready. A fast send keeps the user's machine on for up to 22 seconds plus the
+  upload, and the thread shows that it is still sending.
+
+## Sleep and wake
+
+A VM is in one of three states.
+
+| State | Meaning | VM |
+| --- | --- | --- |
+| Working | A thread on the VM shows as Working in T3. | Stays awake, with no cap. |
+| Waiting | Nothing runs, but a watched PR, a timer or a question for the user will restart a thread. | Stays awake for up to 1 hour. |
+| Idle | Nothing is pending. | Stops after 10 minutes. |
+
+Decided:
+
+- An idle VM stops 10 minutes after its last run.
+- A waiting VM stays awake for up to 1 hour. An hour is longer than a slow CI run and costs
+  $0.018 on a `small` VM.
+
+Proposed:
+
+- Working covers a turn in progress with its tools and subagents, a working child thread, and a
+  command that the agent told T3 it is waiting for. A dev server left running, an open terminal
+  and a connected app do not count.
+- A VM with no output for 24 hours is stopped, so a hung command cannot keep it awake forever.
+- The VM stops itself with `boat stop self`. Boat's auto-stop deadline, which the server keeps
+  moving forward, stops the VM if the server crashes.
+- A sleeping VM does not answer, so a client asks Boat for the VM's state. Any machine with the
+  key wakes the VM through Boat and then reconnects on the same address.
+- Before it sleeps, a waiting VM publishes what it waits for as labels in Boat. A machine wakes it
+  when a timer is due. Waking for a PR event comes later, because that machine has to poll GitHub.
+
+A thread that sets a new timer after every run never reaches the cap. It stays awake while it
+loops.
+
+## Manager
+
+Decided:
+
+- A manager is optional. Setup asks whether the user has an always-on machine, wants one from
+  Boat, or neither.
+- A manager from Boat is the smallest VM, always on, for about $13 a month. It is a separate VM
+  from the template. A fork copies the whole disk and starts its services, so a thread VM forked
+  from the manager would boot with the Boat key, the manager's T3 identity and its collected
+  threads. A stopped template costs nothing, so sharing the VM would save nothing.
+
+Proposed:
+
+- The manager stores nothing that exists only there. Boat holds the VM list and the labels, so
+  any machine with the key can do the manager's jobs. Two machines doing the same job do no harm,
+  because Boat's fork takes an idempotency key.
+- The manager wakes VMs on timers, keeps the template's tools and agent files fresh, serves
+  clients that have no server of their own such as a phone, takes pending uploads and collects
+  finished threads.
+- The machine that sends a thread forks its VM directly. It does not go through the manager.
+
+With no manager and every machine off, running threads finish and sleep, and waits under the cap
+still work. A wake after the cap waits until a machine is back.
+
+## Finished threads
+
+Decided:
+
+- The output of a cloud thread reaches a machine of the user's, so reading a finished thread does
+  not need its VM awake.
+- Moving a whole thread to one of the user's machines is an extra that runs in the background for
+  users with an always-on machine. It is not the default.
+- There is no guarantee for work on a VM when none of the user's machines is online for 14 days.
+  An encrypted backup in the user's GitHub repository was considered and dropped.
+
+Proposed:
+
+- Any machine of the user's that comes online collects finished threads: the conversation plus
+  unpushed and uncommitted work, in the bundle from T3's thread move. A thread that ran while
+  every machine was off needs one wake in the background.
+- T3 can replace an expired VM from that copy.
+
+## Not in the first version
+
+- Phone and web without a machine that is on. They reach cloud threads through a machine or a
+  manager.
+- Notifications while every machine is off.
+- VMs that start more VMs.
+- A hosted wake service. It would hold a grant that can only resume VMs, and it is the one place
+  where a paid feature could fit later.
+- A "Sign in with Boat" button.
+
+## Upstream
+
+Any sandbox that sleeps needs two small changes in T3 Code, and both are planned as PRs to
+upstream. A machine can be asleep, where today a stopped machine shows as offline with a
+Reconnect button. A machine can say how to wake it, and T3 does that before it sends a message.
+A discussion that proposes both is drafted and not posted.
+
+## Open design points
+
+- How the key travels between the user's machines.
+- How a client pairs with a new VM, and how a second device learns that the VM exists.
+- How the template gets a new T3 version without ever starting T3.
+
+## Evidence
+
+### Measured
+
+Measured on 2026-12-25 with `small` Boat VMs and stock T3 Code 0.1.17.
+
+| Step | Time |
+| --- | --- |
+| New empty VM is ready | 3 s |
+| T3 install and service setup | 6 s |
+| Fork of the stopped template is ready | 11 to 14 s |
+| Fork answers as a T3 server | 22 s |
+| Wake within 10 minutes of the stop | 3 s |
+| Wake 13 minutes after the stop | 24 s |
+| Fork request with the task inside returns | 0.4 s |
+| That thread starts, then finishes, with no client | 28 s, then 33 s |
+
+- The T3 server uses about 400 MB. The whole VM uses 1.2 GB of 3.9 GB.
+- A VM can stop itself, which took 11 seconds, and can extend its own deadline. The key inside a
+  VM cannot start or fork VMs.
+- A VM keeps its address and token across a stop and a wake. Its hostname changes on a cold wake.
+- A sleeping VM does not answer at all. A request to it hangs.
+- Codex works through the T3 service unchanged. Boat writes a fresh sign-in file at each VM start,
+  so VMs cannot log each other out.
+- Claude fails through the T3 service unchanged. Boat puts the token in a file that only shells
+  load, and T3's server reads only `PATH` from the login shell. A small wrapper that passes Boat's
+  variables to the service fixes it.
+- Two VMs ran Claude and Codex at the same time, 8 threads, and all completed.
+- T3's thread move works from VM to VM and from a VM to a desktop T3 Code one version newer,
+  including an uncommitted file, and the agent continued on the destination. The move needs a
+  click on a confirmation card in a client, and the source server connects to the destination.
+- T3 rejects an environment link through a proxy that rewrites the address.
+
+### From Boat's docs, not tested
+
+- A fork request takes up to 100 variables and 64 KB in total, plus an idempotency key. It takes
+  no file and no setup script. A fork can pick a VM size, and a resume can change it.
+- Boat has no idle timer, no scheduled resume and no wake on request.
+- A stopped disk is kept for at least 14 days. Boat's cleanup job does not delete anything yet.
+- A resume within 10 minutes of a stop usually returns the same machine with its processes alive,
+  and does not count as a start.
+- The $20 plan includes $20 of VM time, 100 running sandboxes and 200 starts a day. `small` costs
+  $0.018 an hour and `default` $0.036.
+- A fork is ready in seconds whatever the disk size, because Boat loads file contents in the
+  background. A fork of a running VM uses a background snapshot that can miss the last minute of
+  writes.
+- Setting labels on a sandbox replaces all of its labels.
+- Boat refreshes the Claude token before every VM start.
+
+### Not tested yet
+
+- A VM sets a label on itself.
+- A key limited to one environment forks and wakes VMs in it.
+- The time of a cold clone and install of a large repository on a VM.
+- Whether a turn that was blocked on a question resumes after its VM slept.
+- The lifetime of the Claude token. The server should read it when each agent session starts, not
+  once when the service starts.
