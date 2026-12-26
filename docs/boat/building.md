@@ -44,6 +44,31 @@ rules for working here. Where it disagrees with [AGENTS.md](../../AGENTS.md), th
 - **Plans.** `plan.md` is committed on purpose. Delete it in the change that finishes the last
   step.
 
+## Cutting a build
+
+The workflow `.github/workflows/boat-release.yml` builds the Linux x64 archive on GitHub and
+publishes a release. A pushed tag starts it from any commit, so it needs nothing on `main`:
+
+```sh
+git tag v0.1.18-boat.1.rc.1 origin/cloud-threads
+git push origin v0.1.18-boat.1.rc.1
+```
+
+- The number before `-boat` is the version in `apps/server/package.json`. Never reuse a version. A
+  machine that has it installed does not download it again.
+- `-boat.N` publishes a full release, and always-on servers of this fork then download it by
+  themselves. `-boat.N.rc.M` publishes a pre-release, which only a named version installs.
+- Once the workflow file is on `main`, `gh workflow run boat-release.yml` with `--repo`, `--ref`
+  and `-f version=` also starts it. It then makes the tag and always publishes a pre-release.
+
+Install a build by its version. The installer finds no fork version by itself:
+
+```sh
+version=0.1.18-boat.1.rc.1
+curl -fsSL "https://raw.githubusercontent.com/ashx-j/t3-boat/v$version/scripts/install.sh" |
+  T3CODE_VERSION="$version" sh
+```
+
 ## The live T3 Code on the build machine
 
 The machine you build on usually runs a real T3 Code, and that T3 Code started your shell. This
