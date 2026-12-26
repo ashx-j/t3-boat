@@ -59,21 +59,14 @@ themselves yet. Boat's auto-stop ends them.
     `settings.json` as plain text and reaches clients.
   - A Cloud page in Settings (`apps/web/src/components/settings/`) takes the key and shows what
     Boat's `GET /limits` says about the account.
-    <<<<<<< HEAD
   - `scripts/dev-fake-boat.ts` is a fake Boat API, so the later steps run end to end with no VM.
-    building.md says how to use it.
-    \=======
-  - Write a fake Boat API for tests. Make its fork start a second local server, as
-    `scripts/scenarios/second-server.ts` does, so the later steps run end to end with no VM. To act
-    as a thread VM, that server needs what `service.env` sets on a real one, next to the fork's
-    variables: `T3CODE_ENVIRONMENT_MACHINE_KIND=cloud`, `T3_BOAT_THREAD_VM=1`, and
-    `T3_BOAT_HOST_COMMAND` with a program that stands in for Boat's `host`.
-
-> > > > > > > origin/boat/1.5-cloud-mode
-
-- The maintainer has given a key with the nine actions from design.md and no environment limit.
-  It is on the build machine and not in the repository. design.md says what it could do.
-- Done when the page accepts that key in dev and shows the account.
+    building.md says how to use it. To act as a thread VM, a second local server needs what
+    `service.env` sets on a real one, next to the fork's variables:
+    `T3CODE_ENVIRONMENT_MACHINE_KIND=cloud`, `T3_BOAT_THREAD_VM=1`, and `T3_BOAT_HOST_COMMAND` with
+    a program that stands in for Boat's `host`.
+  - The maintainer has given a key with the nine actions from design.md and no environment limit.
+    It is on the build machine and not in the repository. design.md says what it could do.
+  - Done when the page accepts that key in dev and shows the account.
 
 - [x] **1.5 Cloud mode on a VM.** What this server does when it runs on a thread VM.
       `apps/server/src/boat/ThreadVmRequest.ts` has the schema of `T3_BOAT_VM` with its encoder and
@@ -149,33 +142,16 @@ the services `BoatTemplateVm` and `BoatThreadVms` in `apps/server/src/boat/`, an
 A VM stops itself when it has nothing to do. Opening its thread or sending to it wakes it, and
 the app says "asleep" in between.
 
-- [ ] **2.1 The VM knows its state.** Working, Waiting or Idle, as design.md defines them.
-  - `apps/server/src/background/KeepAwake.ts` already answers whether a server is working, with
-    `hasActiveWork` as one query and `activeWork` as a stream.
-  - It differs from the design in four ways, so adjust in the Boat code. A run that is blocked on
-    a question counts as working there and is Waiting here. A pull request watch with checks
-    pending counts as active there and is Waiting here. An awaited command that needs the user
-    counts there. A queued run does not count there and is Working here.
-  - What a VM waits for comes from four places: pull request watches in the thread record,
-    `scheduled_tasks.next_run_at`, the reset time of a usage limit, and workflow waits.
-  - Test with a fake clock.
+- [x] **2.1 The VM knows its state.** Working, Waiting or Idle, as design.md defines them.
 
-- [ ] **2.2 The VM stops itself.**
-  - Stop after 10 minutes of Idle, after 1 hour of Waiting, and after 24 hours without output.
-    Make the durations configurable for tests.
-  - Before the stop, write what the VM waits for and when the next timer is due into Boat's
-    labels. Setting labels replaces all of them, so send the full set.
-  - Boat runs `~/.boat/pre-stop` before every stop, also when its auto-stop ends the VM. Put the
-    checkpoint there too, so that path does not lose data.
-  - Then checkpoint the database with `PRAGMA wal_checkpoint(TRUNCATE)`, as
-    `DatabaseMaintenance.ts` does, and sync the disk. SQLite does not sync each commit here, so
-    a stop that cuts power can lose the last 30 seconds.
-  - Stop through Boat with the VM's own key.
-  - While the VM works, keep moving Boat's auto-stop deadline forward, so a crashed server still
-    stops.
+- [x] **2.2 The VM stops itself.** After 10 minutes of Idle, 1 hour of Waiting or 24 hours without
+      output. Step 2.5 has the check on a real VM.
 
 - [ ] **2.3 Wake from the user's machine.**
   - Read a VM's state from Boat without touching the VM. Wake it with a resume, then wait for T3.
+  - `t3.wake-at` on a stopped VM says when to wake it. Only a VM that stopped itself has current
+    labels. After a wake the VM stays up for its full idle time.
+  - A resume without `ttlSeconds` keeps the auto-stop of 1 hour that the VM asked for.
   - A resume with `freshMachine` forces a cold wake, which saves the 10 minutes in a test.
   - A wake within about 10 minutes keeps the process. A later one restarts the server, and then
     a turn that was cut resumes by itself (`continueThreadsAfterServerUpdate`), a pending
@@ -184,14 +160,21 @@ the app says "asleep" in between.
 
 - [ ] **2.4 Asleep in the app.**
   - A cloud thread whose VM is stopped shows as asleep, not as reconnecting.
+  - While a VM stops, it holds a sent message without an answer. The client must keep the message
+    and send it again with the same command id, as it does after a lost connection.
   - Opening the thread or sending wakes the VM through the user's server. The client then
     reconnects at once with `EnvironmentRegistry.retryNow`.
   - Build this as two changes with no Boat names in them: a machine can be asleep, and a machine
     can say how to wake it. Both are meant for upstream later.
 
-- [ ] **2.5 Check on real VMs.** With short timers, check the idle stop, a wake by opening, a
-      wake by sending, and a question across a cold wake. Record a clip. Then show the
-      maintainer.
+- [ ] **2.5 Check on real VMs.** Set `T3_BOAT_IDLE_STOP_SECONDS`, `T3_BOAT_WAITING_STOP_SECONDS`,
+      `T3_BOAT_SILENT_STOP_SECONDS` and `T3_BOAT_AUTO_STOP_SECONDS` in the fork request to shorten
+      the timers. Check the idle stop, a wake by opening, a wake by sending, and a question across a
+      cold wake. Record a clip. Then show the maintainer.
+  - Check that `/proc/sys/kernel/random/boot_id` differs after a cold wake. If it stays the same,
+    the VM counts on from before the stop and stops again soon after the wake.
+  - Check whether a T3 run counts as use for Boat after a stop that ended as `failed`. If not, Boat
+    keeps trying to stop a VM that works again.
 
 ## Later milestones
 

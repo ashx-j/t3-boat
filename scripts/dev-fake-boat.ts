@@ -52,6 +52,8 @@ const MAX_RUNNING = 10;
 const DEFAULT_TTL_SECONDS = 3600;
 const BOOT_FILE = ".boat-fake/boot";
 const BOOT_LOG = ".boat-fake/boot.log";
+/** Where Boat puts a key on a VM. The real one works for that VM only. */
+const VM_KEY_FILE = ".config/ascii/boat/config.json";
 
 const Variables = Schema.Record(Schema.String, Schema.String);
 const Ttl = Schema.NullOr(Schema.Int.check(Schema.isGreaterThan(0)));
@@ -72,6 +74,7 @@ const UpdateBody = Schema.Struct({
   name: Schema.optionalKey(Schema.String),
   labels: Schema.optionalKey(Schema.NullOr(Variables)),
   ttlSeconds: Schema.optionalKey(Ttl),
+  extendOnly: Schema.optionalKey(Schema.Boolean),
 });
 const CommandBody = Schema.Struct({
   command: Schema.String,
@@ -97,6 +100,10 @@ const Sandbox = Schema.Struct({
   archiveAfter: Schema.NullOr(Schema.Number),
   /** Kept over a stop, so the sandbox wakes under the address it had. */
   port: Schema.NullOr(Schema.Number),
+  /** The last stop. A resume changes it to `superseded`. */
+  stop: Schema.NullOr(
+    Schema.Struct({ id: Schema.String, status: Schema.Literals(["completed", "superseded"]) }),
+  ).pipe(Schema.withDecodingDefault(Effect.succeed(null))),
 });
 type Sandbox = typeof Sandbox.Type;
 
@@ -181,6 +188,7 @@ const answerError = ({ status, code, message, retryAfterSeconds }: FakeBoatError
 
 const makeFakeBoat = Effect.fn("devFakeBoat.make")(function* (options: {
   readonly stateDirectory: string;
+  readonly apiUrl: string;
   readonly startSeconds: number;
   readonly stopSeconds: number;
 }) {
@@ -238,6 +246,9 @@ const makeFakeBoat = Effect.fn("devFakeBoat.make")(function* (options: {
     return {
       LANG: "C.UTF-8",
       ...variables,
+      BOAT_ID: sandbox.id,
+      // A T3 server on a sandbox stops it through Boat, and must not ask the real one.
+      T3CODE_BOAT_API_URL: options.apiUrl,
       HOME: home,
       // Keeps commands that have no stand-in away from this machine's session bus.
       XDG_RUNTIME_DIR: path.join(home, ".boat-fake"),
@@ -259,22 +270,27 @@ const makeFakeBoat = Effect.fn("devFakeBoat.make")(function* (options: {
   };
   const isoTime = (at: number) => DateTime.formatIso(DateTime.makeUnsafe(at));
   const view = Effect.fnUntraced(function* (sandbox: Sandbox) {
+    const state = stateOf(sandbox, yield* Clock.currentTimeMillis);
     return {
       id: sandbox.id,
       name: sandbox.name,
       type: sandbox.type,
-      state: stateOf(sandbox, yield* Clock.currentTimeMillis),
+      state,
       labels: sandbox.labels,
       url: sandbox.port === null ? null : `http://127.0.0.1:${sandbox.port}`,
       createdAt: isoTime(sandbox.createdAt),
       archiveAfter: sandbox.archiveAfter === null ? null : isoTime(sandbox.archiveAfter),
       dataExpiredAt: null,
       error: null,
+      stop: state === "archiving" ? { id: sandbox.stop?.id, status: "pending" } : sandbox.stop,
     };
   });
 
   const boot = Effect.fnUntraced(function* (sandbox: Sandbox) {
     const home = homeOf(sandbox.id);
+    const vmKeyFile = path.join(home, VM_KEY_FILE);
+    yield* fs.makeDirectory(path.dirname(vmKeyFile), { recursive: true });
+    yield* fs.writeFileString(vmKeyFile, '{"token":"boat_fake_key"}\n', { mode: 0o600 });
     const machine = yield* Scope.fork(root);
     machines.set(sandbox.id, machine);
     const command = path.join(home, BOOT_FILE);
@@ -321,6 +337,7 @@ const makeFakeBoat = Effect.fn("devFakeBoat.make")(function* (options: {
       ranCommand: false,
       ttlSeconds,
       archiveAfter: ttlSeconds === null ? null : now + ttlSeconds * 1000,
+      stop: sandbox.stop && { ...sandbox.stop, status: "superseded" as const },
     };
     yield* put(started);
     yield* boot(started);
@@ -340,8 +357,10 @@ const makeFakeBoat = Effect.fn("devFakeBoat.make")(function* (options: {
       up: false,
       settlesAt: now + options.stopSeconds * 1000,
       archiveAfter: null,
+      stop: { id: `stop_${now}`, status: "completed" },
     });
-  });
+    // The machine can be the one that asked, and its request ends with it.
+  }, Effect.uninterruptible);
 
   const find = Effect.gen(function* () {
     const { sandboxId } = yield* HttpRouter.params;
@@ -404,6 +423,7 @@ const makeFakeBoat = Effect.fn("devFakeBoat.make")(function* (options: {
       ttlSeconds: null,
       archiveAfter: null,
       port: null,
+      stop: null,
     };
   });
 
@@ -528,8 +548,10 @@ const makeFakeBoat = Effect.fn("devFakeBoat.make")(function* (options: {
       name = sandbox.name,
       labels = sandbox.labels,
       ttlSeconds,
+      extendOnly = false,
     } = yield* readBody(UpdateBody);
     const now = yield* Clock.currentTimeMillis;
+    const earliest = extendOnly ? (sandbox.archiveAfter ?? 0) : 0;
     const updated = {
       ...sandbox,
       name,
@@ -538,7 +560,10 @@ const makeFakeBoat = Effect.fn("devFakeBoat.make")(function* (options: {
         ? {}
         : {
             ttlSeconds,
-            archiveAfter: ttlSeconds === null || !sandbox.up ? null : now + ttlSeconds * 1000,
+            archiveAfter:
+              ttlSeconds === null || !sandbox.up
+                ? null
+                : Math.max(earliest, now + ttlSeconds * 1000),
           }),
     };
     yield* put(updated);
@@ -664,7 +689,8 @@ export const serveFakeBoat = Effect.fn("devFakeBoat.serve")(
     readonly startSeconds: number;
     readonly stopSeconds: number;
   }) {
-    const routes = yield* makeFakeBoat(input);
+    const apiUrl = `http://127.0.0.1:${input.port}/api/v1`;
+    const routes = yield* makeFakeBoat({ ...input, apiUrl });
     yield* Layer.build(
       HttpRouter.serve(routes, { disableListenLog: true, disableLogger: true }).pipe(
         Layer.provide(
@@ -674,7 +700,7 @@ export const serveFakeBoat = Effect.fn("devFakeBoat.serve")(
     );
     yield* Console.log(
       [
-        `Fake Boat is up. In another shell: export T3CODE_BOAT_API_URL=http://127.0.0.1:${input.port}/api/v1`,
+        `Fake Boat is up. In another shell: export T3CODE_BOAT_API_URL=${apiUrl}`,
         `then vp run dev, and save one of these keys in Settings > Cloud:`,
         ...Object.entries(KEYS).map(([key, effect]) => `  ${key}  ${effect}`),
       ].join("\n"),

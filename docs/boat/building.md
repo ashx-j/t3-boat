@@ -101,10 +101,11 @@ Use the cheapest test that can show the behaviour.
    it prints the keys. A sandbox is a folder that acts as HOME. An executable `.boat-fake/boot` in
    it runs while the sandbox does and gets the port of the sandbox's `url` in `PORT`, so a script
    there can start a second T3 server in place of a VM. The fake has no systemd, no `boat` command
-   and no variables file. `scripts/lib/fake-boat-vm.ts` puts stand-ins for `systemctl`, `curl` and
-   the like first on a sandbox's `PATH`, so "Set up cloud" runs the real setup script there and
-   installs this checkout's server. A new command in that script needs a stand-in if it could reach
-   the machine you work on.
+   and no variables file, it does not run `~/.boat/pre-stop`, and a stop ends every process, so it
+   shows no warm wake. `scripts/lib/fake-boat-vm.ts` puts stand-ins for `systemctl`, `curl` and the
+   like first on a sandbox's `PATH`, so "Set up cloud" runs the real setup script there and installs
+   this checkout's server. A new command in that script needs a stand-in if it could reach the
+   machine you work on.
 3. A real VM, for what the first two cannot show: Boat's own behaviour, the service, sign-ins,
    sleep and wake.
 
