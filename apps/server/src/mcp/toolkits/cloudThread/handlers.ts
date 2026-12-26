@@ -6,6 +6,7 @@ import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 
+import * as BoatTemplateVm from "../../../boat/BoatTemplateVm.ts";
 import * as BoatThreadVms from "../../../boat/BoatThreadVms.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import {
@@ -37,9 +38,14 @@ function failureText(failure: BoatThreadVmFailure): string {
     case "timed-out":
       return "The cloud VM did not get ready in time.";
     case "boat":
-      return failure.problem.reason === "key-missing"
-        ? "No Boat API key is saved. The user adds one in Settings > Connections > Cloud."
-        : `Boat refused or did not answer (${failure.problem.reason}). Settings > Connections > Cloud shows the account.`;
+      switch (failure.problem.reason) {
+        case "key-missing":
+          return "No Boat API key is saved. The user adds one in Settings > Connections > Cloud.";
+        case "too-many-running":
+          return "Too many of the user's Boat VMs run at once. The user stops one on Boat.";
+        default:
+          return `Boat refused or did not answer (${failure.problem.reason}). Settings > Connections > Cloud shows the account.`;
+      }
   }
 }
 
@@ -96,6 +102,23 @@ const handlers = {
         }),
       });
     }),
+  ),
+  t3_cloud_set_up: McpToolAccess.either(
+    ({ start }) => start !== undefined,
+    McpToolAccess.writesEnvironment(({ start }, check) =>
+      Effect.gen(function* () {
+        yield* check;
+        const template = yield* BoatTemplateVm.BoatTemplateVm;
+        yield* template.setUp({ again: start === "again" });
+        return yield* template.read;
+      }),
+    ),
+    McpToolAccess.reads(() =>
+      Effect.gen(function* () {
+        yield* readCaller();
+        return yield* (yield* BoatTemplateVm.BoatTemplateVm).read;
+      }),
+    ),
   ),
 } satisfies McpToolAccess.Handlers<typeof CloudThreadToolkit.tools>;
 

@@ -4,8 +4,10 @@ import {
   ThreadId,
   TrimmedNonEmptyString,
 } from "@t3tools/contracts/baseSchemas";
+import { BoatTemplate } from "@t3tools/contracts/boat";
 import {
   OrchestratorMcpClientRequestId,
+  OrchestratorMcpEnvironmentTarget,
   OrchestratorMcpFailure,
   OrchestratorMcpModelSelection,
 } from "@t3tools/contracts/orchestratorMcp";
@@ -15,6 +17,7 @@ import * as Schema from "effect/Schema";
 import * as Tool from "effect/ai/Tool";
 import * as Toolkit from "effect/ai/Toolkit";
 
+import * as BoatTemplateVm from "../../../boat/BoatTemplateVm.ts";
 import * as BoatThreadVms from "../../../boat/BoatThreadVms.ts";
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
@@ -60,4 +63,21 @@ const CloudThreadStartTool = Tool.make("t3_cloud_thread_start", {
   .annotate(Tool.Destructive, true)
   .annotate(Tool.OpenWorld, true);
 
-export const CloudThreadToolkit = Toolkit.make(CloudThreadStartTool);
+const CloudSetUpTool = Tool.make("t3_cloud_set_up", {
+  description:
+    'Read whether cloud threads are set up in the user\'s Boat account. `start: "if-needed"` sets them up or updates them in about 2 minutes, `"again"` also replaces a setup that works; read again for progress. `no-key`: the user saves a Boat key in Settings > Cloud.',
+  parameters: Schema.Struct({
+    environmentId: OrchestratorMcpEnvironmentTarget,
+    start: Schema.optionalKey(Schema.Literals(["if-needed", "again"])),
+  }),
+  success: BoatTemplate,
+  failure: OrchestratorMcpFailure,
+  failureMode: "return",
+  dependencies: [
+    McpInvocationContext.McpInvocationContext,
+    ThreadManagementService.ThreadManagementService,
+    BoatTemplateVm.BoatTemplateVm,
+  ],
+}).annotate(Tool.Destructive, false);
+
+export const CloudThreadToolkit = Toolkit.make(CloudThreadStartTool, CloudSetUpTool);

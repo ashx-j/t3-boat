@@ -23,12 +23,14 @@ import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import serverPackage from "../apps/server/package.json" with { type: "json" };
 import { BOAT_LABEL } from "../apps/server/src/boat/boatLabels.ts";
-import {
-  THREAD_VM_MARKER_VARIABLE,
-  THREAD_VM_REQUEST_VARIABLE,
-} from "../apps/server/src/boat/ThreadVmRequest.ts";
 import { serveFakeBoat } from "./dev-fake-boat.ts";
 import { findFirstAvailableOffset } from "./dev-runner.ts";
+import {
+  FAKE_VM_HOST,
+  FAKE_VM_SERVICE_ENV,
+  fakeVmBoot,
+  fakeVmCommands,
+} from "./lib/fake-boat-vm.ts";
 import { run } from "./scenarios/shell.ts";
 import { BASE_WEB_PORT, REAL_PROVIDERS, REPLAY } from "./scenarios/start-app.ts";
 
@@ -59,38 +61,6 @@ const decodeSandbox = Schema.decodeUnknownEffect(Schema.Struct({ sandbox: Sandbo
 const decodeSandboxes = Schema.decodeUnknownEffect(
   Schema.Struct({ sandboxes: Schema.Array(Sandbox) }),
 );
-
-/** Stands in for the T3 service. Like the real one, it starts T3 only on a fork for a thread. */
-const bootScript = (webUrl: string, apiUrl: string) => `#!/bin/sh
-[ -n "$${THREAD_VM_REQUEST_VARIABLE}" ] || exit 0
-export T3CODE_ENVIRONMENT_MACHINE_KIND=cloud ${THREAD_VM_MARKER_VARIABLE}=1
-export T3CODE_ENVIRONMENT_LABEL=Cloud T3CODE_TELEMETRY_ENABLED=false
-export T3CODE_AUTO_BOOTSTRAP_PROJECT_FROM_CWD=0
-# The server stops its own VM. Without this it would ask the real Boat.
-export T3CODE_BOAT_API_URL=${apiUrl}
-trap 'kill "$server"; wait "$server"; exit 0' TERM INT
-while :; do
-  "$HOME/.local/bin/t3" serve --base-dir "$HOME/.t3" --host 127.0.0.1 --port "$PORT" --dev-url ${webUrl} &
-  server=$!
-  echo "$server" >"$HOME/.boat-fake/server.pid"
-  wait "$server"
-  rm -f "$HOME/.boat-fake/server.pid"
-  sleep 1
-done
-`;
-
-/** The t3 command of this checkout. The fake has no systemd, so a restart ends the server. */
-const t3Script = (node: string, entry: string) => `#!/bin/sh
-if [ "$1 $2" = "service restart" ]; then
-  [ ! -f "$HOME/.boat-fake/server.pid" ] || kill "$(cat "$HOME/.boat-fake/server.pid")"
-  exit
-fi
-exec "${node}" "${entry}" "$@"
-`;
-
-/** Stands in for `systemctl --user start`. The boot script already keeps the server running. */
-const SYSTEMCTL_SCRIPT = "#!/bin/sh\nexit 0\n";
-const HOST_SCRIPT = '#!/bin/sh\necho "http://127.0.0.1:$PORT"\n';
 
 /** Gives the fake one stopped sandbox with the labels and the files of a finished template. */
 const prepareTemplate = Effect.fn("devBoat.prepareTemplate")(function* (input: {
@@ -131,10 +101,10 @@ const prepareTemplate = Effect.fn("devBoat.prepareTemplate")(function* (input: {
     yield* fs.writeFileString(path.join(home, file), contents, { mode });
   });
   const entry = path.resolve(import.meta.dirname, "../apps/server/src/bin.ts");
-  yield* write(".boat-fake/boot", bootScript(input.webUrl, input.apiUrl), 0o755);
-  yield* write(".local/bin/t3", t3Script(node, entry), 0o755);
-  yield* write(".local/bin/systemctl", SYSTEMCTL_SCRIPT, 0o755);
-  yield* write(".ascii/host", HOST_SCRIPT, 0o755);
+  yield* write(".boat-fake/boot", fakeVmBoot(input.webUrl), 0o755);
+  yield* write(".local/bin/t3", fakeVmCommands(node, entry)["fake-t3"], 0o755);
+  yield* write(".ascii/host", FAKE_VM_HOST, 0o755);
+  yield* write(".t3/service.env", FAKE_VM_SERVICE_ENV, 0o600);
   yield* write(".t3/userdata/settings.json", yield* encodeJson(REPLAY_ONLY_SETTINGS), 0o600);
   yield* call("PATCH", `/sandboxes/${template.id}`, { labels });
   yield* call("POST", `/sandboxes/${template.id}/stop`, { exact: true });
@@ -146,6 +116,7 @@ const startDevBoat = Effect.fn("devBoat.start")(function* (input: {
   readonly port: number;
   readonly startSeconds: number;
   readonly templateVersion: string;
+  readonly withoutTemplate: boolean;
 }) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -185,12 +156,14 @@ const startDevBoat = Effect.fn("devBoat.start")(function* (input: {
     startSeconds: input.startSeconds,
     stopSeconds: 1,
   }).pipe(Effect.forkScoped);
-  yield* prepareTemplate({
-    apiUrl,
-    homes: path.join(boatDirectory, "sandboxes"),
-    webUrl,
-    version: input.templateVersion,
-  });
+  if (!input.withoutTemplate) {
+    yield* prepareTemplate({
+      apiUrl,
+      homes: path.join(boatDirectory, "sandboxes"),
+      webUrl,
+      version: input.templateVersion,
+    });
+  }
 
   if (!(yield* fs.exists(path.join(project, ".git")))) {
     yield* run("git", ["clone", "--quiet", input.repositoryUrl, project]);
@@ -265,6 +238,11 @@ const command = Command.make(
     templateVersion: Flag.String("template-version").pipe(
       Flag.withDescription("The version on the template. Another one shows it as outdated."),
       Flag.withDefault(serverPackage.version),
+    ),
+    withoutTemplate: Flag.Boolean("without-template").pipe(
+      Flag.withDescription(
+        "Start without a template, to set one up in Settings > Cloud. Its VMs have no Replay provider.",
+      ),
     ),
   },
   startDevBoat,

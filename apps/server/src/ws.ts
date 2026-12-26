@@ -4488,7 +4488,7 @@ const layerWsRpc = (
               boatThreadVms.changes,
               (template, threadVms) => ({ template, threadVms }),
             ),
-          [WS_METHODS.boatSetUpTemplate]: () => boatTemplateVm.setUp,
+          [WS_METHODS.boatSetUpTemplate]: (input) => boatTemplateVm.setUp(input),
           [WS_METHODS.boatStartThreadVm]: (input) => boatThreadVms.start(input),
           [WS_METHODS.boatPairThreadVm]: (input) => boatThreadVms.pair(input),
           [WS_METHODS.serverGetTraceDiagnostics]: (_input) =>

@@ -3,6 +3,7 @@ import {
   BoatApiKey,
   type BoatAccount,
   type BoatProblem,
+  type BoatTemplate,
 } from "@t3tools/contracts/boat";
 import { WS_METHODS } from "@t3tools/contracts/rpc";
 import type { SettingsSecretValue } from "@t3tools/contracts/settingsSecretValue";
@@ -42,6 +43,8 @@ export function createBoatEnvironmentAtoms<R, E>(
     cloud: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
       label: "environment-data:boat:cloud",
       tag: WS_METHODS.boatSubscribe,
+      // A view that opens again makes the server ask Boat again. Its last state comes first.
+      idleTtlMs: 0,
     }),
     setUpTemplate: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:boat:set-up-template",
@@ -84,12 +87,55 @@ export function boatProblemText(problem: BoatProblem, resolve: M = mSource): str
         : resolve(msg`This key lacks the action ${{ action: problem.actions.join(", ") }}.`);
     case "payment-required":
       return resolve(msg("This Boat account is out of compute or has no active plan."));
+    case "too-many-running":
+      return resolve(
+        msg(
+          "As many sandboxes are running as this Boat account allows. Stop one in Boat, then try again.",
+        ),
+      );
     case "limit-reached":
       return resolve(msg("Boat is limiting requests. Try again later."));
     case "unreachable":
       return resolve(msg("Boat did not answer. Try again."));
     case "unexpected-answer":
       return resolve(msg("Boat sent an answer that this version of T3 Code cannot read."));
+  }
+}
+
+type TemplateIn<Status extends BoatTemplate["status"]> = Extract<
+  BoatTemplate,
+  { readonly status: Status }
+>;
+
+export function boatTemplatePhaseText(
+  phase: TemplateIn<"building">["phase"],
+  resolve: M = mSource,
+): string {
+  switch (phase) {
+    case "starting":
+      return resolve(msg("Starting a VM…"));
+    case "installing":
+      return resolve(msg("Installing T3 Code…"));
+    case "stopping":
+      return resolve(msg("Saving the VM…"));
+  }
+}
+
+export function boatTemplateFailureText(
+  failure: TemplateIn<"failed">["failure"],
+  resolve: M = mSource,
+): string {
+  switch (failure.reason) {
+    case "boat":
+      return failure.problem.reason === "key-not-allowed" && failure.problem.actions.length === 0
+        ? resolve(msg("Boat does not let this key set up a VM."))
+        : boatProblemText(failure.problem, resolve);
+    case "version-not-released":
+      return resolve(msg("This version of T3 Code has no release that a VM can install."));
+    case "timed-out":
+      return resolve(msg("The VM took too long. Try again."));
+    case "install-failed":
+      return failure.message;
   }
 }
 

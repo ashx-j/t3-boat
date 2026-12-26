@@ -212,6 +212,7 @@ export function boatProblem(error: BoatApiError): BoatProblem {
     case "BoatPaymentRequiredError":
       return { reason: "payment-required" };
     case "BoatLimitReachedError":
+      if (error.code === "limit_reached") return { reason: "too-many-running" };
       return { reason: "limit-reached", retryAfterSeconds: error.retryAfterSeconds };
     case "BoatUnavailableError":
       return { reason: "unreachable" };
@@ -262,6 +263,15 @@ const BoatSandbox = Schema.Struct({
   error: nullable(Schema.String),
   /** The last stop: `pending`, `failing`, `completed`, `superseded` by a resume, or `failed`. */
   stop: nullable(Schema.Struct({ id: Schema.String, status: Schema.String })),
+  /** What this account may do with it: `owner`, or less for a teammate's sandbox. */
+  access: nullable(Schema.String),
+  /** The name of the Boat environment that its variables and sign-ins come from. */
+  environment: nullable(Schema.String),
+  /**
+   * The names of the variables it was created or forked with. Unlike the labels, a VM cannot change
+   * them. Only `listSandboxes` asks for them.
+   */
+  variables: nullable(Schema.Array(Schema.String)),
 });
 export type BoatSandbox = typeof BoatSandbox.Type;
 
@@ -309,7 +319,7 @@ export class BoatApi extends Context.Service<
     /** Reads the account's limits with the saved key, or with `apiKey`, which it does not save. */
     readonly limits: (apiKey?: SettingsSecretValue) => Effect.Effect<BoatLimits, BoatApiError>;
     readonly getSandbox: (sandboxId: string) => Effect.Effect<BoatSandbox, BoatApiError>;
-    /** Every sandbox that has all of `labels`, stopped ones too, newest first. */
+    /** Every sandbox of this person that has all of `labels`, stopped ones too, newest first. */
     readonly listSandboxes: (
       labels: Readonly<Record<string, string>>,
     ) => Effect.Effect<ReadonlyArray<BoatSandbox>, BoatApiError>;
@@ -319,7 +329,11 @@ export class BoatApi extends Context.Service<
     ) => Effect.Effect<{ readonly id: string }, BoatApiError>;
     /** Like `createSandbox`, with the source's disk. A fork takes no labels from its source. */
     readonly forkSandbox: (
-      input: NewBoatSandbox & { readonly sourceId: string },
+      input: NewBoatSandbox & {
+        readonly sourceId: string;
+        /** Names the Boat environment to get its current version. A fork otherwise gets its source's. */
+        readonly environment?: string;
+      },
     ) => Effect.Effect<{ readonly id: string }, BoatApiError>;
     readonly resumeSandbox: (input: {
       readonly sandboxId: string;
@@ -582,13 +596,17 @@ export const make = Effect.fnUntraced(function* (
           path: "/sandboxes",
           query: [
             ["limit", LIST_PAGE_SIZE],
+            ["include", "variables"],
             ...filter,
             ...(cursor === null ? [] : [["cursor", cursor] as const]),
           ],
           decode: decodeList,
           repeatable: true,
         });
-        sandboxes.push(...page.sandboxes);
+        // In an organization the list also holds the sandboxes of teammates.
+        sandboxes.push(
+          ...page.sandboxes.filter(({ access }) => access === null || access === "owner"),
+        );
         const next: string | null = page.pageInfo?.hasMore ? page.pageInfo.nextCursor : null;
         cursor = next === cursor ? null : next;
       } while (cursor !== null);
@@ -612,7 +630,7 @@ export const make = Effect.fnUntraced(function* (
         method: "POST",
         path: sandboxPath(input.sourceId, "/fork"),
         headers: { "Idempotency-Key": input.idempotencyKey },
-        body: newSandboxBody(input),
+        body: { ...newSandboxBody(input), environment: input.environment },
         decode: decodeForked,
         repeatable: true,
       });
