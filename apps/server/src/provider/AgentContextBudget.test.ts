@@ -17,6 +17,8 @@ import * as McpServer from "effect/ai/McpServer";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientResponse from "effect/http/HttpClientResponse";
 
+import * as BoatApi from "../boat/BoatApi.ts";
+import * as BoatTemplateVm from "../boat/BoatTemplateVm.ts";
 import * as AssetSigner from "../assets/AssetSigner.ts";
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as BackgroundPolicy from "../background/BackgroundPolicy.ts";
@@ -310,6 +312,7 @@ const layerPeersAndHandoff = Layer.mergeAll(
 const layerAdvertisedTools = McpHttpServer.layerTools.pipe(
   Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
   Layer.provide(PullRequestSyncReactor.layer),
+  Layer.provide(BoatTemplateVm.layer.pipe(Layer.provide(BoatApi.layer))),
   Layer.provide(layerPeersAndHandoff),
 );
 

@@ -83,32 +83,14 @@ themselves yet. Boat's auto-stop ends them.
       folder to see a restart.
 
 Steps 1.6 to 1.8 share one contract: `packages/contracts/src/boat.ts`, the `boat.` RPCs in `ws.ts`,
-the services `BoatTemplateVm` and `BoatThreadVms` in `apps/server/src/boat/`, which answer nothing
-useful yet, and the atoms in `packages/client-runtime/src/state/boat.ts`.
+the services `BoatTemplateVm` and `BoatThreadVms` in `apps/server/src/boat/`, and the atoms in
+`packages/client-runtime/src/state/boat.ts`.
 
-- [ ] **1.6 The template.**
-  - `BoatTemplateVm` builds the template on Boat: new VM, this server's own version through the
-    installer, the service, stop, and labels that mark it as the template and name its version.
-  - `createSandbox` and `forkSandbox` return while the VM still starts. Poll `getSandbox` until the
-    state is `ready`, `idle` or `running`, and give up on `error` and `cancelled`.
-  - The installer needs `T3CODE_VERSION`, and `cliInstallScriptUrl` in
-    `packages/shared/src/cliRelease.ts` gives its address. A dev server's version has no release,
-    so dev needs a way to name one.
-  - The `ExecCondition` goes onto the VM before the service, because `t3 service install` starts
-    the service. While the template is being built, the condition fails at once. On a fork, Boat's
-    variables were there 1 second before the user's services started, so a short wait is enough.
-    Wait for the variables file on every boot, also when the VM has its stored copy of the request.
-  - `service.env` sets `T3CODE_ENVIRONMENT_MACHINE_KIND=cloud`, `T3_BOAT_THREAD_VM=1`,
-    `T3CODE_ENVIRONMENT_LABEL=Cloud` and `T3CODE_HOST=0.0.0.0`. T3's settings on the template point
-    Claude and Codex at a wrapper that loads `/run/ascii-secrets/env.sh`, so an agent also gets the
-    variables the user set in Boat. `/etc/boat-exact-stop` turns on exact stops.
-  - Before the stop, check that the state folder holds no `environment-id` and no recovery copy.
-  - A new template replaces the old one only once it is ready, so a failed update keeps cloud
-    working. A server that restarts during a build finds the half-built VM by its labels.
-  - The Cloud page gets a second section with "Set up cloud", the progress, the version and an
-    update. An MCP tool does the same.
-  - Done when a fork of the new template answers as a T3 server with its own identity and a
-    second fork has a different one.
+- [x] **1.6 The template.** `BoatTemplateVm.ts` in `apps/server/src/boat/` builds, finds and
+      replaces the template. `setUpTemplate.raw.sh` is everything that happens on the VM. The Cloud
+      page and the tool `t3_cloud_set_up` start it. With the fake Boat, a fork of a new template
+      answers with its own identity and a second fork has a different one. Step 1.9 shows the same on
+      Boat.
 
 - [ ] **1.7 A VM for a project.** The server side of the user picking Cloud.
   - `BoatThreadVms.start` forks the template with the variable from step 1.5. The caller makes up the
@@ -155,12 +137,12 @@ useful yet, and the atoms in `packages/client-runtime/src/state/boat.ts`.
   - Done with the fake Boat API and the Replay provider when picking Cloud and sending runs the
     thread on the second server.
 
-- [ ] **1.9 Check on real VMs.** Build the template from a release of `cloud-threads`. In the
-      dev web client, pick Cloud for a small public repository, send a short prompt to the
-      cheapest Claude model and watch it finish. Repeat with a private repository, once the
-      maintainer has given Boat's GitHub connection access to one. Record a clip
-      with the `record-feature-clip` skill and write the timings into design.md. Then show the
-      maintainer.
+- [ ] **1.9 Check on real VMs.** Build the template from a release of `cloud-threads`, which a dev
+      server names with `T3_BOAT_SERVER_VERSION`. In the dev web client, pick Cloud for a small
+      public repository, send a short prompt to the cheapest Claude model and watch it finish.
+      Repeat with a private repository, once the maintainer has given Boat's GitHub connection
+      access to one. Record a clip with the `record-feature-clip` skill and write the timings into
+      design.md. Then show the maintainer.
 
 ## Milestone 2: VMs sleep and wake
 

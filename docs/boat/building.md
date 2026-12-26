@@ -101,7 +101,10 @@ Use the cheapest test that can show the behaviour.
    it prints the keys. A sandbox is a folder that acts as HOME. An executable `.boat-fake/boot` in
    it runs while the sandbox does and gets the port of the sandbox's `url` in `PORT`, so a script
    there can start a second T3 server in place of a VM. The fake has no systemd, no `boat` command
-   and no variables file.
+   and no variables file. `scripts/lib/fake-boat-vm.ts` puts stand-ins for `systemctl`, `curl` and
+   the like first on a sandbox's `PATH`, so "Set up cloud" runs the real setup script there and
+   installs this checkout's server. A new command in that script needs a stand-in if it could reach
+   the machine you work on.
 3. A real VM, for what the first two cannot show: Boat's own behaviour, the service, sign-ins,
    sleep and wake.
 
@@ -120,6 +123,10 @@ once. If the job itself runs out of time, raise its limit in `ci.yml`.
 - Give every sandbox you create the label `t3boat=dev`, the `small` size and an auto-stop of 30
   minutes or less. Delete it when the check ends. List sandboxes by that label, and never touch
   one without it.
+- Start your dev server with `T3_BOAT_LABELS=t3boat=dev`, which puts that label on every sandbox it
+  creates. It then ignores templates without the label, and an install without it ignores yours.
+- A dev server's own version has no release. `T3_BOAT_SERVER_VERSION=0.1.18-boat.1.rc.1` names the
+  one to put on the template, and the server then compares templates with that version.
 - Fork a template, never resume one. If a template has to boot for an update, T3 must not start
   on it, because a template that ran T3 once gives every fork the same identity. Check that the
   state folder holds no `environment-id` before you stop a template.

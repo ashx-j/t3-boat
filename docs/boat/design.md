@@ -113,6 +113,26 @@ Proposed:
   service, and a systemd `ExecCondition` skips it when the request is missing. A template that
   boots for an update therefore starts nothing, and each fork gets its own identity. A fork would
   copy the template's T3 identity if the template ever ran T3.
+- The condition fails at once on the template itself, by a mark in memory that is gone after the next
+  boot. Elsewhere it waits up to 20 seconds for Boat's variables. It sits in a drop-in next to the
+  service, because T3 writes the service file itself anew at each update.
+- The template carries the version of the server that built it, and only a server of that version
+  forks it. Setup installs that version from this fork's releases, so a version without a release
+  cannot be set up.
+- A label with the server's environment id marks a template that is not finished. A server that
+  restarts during a build deletes its half-built VM and starts over, because the setup takes less
+  time than finding out how far it got. It leaves the unfinished VM of another server alone. A
+  build that failed deletes its VM and waits for the user.
+- A new template replaces the old one only once it is stopped and complete, and deletes only
+  templates that are older than itself. Two servers that finish together then keep the newer one.
+- A server ignores a template with a label that is neither T3's nor in its own `T3_BOAT_LABELS`. A
+  dev server and an install can then share an account.
+- The server asks Boat for the template only when somebody looks at it or needs it, never at its
+  start.
+- Setup shows the user one sentence for each thing that can go wrong on the VM. The sentence comes
+  from the setup script and is in English.
+- An agent can read the state of the setup. Starting it needs full access, like a change to the
+  settings, because it creates a VM in the user's account.
 - Everything the VM has to know travels in one variable of the fork request, `T3_BOAT_VM`, as
   versioned JSON. The VM keeps a copy in its state folder. One schema serves both sides, so a new
   field changes one file.
@@ -270,9 +290,10 @@ Proposed:
 - A VM with no output for 24 hours is stopped, so a hung command cannot keep it awake forever.
 - The VM stops itself with `boat stop self`. Boat's auto-stop deadline, which the server keeps
   moving forward, stops the VM if the server crashes.
-- Claude runs on a VM through a small wrapper in the template that loads Boat's variables first.
-  Each agent session then uses the current sign-in. Boat writes new ones at every wake, and a
-  server that read them once at its start would keep the old ones after a warm wake.
+- Claude and Codex run on a VM through small wrappers in the template that load Boat's variables
+  first. Each agent session then uses the current sign-in and the variables the user set in Boat.
+  Boat writes new sign-ins at every wake, and a server that read them once at its start would keep
+  the old ones after a warm wake.
 - A sleeping VM does not answer, so a client asks Boat for the VM's state. Any machine with the
   key wakes the VM through Boat and then reconnects on the same address.
 - Before it sleeps, a waiting VM publishes what it waits for as labels in Boat. A machine wakes it
@@ -483,6 +504,22 @@ about 5 minutes of VM time.
 - `freshMachine` on a resume forces a cold wake, so a test does not have to wait 10 minutes.
 - A delete needs the header `X-Ascii-Confirm-Delete` with the sandbox's id.
 
+A sixth round on 2026-12-26 used no VM. The setup script ran on a Linux machine in a sandbox with
+its own home folder and its own systemd user session, with the files of release
+`0.1.18-boat.1.rc.1`.
+
+- The script took about 10 seconds with the archive already downloaded, and a second run on the same
+  home folder passed too.
+- `t3 service install` started the service, systemd skipped it with the result `exec-condition`, and
+  the state folder held no `environment-id`.
+- Two copies of that home folder, whose variables came 1 second after the services started, ran T3
+  under the environment ids of their requests. A copy without `T3_BOAT_VM` skipped the service after
+  20 seconds.
+- The condition reads Boat's variables from their file and the server reads them through a login
+  shell. Without Boat's lines in `~/.profile` and `~/.bashrc`, the service starts and T3 exits with
+  the reason.
+- With the condition taken out, the script refused the template because T3 had run on it.
+
 ### From Boat's docs, not tested
 
 - A fork request takes up to 100 variables and 64 KB in total, plus an idempotency key. It takes
@@ -533,5 +570,7 @@ Read on 2026-12-26 in T3 Code's main branch.
 - Why the T3 service restarted once right after a fork.
 - A wake within 10 minutes that lands on a different machine. Boat says it usually returns the
   same one, so T3 has to handle the cold case every time.
+- The setup script on a Boat VM: that `sudo` asks for no password there, that `claude` and `codex` are
+  on the path of a login shell, and that the condition reads the variables in time.
 - The lifetime of the Claude token. The server should read it when each agent session starts, not
   once when the service starts.

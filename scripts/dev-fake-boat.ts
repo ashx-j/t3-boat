@@ -36,6 +36,7 @@ import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
+import { fakeVmCommands } from "./lib/fake-boat-vm.ts";
 import { run, ScenarioError } from "./scenarios/shell.ts";
 
 const KEYS = {
@@ -188,12 +189,14 @@ const makeFakeBoat = Effect.fn("devFakeBoat.make")(function* (options: {
   const net = yield* NetService.NetService;
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const hostEnvironment = yield* HostProcess.Environment;
-  const nodeDirectory = path.dirname(yield* HostProcess.ExecutablePath);
+  const node = yield* HostProcess.ExecutablePath;
+  const nodeDirectory = path.dirname(node);
   const root = yield* Scope.Scope;
   const lock = yield* Semaphore.make(1);
 
   const directory = path.resolve(options.stateDirectory);
   const homes = path.join(directory, "sandboxes");
+  const commands = path.join(directory, "commands");
   const stateFile = path.join(directory, "state.json");
   const homeOf = (id: string) => path.join(homes, id);
 
@@ -202,6 +205,11 @@ const makeFakeBoat = Effect.fn("devFakeBoat.make")(function* (options: {
     return yield* new ScenarioError({ message: `${directory} holds something else` });
   }
   yield* fs.makeDirectory(homes, { recursive: true });
+  yield* fs.makeDirectory(commands, { recursive: true });
+  const serverEntry = path.resolve(import.meta.dirname, "../apps/server/src/bin.ts");
+  for (const [name, script] of Object.entries(fakeVmCommands(node, serverEntry))) {
+    yield* fs.writeFileString(path.join(commands, name), script, { mode: 0o755 });
+  }
   const saved = isOurs
     ? yield* decodeState(yield* fs.readFileString(stateFile))
     : { sandboxes: [], idempotency: {} };
@@ -231,7 +239,14 @@ const makeFakeBoat = Effect.fn("devFakeBoat.make")(function* (options: {
       LANG: "C.UTF-8",
       ...variables,
       HOME: home,
-      PATH: [path.join(home, ".local/bin"), nodeDirectory, hostEnvironment.PATH ?? ""].join(":"),
+      // Keeps commands that have no stand-in away from this machine's session bus.
+      XDG_RUNTIME_DIR: path.join(home, ".boat-fake"),
+      PATH: [
+        commands,
+        path.join(home, ".local/bin"),
+        nodeDirectory,
+        hostEnvironment.PATH ?? "",
+      ].join(":"),
       PORT: String(sandbox.port),
     };
   };
@@ -440,11 +455,11 @@ const makeFakeBoat = Effect.fn("devFakeBoat.make")(function* (options: {
         yield* requireRoom;
         const { env = {}, labels = {}, type = "default", name = null } = body;
         const fresh = yield* newSandbox({ name, type, labels, env });
-        yield* fs.makeDirectory(homeOf(fresh.id));
+        yield* fs.makeDirectory(path.join(homeOf(fresh.id), ".boat-fake"), { recursive: true });
         // A login shell can set PATH anew, as /etc/profile does on Debian.
         yield* fs.writeFileString(
           path.join(homeOf(fresh.id), ".profile"),
-          `export PATH="$HOME/.local/bin:${nodeDirectory}:$PATH"\n`,
+          `export PATH="${commands}:$HOME/.local/bin:${nodeDirectory}:$PATH"\n`,
         );
         return yield* start(fresh, ttlSecondsOf(body));
       }),

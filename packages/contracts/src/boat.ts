@@ -110,10 +110,11 @@ export const BoatTemplate = Schema.Union([
         reason: Schema.Literals([
           /** This server's version was never released, so a VM cannot install it. */
           "version-not-released",
-          "install-failed",
           "timed-out",
         ]),
       }),
+      /** `message` is a sentence for the user on what went wrong on the VM, in English. */
+      Schema.Struct({ reason: Schema.Literal("install-failed"), message: Schema.String }),
     ]),
   }),
 ]);

@@ -1822,6 +1822,13 @@ const SETTINGS_SEARCH_ITEMS = [
     environmentOnly: true,
   },
   {
+    id: "cloud-threads",
+    title: msg("Cloud threads"),
+    to: "/settings/cloud",
+    searchTerms: [msg("set up cloud vm template update version"), "boat"],
+    environmentOnly: true,
+  },
+  {
     id: "archive",
     title: msg("Archived threads"),
     to: "/settings/archived",
