@@ -1,6 +1,17 @@
+import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 
-import { EnvironmentId, ProjectId, TrimmedNonEmptyString } from "./baseSchemas.ts";
+import {
+  EnvironmentId,
+  GitRefName,
+  IsoDateTime,
+  MessageId,
+  ProjectId,
+  ThreadId,
+  TrimmedNonEmptyString,
+} from "./baseSchemas.ts";
+import { ModelSelection } from "./modelSelection.ts";
+import { OrchestrationV2ThreadLaunchInput } from "./orchestrationV2.ts";
 import { SecretReference } from "./secretReference.ts";
 
 /** What a Boat API key must be allowed to do for cloud threads. */
@@ -157,10 +168,59 @@ export const BoatThreadVm = Schema.Struct({
 });
 export type BoatThreadVm = typeof BoatThreadVm.Type;
 
+export const BoatThreadSendFailure = Schema.Union([
+  /** The VM did not start or cannot be reached. */
+  BoatThreadVmFailure,
+  /** The VM has no agent that offers this model. The message was not sent. */
+  Schema.Struct({ reason: Schema.Literal("model-unavailable"), model: Schema.String }),
+  /** The VM does not have the thread and said why, in English. */
+  Schema.Struct({ reason: Schema.Literal("refused"), message: Schema.String }),
+  /** The VM stopped answering, so it may have the message. Another try cannot send it twice. */
+  Schema.Struct({ reason: Schema.Literal("no-answer") }),
+]);
+export type BoatThreadSendFailure = typeof BoatThreadSendFailure.Type;
+
+export const BOAT_SEND_TEXT_START_MAX_CHARS = 300;
+
+/** The first message of a cloud thread, which this server keeps until the VM has it. */
+export const BoatThreadSend = Schema.Struct({
+  /** The VM's environment. */
+  environmentId: EnvironmentId,
+  projectId: ProjectId,
+  /** The id that the thread has on the VM. */
+  threadId: ThreadId,
+  title: Schema.String,
+  /** At most `BOAT_SEND_TEXT_START_MAX_CHARS` of the message. */
+  textStart: Schema.String,
+  createdAt: IsoDateTime,
+  /** Null for the VM's default model, which only an agent can ask for. */
+  modelSelection: Schema.NullOr(ModelSelection),
+  state: Schema.Union([
+    Schema.Struct({
+      phase: Schema.Literal("waiting"),
+      /** How far the VM is. */
+      vm: Schema.Literals(["starting", "booting", "cloning"]),
+    }),
+    /** The VM is ready, or wakes, and gets the attachments and the message. */
+    Schema.Struct({ phase: Schema.Literal("delivering") }),
+    /** The VM has confirmed that it has the thread. */
+    Schema.Struct({ phase: Schema.Literal("sent") }),
+    Schema.Struct({ phase: Schema.Literal("failed"), failure: BoatThreadSendFailure }),
+  ]),
+});
+export type BoatThreadSend = typeof BoatThreadSend.Type;
+
 /** Sent whole at the start and after each change. */
 export const BoatCloudState = Schema.Struct({
   template: BoatTemplate,
   threadVms: Schema.Array(BoatThreadVm),
+  /**
+   * Show each one as its thread, under `environmentId` and `threadId`, until the VM's own list has
+   * that thread. The VM's row then takes over under the same ids, so nothing flickers. A send stays
+   * here as `sent` for an hour, because a client may still have to pair with the VM. One that
+   * disappears without having been `sent` was discarded. Older servers send no list.
+   */
+  sends: Schema.Array(BoatThreadSend).pipe(Schema.withDecodingDefault(Effect.succeed([]))),
 });
 export type BoatCloudState = typeof BoatCloudState.Type;
 
@@ -176,6 +236,97 @@ export const BoatStartThreadVmInput = Schema.Struct({
   ref: Schema.NullOr(TrimmedNonEmptyString),
 });
 export type BoatStartThreadVmInput = typeof BoatStartThreadVmInput.Type;
+
+const {
+  projectId: _projectId,
+  reuseExistingThread: _reuseExistingThread,
+  ...ThreadLaunchFields
+} = OrchestrationV2ThreadLaunchInput.fields;
+
+/**
+ * What the app would give `orchestration.launchThread` on the VM. The VM's project has the id of
+ * this server's project. The attachments are uploads on this server.
+ */
+export const BoatThreadLaunch = Schema.Struct({
+  ...ThreadLaunchFields,
+  /** The draft's id. The thread keeps it on the VM. */
+  threadId: ThreadId,
+  workspaceStrategy: Schema.Struct({
+    type: Schema.Literal("worktree"),
+    /** A branch on GitHub, with or without `origin/`. Without it, the branch that the VM checked out. */
+    baseRef: Schema.optional(GitRefName),
+    branch: Schema.optional(GitRefName),
+    /** Without it, the VM's own setting. */
+    startFromOrigin: Schema.optional(Schema.Boolean),
+  }),
+  initialMessage: ThreadLaunchFields.initialMessage.schema.members[0].mapFields((fields) => ({
+    ...fields,
+    messageId: MessageId,
+  })),
+});
+export type BoatThreadLaunch = typeof BoatThreadLaunch.Type;
+
+export const BoatSendThreadInput = Schema.Struct({
+  ...BoatStartThreadVmInput.fields,
+  /**
+   * Its command and message id name this send. A repeated call has to be equal to the first, and
+   * joins it.
+   */
+  launch: BoatThreadLaunch,
+});
+export type BoatSendThreadInput = typeof BoatSendThreadInput.Type;
+
+export const BoatRetrySendInput = Schema.Struct({
+  environmentId: EnvironmentId,
+  /**
+   * Moves the send to a new VM with this id, for a VM that is broken or was deleted. Refused with
+   * `may-be-sent` once the first VM may have the message.
+   */
+  newEnvironmentId: Schema.optionalKey(EnvironmentId),
+});
+export type BoatRetrySendInput = typeof BoatRetrySendInput.Type;
+
+export const BoatDiscardSendInput = Schema.Struct({ environmentId: EnvironmentId });
+export type BoatDiscardSendInput = typeof BoatDiscardSendInput.Type;
+
+/** The message, so the client can put it back into a draft. */
+export const BoatDiscardSendResult = Schema.Struct({
+  message: BoatThreadLaunch.fields.initialMessage,
+});
+export type BoatDiscardSendResult = typeof BoatDiscardSendResult.Type;
+
+export class BoatThreadSendError extends Schema.TaggedError<BoatThreadSendError>()(
+  "BoatThreadSendError",
+  {
+    failure: Schema.Union([
+      Schema.Struct({
+        reason: Schema.Literals([
+          /** This thread or this VM already has a send with another content. */
+          "other-send",
+          /** This server could not write it to its disk. */
+          "not-saved",
+          "not-found",
+          /** The VM has the message. */
+          "sent",
+          /** The first VM may have the message, so it cannot go to another one. */
+          "may-be-sent",
+        ]),
+      }),
+      Schema.Struct({
+        reason: Schema.Literals([
+          /** This server no longer has the file, or a VM cannot take its type. */
+          "attachment-unavailable",
+          "attachment-too-large",
+        ]),
+        name: Schema.String,
+      }),
+    ]),
+  },
+) {
+  override get message(): string {
+    return `The cloud thread's message was not accepted (${this.failure.reason}).`;
+  }
+}
 
 export const BoatPairThreadVmInput = Schema.Struct({ environmentId: EnvironmentId });
 export type BoatPairThreadVmInput = typeof BoatPairThreadVmInput.Type;

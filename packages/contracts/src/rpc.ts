@@ -112,10 +112,15 @@ import {
   BoatAccountInput,
   BoatAccountStatus,
   BoatCloudState,
+  BoatDiscardSendInput,
+  BoatDiscardSendResult,
   BoatPairThreadVmInput,
   BoatPairThreadVmResult,
+  BoatRetrySendInput,
+  BoatSendThreadInput,
   BoatSetUpTemplateInput,
   BoatStartThreadVmInput,
+  BoatThreadSendError,
   BoatThreadVmError,
 } from "./boat.ts";
 import {
@@ -698,6 +703,9 @@ export const WS_METHODS = {
   boatSetUpTemplate: "boat.setUpTemplate",
   boatStartThreadVm: "boat.startThreadVm",
   boatPairThreadVm: "boat.pairThreadVm",
+  boatSendThread: "boat.sendThread",
+  boatRetrySend: "boat.retrySend",
+  boatDiscardSend: "boat.discardSend",
   serverSearchAcpRegistry: "server.searchAcpRegistry",
   serverPrepareAcpRegistryAgent: "server.prepareAcpRegistryAgent",
   serverUninstallAcpRegistryManagedBinary: "server.uninstallAcpRegistryManagedBinary",
@@ -1266,6 +1274,24 @@ const WsBoatPairThreadVmRpc = Rpc.make(WS_METHODS.boatPairThreadVm, {
   payload: BoatPairThreadVmInput,
   success: BoatPairThreadVmResult,
   error: Schema.Union([BoatThreadVmError, EnvironmentAuthorizationError]),
+});
+
+// Returns once the message and its attachments are on this server's disk. The client may then close.
+const WsBoatSendThreadRpc = Rpc.make(WS_METHODS.boatSendThread, {
+  payload: BoatSendThreadInput,
+  error: Schema.Union([BoatThreadSendError, EnvironmentAuthorizationError]),
+});
+
+const WsBoatRetrySendRpc = Rpc.make(WS_METHODS.boatRetrySend, {
+  payload: BoatRetrySendInput,
+  error: Schema.Union([BoatThreadSendError, EnvironmentAuthorizationError]),
+});
+
+// Asks the VM first when it may have the message, which wakes it and can take half a minute.
+const WsBoatDiscardSendRpc = Rpc.make(WS_METHODS.boatDiscardSend, {
+  payload: BoatDiscardSendInput,
+  success: BoatDiscardSendResult,
+  error: Schema.Union([BoatThreadSendError, EnvironmentAuthorizationError]),
 });
 
 const WsServerSearchAcpRegistryRpc = Rpc.make(WS_METHODS.serverSearchAcpRegistry, {
@@ -2920,6 +2946,9 @@ export const WsRpcGroup = RpcGroup.make(
   WsBoatSetUpTemplateRpc,
   WsBoatStartThreadVmRpc,
   WsBoatPairThreadVmRpc,
+  WsBoatSendThreadRpc,
+  WsBoatRetrySendRpc,
+  WsBoatDiscardSendRpc,
   WsServerSearchAcpRegistryRpc,
   WsServerPrepareAcpRegistryAgentRpc,
   WsServerUninstallAcpRegistryManagedBinaryRpc,

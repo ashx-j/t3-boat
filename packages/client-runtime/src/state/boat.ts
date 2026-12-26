@@ -39,7 +39,7 @@ export function createBoatEnvironmentAtoms<R, E>(
       label: "environment-data:boat:check-key",
       tag: WS_METHODS.boatAccount,
     }),
-    /** The template and the VMs that this environment starts. */
+    /** The template, and the VMs and the first messages that this environment takes care of. */
     cloud: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
       label: "environment-data:boat:cloud",
       tag: WS_METHODS.boatSubscribe,
@@ -57,6 +57,18 @@ export function createBoatEnvironmentAtoms<R, E>(
     pairThreadVm: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:boat:pair-thread-vm",
       tag: WS_METHODS.boatPairThreadVm,
+    }),
+    sendThread: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:boat:send-thread",
+      tag: WS_METHODS.boatSendThread,
+    }),
+    retrySend: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:boat:retry-send",
+      tag: WS_METHODS.boatRetrySend,
+    }),
+    discardSend: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:boat:discard-send",
+      tag: WS_METHODS.boatDiscardSend,
     }),
   };
 }

@@ -263,6 +263,7 @@ import {
 import * as ProviderRegistry from "./provider/ProviderRegistry.ts";
 import * as BoatAccount from "./boat/BoatAccount.ts";
 import * as BoatTemplateVm from "./boat/BoatTemplateVm.ts";
+import * as BoatThreadSends from "./boat/BoatThreadSends.ts";
 import * as BoatThreadVms from "./boat/BoatThreadVms.ts";
 import * as SecretCheck from "./secrets/SecretCheck.ts";
 import * as AcpRegistrySessions from "./provider/AcpRegistrySessions.ts";
@@ -3576,6 +3577,7 @@ const layerWsRpc = (
         const boatAccount = yield* BoatAccount.BoatAccount;
         const boatTemplateVm = yield* BoatTemplateVm.BoatTemplateVm;
         const boatThreadVms = yield* BoatThreadVms.BoatThreadVms;
+        const boatThreadSends = yield* BoatThreadSends.BoatThreadSends;
         const otlpEndpointCheck = yield* OtlpEndpointCheck.OtlpEndpointCheck;
         const textGenerators = yield* TextGenerators.TextGenerators;
         const sourceControlRepositories =
@@ -4485,12 +4487,15 @@ const layerWsRpc = (
           [WS_METHODS.boatSubscribe]: () =>
             Stream.zipLatestWith(
               boatTemplateVm.changes,
-              boatThreadVms.changes,
-              (template, threadVms) => ({ template, threadVms }),
+              boatThreadSends.changes,
+              (template, threads) => ({ template, ...threads }),
             ),
           [WS_METHODS.boatSetUpTemplate]: (input) => boatTemplateVm.setUp(input),
           [WS_METHODS.boatStartThreadVm]: (input) => boatThreadVms.start(input),
           [WS_METHODS.boatPairThreadVm]: (input) => boatThreadVms.pair(input),
+          [WS_METHODS.boatSendThread]: (input) => boatThreadSends.send(input),
+          [WS_METHODS.boatRetrySend]: (input) => boatThreadSends.retry(input),
+          [WS_METHODS.boatDiscardSend]: (input) => boatThreadSends.discard(input),
           [WS_METHODS.serverGetTraceDiagnostics]: (_input) =>
             TraceDiagnostics.readTraceDiagnostics({
               traceFilePath: config.serverTracePath,
@@ -5336,6 +5341,7 @@ export const layer = Layer.unwrap(
     const peerClientPairing = yield* PeerClientPairing.PeerClientPairing;
     const threadHandoff = yield* ThreadHandoff.ThreadHandoff;
     const boatThreadVms = yield* BoatThreadVms.BoatThreadVms;
+    const boatThreadSends = yield* BoatThreadSends.BoatThreadSends;
     const sql = yield* SqlClient.SqlClient;
     return makeWsRoute((connection) =>
       RpcServer.make(ServerWsRpcGroup, WS_RPC_SERVER_OPTIONS).pipe(
@@ -5387,7 +5393,12 @@ export const layer = Layer.unwrap(
               Layer.provide(Layer.succeed(PeerThreadRelay.PeerThreadRelay, peerThreadRelay)),
               Layer.provide(Layer.succeed(PeerClientPairing.PeerClientPairing, peerClientPairing)),
               Layer.provide(Layer.succeed(ThreadHandoff.ThreadHandoff, threadHandoff)),
-              Layer.provide(Layer.succeed(BoatThreadVms.BoatThreadVms, boatThreadVms)),
+              Layer.provide(
+                Layer.merge(
+                  Layer.succeed(BoatThreadVms.BoatThreadVms, boatThreadVms),
+                  Layer.succeed(BoatThreadSends.BoatThreadSends, boatThreadSends),
+                ),
+              ),
               Layer.provide(
                 SourceControlDiscovery.layer.pipe(
                   Layer.provide(

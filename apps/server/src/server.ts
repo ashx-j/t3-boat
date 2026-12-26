@@ -113,6 +113,7 @@ import * as TextGeneration from "./textGeneration/TextGeneration.ts";
 import * as BoatAccount from "./boat/BoatAccount.ts";
 import * as BoatApi from "./boat/BoatApi.ts";
 import * as BoatTemplateVm from "./boat/BoatTemplateVm.ts";
+import * as BoatThreadSends from "./boat/BoatThreadSends.ts";
 import * as BoatThreadVms from "./boat/BoatThreadVms.ts";
 import * as SecretCheck from "./secrets/SecretCheck.ts";
 import * as SecretResolver from "./secrets/SecretResolver.ts";
@@ -1112,8 +1113,8 @@ const layerMakeRoutes = Layer.mergeAll(
   Layer.provide(RemoteDelegation.layer.pipe(Layer.provide(ProjectionStoreV2.layer))),
   // Links agents ask for: shown in a thread from /mcp, answered over WebSocket.
   Layer.provide(PeerLinkRequests.layer),
-  // VMs for cloud threads, asked for over WebSocket and by agents from /mcp.
-  Layer.provide(BoatThreadVms.layer),
+  // VMs for cloud threads and their first messages, asked for over WebSocket and by agents from /mcp.
+  Layer.provide(BoatThreadSends.layer.pipe(Layer.provideMerge(BoatThreadVms.layer))),
   // Moving a thread to a linked environment, from Settings, menus and agents,
   // and applying one moved here (t3_thread_import).
   Layer.provide(
