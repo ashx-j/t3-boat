@@ -59,21 +59,14 @@ themselves yet. Boat's auto-stop ends them.
     `settings.json` as plain text and reaches clients.
   - A Cloud page in Settings (`apps/web/src/components/settings/`) takes the key and shows what
     Boat's `GET /limits` says about the account.
-    <<<<<<< HEAD
   - `scripts/dev-fake-boat.ts` is a fake Boat API, so the later steps run end to end with no VM.
-    building.md says how to use it.
-    \=======
-  - Write a fake Boat API for tests. Make its fork start a second local server, as
-    `scripts/scenarios/second-server.ts` does, so the later steps run end to end with no VM. To act
-    as a thread VM, that server needs what `service.env` sets on a real one, next to the fork's
-    variables: `T3CODE_ENVIRONMENT_MACHINE_KIND=cloud`, `T3_BOAT_THREAD_VM=1`, and
-    `T3_BOAT_HOST_COMMAND` with a program that stands in for Boat's `host`.
-
-> > > > > > > origin/boat/1.5-cloud-mode
-
-- The maintainer has given a key with the nine actions from design.md and no environment limit.
-  It is on the build machine and not in the repository. design.md says what it could do.
-- Done when the page accepts that key in dev and shows the account.
+    building.md says how to use it. To act as a thread VM, a second local server needs what
+    `service.env` sets on a real one, next to the fork's variables:
+    `T3CODE_ENVIRONMENT_MACHINE_KIND=cloud`, `T3_BOAT_THREAD_VM=1`, and `T3_BOAT_HOST_COMMAND` with
+    a program that stands in for Boat's `host`.
+  - The maintainer has given a key with the nine actions from design.md and no environment limit.
+    It is on the build machine and not in the repository. design.md says what it could do.
+  - Done when the page accepts that key in dev and shows the account.
 
 - [x] **1.5 Cloud mode on a VM.** What this server does when it runs on a thread VM.
       `apps/server/src/boat/ThreadVmRequest.ts` has the schema of `T3_BOAT_VM` with its encoder and
