@@ -1,0 +1,416 @@
+import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
+import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as Cause from "effect/Cause";
+import * as Clock from "effect/Clock";
+import * as DateTime from "effect/DateTime";
+import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
+import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+import * as Path from "effect/Path";
+import * as Redacted from "effect/Redacted";
+import * as Result from "effect/Result";
+import * as Schedule from "effect/Schedule";
+import * as Schema from "effect/Schema";
+import * as SqlClient from "effect/sql/SqlClient";
+
+import * as BackgroundPolicy from "../background/BackgroundPolicy.ts";
+import * as ServerConfig from "../config.ts";
+import * as ThreadViewers from "../orchestration-v2/ThreadViewers.ts";
+import { readLoginShellVariables } from "../os-jank.ts";
+import * as ProcessRunner from "../processRunner.ts";
+import { forkParked } from "../serverActivation.ts";
+import * as BoatApi from "./BoatApi.ts";
+import * as ThreadVm from "./ThreadVm.ts";
+import { ThreadVmNewWork } from "./ThreadVmNewWork.ts";
+import { readThreadVmWork, type ThreadVmWork } from "./threadVmWork.ts";
+
+/** Each can be set as a variable of the T3 service or of the VM, in seconds. */
+const LIMITS = {
+  idle: { variable: "T3_BOAT_IDLE_STOP_SECONDS", seconds: 10 * 60 },
+  waiting: { variable: "T3_BOAT_WAITING_STOP_SECONDS", seconds: 60 * 60 },
+  /** While the VM works and nothing comes out of it. */
+  silent: { variable: "T3_BOAT_SILENT_STOP_SECONDS", seconds: 24 * 60 * 60 },
+  /** How far ahead the VM keeps Boat's own auto-stop. A trial allows 2 hours at most. */
+  autoStop: { variable: "T3_BOAT_AUTO_STOP_SECONDS", seconds: 60 * 60 },
+} as const;
+type SleepLimits = Readonly<Record<keyof typeof LIMITS, number>>;
+
+const SANDBOX_ID_VARIABLE = "BOAT_ID";
+const VARIABLES_RETRY = { schedule: Schedule.exponential("2 seconds"), times: 6 };
+
+/** On a thread VM that stopped itself: what it waits for, separated by commas. */
+const WAITING_FOR_LABEL = "t3.waiting-for";
+/** On a thread VM that stopped itself: when its next timer is due, as an ISO time. */
+const WAKE_AT_LABEL = "t3.wake-at";
+const MAX_LABELS = 20;
+const MAX_LABEL_BYTES = 256;
+
+const CLOCKS_FILE = "boat-thread-vm-clocks.json";
+const MAX_LOOK_INTERVAL_MS = 30_000;
+/** A sleep that takes this much longer than asked means that Boat froze the VM meanwhile. */
+const FROZEN_MS = 20_000;
+const STOP_POLLS = 15;
+const STOP_RETRY_MS = 60_000;
+const MAX_STOP_RETRY_MS = 15 * 60_000;
+
+const PRE_STOP_MARK = "# T3 Code: write files to the disk before Boat saves it";
+
+const VmBoatConfig = Schema.fromJsonString(
+  Schema.Struct({ token: Schema.String.check(Schema.isPattern(/^[!-~]+$/)) }),
+);
+const decodeVmBoatConfig = Schema.decodeOption(VmBoatConfig);
+
+/** Boat's API with the key that Boat puts on a VM, which works for that VM only. */
+const layerVmBoatApi = Layer.effect(
+  BoatApi.BoatApi,
+  Effect.gen(function* () {
+    const fileSystem = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const file = path.join(yield* HostProcess.HomeDirectory, ".config/ascii/boat/config.json");
+    return yield* BoatApi.make(
+      Effect.fnUntraced(function* () {
+        const text = yield* fileSystem
+          .readFileString(file)
+          .pipe(Effect.mapError((cause) => new BoatApi.BoatKeyUnreadableError({ cause })));
+        const config = decodeVmBoatConfig(text);
+        // Without the reason, which could quote the key.
+        if (Option.isNone(config)) return yield* new BoatApi.BoatKeyUnreadableError({});
+        return Redacted.make(config.value.token);
+      }),
+    );
+  }),
+);
+
+/** Keeps every label that something else set, and gives up its own first when there is no room. */
+export function withSleepLabels(
+  labels: Readonly<Record<string, string>>,
+  work: Pick<ThreadVmWork, "waitsFor" | "nextTimerAt">,
+): Record<string, string> {
+  const { [WAITING_FOR_LABEL]: _waitingFor, [WAKE_AT_LABEL]: _wakeAt, ...others } = labels;
+  let waitingFor = "";
+  for (const wait of work.waitsFor) {
+    const longer = waitingFor === "" ? wait : `${waitingFor},${wait}`;
+    if (new TextEncoder().encode(longer).length <= MAX_LABEL_BYTES) waitingFor = longer;
+  }
+  const own = [
+    ...(work.nextTimerAt === null
+      ? []
+      : [[WAKE_AT_LABEL, DateTime.formatIso(DateTime.makeUnsafe(work.nextTimerAt))] as const]),
+    ...(waitingFor === "" ? [] : [[WAITING_FOR_LABEL, waitingFor] as const]),
+  ];
+  const room = Math.max(0, MAX_LABELS - Object.keys(others).length);
+  return { ...others, ...Object.fromEntries(own.slice(0, room)) };
+}
+
+const hasSameLabels = (
+  left: Readonly<Record<string, string>>,
+  right: Readonly<Record<string, string>>,
+) =>
+  Object.keys(left).length === Object.keys(right).length &&
+  Object.entries(left).every(([key, value]) => right[key] === value);
+
+/** Boat tries a failing stop again for 5 minutes, and then it is `failed`. */
+const isStopRunning = ({ status }: { readonly status: string }) =>
+  status === "pending" || status === "failing";
+
+const Clocks = Schema.Struct({
+  bootId: Schema.String,
+  /** When the VM last booted or was woken, in epoch milliseconds. */
+  wokeAt: Schema.Number,
+  /** When the VM last worked or a user last used it, in epoch milliseconds. */
+  usedAt: Schema.Number,
+});
+type Clocks = typeof Clocks.Type;
+const ClocksJson = Schema.fromJsonString(Clocks);
+const decodeClocks = Schema.decodeEffect(ClocksJson);
+const encodeClocks = Schema.encodeEffect(ClocksJson);
+
+/** Clocks that a restart of the server keeps and a new boot starts over. */
+const makeClocks = Effect.fn("ThreadVmSleep.makeClocks")(function* () {
+  const fileSystem = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const { stateDir } = yield* ServerConfig.ServerConfig;
+  const filePath = path.join(stateDir, CLOCKS_FILE);
+  const bootId = yield* fileSystem
+    .readFileString("/proc/sys/kernel/random/boot_id")
+    .pipe(Effect.map((id) => id.trim()));
+  const saved = yield* fileSystem
+    .readFileString(filePath)
+    .pipe(Effect.flatMap(decodeClocks), Effect.option);
+  const now = yield* Clock.currentTimeMillis;
+  let clocks: Clocks = Option.getOrElse(
+    Option.filter(saved, (from) => from.bootId === bootId),
+    () => ({ bootId, wokeAt: now, usedAt: now }),
+  );
+  const set = Effect.fnUntraced(function* (change: Partial<Omit<Clocks, "bootId">>) {
+    clocks = { ...clocks, ...change };
+    yield* encodeClocks(clocks).pipe(
+      Effect.flatMap((contents) => writeFileStringAtomically({ filePath, contents })),
+      Effect.catch((cause) => Effect.logWarning("Could not save the VM's clocks", { cause })),
+    );
+  });
+  yield* set({});
+  return { get: () => clocks, set };
+});
+
+/**
+ * Keeps Boat's auto-stop ahead while the VM has a reason to run, and stops the VM once it has had
+ * none for as long as `limits` allow.
+ */
+export const sleepWhenDone = Effect.fn("ThreadVmSleep.sleepWhenDone")(function* <E, R>(options: {
+  readonly boat: Pick<BoatApi.BoatApi["Service"], "getSandbox" | "updateSandbox" | "stopSandbox">;
+  readonly sandboxId: string;
+  /** In milliseconds. */
+  readonly limits: SleepLimits;
+  readonly readWork: Effect.Effect<ThreadVmWork, E, R>;
+  readonly isUserActive: Effect.Effect<boolean>;
+}) {
+  const { boat, sandboxId, limits } = options;
+  const sql = yield* SqlClient.SqlClient;
+  const runner = yield* ProcessRunner.ProcessRunner;
+  const newWork = yield* ThreadVmNewWork;
+  const clocks = yield* makeClocks();
+  const interval = Math.min(
+    MAX_LOOK_INTERVAL_MS,
+    Math.max(1000, Math.min(limits.idle, limits.waiting, limits.silent, limits.autoStop) / 10),
+  );
+  let extendAt = 0;
+  let failedStops = 0;
+  let stopAgainAt = 0;
+
+  const look = Effect.gen(function* () {
+    const work = yield* options.readWork;
+    const isUserActive = yield* options.isUserActive;
+    const now = yield* Clock.currentTimeMillis;
+    const { wokeAt } = clocks.get();
+    const outputAt = Math.min(now, work.outputAt ?? 0);
+    const usedAt =
+      work.state === "working" || isUserActive ? now : Math.max(clocks.get().usedAt, outputAt);
+    if (usedAt > clocks.get().usedAt) yield* clocks.set({ usedAt });
+    const stopAt =
+      work.state === "working"
+        ? Math.max(wokeAt, outputAt) + limits.silent
+        : usedAt + limits[work.state];
+    return { work, now, isDue: now >= stopAt };
+  });
+
+  const woke = Effect.gen(function* () {
+    const now = yield* Clock.currentTimeMillis;
+    yield* clocks.set({ wokeAt: now, usedAt: now });
+    extendAt = 0;
+    failedStops = 0;
+    yield* Effect.logInfo("The cloud thread VM was woken");
+  });
+
+  const extend = (now: number) =>
+    boat
+      .updateSandbox({
+        sandboxId,
+        ttlSeconds: Math.ceil(limits.autoStop / 1000),
+        extendOnly: true,
+      })
+      .pipe(
+        Effect.as(limits.autoStop / 6),
+        Effect.catch((cause) =>
+          Effect.logWarning("Could not move Boat's auto-stop", { cause }).pipe(
+            Effect.as(limits.autoStop / 12),
+          ),
+        ),
+        Effect.map((wait) => {
+          extendAt = now + wait;
+        }),
+      );
+
+  const saveLabels = Effect.fnUntraced(function* (work: ThreadVmWork) {
+    const { labels, stop } = yield* boat.getSandbox(sandboxId);
+    const next = withSleepLabels(labels, work);
+    if (!hasSameLabels(labels, next)) yield* boat.updateSandbox({ sandboxId, labels: next });
+    return stop != null && !isStopRunning(stop) ? stop.id : undefined;
+  });
+
+  // A failure does not hold up the stop: Boat runs the pre-stop file next, and an exact stop saves
+  // SQLite's log together with the database.
+  const logDiskFailure = Effect.catch((cause: unknown) =>
+    Effect.logWarning("Could not write everything to the VM's disk", { cause }),
+  );
+  const saveDisk = sql`PRAGMA wal_checkpoint(TRUNCATE)`.pipe(
+    Effect.asVoid,
+    logDiskFailure,
+    Effect.andThen(
+      runner
+        .run({ command: "sync", args: [], timeout: "30 seconds" })
+        .pipe(Effect.asVoid, logDiskFailure),
+    ),
+  );
+
+  /** Boat freezes the VM within this. It returns once the VM runs again, or did not stop. */
+  const awaitStop = Effect.fnUntraced(function* (from: {
+    readonly isAccepted: boolean;
+    readonly endedStopId: string | undefined;
+  }) {
+    for (let poll = 0; poll < STOP_POLLS; poll++) {
+      const before = yield* Clock.currentTimeMillis;
+      yield* Effect.sleep("2 seconds");
+      // Short, because a request that was open when the VM froze gets no answer.
+      const answer = yield* boat.getSandbox(sandboxId).pipe(
+        Effect.timeoutOption("5 seconds"),
+        Effect.orElseSucceed(() => Option.none<BoatApi.BoatSandbox>()),
+      );
+      if ((yield* Clock.currentTimeMillis) - before > 7000 + FROZEN_MS) return "woken";
+      if (Option.isNone(answer)) continue;
+      const { state } = answer.value;
+      const stop = answer.value.stop?.id === from.endedStopId ? null : answer.value.stop;
+      if (stop?.status === "failed") return "failed";
+      if (state === "archiving" || state === "archived") continue;
+      if (stop != null && isStopRunning(stop)) continue;
+      return from.isAccepted || stop != null ? "woken" : "failed";
+    }
+    return "failed";
+  });
+
+  const stop = Effect.fn("ThreadVmSleep.stop")(function* (work: ThreadVmWork) {
+    const endedStopId = yield* saveLabels(work);
+    return yield* Effect.gen(function* () {
+      yield* newWork.close;
+      yield* saveDisk;
+      if (!(yield* look).isDue) return "needed";
+      yield* Effect.logInfo("The cloud thread VM stops itself", {
+        state: work.state,
+        waitsFor: work.waitsFor,
+      });
+      const isAccepted = yield* boat.stopSandbox({ sandboxId, exact: true }).pipe(
+        Effect.as(true),
+        // The VM can freeze before the answer arrives.
+        Effect.catchTags({ BoatUnavailableError: () => Effect.succeed(false) }),
+        Effect.timeoutOrElse({ duration: "20 seconds", orElse: () => Effect.succeed(false) }),
+      );
+      return yield* awaitStop({ isAccepted, endedStopId });
+    }).pipe(Effect.ensuring(newWork.open));
+  });
+
+  const step = Effect.gen(function* () {
+    const { work, now, isDue } = yield* look;
+    if (!isDue) {
+      failedStops = 0;
+      stopAgainAt = 0;
+      if (now >= extendAt) yield* extend(now);
+      return;
+    }
+    // From here the auto-stop stays where it is, so it ends a VM that cannot stop itself.
+    if (now < stopAgainAt) return;
+    const result = yield* Effect.result(stop(work));
+    if (Result.isSuccess(result) && result.success === "woken") return yield* woke;
+    if (Result.isSuccess(result) && result.success === "needed") return;
+    const wait = Math.min(MAX_STOP_RETRY_MS, STOP_RETRY_MS * 2 ** failedStops);
+    failedStops += 1;
+    stopAgainAt = (yield* Clock.currentTimeMillis) + wait;
+    yield* Effect.logWarning("The cloud thread VM could not stop itself", {
+      retryInSeconds: wait / 1000,
+      ...(Result.isFailure(result) ? { cause: result.failure } : {}),
+    });
+  });
+
+  while (true) {
+    yield* step.pipe(
+      // Without the state it neither stops the VM nor moves the auto-stop.
+      Effect.catch((cause) =>
+        Effect.logWarning("Could not read what the cloud thread VM does", { cause }),
+      ),
+    );
+    const before = yield* Clock.currentTimeMillis;
+    yield* Effect.sleep(interval);
+    if ((yield* Clock.currentTimeMillis) - before > interval + FROZEN_MS) yield* woke;
+  }
+});
+
+/**
+ * Boat runs this file before every stop, also when its auto-stop ends the VM. `sync` is enough:
+ * a commit is in SQLite's log file, and SQLite reads the log when it opens the database again. The
+ * line comes first, because a script that the user wrote can end early.
+ */
+export const writePreStop = Effect.fn("ThreadVmSleep.writePreStop")(function* () {
+  const fileSystem = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const filePath = path.join(yield* HostProcess.HomeDirectory, ".boat", "pre-stop");
+  const existing = yield* fileSystem.readFileString(filePath).pipe(
+    Effect.catchIf(
+      (error) => error.reason._tag === "NotFound",
+      () => Effect.succeed("#!/bin/sh\n"),
+    ),
+  );
+  if (existing.includes(PRE_STOP_MARK)) return;
+  const shebang = /^#!.*\n?/.exec(existing)?.[0] ?? "";
+  if (shebang !== "" && !/\b(ba|da|k|z)?sh\b/.test(shebang)) {
+    yield* Effect.logWarning("Boat's pre-stop file is no shell script, so T3 Code left it alone");
+    return;
+  }
+  const start = shebang === "" || shebang.endsWith("\n") ? shebang : `${shebang}\n`;
+  yield* writeFileStringAtomically({
+    filePath,
+    contents: `${start}${PRE_STOP_MARK}\nsync\n${existing.slice(shebang.length)}`,
+  });
+  yield* fileSystem.chmod(filePath, 0o755);
+});
+
+const readVariables = Effect.fn("ThreadVmSleep.readVariables")(function* () {
+  const names = [SANDBOX_ID_VARIABLE, ...Object.values(LIMITS).map(({ variable }) => variable)];
+  const environment = yield* HostProcess.Environment;
+  const variables = { ...(yield* readLoginShellVariables(names)), ...environment };
+  const sandboxId = yield* Effect.fromNullishOr(variables[SANDBOX_ID_VARIABLE]?.trim() || null);
+  const limitOf = ({ variable, seconds }: (typeof LIMITS)[keyof typeof LIMITS]) => {
+    const given = Number(variables[variable]);
+    return (given > 0 ? given : seconds) * 1000;
+  };
+  return {
+    sandboxId,
+    limits: {
+      idle: limitOf(LIMITS.idle),
+      waiting: limitOf(LIMITS.waiting),
+      silent: limitOf(LIMITS.silent),
+      autoStop: limitOf(LIMITS.autoStop),
+    },
+  };
+});
+
+/** Lets a thread VM stop itself when it has nothing to do. Does nothing on any other server. */
+export const layer = Layer.effectDiscard(
+  Effect.gen(function* () {
+    if ((yield* ThreadVm.ThreadVm) === undefined) return;
+    const policy = yield* BackgroundPolicy.BackgroundPolicy;
+    const viewers = yield* ThreadViewers.ThreadViewers;
+    // Someone who types or scrolls while a thread of this VM is open. An open app is not enough.
+    const isUserActive = policy.snapshot.pipe(
+      Effect.map(
+        ({ leases }) =>
+          viewers.isAnyViewed() &&
+          leases.some((lease) => lease.visible && lease.recentlyInteracted),
+      ),
+    );
+    yield* Effect.gen(function* () {
+      yield* writePreStop().pipe(
+        Effect.catch((cause) =>
+          Effect.logWarning("Could not write Boat's pre-stop file", { cause }),
+        ),
+      );
+      const { sandboxId, limits } = yield* readVariables().pipe(Effect.retry(VARIABLES_RETRY));
+      return yield* sleepWhenDone({
+        boat: yield* BoatApi.BoatApi,
+        sandboxId,
+        limits,
+        readWork: readThreadVmWork(),
+        isUserActive,
+      });
+    }).pipe(
+      Effect.provide(layerVmBoatApi),
+      Effect.catchCause((cause) =>
+        Cause.hasInterrupts(cause)
+          ? Effect.interrupt
+          : Effect.logError("The cloud thread VM will not stop itself; Boat's auto-stop ends it", {
+              cause,
+            }),
+      ),
+      forkParked,
+    );
+  }),
+).pipe(Layer.provide(ProcessRunner.layer));
