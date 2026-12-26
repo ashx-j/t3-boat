@@ -4,7 +4,7 @@ This fork adds cloud threads to T3 Code. You pick Cloud as the machine, the thre
 your own [Boat](https://boat.dev) account, and the result is there when you come back. It has to
 work for someone who has no always-on machine.
 
-Nothing on this page is built yet. The page records the design so that work can start from it.
+The fork's own releases are built. The rest of this page is not. The page records the design so that work can start from it.
 Each section lists what the maintainer decided and what was proposed and not objected to. A
 proposal can still change. [Evidence](#evidence) says what was measured, what comes from Boat's
 docs and what nobody has tested. Rewrite the affected text when a decision changes.
@@ -33,6 +33,25 @@ Proposed:
 
 - All Boat code sits in its own folder, so a rebase on upstream only conflicts where that code is
   called.
+
+- A version is upstream's plus `-boat.N`, such as `0.1.18-boat.1`. `N` counts up and compares as a
+  number. A test build adds a name and a number after a dot, such as `0.1.18-boat.1.rc.1`, which
+  sorts between `boat.1` and `boat.2`. With a dash it would sort above every `boat.N`, so the
+  release workflow refuses that form.
+- A fork build counts as the stable channel, because T3's channel check knows only upstream's
+  nightly and preview names. `t3 update` and the hourly update check skip a pre-release, so a test
+  build reaches a server only when someone names its version.
+- A fork build refuses an upstream version that a client, an update mirror or a lookup offers. A
+  stock app asks every server for the app's own version, and upstream's build has no Boat code.
+  `t3 update <version>` with `T3CODE_RELEASE_BASE_URL` set to upstream's releases still installs
+  upstream's build, because then the user asked for it.
+- The fork's server does not offer npm lookups to clients. npm's `t3` package is upstream's, so its
+  version and migration number say nothing about a fork build.
+- Release builds carry no T3 Connect or Clerk settings and report telemetry as `dev`, as upstream
+  intends for forks. T3 Connect plays no part here.
+- Semver puts `0.1.18-boat.1` below upstream's `0.1.18` and below `0.1.18-nightly.*`. Moving a
+  machine from stock 0.1.18 to a fork build of 0.1.18 therefore needs `--allow-downgrade`. A new VM
+  is not affected.
 
 ## Boat access
 
