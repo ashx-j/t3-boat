@@ -378,7 +378,7 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.test != 'false' }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 20 # GitHub's runners need about 10 for what upstream's do in less.
+    timeout-minutes: 10
     steps:
       - name: Checkout
         env:
