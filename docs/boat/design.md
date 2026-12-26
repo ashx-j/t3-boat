@@ -184,8 +184,8 @@ Proposed:
   id therefore fail, and so does a link that points anywhere but to the VM's own address.
 - A pairing code from exec lasts 1 minute instead of 5. Boat keeps what a command printed for 24
   hours, so an unused code can be read there while it lasts. A client redeems its code at once.
-- A start and a wake set Boat's auto-stop to 2 hours, the most that a trial allows. It ends a VM
-  whose T3 never comes up. After that the VM looks after its own stop.
+- A start sets Boat's auto-stop to 1 hour. It ends a VM whose T3 never comes up. After that the VM
+  looks after its own stop.
 
 Two other routes were rejected. Working through the user's own server over a peer link stops
 everything when that machine is off, and that relay only reads today. A credential planted in
@@ -336,13 +336,31 @@ Proposed:
 - Claude runs on a VM through a small wrapper in the template that loads Boat's variables first.
   Each agent session then uses the current sign-in. Boat writes new ones at every wake, and a
   server that read them once at its start would keep the old ones after a warm wake.
-- A sleeping VM does not answer, so a client asks Boat for the VM's state. Any machine with the
-  key wakes the VM through Boat and then reconnects on the same address.
+- A sleeping VM does not answer, so a client asks a machine with the key, and that machine asks
+  Boat. One list of all thread VMs answers for every VM, and calls within 3 seconds share it. When
+  Boat cannot be asked, the call fails, so nobody takes that for a sleeping VM.
+- Any machine with the key wakes the VM through Boat, and the client then reconnects on the same
+  address. Opening a pairing link and repeating a start wake the VM in the same way.
+- A wake sends no length for the auto-stop. Boat then counts the length it has stored, which is the
+  hour that the VM asked for, from the moment of the wake. A deadline that has passed plays no part.
+- A wake that comes during a stop asks Boat at once. Boat gives the machine back in the middle of a
+  stop if it can. If it refuses, the machine asks again until the stop is over, for up to 8 minutes.
+- Every server with the key looks for due timers once in 5 minutes with one list, and again at the
+  exact time of the next one it saw. T3 skips a run at a fixed time that comes over 10 minutes late,
+  so a look must not be rarer. Boat ignores a second resume, so several machines do no harm.
+- A label can be old, because only a VM that stops itself writes a new one. The first wake for it
+  leads to such a stop. If the VM ends in another way each time, the wait before the next wake for
+  the same time doubles, or one old label would keep the VM up all day and use up Boat's starts.
 - Before it sleeps, a waiting VM publishes what it waits for as labels in Boat, `t3.waiting-for` and
   `t3.wake-at`. A machine wakes it when a timer is due. A VM that something else stopped can carry
   the labels of an earlier sleep, so a wake that finds nothing due has to be harmless. Waking for a PR event comes later, because that machine has to poll GitHub.
 - A VM sets its labels with the key Boat puts on it. Setting labels replaces all of them, so T3
   always sends the full set. Boat allows 20 labels, 256 bytes per value and 63 characters per key.
+- A pending approval does not survive a cold wake, because the agent's process that asked is gone.
+  The approval card goes away, the turn counts as cancelled, and the thread says "Cancelled because
+  the server restarted before the provider work completed." The turn does not continue by itself. A
+  new message continues the conversation, and the agent asks again. This is how T3 treats any server
+  restart, and it stays.
 - A client tells that a thread waits on a question by its count of pending requests, not by its
   status. After a cold wake T3 marks the run as cancelled and keeps the question. The answer then
   starts a new run that continues with the conversation.
@@ -553,6 +571,12 @@ about 5 minutes of VM time.
   `https://<name>-<port>.on.boat.dev`.
 - A command takes up to 5 MB on standard input. Boat keeps that and the command's variables out of
   its command history. It keeps the output for 24 hours.
+- A resume without `ttlSeconds` keeps the stored length and sets the deadline to that long from the
+  resume.
+- A resume during a stop takes the same machine back, and the stop ends as `superseded`. If Boat
+  cannot do that, it answers `409` with the code `sandbox_stopping`.
+- A create, a fork and a resume each count as a start. A resume that takes back the kept machine does
+  not. A trial has 75 starts a day.
 - An idempotency key counts for 24 hours. The same key with another request is refused.
 - A fork request takes up to 100 variables and 64 KB in total, plus an idempotency key. It takes
   no file and no setup script. A fork can pick a VM size, and a resume can change it.
