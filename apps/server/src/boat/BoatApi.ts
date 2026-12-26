@@ -260,6 +260,8 @@ const BoatSandbox = Schema.Struct({
   dataExpiredAt: nullable(Schema.String),
   /** Why the sandbox stopped or failed. */
   error: nullable(Schema.String),
+  /** The last stop: `pending`, `failing`, `completed`, `superseded` by a resume, or `failed`. */
+  stop: nullable(Schema.Struct({ id: Schema.String, status: Schema.String })),
 });
 export type BoatSandbox = typeof BoatSandbox.Type;
 
@@ -329,6 +331,8 @@ export class BoatApi extends Context.Service<
       readonly sandboxId: string;
       /** Saves every file as it is on disk, which a database needs. Later stops stay exact. */
       readonly exact?: boolean;
+      /** Off for a VM that stops itself: a call that the stop cut off would run after the wake. */
+      readonly retry?: boolean;
     }) => Effect.Effect<void, BoatApiError>;
     readonly updateSandbox: (input: {
       readonly sandboxId: string;
@@ -337,6 +341,8 @@ export class BoatApi extends Context.Service<
       readonly labels?: Readonly<Record<string, string>>;
       /** Moves the auto-stop to this long from now. */
       readonly ttlSeconds?: number | null;
+      /** Leaves an auto-stop that is already later. */
+      readonly extendOnly?: boolean;
     }) => Effect.Effect<void, BoatApiError>;
     /** Deletes the sandbox and its disk for good. The key may delete only what it created. */
     readonly deleteSandbox: (sandboxId: string) => Effect.Effect<void, BoatApiError>;
@@ -451,24 +457,15 @@ interface BoatCall<A> {
 
 const isApiKey = Schema.is(BoatApiKey);
 
-const make = Effect.gen(function* () {
-  const settings = yield* ServerSettings.ServerSettingsService;
-  const resolver = yield* SecretResolver.SecretResolver;
+/** `readKey` runs for each call, so a key that changes is picked up. */
+export const make = Effect.fnUntraced(function* (
+  readKey: (
+    call: Pick<BoatCall<unknown>, "apiKey" | "freshKey">,
+  ) => Effect.Effect<Redacted.Redacted, BoatKeyMissingError | BoatKeyUnreadableError>,
+) {
   const http = yield* HttpClient.HttpClient;
   const override = yield* Config.String("T3CODE_BOAT_API_URL").pipe(Config.option);
   const baseUrl = Option.getOrElse(override, () => DEFAULT_BASE_URL).replace(/\/+$/, "");
-
-  const readKey = Effect.fn("BoatApi.readKey")(function* ({ apiKey, freshKey }: BoatCall<unknown>) {
-    const unreadable = (cause: unknown) => new BoatKeyUnreadableError({ cause });
-    const source =
-      apiKey ?? (yield* settings.getSettings.pipe(Effect.mapError(unreadable))).boat.apiKey;
-    if (!source) return yield* new BoatKeyMissingError();
-    if (freshKey && isSecretReference(source)) yield* resolver.invalidate([source]);
-    const key = yield* requireSettingsSecret(resolver, source).pipe(Effect.mapError(unreadable));
-    // fetch quotes a header value it cannot send in its error.
-    if (!isApiKey(key)) return yield* new BoatKeyUnreadableError({});
-    return Redacted.make(key);
-  });
 
   const attempt = Effect.fnUntraced(function* <A>(
     call: BoatCall<A>,
@@ -631,14 +628,14 @@ const make = Effect.gen(function* () {
         repeatable: false,
       });
     }),
-    stopSandbox: Effect.fn("BoatApi.stopSandbox")(function* ({ sandboxId, exact }) {
+    stopSandbox: Effect.fn("BoatApi.stopSandbox")(function* ({ sandboxId, exact, retry = true }) {
       yield* send({
         operation: "stopSandbox",
         method: "POST",
         path: sandboxPath(sandboxId, "/stop"),
         body: { exact },
         decode: Effect.succeed,
-        repeatable: true,
+        repeatable: retry,
       });
     }),
     updateSandbox: Effect.fn("BoatApi.updateSandbox")(function* ({ sandboxId, ...changes }) {
@@ -676,4 +673,24 @@ const make = Effect.gen(function* () {
   });
 });
 
-export const layer = Layer.effect(BoatApi, make);
+const makeWithSavedKey = Effect.gen(function* () {
+  const settings = yield* ServerSettings.ServerSettingsService;
+  const resolver = yield* SecretResolver.SecretResolver;
+  const readKey = Effect.fn("BoatApi.readKey")(function* ({
+    apiKey,
+    freshKey,
+  }: Pick<BoatCall<unknown>, "apiKey" | "freshKey">) {
+    const unreadable = (cause: unknown) => new BoatKeyUnreadableError({ cause });
+    const source =
+      apiKey ?? (yield* settings.getSettings.pipe(Effect.mapError(unreadable))).boat.apiKey;
+    if (!source) return yield* new BoatKeyMissingError();
+    if (freshKey && isSecretReference(source)) yield* resolver.invalidate([source]);
+    const key = yield* requireSettingsSecret(resolver, source).pipe(Effect.mapError(unreadable));
+    // fetch quotes a header value it cannot send in its error.
+    if (!isApiKey(key)) return yield* new BoatKeyUnreadableError({});
+    return Redacted.make(key);
+  });
+  return yield* make(readKey);
+});
+
+export const layer = Layer.effect(BoatApi, makeWithSavedKey);

@@ -105,8 +105,11 @@ Use the cheapest test that can show the behaviour.
    `T3CODE_BOAT_API_URL` set to the address it prints. The key you save picks how it answers, and
    it prints the keys. A sandbox is a folder that acts as HOME. An executable `.boat-fake/boot` in
    it runs while the sandbox does and gets the port of the sandbox's `url` in `PORT`, so a script
-   there can start a second T3 server in place of a VM. The fake has no systemd, no `boat` command
-   and no variables file.
+   there can start a second T3 server in place of a VM. That server can stop its own sandbox once it
+   has `T3CODE_BOAT_API_URL` too. The fake has no systemd, no `boat` command and no variables file,
+   it does not run `~/.boat/pre-stop`, and a stop ends every process, so it shows no warm wake.
+   `systemctl --user` fails in it, so a command that is meant for a VM cannot reach the live T3 Code
+   service of your machine.
 3. A real VM, for what the first two cannot show: Boat's own behaviour, the service, sign-ins,
    sleep and wake.
 

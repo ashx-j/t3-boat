@@ -25,12 +25,12 @@ import { ScenarioError } from "./shell.ts";
 // The dev runner's web port is 5733 plus an offset. Mirror of BASE_WEB_PORT in dev-runner.ts.
 export const BASE_WEB_PORT = 5733;
 // The replay agent `vp run dev` registers: free, recorded turns through the real adapter.
-const REPLAY = { instanceId: "devReplay", model: "showcase" };
+export const REPLAY = { instanceId: "devReplay", model: "showcase" };
 // Generated text (titles) cannot go to the replay agent: the server swaps an ACP agent for the
 // first enabled real provider, else its default, Codex. So every provider it could fall back to
 // is off and Codex is a command that only fails: no run reaches a paid model.
 // Mirror of TEXT_GENERATION_FALLBACK_DRIVERS in shared/serverSettings.
-const REAL_PROVIDERS = [
+export const REAL_PROVIDERS = [
   "codex",
   "claudeAgent",
   "cursor",
@@ -52,21 +52,6 @@ export const SCENARIO_MACHINE_ENV = {
 };
 
 const encodeSettings = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
-
-/** Settings under which nothing reaches a paid model. `noModel` is a command that only fails. */
-export const replayOnlySettings = (noModel: string) => ({
-  defaultModelSelection: REPLAY,
-  providerInstances: Object.fromEntries(
-    REAL_PROVIDERS.map((driver) => [
-      driver,
-      {
-        driver,
-        enabled: false,
-        ...(driver === "codex" ? { config: { binaryPath: noModel } } : {}),
-      },
-    ]),
-  ),
-});
 
 export const prepareHome = Effect.fn("startApp.prepareHome")(function* (home: string) {
   const fs = yield* FileSystem.FileSystem;
@@ -93,7 +78,19 @@ export const prepareHome = Effect.fn("startApp.prepareHome")(function* (home: st
   });
   yield* fs.writeFileString(
     path.join(home, "userdata/settings.json"),
-    yield* encodeSettings(replayOnlySettings(noModel)),
+    yield* encodeSettings({
+      defaultModelSelection: REPLAY,
+      providerInstances: Object.fromEntries(
+        REAL_PROVIDERS.map((driver) => [
+          driver,
+          {
+            driver,
+            enabled: false,
+            ...(driver === "codex" ? { config: { binaryPath: noModel } } : {}),
+          },
+        ]),
+      ),
+    }),
   );
 });
 
