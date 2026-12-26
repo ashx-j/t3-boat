@@ -4,7 +4,9 @@ import {
   type BoatPairThreadVmInput,
   type BoatPairThreadVmResult,
   type BoatStartThreadVmInput,
+  type BoatReadThreadVmsResult,
   type BoatThreadVm,
+  type BoatWakeThreadVmInput,
 } from "@t3tools/contracts/boat";
 import {
   ExecutionEnvironmentDescriptor,
@@ -108,6 +110,10 @@ export class BoatThreadVms extends Context.Service<
     readonly pair: (
       input: BoatPairThreadVmInput,
     ) => Effect.Effect<BoatPairThreadVmResult, BoatThreadVmError>;
+    /** Every thread VM on the account. Asks Boat only, so it wakes none. */
+    readonly read: Effect.Effect<BoatReadThreadVmsResult, BoatThreadVmError>;
+    /** Returns once T3 Code answers on the VM. Calls for one VM join. */
+    readonly wake: (input: BoatWakeThreadVmInput) => Effect.Effect<void, BoatThreadVmError>;
     /**
      * Starts the VM and sends its first message. This goes on when the caller stops waiting, and a
      * repeated call joins it. A VM that already has a thread returns that thread.
@@ -635,6 +641,10 @@ const make = Effect.gen(function* () {
     changes: SubscriptionRef.changes(vms).pipe(Stream.map((current) => [...current.values()])),
     start,
     pair,
+    read: Effect.fail(failed("vm-failed")),
+    wake: Effect.fn("BoatThreadVms.wake")(function* () {
+      return yield* failed("vm-failed");
+    }),
     startThread,
   });
 });

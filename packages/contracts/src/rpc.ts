@@ -114,8 +114,10 @@ import {
   BoatCloudState,
   BoatPairThreadVmInput,
   BoatPairThreadVmResult,
+  BoatReadThreadVmsResult,
   BoatStartThreadVmInput,
   BoatThreadVmError,
+  BoatWakeThreadVmInput,
 } from "./boat.ts";
 import {
   FilesystemGetMetadataInput,
@@ -697,6 +699,8 @@ export const WS_METHODS = {
   boatSetUpTemplate: "boat.setUpTemplate",
   boatStartThreadVm: "boat.startThreadVm",
   boatPairThreadVm: "boat.pairThreadVm",
+  boatReadThreadVms: "boat.readThreadVms",
+  boatWakeThreadVm: "boat.wakeThreadVm",
   serverSearchAcpRegistry: "server.searchAcpRegistry",
   serverPrepareAcpRegistryAgent: "server.prepareAcpRegistryAgent",
   serverUninstallAcpRegistryManagedBinary: "server.uninstallAcpRegistryManagedBinary",
@@ -1264,6 +1268,18 @@ const WsBoatStartThreadVmRpc = Rpc.make(WS_METHODS.boatStartThreadVm, {
 const WsBoatPairThreadVmRpc = Rpc.make(WS_METHODS.boatPairThreadVm, {
   payload: BoatPairThreadVmInput,
   success: BoatPairThreadVmResult,
+  error: Schema.Union([BoatThreadVmError, EnvironmentAuthorizationError]),
+});
+
+const WsBoatReadThreadVmsRpc = Rpc.make(WS_METHODS.boatReadThreadVms, {
+  payload: Schema.Struct({}),
+  success: BoatReadThreadVmsResult,
+  error: Schema.Union([BoatThreadVmError, EnvironmentAuthorizationError]),
+});
+
+// Returns once T3 Code answers on the VM, which can take half a minute.
+const WsBoatWakeThreadVmRpc = Rpc.make(WS_METHODS.boatWakeThreadVm, {
+  payload: BoatWakeThreadVmInput,
   error: Schema.Union([BoatThreadVmError, EnvironmentAuthorizationError]),
 });
 
@@ -2919,6 +2935,8 @@ export const WsRpcGroup = RpcGroup.make(
   WsBoatSetUpTemplateRpc,
   WsBoatStartThreadVmRpc,
   WsBoatPairThreadVmRpc,
+  WsBoatReadThreadVmsRpc,
+  WsBoatWakeThreadVmRpc,
   WsServerSearchAcpRegistryRpc,
   WsServerPrepareAcpRegistryAgentRpc,
   WsServerUninstallAcpRegistryManagedBinaryRpc,
