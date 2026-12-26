@@ -77,6 +77,10 @@ Use the cheapest test that can show the behaviour.
 Before a push, run `vp run check:changed` and the test files you touched. CI runs the full
 suite. Give a visible change one pass in a real client with the `test-t3-app` skill.
 
+CI's `Test` job takes about 9 of its 10 minutes on GitHub's runners, and a benchmark in
+`packages/client-runtime/benchmarks` ran out of time once under that load. Rerun such a failure
+once. If the job itself runs out of time, raise its limit in `ci.yml`.
+
 ## Real VMs
 
 - Give every sandbox you create the label `t3boat=dev`, the `small` size and an auto-stop of 30
