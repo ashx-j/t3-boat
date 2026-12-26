@@ -8511,6 +8511,7 @@
   "4223666c518bc5b9": "Verbleibende Rechenzeit",
   "5dee48d66c1b31d2": "Laufende Sandboxes",
   "eb6681c8253e7b19": [["running"], " von ", ["limit"]],
+  "b5668d2c0fd4a884": "Ein API-Schlüssel von Boat beginnt mit boat_.",
   "73076e4b1abe7154": "OpenRouter-Modell",
   "3dd684fce2f7fd48": "Transkriptionsmodelle durchsuchen",
   "d6a83a50104ff552": "Diese Änderung konnte nicht gespeichert werden. Prüfe deine Verbindung und versuche es erneut.",

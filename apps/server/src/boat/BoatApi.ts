@@ -346,8 +346,9 @@ const NOT_RUN_CODES: ReadonlySet<string> = new Set([
   "service_unavailable",
 ]);
 
+/** Boat's codes are words with underscores. Anything else could be an echoed secret. */
 const isCode = (value: unknown): value is string =>
-  typeof value === "string" && /^[\w.-]{1,64}$/.test(value);
+  typeof value === "string" && value.length <= 64 && /^[a-z]+(_[a-z]+)*$/.test(value);
 
 interface CallFailure {
   readonly error: BoatApiError;

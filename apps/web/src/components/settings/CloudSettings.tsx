@@ -221,7 +221,7 @@ function BoatKeyRow({
     !BOAT_KEY_PATHS.some((path) => isManagedSettingPath(serverConfig?.managedPolicy, path));
   const invalidDraft =
     draft.trim() !== "" && apiKey === undefined
-      ? (source?.invalidReferenceMessage ?? gt`Enter an API key, not a URL or secret reference.`)
+      ? (source?.invalidReferenceMessage ?? gt`A Boat API key starts with boat_.`)
       : null;
   const saveFailed = gt`Couldn’t save this change. Check your connection and try again.`;
 

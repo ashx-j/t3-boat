@@ -8322,6 +8322,7 @@
   "4223666c518bc5b9": "Temps de calcul restant",
   "5dee48d66c1b31d2": "Sandbox en cours d’exécution",
   "eb6681c8253e7b19": [["running"], " sur ", ["limit"]],
+  "b5668d2c0fd4a884": "Une clé d’API Boat commence par boat_.",
   "73076e4b1abe7154": "Modèle OpenRouter",
   "3dd684fce2f7fd48": "Rechercher des modèles de transcription",
   "d6a83a50104ff552": "Impossible d’enregistrer cette modification. Vérifiez votre connexion et réessayez.",
