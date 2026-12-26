@@ -39,6 +39,7 @@ import * as HttpRouter from "effect/http/HttpRouter";
 import * as HttpServer from "effect/http/HttpServer";
 import * as HttpApiBuilder from "effect/http-api/HttpApiBuilder";
 
+import * as ThreadVmPreparation from "./boat/ThreadVmPreparation.ts";
 import * as BackgroundPolicy from "./background/BackgroundPolicy.ts";
 import * as HostPowerMonitor from "./background/HostPowerMonitor.ts";
 import * as KeepAwake from "./background/KeepAwake.ts";
@@ -108,6 +109,10 @@ import * as SourceControlBuiltInDrivers from "./sourceControl/builtInDrivers.ts"
 import * as SourceControlSignIn from "./sourceControl/SourceControlSignIn.ts";
 import { sourceControlDefinitions } from "./sourceControl/sourceControlDefinitions.ts";
 import * as TextGeneration from "./textGeneration/TextGeneration.ts";
+import * as BoatAccount from "./boat/BoatAccount.ts";
+import * as BoatApi from "./boat/BoatApi.ts";
+import * as BoatTemplateVm from "./boat/BoatTemplateVm.ts";
+import * as BoatThreadVms from "./boat/BoatThreadVms.ts";
 import * as SecretCheck from "./secrets/SecretCheck.ts";
 import * as SecretResolver from "./secrets/SecretResolver.ts";
 import * as ProviderInstanceRegistryHydration from "./provider/ProviderInstanceRegistryHydration.ts";
@@ -903,7 +908,12 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
       WrappedService.layer,
     ),
   ),
-  Layer.provideMerge(SecretCheck.layer),
+  Layer.provideMerge(
+    Layer.merge(
+      SecretCheck.layer,
+      Layer.merge(BoatAccount.layer, BoatTemplateVm.layer).pipe(Layer.provideMerge(BoatApi.layer)),
+    ),
+  ),
   Layer.provideMerge(SecretResolver.layer),
   // Above the settings it writes when a theme is applied.
   Layer.provideMerge(Layer.merge(EnvironmentTheme.layer, HomeWidgets.layer)),
@@ -1091,6 +1101,7 @@ const layerMakeRoutes = Layer.mergeAll(
   ),
   // Shares the WebSocket's ProviderMaintenanceRunner, so its updates queue behind manual ones.
   ProviderAutoUpdate.layer,
+  ThreadVmPreparation.layer,
 ).pipe(
   Layer.provide(
     PullRequestReviewGuideService.layer.pipe(Layer.provide(PullRequestReviewGuides.layer)),
@@ -1099,6 +1110,8 @@ const layerMakeRoutes = Layer.mergeAll(
   Layer.provide(RemoteDelegation.layer.pipe(Layer.provide(ProjectionStoreV2.layer))),
   // Links agents ask for: shown in a thread from /mcp, answered over WebSocket.
   Layer.provide(PeerLinkRequests.layer),
+  // VMs for cloud threads, asked for over WebSocket and by agents from /mcp.
+  Layer.provide(BoatThreadVms.layer),
   // Moving a thread to a linked environment, from Settings, menus and agents,
   // and applying one moved here (t3_thread_import).
   Layer.provide(

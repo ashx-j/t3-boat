@@ -1,0 +1,697 @@
+// Development only: serves the part of Boat's API that T3 Code calls, until Ctrl-C. A sandbox is a
+// folder that acts as HOME, on this machine and without isolation, so run only your own commands.
+// Usage: vp run dev:fake-boat <state dir>; then start `vp run dev` with the variable it prints.
+//
+// The saved key picks how Boat answers, see KEYS. An executable `.boat-fake/boot` in a sandbox's
+// home runs while the sandbox does, with the sandbox's variables and the port of its `url` in PORT.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- NodeHttpServer.layer takes `NodeHttp.createServer` as arg
+import * as NodeHttp from "node:http";
+
+import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
+import * as NodeRuntime from "@effect/platform-node/NodeRuntime";
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as NetService from "@t3tools/shared/Net";
+import * as Clock from "effect/Clock";
+import * as Console from "effect/Console";
+import * as DateTime from "effect/DateTime";
+import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
+import * as FileSystem from "effect/FileSystem";
+import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+import * as Path from "effect/Path";
+import * as Random from "effect/Random";
+import * as Schedule from "effect/Schedule";
+import * as Schema from "effect/Schema";
+import * as Scope from "effect/Scope";
+import * as Semaphore from "effect/Semaphore";
+import * as Stream from "effect/Stream";
+import * as Argument from "effect/cli/Argument";
+import * as Command from "effect/cli/Command";
+import * as Flag from "effect/cli/Flag";
+import * as HttpRouter from "effect/http/HttpRouter";
+import * as HttpServerRequest from "effect/http/HttpServerRequest";
+import * as HttpServerResponse from "effect/http/HttpServerResponse";
+import * as ChildProcess from "effect/process/ChildProcess";
+import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
+
+import { run, ScenarioError } from "./scenarios/shell.ts";
+
+const KEYS = {
+  boat_fake_key: "works",
+  boat_fake_402: "is out of compute: reads work, starts answer 402",
+  boat_fake_403: "lacks every action",
+  boat_fake_429: "is over the request limit",
+  boat_fake_503: "finds Boat down",
+} as const;
+type FakeKey = keyof typeof KEYS;
+
+const MAX_RUNNING = 10;
+const DEFAULT_TTL_SECONDS = 3600;
+const BOOT_FILE = ".boat-fake/boot";
+const BOOT_LOG = ".boat-fake/boot.log";
+
+const Variables = Schema.Record(Schema.String, Schema.String);
+const Ttl = Schema.NullOr(Schema.Int.check(Schema.isGreaterThan(0)));
+const NewSandboxFields = {
+  env: Schema.optionalKey(Variables),
+  labels: Schema.optionalKey(Variables),
+  type: Schema.optionalKey(Schema.Literals(["small", "default", "large", "xlarge"])),
+  ttlSeconds: Schema.optionalKey(Ttl),
+};
+const ForkBody = Schema.Struct(NewSandboxFields);
+const CreateBody = Schema.Struct({ ...NewSandboxFields, name: Schema.optionalKey(Schema.String) });
+const ResumeBody = Schema.Struct({ ttlSeconds: Schema.optionalKey(Ttl) });
+const StopBody = Schema.Struct({
+  exact: Schema.optionalKey(Schema.Boolean),
+  force: Schema.optionalKey(Schema.Boolean),
+});
+const UpdateBody = Schema.Struct({
+  name: Schema.optionalKey(Schema.String),
+  labels: Schema.optionalKey(Schema.NullOr(Variables)),
+  ttlSeconds: Schema.optionalKey(Ttl),
+});
+const CommandBody = Schema.Struct({
+  command: Schema.String,
+  cwd: Schema.optionalKey(Schema.String),
+  env: Schema.optionalKey(Variables),
+  timeoutSeconds: Schema.optionalKey(
+    Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 600 })),
+  ),
+});
+
+const Sandbox = Schema.Struct({
+  id: Schema.String,
+  name: Schema.NullOr(Schema.String),
+  type: Schema.String,
+  labels: Variables,
+  env: Variables,
+  createdAt: Schema.Number,
+  up: Schema.Boolean,
+  /** When provisioning or archiving ends. */
+  settlesAt: Schema.Number,
+  ranCommand: Schema.Boolean,
+  ttlSeconds: Schema.NullOr(Schema.Number),
+  archiveAfter: Schema.NullOr(Schema.Number),
+  /** Kept over a stop, so the sandbox wakes under the address it had. */
+  port: Schema.NullOr(Schema.Number),
+});
+type Sandbox = typeof Sandbox.Type;
+
+const State = Schema.fromJsonString(
+  Schema.Struct({
+    sandboxes: Schema.Array(Sandbox),
+    idempotency: Schema.Record(
+      Schema.String,
+      Schema.Struct({ request: Schema.String, sandboxId: Schema.String }),
+    ),
+  }),
+);
+const decodeState = Schema.decodeUnknownEffect(State);
+const encodeState = Schema.encodeEffect(State);
+
+class FakeBoatError extends Schema.TaggedError<FakeBoatError>()("FakeBoatError", {
+  status: Schema.Number,
+  code: Schema.String,
+  message: Schema.String,
+  retryAfterSeconds: Schema.optionalKey(Schema.Number),
+}) {}
+
+const isFakeBoatError = Schema.is(FakeBoatError);
+
+const refuse = (status: number, code: string, message: string) =>
+  new FakeBoatError({ status, code, message });
+
+/** `null` turns the auto-stop off, and only a missing value means the default. */
+const ttlSecondsOf = ({ ttlSeconds = DEFAULT_TTL_SECONDS }: typeof ForkBody.Type) => ttlSeconds;
+
+const KEY_ERRORS: Partial<Record<FakeKey, FakeBoatError>> = {
+  boat_fake_403: refuse(403, "api_key_action_forbidden", "This key lacks the action."),
+  boat_fake_429: new FakeBoatError({
+    status: 429,
+    code: "rate_limited",
+    message: "Too many requests.",
+    retryAfterSeconds: 30,
+  }),
+  boat_fake_503: refuse(503, "service_unavailable", "Boat is down."),
+};
+
+const readKey = Effect.gen(function* () {
+  const { headers } = yield* HttpServerRequest.HttpServerRequest;
+  const key = headers.authorization?.replace(/^Bearer /, "") ?? "";
+  if (!Object.hasOwn(KEYS, key)) {
+    return yield* refuse(401, "unauthorized", "This key is wrong, revoked or expired.");
+  }
+  const error = KEY_ERRORS[key as FakeKey];
+  if (error !== undefined) return yield* error;
+  return key as FakeKey;
+});
+
+/** Refuses fields it does not know: the caller expects something that this fake does not do. */
+const readBody = <S extends Schema.Decoder<unknown>>(schema: S) => {
+  const decode = Schema.decodeUnknownEffect(Schema.fromJsonString(schema), {
+    onExcessProperty: "error",
+  });
+  return Effect.gen(function* () {
+    const request = yield* HttpServerRequest.HttpServerRequest;
+    return yield* decode((yield* request.text) || "{}");
+  }).pipe(Effect.mapError((error) => refuse(400, "invalid_request", String(error))));
+};
+
+const answer = (type: string, fields: Record<string, unknown>, status = 200) =>
+  HttpServerResponse.jsonUnsafe({ ok: true, type, ...fields }, { status });
+
+const answerError = ({ status, code, message, retryAfterSeconds }: FakeBoatError) =>
+  HttpServerResponse.jsonUnsafe(
+    {
+      ok: false,
+      type: "sandbox.error",
+      status,
+      code,
+      message,
+      error: { code, message, status },
+    },
+    {
+      status,
+      headers: retryAfterSeconds === undefined ? {} : { "retry-after": String(retryAfterSeconds) },
+    },
+  );
+
+const makeFakeBoat = Effect.fn("devFakeBoat.make")(function* (options: {
+  readonly stateDirectory: string;
+  readonly startSeconds: number;
+  readonly stopSeconds: number;
+}) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const net = yield* NetService.NetService;
+  const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+  const hostEnvironment = yield* HostProcess.Environment;
+  const nodeDirectory = path.dirname(yield* HostProcess.ExecutablePath);
+  const root = yield* Scope.Scope;
+  const lock = yield* Semaphore.make(1);
+
+  const directory = path.resolve(options.stateDirectory);
+  const homes = path.join(directory, "sandboxes");
+  const stateFile = path.join(directory, "state.json");
+  const homeOf = (id: string) => path.join(homes, id);
+
+  const isOurs = yield* fs.exists(stateFile);
+  if (!isOurs && (yield* fs.exists(directory)) && (yield* fs.readDirectory(directory)).length > 0) {
+    return yield* new ScenarioError({ message: `${directory} holds something else` });
+  }
+  yield* fs.makeDirectory(homes, { recursive: true });
+  const saved = isOurs
+    ? yield* decodeState(yield* fs.readFileString(stateFile))
+    : { sandboxes: [], idempotency: {} };
+  const sandboxes = new Map(saved.sandboxes.map((sandbox) => [sandbox.id, sandbox]));
+  const idempotency = new Map(Object.entries(saved.idempotency));
+  const machines = new Map<string, Scope.Closeable>();
+
+  const save = Effect.gen(function* () {
+    const text = yield* encodeState({
+      sandboxes: [...sandboxes.values()],
+      idempotency: Object.fromEntries(idempotency),
+    });
+    // It holds the sandboxes' variables.
+    yield* fs.writeFileString(stateFile, text, { mode: 0o600 });
+  });
+  if (!isOurs) yield* save;
+  const put = (sandbox: Sandbox) => {
+    sandboxes.set(sandbox.id, sandbox);
+    return save;
+  };
+
+  /** Starts from nothing, so no T3 variable and no session bus of this machine gets in. */
+  const environmentOf = (sandbox: Sandbox, extra: Readonly<Record<string, string>> = {}) => {
+    const { T3CODE_HOME: _, ...variables } = { ...sandbox.env, ...extra };
+    const home = homeOf(sandbox.id);
+    return {
+      LANG: "C.UTF-8",
+      ...variables,
+      HOME: home,
+      PATH: [path.join(home, ".local/bin"), nodeDirectory, hostEnvironment.PATH ?? ""].join(":"),
+      PORT: String(sandbox.port),
+    };
+  };
+
+  const stateOf = (sandbox: Sandbox, now: number) => {
+    if (sandbox.up) {
+      return now < sandbox.settlesAt ? "provisioning" : sandbox.ranCommand ? "idle" : "ready";
+    }
+    return now < sandbox.settlesAt ? "archiving" : "archived";
+  };
+  const isoTime = (at: number) => DateTime.formatIso(DateTime.makeUnsafe(at));
+  const view = Effect.fnUntraced(function* (sandbox: Sandbox) {
+    return {
+      id: sandbox.id,
+      name: sandbox.name,
+      type: sandbox.type,
+      state: stateOf(sandbox, yield* Clock.currentTimeMillis),
+      labels: sandbox.labels,
+      url: sandbox.port === null ? null : `http://127.0.0.1:${sandbox.port}`,
+      createdAt: isoTime(sandbox.createdAt),
+      archiveAfter: sandbox.archiveAfter === null ? null : isoTime(sandbox.archiveAfter),
+      dataExpiredAt: null,
+      error: null,
+    };
+  });
+
+  const boot = Effect.fnUntraced(function* (sandbox: Sandbox) {
+    const home = homeOf(sandbox.id);
+    const machine = yield* Scope.fork(root);
+    machines.set(sandbox.id, machine);
+    const command = path.join(home, BOOT_FILE);
+    if (!(yield* fs.exists(command))) return;
+    yield* Effect.gen(function* () {
+      const child = yield* spawner.spawn(
+        ChildProcess.make(command, [], {
+          cwd: home,
+          env: environmentOf(sandbox),
+          extendEnv: false,
+          stdin: "ignore",
+          stdout: "pipe",
+          stderr: "pipe",
+          forceKillAfter: "5 seconds",
+        }),
+      );
+      yield* Stream.run(child.all, fs.sink(path.join(home, BOOT_LOG), { flag: "a" }));
+      yield* Console.log(`${sandbox.id}: ${BOOT_FILE} ended with ${yield* child.exitCode}`);
+    }).pipe(
+      Effect.catch((error) => Console.error(`${sandbox.id}: ${BOOT_FILE} failed: ${error}`)),
+      Effect.scoped,
+      Effect.forkIn(machine),
+    );
+  });
+
+  const countRunning = () => [...sandboxes.values()].filter(({ up }) => up).length;
+  const requireRoom = Effect.suspend(() =>
+    countRunning() < MAX_RUNNING
+      ? Effect.void
+      : Effect.fail(refuse(429, "limit_reached", `${MAX_RUNNING} sandboxes already run.`)),
+  );
+
+  const start = Effect.fnUntraced(function* (sandbox: Sandbox, ttlSeconds: number | null) {
+    const now = yield* Clock.currentTimeMillis;
+    const port =
+      sandbox.port !== null && (yield* net.isPortAvailableOnLoopback(sandbox.port))
+        ? sandbox.port
+        : yield* net.reserveLoopbackPort();
+    const started = {
+      ...sandbox,
+      port,
+      up: true,
+      settlesAt: now + options.startSeconds * 1000,
+      ranCommand: false,
+      ttlSeconds,
+      archiveAfter: ttlSeconds === null ? null : now + ttlSeconds * 1000,
+    };
+    yield* put(started);
+    yield* boot(started);
+    return started;
+  });
+
+  const halt = Effect.fnUntraced(function* (id: string) {
+    const machine = machines.get(id);
+    machines.delete(id);
+    if (machine !== undefined) yield* Scope.close(machine, Exit.void);
+  });
+  const stop = Effect.fnUntraced(function* (sandbox: Sandbox) {
+    yield* halt(sandbox.id);
+    const now = yield* Clock.currentTimeMillis;
+    yield* put({
+      ...sandbox,
+      up: false,
+      settlesAt: now + options.stopSeconds * 1000,
+      archiveAfter: null,
+    });
+  });
+
+  const find = Effect.gen(function* () {
+    const { sandboxId } = yield* HttpRouter.params;
+    const sandbox = sandboxId === undefined ? undefined : sandboxes.get(sandboxId);
+    return sandbox ?? (yield* refuse(404, "sandbox_not_found", "No such sandbox."));
+  });
+
+  const requireCompute = (key: FakeKey) =>
+    key === "boat_fake_402"
+      ? Effect.fail(refuse(402, "billing_required", "The account is out of compute."))
+      : Effect.void;
+
+  /** Runs `make` once per idempotency key; the same request again gets the same sandbox. */
+  const once = Effect.fnUntraced(function* <E, R>(
+    make: Effect.Effect<Sandbox, E, R>,
+  ): Effect.fn.Return<
+    Sandbox,
+    E | FakeBoatError | Effect.Error<typeof save>,
+    R | HttpServerRequest.HttpServerRequest
+  > {
+    const { headers, url, text } = yield* HttpServerRequest.HttpServerRequest;
+    const key = headers["idempotency-key"];
+    if (key === undefined) return yield* make;
+    const body = yield* text.pipe(
+      Effect.mapError(() => refuse(400, "invalid_request", "The body could not be read.")),
+    );
+    const request = `${url}\n${body}`;
+    const earlier = idempotency.get(key);
+    if (earlier === undefined) {
+      const sandbox = yield* make;
+      idempotency.set(key, { request, sandboxId: sandbox.id });
+      yield* save;
+      return sandbox;
+    }
+    if (earlier.request !== request) {
+      return yield* refuse(409, "idempotency_key_reused", "This key came with another request.");
+    }
+    return (
+      sandboxes.get(earlier.sandboxId) ??
+      (yield* refuse(404, "sandbox_not_found", "The sandbox of this key is deleted."))
+    );
+  });
+
+  const newSandbox = Effect.fnUntraced(function* (
+    fields: Pick<Sandbox, "name" | "type" | "labels" | "env">,
+  ): Effect.fn.Return<Sandbox> {
+    const alphabet = "23456789abcdefghjkmnpqrstuvwxyz";
+    const characters = yield* Effect.replicateEffect(
+      Effect.map(Random.nextIntBetween(0, alphabet.length - 1), (at) => alphabet[at]),
+      8,
+    );
+    const now = yield* Clock.currentTimeMillis;
+    return {
+      ...fields,
+      id: `bx_${characters.join("")}`,
+      createdAt: now,
+      up: false,
+      settlesAt: now,
+      ranCommand: false,
+      ttlSeconds: null,
+      archiveAfter: null,
+      port: null,
+    };
+  });
+
+  const limits = Effect.gen(function* () {
+    const outOfCompute = (yield* readKey) === "boat_fake_402";
+    const running = countRunning();
+    return answer("limits.info", {
+      canStart: !outOfCompute && running < MAX_RUNNING,
+      activeSandboxes: running,
+      maxActiveSandboxes: MAX_RUNNING,
+      unlimited: false,
+      sandboxPlanKey: "box_20",
+      sandboxPlanDollars: 20,
+      planIncluded: { vmHours: 555.56, vmHoursRemaining: outOfCompute ? 0 : 312.7 },
+      startBlockedReason: outOfCompute ? "The account is out of compute." : null,
+    });
+  });
+
+  const list = Effect.gen(function* () {
+    yield* readKey;
+    const { url } = yield* HttpServerRequest.HttpServerRequest;
+    const query = new URL(url, "http://localhost").searchParams;
+    for (const name of query.keys()) {
+      if (!["limit", "label", "cursor"].includes(name)) {
+        return yield* refuse(400, "invalid_query", `Unknown query parameter ${name}.`);
+      }
+    }
+    const labels = query.getAll("label").map((label) => {
+      const at = label.indexOf("=");
+      return [label.slice(0, at), label.slice(at + 1)] as const;
+    });
+    const matching = [...sandboxes.values()]
+      .filter((sandbox) => labels.every(([key, value]) => sandbox.labels[key] === value))
+      .toReversed();
+    const limit = Number(query.get("limit") ?? 50);
+    const from = Number(query.get("cursor") ?? 0);
+    const hasMore = matching.length > from + limit;
+    return answer("sandbox.list", {
+      sandboxes: yield* Effect.forEach(matching.slice(from, from + limit), view),
+      pageInfo: { hasMore, nextCursor: hasMore ? String(from + limit) : null, limit },
+    });
+  });
+
+  const create = Effect.gen(function* () {
+    yield* requireCompute(yield* readKey);
+    const body = yield* readBody(CreateBody);
+    const sandbox = yield* once(
+      Effect.gen(function* () {
+        yield* requireRoom;
+        const { env = {}, labels = {}, type = "default", name = null } = body;
+        const fresh = yield* newSandbox({ name, type, labels, env });
+        yield* fs.makeDirectory(homeOf(fresh.id));
+        // A login shell can set PATH anew, as /etc/profile does on Debian.
+        yield* fs.writeFileString(
+          path.join(homeOf(fresh.id), ".profile"),
+          `export PATH="$HOME/.local/bin:${nodeDirectory}:$PATH"\n`,
+        );
+        return yield* start(fresh, ttlSecondsOf(body));
+      }),
+    );
+    return answer(
+      "sandbox.provisioning",
+      { status: "provisioning", sandbox: yield* view(sandbox) },
+      202,
+    );
+  });
+
+  const fork = Effect.gen(function* () {
+    yield* requireCompute(yield* readKey);
+    const source = yield* find;
+    const body = yield* readBody(ForkBody);
+    const sandbox = yield* once(
+      Effect.gen(function* () {
+        yield* requireRoom;
+        const { env = source.env, labels = {}, type = source.type } = body;
+        const fresh = yield* newSandbox({ name: null, type, labels, env });
+        // Node's copy rewrites relative links to point into the source.
+        yield* run("cp", ["-a", homeOf(source.id), homeOf(fresh.id)]);
+        yield* fs.remove(path.join(homeOf(fresh.id), BOOT_LOG), { force: true });
+        return yield* start(fresh, ttlSecondsOf(body));
+      }),
+    );
+    return answer(
+      "sandbox.forking",
+      { id: sandbox.id, status: "forking", sandbox: yield* view(sandbox) },
+      202,
+    );
+  });
+
+  const get = Effect.gen(function* () {
+    yield* readKey;
+    return answer("sandbox.info", { sandbox: yield* view(yield* find) });
+  });
+
+  const resume = Effect.gen(function* () {
+    yield* requireCompute(yield* readKey);
+    const sandbox = yield* find;
+    const { ttlSeconds = sandbox.ttlSeconds } = yield* readBody(ResumeBody);
+    if (stateOf(sandbox, yield* Clock.currentTimeMillis) === "archiving") {
+      return yield* refuse(409, "sandbox_stopping", "The sandbox is still stopping.");
+    }
+    if (!sandbox.up) {
+      yield* requireRoom;
+      yield* start(sandbox, ttlSeconds);
+    }
+    return answer("sandbox.resuming", { id: sandbox.id, status: "resuming" }, 202);
+  });
+
+  const stopRoute = Effect.gen(function* () {
+    yield* readKey;
+    const sandbox = yield* find;
+    yield* readBody(StopBody);
+    if (!sandbox.up) return answer("sandbox.stopped", { id: sandbox.id, status: "archived" });
+    yield* stop(sandbox);
+    return answer("sandbox.stopping", { id: sandbox.id, status: "archiving" }, 202);
+  });
+
+  const update = Effect.gen(function* () {
+    yield* readKey;
+    const sandbox = yield* find;
+    const {
+      name = sandbox.name,
+      labels = sandbox.labels,
+      ttlSeconds,
+    } = yield* readBody(UpdateBody);
+    const now = yield* Clock.currentTimeMillis;
+    const updated = {
+      ...sandbox,
+      name,
+      labels: labels ?? {},
+      ...(ttlSeconds === undefined
+        ? {}
+        : {
+            ttlSeconds,
+            archiveAfter: ttlSeconds === null || !sandbox.up ? null : now + ttlSeconds * 1000,
+          }),
+    };
+    yield* put(updated);
+    return answer("sandbox.info", { sandbox: yield* view(updated) });
+  });
+
+  const remove = Effect.gen(function* () {
+    yield* readKey;
+    const { id } = yield* find;
+    const { headers } = yield* HttpServerRequest.HttpServerRequest;
+    if (headers["x-ascii-confirm-delete"] !== id) {
+      return yield* refuse(409, "confirmation_required", "X-Ascii-Confirm-Delete must name it.");
+    }
+    yield* halt(id);
+    sandboxes.delete(id);
+    yield* save;
+    yield* fs.remove(homeOf(id), { recursive: true, force: true });
+    return answer("sandbox.deleting", { id, status: "deleting" }, 202);
+  });
+
+  const runCommand = Effect.gen(function* () {
+    yield* readKey;
+    const { id, up, settlesAt } = yield* find;
+    const input = yield* readBody(CommandBody);
+    const notRunning = refuse(409, "machine_not_running", "The sandbox is stopped. Resume it.");
+    if (!up) return yield* notRunning;
+    // Boat holds a command while the sandbox starts.
+    yield* Effect.sleep(Math.max(0, settlesAt - (yield* Clock.currentTimeMillis)));
+    const sandbox = sandboxes.get(id);
+    if (!sandbox?.up) return yield* notRunning;
+    yield* put({ ...sandbox, ranCommand: true });
+    const home = homeOf(id);
+    const output = { stdout: "", stderr: "" };
+    const ended = yield* Effect.gen(function* () {
+      const child = yield* spawner.spawn(
+        ChildProcess.make("bash", ["-l", "-c", input.command], {
+          cwd: path.resolve(home, input.cwd ?? "."),
+          env: environmentOf(sandbox, input.env),
+          extendEnv: false,
+          stdin: "ignore",
+          stdout: "pipe",
+          stderr: "pipe",
+          forceKillAfter: "2 seconds",
+        }),
+      );
+      const collect = (name: keyof typeof output) =>
+        child[name].pipe(
+          Stream.decodeText(),
+          Stream.runForEach((text) =>
+            Effect.sync(() => {
+              output[name] += text;
+            }),
+          ),
+        );
+      const [exitCode] = yield* Effect.all([child.exitCode, collect("stdout"), collect("stderr")], {
+        concurrency: "unbounded",
+      });
+      return Number(exitCode);
+    }).pipe(Effect.scoped, Effect.timeoutOption(`${input.timeoutSeconds ?? 30} seconds`));
+    const exitCode = Option.getOrNull(ended);
+    return answer("command.finished", {
+      success: exitCode === 0,
+      exitCode,
+      ...output,
+      timedOut: Option.isNone(ended),
+    });
+  });
+
+  // The machines ended with the process that served them last time.
+  yield* Effect.forEach(
+    [...sandboxes.values()].filter(({ up }) => up),
+    boot,
+  );
+  yield* Effect.gen(function* () {
+    const now = yield* Clock.currentTimeMillis;
+    for (const sandbox of sandboxes.values()) {
+      if (sandbox.archiveAfter !== null && sandbox.archiveAfter <= now) yield* stop(sandbox);
+    }
+  }).pipe(lock.withPermits(1), Effect.repeat(Schedule.spaced("1 second")), Effect.forkScoped);
+
+  const route = <E, R>(
+    method: "GET" | "POST" | "PATCH" | "DELETE",
+    routePath: `/${string}`,
+    handler: Effect.Effect<HttpServerResponse.HttpServerResponse, E, R>,
+  ) =>
+    HttpRouter.add(
+      method,
+      `/api/v1${routePath}`,
+      Effect.gen(function* () {
+        const response = yield* handler.pipe(
+          Effect.catch((error) =>
+            isFakeBoatError(error)
+              ? Effect.succeed(answerError(error))
+              : Console.error(error).pipe(
+                  Effect.as(answerError(refuse(500, "internal_error", String(error)))),
+                ),
+          ),
+        );
+        const { url } = yield* HttpServerRequest.HttpServerRequest;
+        yield* Console.log(`${method} ${url} ${response.status}`);
+        return response;
+      }),
+    );
+  const alone = lock.withPermits(1);
+  return Layer.mergeAll(
+    route("GET", "/limits", limits),
+    route("GET", "/sandboxes", list),
+    route("POST", "/sandboxes", alone(create)),
+    route("GET", "/sandboxes/:sandboxId", get),
+    route("PATCH", "/sandboxes/:sandboxId", alone(update)),
+    route("DELETE", "/sandboxes/:sandboxId", alone(remove)),
+    route("POST", "/sandboxes/:sandboxId/fork", alone(fork)),
+    route("POST", "/sandboxes/:sandboxId/resume", alone(resume)),
+    route("POST", "/sandboxes/:sandboxId/stop", alone(stopRoute)),
+    route("POST", "/sandboxes/:sandboxId/commands", runCommand),
+  );
+});
+
+export const serveFakeBoat = Effect.fn("devFakeBoat.serve")(
+  function* (input: {
+    readonly stateDirectory: string;
+    readonly port: number;
+    readonly startSeconds: number;
+    readonly stopSeconds: number;
+  }) {
+    const routes = yield* makeFakeBoat(input);
+    yield* Layer.build(
+      HttpRouter.serve(routes, { disableListenLog: true, disableLogger: true }).pipe(
+        Layer.provide(
+          NodeHttpServer.layer(NodeHttp.createServer, { host: "127.0.0.1", port: input.port }),
+        ),
+      ),
+    );
+    yield* Console.log(
+      [
+        `Fake Boat is up. In another shell: export T3CODE_BOAT_API_URL=http://127.0.0.1:${input.port}/api/v1`,
+        `then vp run dev, and save one of these keys in Settings > Cloud:`,
+        ...Object.entries(KEYS).map(([key, effect]) => `  ${key}  ${effect}`),
+      ].join("\n"),
+    );
+    return yield* Effect.never;
+  },
+  Effect.scoped,
+  Effect.provide(NetService.layer),
+);
+
+const seconds = (name: string, description: string) =>
+  Flag.Int(name).pipe(Flag.withDescription(description), Flag.withDefault(2));
+
+const command = Command.make(
+  "dev-fake-boat",
+  {
+    stateDirectory: Argument.String("state-directory").pipe(
+      Argument.withDescription("A new directory, or one that this command made earlier."),
+    ),
+    port: Flag.Int("port").pipe(
+      Flag.withSchema(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 65535 }))),
+      Flag.withDefault(4199),
+    ),
+    startSeconds: seconds("start-seconds", "How long a sandbox is provisioning."),
+    stopSeconds: seconds("stop-seconds", "How long a sandbox is archiving."),
+  },
+  serveFakeBoat,
+).pipe(Command.withDescription("Serve a fake Boat API until Ctrl-C."));
+
+if (import.meta.main) {
+  Command.run(command, { version: "0.0.0" }).pipe(
+    Effect.provide(NodeServices.layer),
+    NodeRuntime.runMain,
+  );
+}

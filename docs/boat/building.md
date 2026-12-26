@@ -96,8 +96,17 @@ Use the cheapest test that can show the behaviour.
 2. A local run with no VM and no model. `vp run dev` registers the Replay provider, which plays
    recorded agent turns. `scripts/scenarios/second-server.ts` starts a second paired server,
    which can stand in for a VM.
+   For Boat, run `vp run dev:fake-boat <state folder>` and start dev with
+   `T3CODE_BOAT_API_URL` set to the address it prints. The key you save picks how it answers, and
+   it prints the keys. A sandbox is a folder that acts as HOME. An executable `.boat-fake/boot` in
+   it runs while the sandbox does and gets the port of the sandbox's `url` in `PORT`, so a script
+   there can start a second T3 server in place of a VM. The fake has no systemd, no `boat` command
+   and no variables file.
 3. A real VM, for what the first two cannot show: Boat's own behaviour, the service, sign-ins,
    sleep and wake.
+
+The test setup removes every `T3CODE_` variable. A test that builds the real `BoatApi` layer
+calls boat.dev unless it replaces the HTTP client or sets the address itself.
 
 Before a push, run `vp run check:changed` and the test files you touched. CI runs the full
 suite. Give a visible change one pass in a real client with the `test-t3-app` skill.

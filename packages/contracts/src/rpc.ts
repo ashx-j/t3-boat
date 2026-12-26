@@ -109,6 +109,15 @@ import {
 } from "./auth.ts";
 import { ClientActivityReportInput } from "./background.ts";
 import {
+  BoatAccountInput,
+  BoatAccountStatus,
+  BoatCloudState,
+  BoatPairThreadVmInput,
+  BoatPairThreadVmResult,
+  BoatStartThreadVmInput,
+  BoatThreadVmError,
+} from "./boat.ts";
+import {
   FilesystemGetMetadataInput,
   FilesystemGetMetadataResult,
   FilesystemBrowseInput,
@@ -683,6 +692,11 @@ export const WS_METHODS = {
   serverUpdateSettings: "server.updateSettings",
   serverDiscoverSourceControl: "server.discoverSourceControl",
   serverCheckSecretSource: "server.checkSecretSource",
+  boatAccount: "boat.account",
+  boatSubscribe: "boat.subscribe",
+  boatSetUpTemplate: "boat.setUpTemplate",
+  boatStartThreadVm: "boat.startThreadVm",
+  boatPairThreadVm: "boat.pairThreadVm",
   serverSearchAcpRegistry: "server.searchAcpRegistry",
   serverPrepareAcpRegistryAgent: "server.prepareAcpRegistryAgent",
   serverUninstallAcpRegistryManagedBinary: "server.uninstallAcpRegistryManagedBinary",
@@ -1220,6 +1234,37 @@ const WsServerCheckSecretSourceRpc = Rpc.make(WS_METHODS.serverCheckSecretSource
   payload: Schema.Struct({ source: SecretReference }),
   success: SecretSourceCheckResult,
   error: EnvironmentAuthorizationError,
+});
+
+const WsBoatAccountRpc = Rpc.make(WS_METHODS.boatAccount, {
+  payload: BoatAccountInput,
+  success: BoatAccountStatus,
+  error: EnvironmentAuthorizationError,
+});
+
+const WsBoatSubscribeRpc = Rpc.make(WS_METHODS.boatSubscribe, {
+  payload: Schema.Struct({}),
+  success: BoatCloudState,
+  error: EnvironmentAuthorizationError,
+  stream: true,
+});
+
+// Both return once the work has started, and join work that already runs. `boat.subscribe` has the
+// progress and the failures.
+const WsBoatSetUpTemplateRpc = Rpc.make(WS_METHODS.boatSetUpTemplate, {
+  payload: Schema.Struct({}),
+  error: EnvironmentAuthorizationError,
+});
+
+const WsBoatStartThreadVmRpc = Rpc.make(WS_METHODS.boatStartThreadVm, {
+  payload: BoatStartThreadVmInput,
+  error: EnvironmentAuthorizationError,
+});
+
+const WsBoatPairThreadVmRpc = Rpc.make(WS_METHODS.boatPairThreadVm, {
+  payload: BoatPairThreadVmInput,
+  success: BoatPairThreadVmResult,
+  error: Schema.Union([BoatThreadVmError, EnvironmentAuthorizationError]),
 });
 
 const WsServerSearchAcpRegistryRpc = Rpc.make(WS_METHODS.serverSearchAcpRegistry, {
@@ -2869,6 +2914,11 @@ export const WsRpcGroup = RpcGroup.make(
   WsPeerLinksPairLinkRpc,
   WsServerDiscoverSourceControlRpc,
   WsServerCheckSecretSourceRpc,
+  WsBoatAccountRpc,
+  WsBoatSubscribeRpc,
+  WsBoatSetUpTemplateRpc,
+  WsBoatStartThreadVmRpc,
+  WsBoatPairThreadVmRpc,
   WsServerSearchAcpRegistryRpc,
   WsServerPrepareAcpRegistryAgentRpc,
   WsServerUninstallAcpRegistryManagedBinaryRpc,

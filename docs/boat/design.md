@@ -70,6 +70,21 @@ Proposed:
   `account.read`. A fork needs both `sandbox.create` and `sandbox.fork`. `account.read` lets the
   Cloud page show the account's limits. It also lists the names of the account's keys, never a
   secret.
+- The Cloud page asks Boat about a new key before it saves it, and saves only a key that Boat
+  accepts. A mistyped key then never replaces one that works. The check reads the account, so it
+  proves `account.read` and none of the other eight actions. Proving those would start a VM, so a
+  missing one shows when a call first needs it. Boat's answer does not name the missing action.
+  The error lists what the call needs.
+- Reading the account needs the permission to change settings, like saving the key. It shows
+  billing details of the person who owns the key.
+- A server announces the feature with a capability named `boat`. The Cloud page says so when a
+  machine runs a T3 Code without it.
+- An error from the Boat client carries Boat's code and drops the original failure. The original
+  holds the request, with the key in a header and a VM's variables in the body.
+- The client sends a call again only if a second one does no more than the first, at most 3 times.
+  Create and fork qualify because they carry an idempotency key. A resume and a command do not, so
+  the client repeats them only when Boat says it did not run them. A wait of more than 10 seconds
+  goes to the caller, who can show it.
 
 A key limited to one environment cannot reach the user's other sandboxes, but the test found
 three costs. The template has to sit inside that environment. A new environment withholds every
@@ -101,6 +116,13 @@ Proposed:
 - Everything the VM has to know travels in one variable of the fork request, `T3_BOAT_VM`, as
   versioned JSON. The VM keeps a copy in its state folder. One schema serves both sides, so a new
   field changes one file.
+- The request counts only on a server whose own environment marks it as a thread VM, with
+  `T3_BOAT_THREAD_VM=1` and the machine kind `cloud` from the service's settings. Every shell on a
+  VM has `T3_BOAT_VM`, so an agent that starts a T3 dev server there would otherwise get a second
+  server with the VM's identity. The server removes both variables from the environment that its
+  agents and terminals inherit.
+- A marked server that finds no request, or already has another identity, exits with the reason. A
+  start under a new identity would leave the user's machine waiting for a server that never comes.
 - The VM records on disk how far it got with preparing the project. A clone that a restart cut
   short is then started again and never taken for a finished one. T3's own clone tracker keeps
   its state in memory and forgets it.
@@ -119,9 +141,14 @@ Proposed:
 - T3's port on a VM is hosted without Boat's access token. Boat's protected link refuses a write
   or a WebSocket that comes from another site, so an app that is served from anywhere but the VM
   could not use it. T3's pairing and sessions stay the only lock, as the ground rules say.
-- The machine that forks a VM sets the VM's environment id before T3 first starts there, so it
-  knows which server to expect. The id comes from the id of the request, which is also Boat's
-  idempotency key. A repeated request then finds the same VM without anything stored.
+- The app makes up the environment id of a VM when the user picks Cloud, and the VM takes that id
+  before T3 first starts there. The app and the user's machine then know which server to expect. The
+  id is also Boat's idempotency key, so a repeated request finds the same VM with nothing stored on
+  the machine.
+- Starting a VM, watching it and pairing with it are separate calls to the user's machine. A start
+  returns at once and a subscription reports the progress, so a dropped connection loses nothing.
+  A pairing link is made only when a client asks for one. The same call later serves a second
+  device.
 - Every VM has the display name "Cloud". The name stays fixed when the hostname changes, and the
   app shows it on the thread's row.
 - A machine with the Boat key creates a one-time pairing code on the VM through Boat's exec, with
@@ -155,6 +182,18 @@ Proposed:
 - The clone starts as soon as the VM boots, before the user sends. It is a full clone. Fetching
   file contents on demand saved 0.7 seconds on a large monorepo, which does not pay for a change
   to T3's clone code.
+- The clone happens in a folder of its own in T3's state folder, and one rename moves it into place
+  with the right branch checked out. The project's folder therefore exists only for a finished
+  checkout, and T3 never clones over it or changes it.
+- A request names a branch on GitHub or nothing, which means the default branch. A thread starts
+  from the branch the project has checked out, and a tag or a commit leaves it without one.
+- A failed clone is tried 3 more times within about 15 seconds, also when GitHub refuses the VM.
+  Boat writes the VM's GitHub sign-in about a second after it starts T3, so the first try of a
+  private repository can come too early.
+- The clone goes to `projects/<repository>` in T3's own folder, where T3 puts the projects it
+  creates.
+- The clone does not wait for Boat's `host` command when that fails. T3 keeps trying to host the
+  port, and the record says whether it did, so the user's machine can do it through exec instead.
 - The app gets the VM once the clone is done. T3 refuses a thread during a clone, and one started
   on a half-finished checkout would work on the wrong files.
 - A cloud thread uses T3's normal worktree. That names the branch, runs the project's setup
