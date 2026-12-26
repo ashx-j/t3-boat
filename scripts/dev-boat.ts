@@ -243,6 +243,7 @@ const command = Command.make(
       Flag.withDescription(
         "Start without a template, to set one up in Settings > Cloud. Its VMs have no Replay provider.",
       ),
+      Flag.withDefault(false),
     ),
   },
   startDevBoat,
