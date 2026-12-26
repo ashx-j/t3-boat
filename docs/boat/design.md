@@ -165,6 +165,17 @@ Proposed:
   reload. No new thread, load balancing or settings change for all machines picks a VM either.
 - An agent that starts a cloud thread gets the thread, never the pairing code. A pairing code
   gives its holder a terminal on the VM.
+- Only an agent with full access can start a cloud thread. The thread runs under the VM's own
+  settings, which the agent's limits do not reach.
+- Such a thread starts on the VM with `t3 thread start` through exec, and the message goes in on
+  standard input. Boat keeps the text of a command in its history, but not what it reads.
+- A VM has one top-level thread. Before the server sends the first message it asks the VM for its
+  threads, and one that is there is the answer. A repeated call then never sends twice.
+- T3 gets 3 minutes to answer on a VM and 15 minutes to clone the project. A start that takes
+  longer fails and can be repeated on the same VM. When T3 stays silent, the user's machine hosts
+  the port once after 15 seconds and starts the service once after 40 seconds.
+- Until a VM can stop itself, Boat stops it 2 hours after its start or its last wake, which is the
+  most that a trial allows.
 
 Two other routes were rejected. Working through the user's own server over a peer link stops
 everything when that machine is off, and that relay only reads today. A credential planted in
@@ -185,6 +196,9 @@ Proposed:
 - The clone happens in a folder of its own in T3's state folder, and one rename moves it into place
   with the right branch checked out. The project's folder therefore exists only for a finished
   checkout, and T3 never clones over it or changes it.
+- The VM clones the repository that the checkout has as `origin`. In a checkout of a fork that is
+  the fork, where the user can push. T3 itself shows such a project under the repository it came
+  from.
 - A request names a branch on GitHub or nothing, which means the default branch. A thread starts
   from the branch the project has checked out, and a tag or a commit leaves it without one.
 - A failed clone is tried 3 more times within about 15 seconds, also when GitHub refuses the VM.
@@ -485,6 +499,11 @@ about 5 minutes of VM time.
 
 ### From Boat's docs, not tested
 
+- A sandbox has the address `https://<name>.on.boat.dev`, and a hosted port
+  `https://<name>-<port>.on.boat.dev`.
+- A command takes up to 5 MB on standard input. Boat keeps that and the command's variables out of
+  its command history.
+- An idempotency key counts for 24 hours. The same key with another request is refused.
 - A fork request takes up to 100 variables and 64 KB in total, plus an idempotency key. It takes
   no file and no setup script. A fork can pick a VM size, and a resume can change it.
 - Boat has no idle timer, no scheduled resume and no wake on request.

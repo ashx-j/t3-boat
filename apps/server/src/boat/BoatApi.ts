@@ -346,6 +346,8 @@ export class BoatApi extends Context.Service<
       readonly command: string;
       /** For this command only; Boat keeps them out of its command history, unlike `command`. */
       readonly env?: Readonly<Record<string, string>>;
+      /** Up to 5 MB, which Boat keeps out of its command history too. */
+      readonly stdin?: string;
       /** At most 600; 30 by default. */
       readonly timeoutSeconds?: number;
     }) => Effect.Effect<BoatCommandResult, BoatApiError>;
