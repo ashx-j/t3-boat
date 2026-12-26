@@ -169,6 +169,8 @@ Proposed:
   grouping mode. A VM whose project is gone from the user's machines keeps a group of its own, so
   its thread stays reachable.
 - The Usage page leaves out the tokens that threads used on VMs, because it adds up machines.
+- Every client connected to the machine that started a VM pairs with it by itself once it is ready,
+  also when an agent or another client started it. Its thread would stay invisible otherwise.
 - An agent that starts a cloud thread gets the thread, never the pairing code. A pairing code
   gives its holder a terminal on the VM.
 - Only an agent with full access can start a cloud thread. The thread runs under the VM's own
