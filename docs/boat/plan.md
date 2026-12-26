@@ -40,23 +40,12 @@ themselves yet. Boat's auto-stop ends them.
   - If stock T3 Code and the dev client disagree on the protocol number, do this step after 1.3
     with the fork's own build.
 
-- [ ] **1.3 The fork ships its own server.** A VM has to run this fork's server, and a fork
-      server must never update itself to upstream's build.
-  - Point the release constants at this repository: `CLI_RELEASE_REPOSITORY` in
-    `packages/shared/src/cliRelease.ts`, and the repository in `scripts/install.sh` and
-    `scripts/install.ps1`.
-  - Name versions after upstream's with a suffix, such as `0.1.18-boat.1`. The installer looks up
-    only plain `X.Y.Z` tags by itself, so every install passes `T3CODE_VERSION`.
-  - Add one workflow on `ubuntu-24.04` that builds the Linux x64 archive, writes `SHA256SUMS` and
-    publishes a GitHub release with the default token. It starts by hand for any branch, as a
-    pre-release, and on a version tag. The build steps are the ones of the archive job in
-    `.github/workflows/release-desktop.yml`. `release.yml` cannot run in a fork.
-  - Build in CI, not on the build machine. The archive needs Node at the exact version in
-    `package.json`, cargo and patchelf.
-  - Check whether `t3 service install` downloads upstream's archive of the same version
-    (`apps/server/src/cloud/bootService.ts`). It must use the fork's.
-  - Done when a new VM installs that release with the installer and `t3 --version` prints the
-    fork's version.
+- [ ] **1.3 The fork ships its own server.** `.github/workflows/boat-release.yml` builds and
+      publishes it, and building.md says how to cut a build. The server, the command line, the
+      service and the installers download only from this repository, and design.md has the version
+      rules. Left for a VM: install a build of `cloud-threads` on a new VM, check `t3 --version`,
+      run `t3 service install`, and check that it starts the installed version. With a second,
+      higher version published, check that the server updates itself to it.
 
 - [ ] **1.4 Boat client and key.**
   - `apps/server/src/boat/` gets an Effect service for Boat's API with the calls the design
@@ -89,6 +78,9 @@ themselves yet. Boat's auto-stop ends them.
 - [ ] **1.6 The template.**
   - A service builds the template on Boat: new VM, this server's own version through the
     installer, the service, stop, and labels that mark it as the template and name its version.
+  - The installer needs `T3CODE_VERSION`, and `cliInstallScriptUrl` in
+    `packages/shared/src/cliRelease.ts` gives its address. A dev server's version has no release,
+    so dev needs a way to name one.
   - The `ExecCondition` goes onto the VM before the service, because `t3 service install` starts
     the service. While the template is being built, the condition fails at once. On a fork, Boat's
     variables were there 1 second before the user's services started, so a short wait is enough.
@@ -276,10 +268,17 @@ The user's global instructions, skills and tools are on every VM.
 ### 7. Ship it
 
 - A desktop build needs the fork's own name and icons. Ask the maintainer.
-- A stock app's Update button asks a server for the app's own version, which the fork may not
-  have. Other code still points at upstream: the model manifest
-  (`apps/server/src/provider/ModelManifest.ts`), the npm lookup
-  (`apps/server/src/cloud/npmRelease.ts`) and the desktop update links.
+- A fork server refuses the version that a stock app's Update button asks for, and says why. The
+  app compares only `X.Y.Z`, so it shows no update between two fork builds of the same upstream
+  version. Decide whether the app should.
+- Other code still points at upstream: the model manifest
+  (`apps/server/src/provider/ModelManifest.ts`), the desktop update links, the install commands the
+  web app shows (`apps/web/src/components/InstallT3Commands.tsx`) and the one in the SSH error
+  (`packages/ssh/src/tunnel.ts`).
+- The mobile apps and the desktop app's SSH setup now look for releases in this repository. The
+  mobile apps could offer a stock server a fork version, and SSH setup with a plain version finds no
+  archive. Choose the repository by version before either ships.
+- The release workflow builds Linux x64 only. A server on another platform needs its own archive.
 - Write the user page in `docs/user/`.
 - Cut the two changes from step 2.4 as branches from upstream's main, and tell the maintainer
   that they and a clip are ready for the upstream discussion.
