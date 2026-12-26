@@ -119,7 +119,7 @@ useful yet, and the atoms in `packages/client-runtime/src/state/boat.ts`.
       itself. Code that looks an environment up by its id reads `allPresentationsAtom`.
       `connectThreadVms.ts` pairs with the VMs that an agent or another client started. The app
       takes only Claude and Codex to a VM, and in dev also Replay. Left for the pass in a real
-      client, with `vp run dev:boat`: picking Cloud, a send that waits, and a failed start.
+      client, with `node scripts/dev-boat.ts`: picking Cloud, a send that waits, and a failed start.
 
 - [ ] **1.9 Check on real VMs.** Build the template from a release of `cloud-threads`. In the
       dev web client, pick Cloud for a small public repository, send a short prompt to the
