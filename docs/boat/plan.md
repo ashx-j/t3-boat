@@ -88,7 +88,7 @@ the services `BoatTemplateVm` and `BoatThreadVms` in `apps/server/src/boat/`, an
 - [x] **1.7 A VM for a project.** The server side of the user picking Cloud.
       `BoatThreadVms` in `apps/server/src/boat/` starts a VM, pairs with it and sends it a first
       message. The tool `t3_cloud_thread_start` gives agents the last one.
-      `vp run dev:boat <new folder>` starts everything that steps 1.8 and later need, without Boat
+      `node scripts/dev-boat.ts <new folder>` starts everything that steps 1.8 and later need, without Boat
       and without a model. building.md says how. With `--without-template` you set the
       template up yourself on the Cloud page.
 
