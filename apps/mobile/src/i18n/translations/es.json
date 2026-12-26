@@ -3943,6 +3943,7 @@
   "5906e2d9c2a37c35": ["'", ["name"], "' supera el límite de adjuntos de ", ["size"], "."],
   "2aabcddd7a2b2a6b": ["'", ["name"], "' supera el límite de adjuntos de ", ["limit"], " MB a través de T3 Connect. Conéctate por LAN o Tailscale para adjuntar archivos de hasta ", ["directLimit"], " GB."],
   "41bbc658cf19dbe0": ["'", ["name"], "' supera el límite de adjuntos de ", ["limit"], " MB en esta conexión. Conéctate por LAN o Tailscale para adjuntar archivos de hasta ", ["directLimit"], " GB."],
+  "055691b70c3d6e4d": "No hay ninguna clave de API de Boat guardada.",
   "3ed1b1dcb3eca2d3": "No se pudo leer esta clave.",
   "cb7748de052fc21a": "Boat rechazó esta clave. Es incorrecta, se revocó o caducó.",
   "f123394a6cd2f77b": "Boat no permite que esta clave lea la cuenta.",

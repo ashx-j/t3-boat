@@ -1,7 +1,7 @@
 // Boat's HTTP API (https://docs.boat.dev/api/v1.md), reduced to the calls and fields cloud threads
 // use. Errors carry Boat's error code and never a cause: the HTTP client's errors hold the request,
 // with the key in its headers and variables in its body, and a decode error quotes the answer.
-import { BoatApiKey, BoatKeyAction } from "@t3tools/contracts/boat";
+import { BoatApiKey, BoatKeyAction, type BoatProblem } from "@t3tools/contracts/boat";
 import {
   isSecretReference,
   type SettingsSecretValue,
@@ -197,6 +197,31 @@ export type BoatApiError =
   | BoatUnavailableError
   | BoatRequestRejectedError
   | BoatAnswerInvalidError;
+
+/** What a client may learn of a failed call. */
+export function boatProblem(error: BoatApiError): BoatProblem {
+  switch (error._tag) {
+    case "BoatKeyMissingError":
+      return { reason: "key-missing" };
+    case "BoatKeyUnreadableError":
+      return { reason: "key-unreadable" };
+    case "BoatKeyRefusedError":
+      return { reason: "key-refused" };
+    case "BoatKeyNotAllowedError":
+      return { reason: "key-not-allowed", actions: error.actions };
+    case "BoatPaymentRequiredError":
+      return { reason: "payment-required" };
+    case "BoatLimitReachedError":
+      return { reason: "limit-reached", retryAfterSeconds: error.retryAfterSeconds };
+    case "BoatUnavailableError":
+      return { reason: "unreachable" };
+    case "BoatNotFoundError":
+    case "BoatConflictError":
+    case "BoatRequestRejectedError":
+    case "BoatAnswerInvalidError":
+      return { reason: "unexpected-answer" };
+  }
+}
 
 const nullable = <S extends Schema.Top>(schema: S) =>
   Schema.NullOr(schema).pipe(Schema.withDecodingDefault(Effect.succeed(null)));

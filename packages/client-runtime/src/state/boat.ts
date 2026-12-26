@@ -2,7 +2,7 @@ import {
   BOAT_KEY_ACTIONS,
   BoatApiKey,
   type BoatAccount,
-  type BoatAccountProblem,
+  type BoatProblem,
 } from "@t3tools/contracts/boat";
 import { WS_METHODS } from "@t3tools/contracts/rpc";
 import type { SettingsSecretValue } from "@t3tools/contracts/settingsSecretValue";
@@ -13,7 +13,11 @@ import { mSource, msg, type M } from "gt-i18n";
 import type { EnvironmentRegistry } from "../connection/registry.ts";
 import type * as Persistence from "../platform/persistence.ts";
 import { secretRequestReference, type SecretRequestSource } from "../secretRequest.ts";
-import { createEnvironmentRpcCommand, createEnvironmentRpcQueryAtomFamily } from "./runtime.ts";
+import {
+  createEnvironmentRpcCommand,
+  createEnvironmentRpcQueryAtomFamily,
+  createEnvironmentRpcSubscriptionAtomFamily,
+} from "./runtime.ts";
 
 export const BOAT_API_KEYS_URL = "https://boat.dev/dashboard?tab=api-keys";
 export const BOAT_BILLING_URL = "https://boat.dev/dashboard?tab=billing";
@@ -34,6 +38,23 @@ export function createBoatEnvironmentAtoms<R, E>(
       label: "environment-data:boat:check-key",
       tag: WS_METHODS.boatAccount,
     }),
+    /** The template and the VMs that this environment starts. */
+    cloud: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
+      label: "environment-data:boat:cloud",
+      tag: WS_METHODS.boatSubscribe,
+    }),
+    setUpTemplate: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:boat:set-up-template",
+      tag: WS_METHODS.boatSetUpTemplate,
+    }),
+    startThreadVm: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:boat:start-thread-vm",
+      tag: WS_METHODS.boatStartThreadVm,
+    }),
+    pairThreadVm: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:boat:pair-thread-vm",
+      tag: WS_METHODS.boatPairThreadVm,
+    }),
   };
 }
 
@@ -49,8 +70,10 @@ export function boatKeyFromDraft(
   return isBoatApiKey(key) ? key : undefined;
 }
 
-export function boatProblemText(problem: BoatAccountProblem, resolve: M = mSource): string {
+export function boatProblemText(problem: BoatProblem, resolve: M = mSource): string {
   switch (problem.reason) {
+    case "key-missing":
+      return resolve(msg("No Boat API key is saved."));
     case "key-unreadable":
       return resolve(msg("This key could not be read."));
     case "key-refused":

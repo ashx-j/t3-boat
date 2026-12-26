@@ -872,6 +872,7 @@
   "5906e2d9c2a37c35": ["« ", ["name"], " » dépasse la limite de ", ["size"], " par pièce jointe."],
   "2aabcddd7a2b2a6b": ["« ", ["name"], " » dépasse la limite de ", ["limit"], " Mo par pièce jointe via T3 Connect. Connectez-vous via le réseau local ou Tailscale pour joindre des fichiers jusqu’à ", ["directLimit"], " Go."],
   "41bbc658cf19dbe0": ["« ", ["name"], " » dépasse la limite de ", ["limit"], " Mo par pièce jointe sur cette connexion. Connectez-vous via le réseau local ou Tailscale pour joindre des fichiers jusqu’à ", ["directLimit"], " Go."],
+  "055691b70c3d6e4d": "Aucune clé d’API Boat n’est enregistrée.",
   "3ed1b1dcb3eca2d3": "Impossible de lire cette clé.",
   "cb7748de052fc21a": "Boat a refusé cette clé. Elle est incorrecte, révoquée ou expirée.",
   "f123394a6cd2f77b": "Boat ne permet pas à cette clé de lire le compte.",

@@ -141,9 +141,14 @@ Proposed:
 - T3's port on a VM is hosted without Boat's access token. Boat's protected link refuses a write
   or a WebSocket that comes from another site, so an app that is served from anywhere but the VM
   could not use it. T3's pairing and sessions stay the only lock, as the ground rules say.
-- The machine that forks a VM sets the VM's environment id before T3 first starts there, so it
-  knows which server to expect. The id comes from the id of the request, which is also Boat's
-  idempotency key. A repeated request then finds the same VM without anything stored.
+- The app makes up the environment id of a VM when the user picks Cloud, and the VM takes that id
+  before T3 first starts there. The app and the user's machine then know which server to expect. The
+  id is also Boat's idempotency key, so a repeated request finds the same VM with nothing stored on
+  the machine.
+- Starting a VM, watching it and pairing with it are separate calls to the user's machine. A start
+  returns at once and a subscription reports the progress, so a dropped connection loses nothing.
+  A pairing link is made only when a client asks for one. The same call later serves a second
+  device.
 - Every VM has the display name "Cloud". The name stays fixed when the hostname changes, and the
   app shows it on the thread's row.
 - A machine with the Boat key creates a one-time pairing code on the VM through Boat's exec, with

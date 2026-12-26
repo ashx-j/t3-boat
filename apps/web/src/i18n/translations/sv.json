@@ -873,6 +873,7 @@
   "5906e2d9c2a37c35": ["”", ["name"], "” överskrider gränsen på ", ["size"], " för bilagor."],
   "2aabcddd7a2b2a6b": ["”", ["name"], "” överskrider gränsen på ", ["limit"], " MB för bilagor via T3 Connect. Anslut via LAN eller Tailscale för att bifoga filer på upp till ", ["directLimit"], " GB."],
   "41bbc658cf19dbe0": ["”", ["name"], "” överskrider gränsen på ", ["limit"], " MB för bilagor på den här anslutningen. Anslut via LAN eller Tailscale för att bifoga filer på upp till ", ["directLimit"], " GB."],
+  "055691b70c3d6e4d": "Ingen API-nyckel från Boat är sparad.",
   "3ed1b1dcb3eca2d3": "Den här nyckeln kunde inte läsas.",
   "cb7748de052fc21a": "Boat nekade den här nyckeln. Den är fel, återkallad eller har gått ut.",
   "f123394a6cd2f77b": "Boat låter inte den här nyckeln läsa kontot.",

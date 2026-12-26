@@ -1,7 +1,6 @@
 import type {
   BoatAccount as BoatAccountState,
   BoatAccountInput,
-  BoatAccountProblem,
   BoatAccountStatus,
 } from "@t3tools/contracts/boat";
 import * as Context from "effect/Context";
@@ -63,9 +62,6 @@ function boatAccountState(limits: BoatApi.BoatLimits): BoatAccountState {
   };
 }
 
-const unavailable = (problem: BoatAccountProblem) =>
-  Effect.succeed<BoatAccountStatus>({ status: "unavailable", problem });
-
 const make = Effect.gen(function* () {
   const boat = yield* BoatApi.BoatApi;
 
@@ -75,21 +71,13 @@ const make = Effect.gen(function* () {
         status: "ready",
         account: boatAccountState(limits),
       })),
-      Effect.catchTags({
-        BoatKeyMissingError: () => Effect.succeed<BoatAccountStatus>({ status: "no-key" }),
-        BoatKeyUnreadableError: () => unavailable({ reason: "key-unreadable" }),
-        BoatKeyRefusedError: () => unavailable({ reason: "key-refused" }),
-        BoatKeyNotAllowedError: ({ actions }) =>
-          unavailable({ reason: "key-not-allowed", actions }),
-        BoatPaymentRequiredError: () => unavailable({ reason: "payment-required" }),
-        BoatLimitReachedError: ({ retryAfterSeconds }) =>
-          unavailable({ reason: "limit-reached", retryAfterSeconds }),
-        BoatUnavailableError: () => unavailable({ reason: "unreachable" }),
-        BoatNotFoundError: () => unavailable({ reason: "unexpected-answer" }),
-        BoatConflictError: () => unavailable({ reason: "unexpected-answer" }),
-        BoatRequestRejectedError: () => unavailable({ reason: "unexpected-answer" }),
-        BoatAnswerInvalidError: () => unavailable({ reason: "unexpected-answer" }),
-      }),
+      Effect.catch((error) =>
+        Effect.succeed<BoatAccountStatus>(
+          error._tag === "BoatKeyMissingError"
+            ? { status: "no-key" }
+            : { status: "unavailable", problem: BoatApi.boatProblem(error) },
+        ),
+      ),
     );
   });
 

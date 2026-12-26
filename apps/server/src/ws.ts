@@ -262,6 +262,8 @@ import {
 } from "./orchestration-v2/UserFacingErrors.ts";
 import * as ProviderRegistry from "./provider/ProviderRegistry.ts";
 import * as BoatAccount from "./boat/BoatAccount.ts";
+import * as BoatTemplateVm from "./boat/BoatTemplateVm.ts";
+import * as BoatThreadVms from "./boat/BoatThreadVms.ts";
 import * as SecretCheck from "./secrets/SecretCheck.ts";
 import * as AcpRegistrySessions from "./provider/AcpRegistrySessions.ts";
 import * as ProviderInstanceRegistry from "./provider/ProviderInstanceRegistry.ts";
@@ -3572,6 +3574,8 @@ const layerWsRpc = (
         const sourceControlDiscovery = yield* SourceControlDiscovery.SourceControlDiscovery;
         const secretCheck = yield* SecretCheck.SecretCheck;
         const boatAccount = yield* BoatAccount.BoatAccount;
+        const boatTemplateVm = yield* BoatTemplateVm.BoatTemplateVm;
+        const boatThreadVms = yield* BoatThreadVms.BoatThreadVms;
         const otlpEndpointCheck = yield* OtlpEndpointCheck.OtlpEndpointCheck;
         const textGenerators = yield* TextGenerators.TextGenerators;
         const sourceControlRepositories =
@@ -4478,6 +4482,15 @@ const layerWsRpc = (
           [WS_METHODS.serverDiscoverSourceControl]: (_input) => sourceControlDiscovery.discover,
           [WS_METHODS.serverCheckSecretSource]: (input) => secretCheck.check(input.source),
           [WS_METHODS.boatAccount]: (input) => boatAccount.read(input),
+          [WS_METHODS.boatSubscribe]: () =>
+            Stream.zipLatestWith(
+              boatTemplateVm.changes,
+              boatThreadVms.changes,
+              (template, threadVms) => ({ template, threadVms }),
+            ),
+          [WS_METHODS.boatSetUpTemplate]: () => boatTemplateVm.setUp,
+          [WS_METHODS.boatStartThreadVm]: (input) => boatThreadVms.start(input),
+          [WS_METHODS.boatPairThreadVm]: (input) => boatThreadVms.pair(input),
           [WS_METHODS.serverGetTraceDiagnostics]: (_input) =>
             TraceDiagnostics.readTraceDiagnostics({
               traceFilePath: config.serverTracePath,

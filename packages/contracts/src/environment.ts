@@ -132,7 +132,7 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   projectMcpServerEdits: Schema.optionalKey(Schema.Boolean),
   /** Serves `server.checkSecretSource`; hide the secret check where it is absent. */
   secretSourceCheck: Schema.optionalKey(Schema.Boolean),
-  /** Holds a Boat API key and serves `boat.account`. */
+  /** Can hold a Boat API key and start cloud threads. Serves the `boat.` methods. */
   boat: Schema.optionalKey(Schema.Boolean),
   projectWorktreeCleanup: Schema.optionalKey(Schema.Boolean),
   settledWorktreeCleanup: Schema.optionalKey(Schema.Boolean),

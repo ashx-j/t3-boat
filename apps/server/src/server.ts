@@ -111,6 +111,8 @@ import { sourceControlDefinitions } from "./sourceControl/sourceControlDefinitio
 import * as TextGeneration from "./textGeneration/TextGeneration.ts";
 import * as BoatAccount from "./boat/BoatAccount.ts";
 import * as BoatApi from "./boat/BoatApi.ts";
+import * as BoatTemplateVm from "./boat/BoatTemplateVm.ts";
+import * as BoatThreadVms from "./boat/BoatThreadVms.ts";
 import * as SecretCheck from "./secrets/SecretCheck.ts";
 import * as SecretResolver from "./secrets/SecretResolver.ts";
 import * as ProviderInstanceRegistryHydration from "./provider/ProviderInstanceRegistryHydration.ts";
@@ -907,7 +909,10 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
     ),
   ),
   Layer.provideMerge(
-    Layer.merge(SecretCheck.layer, BoatAccount.layer.pipe(Layer.provide(BoatApi.layer))),
+    Layer.merge(
+      SecretCheck.layer,
+      Layer.merge(BoatAccount.layer, BoatTemplateVm.layer).pipe(Layer.provideMerge(BoatApi.layer)),
+    ),
   ),
   Layer.provideMerge(SecretResolver.layer),
   // Above the settings it writes when a theme is applied.
@@ -1105,6 +1110,8 @@ const layerMakeRoutes = Layer.mergeAll(
   Layer.provide(RemoteDelegation.layer.pipe(Layer.provide(ProjectionStoreV2.layer))),
   // Links agents ask for: shown in a thread from /mcp, answered over WebSocket.
   Layer.provide(PeerLinkRequests.layer),
+  // VMs for cloud threads, asked for over WebSocket and by agents from /mcp.
+  Layer.provide(BoatThreadVms.layer),
   // Moving a thread to a linked environment, from Settings, menus and agents,
   // and applying one moved here (t3_thread_import).
   Layer.provide(

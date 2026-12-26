@@ -4243,6 +4243,7 @@
   "5906e2d9c2a37c35": ["'", ["name"], "' przekracza limit załącznika ", ["size"], "."],
   "2aabcddd7a2b2a6b": ["'", ["name"], "' przekracza limit załącznika ", ["limit"], " MB przez T3 Connect. Połącz się przez LAN lub Tailscale, aby załączać pliki do ", ["directLimit"], " GB."],
   "41bbc658cf19dbe0": ["'", ["name"], "' przekracza limit załącznika ", ["limit"], " MB dla tego połączenia. Połącz się przez LAN lub Tailscale, aby załączać pliki do ", ["directLimit"], " GB."],
+  "055691b70c3d6e4d": "Nie zapisano klucza API Boat.",
   "3ed1b1dcb3eca2d3": "Nie udało się odczytać tego klucza.",
   "cb7748de052fc21a": "Boat odrzucił ten klucz. Jest błędny, unieważniony lub wygasł.",
   "f123394a6cd2f77b": "Boat nie pozwala temu kluczowi odczytać konta.",
