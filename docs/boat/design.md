@@ -144,7 +144,9 @@ Proposed:
 - The app makes up the environment id of a VM when the user picks Cloud, and the VM takes that id
   before T3 first starts there. The app and the user's machine then know which server to expect. The
   id is also Boat's idempotency key, so a repeated request finds the same VM with nothing stored on
-  the machine.
+  the machine. The app derives the id from the draft and its project, so a second window asks for
+  the same VM without having seen the first one. Only a VM that broke gets a new id, because Boat
+  would answer the old id with the broken VM.
 - Starting a VM, watching it and pairing with it are separate calls to the user's machine. A start
   returns at once and a subscription reports the progress, so a dropped connection loses nothing.
   A pairing link is made only when a client asks for one. The same call later serves a second
@@ -163,6 +165,10 @@ Proposed:
   machine list, where one entry per thread would bury the user's own machines. The VM announces
   this with a capability, and the client remembers it, so a VM that sleeps stays hidden after a
   reload. No new thread, load balancing or settings change for all machines picks a VM either.
+- A VM's project belongs to the user's project it was started from, which has the same id, in every
+  grouping mode. A VM whose project is gone from the user's machines keeps a group of its own, so
+  its thread stays reachable.
+- The Usage page leaves out the tokens that threads used on VMs, because it adds up machines.
 - An agent that starts a cloud thread gets the thread, never the pairing code. A pairing code
   gives its holder a terminal on the VM.
 
@@ -245,6 +251,16 @@ Proposed:
 - Attachments and unpushed work take the first way.
 - Until the user's machine can do this, the app itself waits for the VM. A draft that was not
   delivered keeps its text.
+- Only the open draft sends. Leaving it cancels a waiting send and says so, because nothing outside
+  the draft's page can finish the send before the user's machine can do it.
+- A cloud draft stays on the user's machine until its VM is ready, so writing, attaching and picking
+  another machine work as before. It always starts in a new worktree. Its base is the branch the
+  user picked, or the repository's default branch.
+- A VM signs in to Claude and Codex only. Picking Cloud with another agent chosen switches the draft
+  to the user's Claude or Codex model at once, where the user sees it, and the other agents cannot
+  be picked. If the VM lacks the exact model, the draft moves with the VM's default and a waiting
+  send is cancelled. A message never goes to a model that the user did not see.
+- A message with a pasted key does not go to a VM. The key is saved on the machine it was pasted on.
 
 ## Sleep and wake
 

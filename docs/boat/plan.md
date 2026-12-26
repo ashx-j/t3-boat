@@ -59,21 +59,16 @@ themselves yet. Boat's auto-stop ends them.
     `settings.json` as plain text and reaches clients.
   - A Cloud page in Settings (`apps/web/src/components/settings/`) takes the key and shows what
     Boat's `GET /limits` says about the account.
-    <<<<<<< HEAD
   - `scripts/dev-fake-boat.ts` is a fake Boat API, so the later steps run end to end with no VM.
     building.md says how to use it.
-    \=======
   - Write a fake Boat API for tests. Make its fork start a second local server, as
     `scripts/scenarios/second-server.ts` does, so the later steps run end to end with no VM. To act
     as a thread VM, that server needs what `service.env` sets on a real one, next to the fork's
     variables: `T3CODE_ENVIRONMENT_MACHINE_KIND=cloud`, `T3_BOAT_THREAD_VM=1`, and
     `T3_BOAT_HOST_COMMAND` with a program that stands in for Boat's `host`.
-
-> > > > > > > origin/boat/1.5-cloud-mode
-
-- The maintainer has given a key with the nine actions from design.md and no environment limit.
-  It is on the build machine and not in the repository. design.md says what it could do.
-- Done when the page accepts that key in dev and shows the account.
+  - The maintainer has given a key with the nine actions from design.md and no environment limit.
+    It is on the build machine and not in the repository. design.md says what it could do.
+  - Done when the page accepts that key in dev and shows the account.
 
 - [x] **1.5 Cloud mode on a VM.** What this server does when it runs on a thread VM.
       `apps/server/src/boat/ThreadVmRequest.ts` has the schema of `T3_BOAT_VM` with its encoder and
@@ -134,26 +129,15 @@ useful yet, and the atoms in `packages/client-runtime/src/state/boat.ts`.
   - Done with the fake Boat API when `boat.pairThreadVm` returns a link to a second local server
     that has the project cloned.
 
-- [ ] **1.8 Cloud in the app.**
-  - The machine selector gets a Cloud entry beside its two special entries
-    (`apps/web/src/components/BranchToolbarEnvironmentSelector.tsx`). `BranchToolbar.tsx` has a
-    second menu for narrow windows, and both are hidden today when the project is on one machine
-    only. Show Cloud when `boat.subscribe` reports a template and the project has a GitHub remote.
-  - A cloud draft stays on the user's machine until its VM is ready. The VM starts once the draft
-    has text. The draft keeps the environment id it made up, so a reload finds the same VM. When
-    `boat.subscribe` says `ready`, the app asks for a pairing link, registers the VM without a
-    prompt through `ConnectionOnboarding.registerPairing` with `expectedEnvironmentId`
-    (`packages/client-runtime/src/connection/`) and moves the draft to the VM's project
-    (`useDraftEnvironmentRouting.ts`).
-  - A send before that waits, the way a send waits for load balancing today (`refreshBeforeSend`
-    and `waitBeforeSend` in `useComposerSend.ts`). A draft that was not delivered keeps its text,
-    also after a failure or when the user leaves.
-  - Keep VMs out of the machine list, the picker, load balancing, handoff targets
-    (`apps/web/src/hooks/useLogicalProjectEnvironments.ts` feeds the last three), the choice of
-    machine for a new thread (`packages/client-runtime/src/state/newThreadProject.ts`) and
-    settings for all machines. Remember on the client which environments are VMs.
-  - Done with the fake Boat API and the Replay provider when picking Cloud and sending runs the
-    thread on the second server.
+- [x] **1.8 Cloud in the app.** The decisions are in `packages/client-runtime/src/boat/`:
+      `threadMachines.ts` says which environments are VMs and folds their projects into the user's
+      own, `cloudDraft.ts` says what a cloud draft does next. `apps/web/src/boat/` acts on it:
+      `useCloudMachine.ts` adds Cloud to the machine selector, `useCloudDraft.tsx` starts the VM,
+      pairs, moves the draft and lets a waiting send go. `useEnvironments()` and
+      `environmentPresentations.presentationsAtom` leave VMs out, so a new list hides them by
+      itself. Code that looks an environment up by its id reads `allPresentationsAtom`. Left for
+      the pass in a real client: picking Cloud and sending, with the fake Boat API and the Replay
+      provider. The app takes only Claude and Codex to a VM, and in dev also Replay.
 
 - [ ] **1.9 Check on real VMs.** Build the template from a release of `cloud-threads`. In the
       dev web client, pick Cloud for a small public repository, send a short prompt to the
