@@ -113,10 +113,9 @@ const setUp = Effect.gen(function* () {
   yield* run("-c", "user.name=t", "-c", "user.email=t@t.test", "commit", "--quiet", "-m", "first");
   yield* run("branch", "feature/start");
   const recordPath = path.join(stateDir, THREAD_VM_RECORD_FILE);
-  const projectsDir = path.join(baseDir, "projects");
   return {
-    checkout: path.join(projectsDir, "hello"),
-    projectsDir,
+    checkout: path.join(baseDir, "projects/hello"),
+    clonesDir: path.join(stateDir, "boat-clones"),
     readRecord: fileSystem.readFileString(recordPath).pipe(Effect.flatMap(decodeThreadVmRecord)),
     writePhase: (phase: "cloning" | "ready") =>
       encodeThreadVmRecord({
@@ -149,7 +148,7 @@ it.effect("a clone that a kill cut short is started again, also while hosting fa
     const git = yield* GitVcsDriver.GitVcsDriver;
     const projects = yield* ProjectService.ProjectService;
     const vm = yield* setUp;
-    yield* fileSystem.makeDirectory(path.join(vm.projectsDir, ".hello.clone-dead/hello/.git"), {
+    yield* fileSystem.makeDirectory(path.join(vm.clonesDir, "dead/hello/.git"), {
       recursive: true,
     });
     yield* vm.writePhase("cloning");
@@ -160,7 +159,7 @@ it.effect("a clone that a kill cut short is started again, also while hosting fa
     assert.equal(record.phase, "ready");
     assert.isFalse(record.hosted);
     assert.equal(record.workspacePath, path.join(vm.checkout, "apps/web"));
-    assert.deepEqual(yield* fileSystem.readDirectory(vm.projectsDir), ["hello"]);
+    assert.deepEqual(yield* fileSystem.readDirectory(vm.clonesDir), []);
     assert.equal(yield* git.readCurrentBranch(vm.checkout), "feature/start");
     const { projects: listed } = yield* projects.snapshot;
     assert.deepEqual(

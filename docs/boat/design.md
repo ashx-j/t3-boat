@@ -162,8 +162,8 @@ Proposed:
 - The clone starts as soon as the VM boots, before the user sends. It is a full clone. Fetching
   file contents on demand saved 0.7 seconds on a large monorepo, which does not pay for a change
   to T3's clone code.
-- The clone happens in a temporary folder next to the project's folder, and one rename moves it into
-  place with the right branch checked out. The project's folder therefore exists only for a finished
+- The clone happens in a folder of its own in T3's state folder, and one rename moves it into place
+  with the right branch checked out. The project's folder therefore exists only for a finished
   checkout, and T3 never clones over it or changes it.
 - A request names a branch on GitHub or nothing, which means the default branch. A thread starts
   from the branch the project has checked out, and a tag or a commit leaves it without one.

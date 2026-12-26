@@ -169,15 +169,12 @@ export const prepare = Effect.fn("ThreadVmPreparation.prepare")(function* (
     });
   }).pipe(Effect.withSpan("ThreadVmPreparation.host"));
 
+  // On the projects' disk, because a rename moves the finished checkout over.
+  const clonesPath = path.join(config.stateDir, "boat-clones");
   const cloneInto = Effect.fn("ThreadVmPreparation.clone")(function* (workspaceRoot: string) {
-    const parent = path.dirname(workspaceRoot);
-    const name = path.basename(workspaceRoot);
     // In a folder of its own, so a Git process that outlived its server cannot write into this one.
-    const staging = yield* fileSystem.makeTempDirectoryScoped({
-      directory: parent,
-      prefix: `.${name}.clone-`,
-    });
-    const checkout = path.join(staging, name);
+    const staging = yield* fileSystem.makeTempDirectoryScoped({ directory: clonesPath });
+    const checkout = path.join(staging, path.basename(workspaceRoot));
     yield* repositories.cloneRepository(
       { remoteUrl: project.repositoryUrl, destinationPath: checkout, protocol: "https" },
       { timeoutMs: CLONE_TIMEOUT_MS },
@@ -202,21 +199,6 @@ export const prepare = Effect.fn("ThreadVmPreparation.prepare")(function* (
     yield* fileSystem.rename(checkout, workspaceRoot);
   }, Effect.scoped);
 
-  const removeUnfinishedClones = Effect.fn("ThreadVmPreparation.removeUnfinishedClones")(function* (
-    workspaceRoot: string,
-  ) {
-    const parent = path.dirname(workspaceRoot);
-    const names = yield* fileSystem.readDirectory(parent);
-    yield* Effect.forEach(
-      names.filter((name) => name.startsWith(`.${path.basename(workspaceRoot)}.clone-`)),
-      (name) =>
-        fileSystem
-          .remove(path.join(parent, name), { recursive: true, force: true })
-          .pipe(Effect.ignore({ log: true })),
-      { discard: true },
-    );
-  });
-
   const setUpProject = Effect.gen(function* () {
     yield* save({ phase: "cloning" });
     const workspaceRoot = path.join(
@@ -225,7 +207,10 @@ export const prepare = Effect.fn("ThreadVmPreparation.prepare")(function* (
       path.basename(project.repositoryUrl).replace(/\.git$/, ""),
     );
     yield* fileSystem.makeDirectory(path.dirname(workspaceRoot), { recursive: true });
-    yield* removeUnfinishedClones(workspaceRoot);
+    yield* fileSystem
+      .remove(clonesPath, { recursive: true, force: true })
+      .pipe(Effect.ignore({ log: true }));
+    yield* fileSystem.makeDirectory(clonesPath, { recursive: true });
     // Only the rename at the end of a clone creates this folder, so a checkout in it is finished.
     if (!(yield* fileSystem.exists(workspaceRoot))) {
       yield* cloneInto(workspaceRoot).pipe(
