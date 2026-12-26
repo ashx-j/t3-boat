@@ -2,21 +2,23 @@ import * as NodeUtil from "node:util";
 
 import {
   BoatThreadVmError,
+  type BoatSetUpTemplateInput,
   type BoatTemplate,
   type BoatThreadVmFailure,
 } from "@t3tools/contracts/boat";
+import type { SettingsSecretValue } from "@t3tools/contracts/settingsSecretValue";
 import {
   CLI_RELEASE_CHECKSUMS_FILE,
   cliInstallScriptUrl,
   cliReleaseAssetUrl,
 } from "@t3tools/shared/cliRelease";
+import { compareSemverVersions } from "@t3tools/shared/semver";
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import type * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Equal from "effect/Equal";
 import * as Layer from "effect/Layer";
-import * as Ref from "effect/Ref";
 import * as Result from "effect/Result";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
@@ -29,18 +31,25 @@ import { rawAsset } from "../rawAsset.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as BoatApi from "./BoatApi.ts";
 import { BOAT_LABEL, boatServerVersion, extraLabels } from "./boatLabels.ts";
+import { THREAD_VM_REQUEST_VARIABLE } from "./ThreadVmRequest.ts";
 
 const NAME = "T3 Code template";
 /** Boat stops a VM that a crashed server left behind after this. */
 const AUTO_STOP_SECONDS = 30 * 60;
 const POLL_INTERVAL = "2 seconds";
 const START_TIMEOUT = "3 minutes";
-const INSTALL_TIMEOUT_SECONDS = 9 * 60;
+/** Node's fetch gives up after 5 minutes without an answer, and Boat answers when the script ends. */
+const INSTALL_TIMEOUT_SECONDS = 4 * 60;
 /** Boat itself retries a stop for 5 minutes when it cannot save the disk. */
 const STOP_TIMEOUT = "6 minutes";
 
 const SETUP_SCRIPT = rawAsset("boat/setUpTemplate.raw.sh");
 const EXIT_NOT_RELEASED = 3;
+/** Boat's codes for a command on a sandbox that does not run. */
+const NOT_RUNNING_CODES: ReadonlySet<string | null> = new Set([
+  "machine_not_running",
+  "sandbox_not_ready",
+]);
 
 const BUILD_STARTS: BoatTemplate = { status: "building", phase: "starting" };
 
@@ -68,6 +77,14 @@ const templateFailure = (error: TemplateBuildError | BoatApi.BoatApiError): Temp
     : { reason: error.reason };
 };
 
+interface TemplateState {
+  readonly template: BoatTemplate;
+  /** The key that `template` was read with. */
+  readonly key: SettingsSecretValue;
+  /** For a failed build: it was to replace a template that works, and so is the next try. */
+  readonly again: boolean;
+}
+
 /** The stopped VM on Boat that every thread VM is a fork of. */
 export class BoatTemplateVm extends Context.Service<
   BoatTemplateVm,
@@ -77,9 +94,16 @@ export class BoatTemplateVm extends Context.Service<
     /** Asks Boat for the state once. */
     readonly read: Effect.Effect<BoatTemplate>;
     /** Starts to build the template, or to replace an outdated one. Joins a build that runs. */
-    readonly setUp: Effect.Effect<void>;
+    readonly setUp: (input?: BoatSetUpTemplateInput) => Effect.Effect<void>;
     /** Asks Boat for the template that this server's version can fork. */
-    readonly find: Effect.Effect<{ readonly sandboxId: string }, BoatThreadVmError>;
+    readonly find: Effect.Effect<
+      {
+        readonly sandboxId: string;
+        /** The Boat environment it is in, which a fork has to name to get its current version. */
+        readonly environment: string | null;
+      },
+      BoatThreadVmError
+    >;
   }
 >()("t3/boat/BoatTemplateVm") {}
 
@@ -98,14 +122,16 @@ const make = Effect.gen(function* () {
     [BOAT_LABEL.version]: version,
   };
 
-  /** `building` doubles as the lock: only the build that runs in this server sets it. */
-  const state = yield* SubscriptionRef.make<BoatTemplate>({ status: "checking" });
   const readKey = settings.getSettings.pipe(
     Effect.map(({ boat }) => boat.apiKey),
     Effect.orElseSucceed(() => ""),
   );
-  /** The key that `state` was read with. */
-  const stateKey = yield* Ref.make(yield* readKey);
+  /** `building` doubles as the lock: only the build that runs in this server sets it. */
+  const state = yield* SubscriptionRef.make<TemplateState>({
+    template: { status: "checking" },
+    key: yield* readKey,
+    again: false,
+  });
 
   /**
    * Boat's list, newest first, of the finished templates and of this server's unfinished ones. A
@@ -114,16 +140,21 @@ const make = Effect.gen(function* () {
    */
   const list = boat.listSandboxes({ ...extra, [BOAT_LABEL.role]: "template" }).pipe(
     Effect.map((sandboxes) => {
-      const ours = sandboxes.filter(({ labels }) =>
-        Object.keys(labels).every((key) => key.startsWith("t3.") || Object.hasOwn(extra, key)),
+      const ours = sandboxes.filter(
+        ({ labels, variables }) =>
+          // A VM can give itself any label, so an agent on one could offer its disk as the template.
+          variables?.includes(THREAD_VM_REQUEST_VARIABLE) === false &&
+          Object.keys(labels).every((key) => key.startsWith("t3.") || Object.hasOwn(extra, key)),
       );
       const finished = ours.filter(({ labels }) => labels[BOAT_LABEL.building] === undefined);
+      // Boat deletes the disk of a sandbox that was stopped for long.
+      const usable = finished.filter(
+        ({ dataExpiredAt, state }) => dataExpiredAt === null && state !== "error",
+      );
       return {
         finished,
-        /** The one to fork. Boat deletes the disk of a sandbox that was stopped for long. */
-        newest: finished.find(
-          ({ dataExpiredAt, state }) => dataExpiredAt === null && state !== "error",
-        ),
+        /** The one to fork, or else the one to update. */
+        newest: usable.find(({ labels }) => labels[BOAT_LABEL.version] === version) ?? usable[0],
         unfinished: ours.filter(({ labels }) => labels[BOAT_LABEL.building] === environmentId),
       };
     }),
@@ -142,23 +173,32 @@ const make = Effect.gen(function* () {
 
   /**
    * Asks Boat and shows what it says. That never replaces a build, and a failure stays in view until
-   * the template or the key changed.
+   * the template or the key changed. Asks again when something else changed the state meanwhile,
+   * because the answer can then be older than the state.
    */
   const look = Effect.gen(function* () {
-    const key = yield* readKey;
-    const found = yield* Effect.result(list);
-    const sameKey = Equal.equals(yield* Ref.getAndSet(stateKey, key), key);
-    const next = Result.match(found, {
-      onSuccess: ({ newest }) => describe(newest),
-      onFailure: describeProblem,
-    });
-    const usable = next.status === "ready" && !next.outdated;
-    yield* SubscriptionRef.update(state, (current) =>
-      current.status === "building" || (current.status === "failed" && sameKey && !usable)
-        ? current
-        : next,
-    );
-    return yield* Effect.fromResult(found);
+    while (true) {
+      const before = yield* SubscriptionRef.get(state);
+      const key = yield* readKey;
+      const found = yield* Effect.result(list);
+      const template = Result.match(found, {
+        onSuccess: ({ newest }) => describe(newest),
+        onFailure: describeProblem,
+      });
+      const isUsable = template.status === "ready" && !template.outdated;
+      const after = yield* SubscriptionRef.updateAndGet(state, (current) => {
+        const isKept =
+          current !== before ||
+          current.template.status === "building" ||
+          (current.template.status === "failed" && Equal.equals(current.key, key) && !isUsable);
+        const next = { template, key, again: false };
+        return isKept || Equal.equals(current, next) ? current : next;
+      });
+      const isBuilding = after.template.status === "building";
+      if (isBuilding || after === before || after.template === template) {
+        return { found, isBuilding };
+      }
+    }
   });
 
   const deleteAll = (sandboxes: ReadonlyArray<BoatApi.BoatSandbox>) =>
@@ -236,12 +276,46 @@ const make = Effect.gen(function* () {
     });
   });
 
-  const build = Effect.fn("BoatTemplateVm.build")(function* () {
-    yield* Ref.set(stateKey, yield* readKey);
+  const show = (template: BoatTemplate) =>
+    SubscriptionRef.update(state, (current) => ({ ...current, template }));
+
+  const installAndSave = Effect.fn("BoatTemplateVm.installAndSave")(
+    function* (sandboxId: string) {
+      yield* waitForState(sandboxId, {
+        reached: ["ready", "idle", "running"],
+        over: ["error", "cancelled", "archiving", "archived"],
+        timeout: START_TIMEOUT,
+        sentence: "Boat could not start the VM.",
+      });
+
+      yield* show({ status: "building", phase: "installing" });
+      yield* install(sandboxId);
+
+      yield* show({ status: "building", phase: "stopping" });
+      yield* boat.stopSandbox({ sandboxId, exact: true });
+      yield* waitForState(sandboxId, {
+        reached: ["archived"],
+        over: ["error", "cancelled"],
+        timeout: STOP_TIMEOUT,
+        sentence: "Boat could not stop the VM.",
+      });
+      yield* boat.updateSandbox({ sandboxId, labels: finishedLabels });
+    },
+    Effect.catchIf(
+      (error) =>
+        error._tag === "BoatNotFoundError" ||
+        (error._tag === "BoatConflictError" && NOT_RUNNING_CODES.has(error.code)),
+      () => Effect.fail(installFailed("The VM was stopped or deleted during the setup.")),
+    ),
+  );
+
+  const build = Effect.fn("BoatTemplateVm.build")(function* (again: boolean) {
+    const key = yield* readKey;
+    yield* SubscriptionRef.update(state, (current) => ({ ...current, key }));
     const before = yield* list;
     yield* deleteAll(before.unfinished);
     const existing = describe(before.newest);
-    if (existing.status === "ready" && !existing.outdated) return existing;
+    if (!again && existing.status === "ready" && !existing.outdated) return existing;
 
     const { id: sandboxId } = yield* boat.createSandbox({
       name: NAME,
@@ -250,75 +324,66 @@ const make = Effect.gen(function* () {
       labels: { ...finishedLabels, [BOAT_LABEL.building]: environmentId },
       idempotencyKey: yield* random.uuidV4(),
     });
-    yield* waitForState(sandboxId, {
-      reached: ["ready", "idle", "running"],
-      over: ["error", "cancelled", "archiving", "archived"],
-      timeout: START_TIMEOUT,
-      sentence: "Boat could not start the VM.",
-    });
+    yield* installAndSave(sandboxId);
 
-    yield* SubscriptionRef.set(state, { status: "building", phase: "installing" });
-    yield* install(sandboxId);
-
-    yield* SubscriptionRef.set(state, { status: "building", phase: "stopping" });
-    yield* boat.stopSandbox({ sandboxId, exact: true });
-    yield* waitForState(sandboxId, {
-      reached: ["archived"],
-      over: ["error", "cancelled"],
-      timeout: STOP_TIMEOUT,
-      sentence: "Boat could not stop the VM.",
-    });
-    yield* boat.updateSandbox({ sandboxId, labels: finishedLabels });
-
-    // Only older ones: two servers that finish together must not delete each other's.
-    const { finished } = yield* list.pipe(Effect.orElseSucceed(() => before));
+    // Only older ones, because two servers that finish together must not delete each other's. A
+    // higher version is the template of a server that has updated already.
+    const finished = yield* list.pipe(
+      Effect.map(({ finished }) => finished),
+      Effect.orElseSucceed(() => []),
+    );
     const own = finished.findIndex(({ id }) => id === sandboxId);
-    yield* deleteAll(finished.slice(own + 1));
+    const older = own === -1 ? [] : finished.slice(own + 1);
+    yield* deleteAll(
+      older.filter(
+        ({ labels }) => compareSemverVersions(labels[BOAT_LABEL.version] ?? "", version) <= 0,
+      ),
+    );
     return { status: "ready", version, outdated: false } satisfies BoatTemplate;
   });
 
-  const run = build().pipe(
-    // A build that ends without a state would block every later one.
-    Effect.catchDefect((defect) =>
-      Effect.logError("The build of the Boat template crashed.", { defect }).pipe(
-        Effect.andThen(Effect.fail(installFailed("T3 Code stopped the setup after an error."))),
+  const run = (again: boolean) =>
+    build(again).pipe(
+      // A build that ends without a state would block every later one.
+      Effect.catchDefect((defect) =>
+        Effect.logError("The build of the Boat template crashed.", { defect }).pipe(
+          Effect.andThen(Effect.fail(installFailed("T3 Code stopped the setup after an error."))),
+        ),
       ),
-    ),
-    // A server that shuts down leaves its VM to the next `check`.
-    Effect.catch((error) =>
-      Effect.gen(function* () {
-        yield* Effect.logWarning("The build of the Boat template failed.", {
-          reason: error.message,
-        });
-        yield* list.pipe(
-          Effect.flatMap(({ unfinished }) => deleteAll(unfinished)),
-          Effect.ignore,
-        );
-        return error._tag === "BoatKeyMissingError"
-          ? describeProblem(error)
-          : ({ status: "failed", failure: templateFailure(error) } satisfies BoatTemplate);
-      }),
-    ),
-    Effect.flatMap((next) => SubscriptionRef.set(state, next)),
-  );
-
-  const setUp = Effect.gen(function* () {
-    const before = yield* SubscriptionRef.getAndUpdate(state, (current) =>
-      current.status === "building" ? current : BUILD_STARTS,
+      // A server that shuts down leaves its VM to the next `check`.
+      Effect.catch((error) =>
+        Effect.gen(function* () {
+          yield* Effect.logWarning("The build of the Boat template failed.", {
+            reason: error.message,
+          });
+          yield* list.pipe(
+            Effect.flatMap(({ unfinished }) => deleteAll(unfinished)),
+            Effect.ignore,
+          );
+          return error._tag === "BoatKeyMissingError"
+            ? describeProblem(error)
+            : ({ status: "failed", failure: templateFailure(error) } satisfies BoatTemplate);
+        }),
+      ),
+      Effect.flatMap((template) =>
+        SubscriptionRef.update(state, ({ key }) => ({ template, key, again })),
+      ),
     );
-    if (before.status === "building") return;
-    yield* Effect.interruptible(run).pipe(Effect.forkIn(scope));
-  }).pipe(Effect.uninterruptible, Effect.withSpan("BoatTemplateVm.setUp"));
 
-  /** Also picks up a build that a restart of this server cut short. */
+  const setUp = Effect.fn("BoatTemplateVm.setUp")(function* (input: BoatSetUpTemplateInput = {}) {
+    const before = yield* SubscriptionRef.getAndUpdate(state, (current) =>
+      current.template.status === "building" ? current : { ...current, template: BUILD_STARTS },
+    );
+    if (before.template.status === "building") return;
+    const again = input.again ?? (before.template.status === "failed" && before.again);
+    yield* Effect.interruptible(run(again)).pipe(Effect.forkIn(scope));
+  }, Effect.uninterruptible);
+
+  /** Also deletes the VM of a build that a restart of this server cut short. Never starts one. */
   const check = Effect.gen(function* () {
-    const { unfinished } = yield* look;
-    if (unfinished.length === 0) return;
-    const { status } = yield* SubscriptionRef.get(state);
-    if (status === "building") return;
-    // After a failure only its VM is left to delete. Building again is up to the user.
-    yield* status === "failed" ? deleteAll(unfinished) : setUp;
-  }).pipe(Effect.ignore, Effect.withSpan("BoatTemplateVm.check"));
+    const { found, isBuilding } = yield* look;
+    if (Result.isSuccess(found) && !isBuilding) yield* deleteAll(found.success.unfinished);
+  }).pipe(Effect.withSpan("BoatTemplateVm.check"));
 
   return BoatTemplateVm.of({
     changes: Stream.unwrap(
@@ -326,19 +391,27 @@ const make = Effect.gen(function* () {
         const settingsChanges = yield* settings.subscribeChanges;
         const newKeys = settingsChanges.pipe(
           Stream.filterEffect(({ boat }) =>
-            Effect.map(Ref.get(stateKey), (key) => !Equal.equals(key, boat.apiKey)),
+            Effect.map(SubscriptionRef.get(state), ({ key }) => !Equal.equals(key, boat.apiKey)),
           ),
         );
         const checks = Stream.concat(Stream.succeed(undefined), newKeys).pipe(
           Stream.mapEffect(() => check),
           Stream.drain,
         );
-        return SubscriptionRef.changes(state).pipe(Stream.merge(checks), Stream.changes);
+        return SubscriptionRef.changes(state).pipe(
+          Stream.map(({ template }) => template),
+          Stream.merge(checks),
+          Stream.changes,
+        );
       }),
     ),
-    read: Effect.andThen(check, SubscriptionRef.get(state)),
+    read: Effect.andThen(
+      check,
+      Effect.map(SubscriptionRef.get(state), ({ template }) => template),
+    ),
     setUp,
     find: look.pipe(
+      Effect.flatMap(({ found }) => Effect.fromResult(found)),
       Effect.mapError((error): BoatThreadVmFailure => ({
         reason: "boat",
         problem: BoatApi.boatProblem(error),
@@ -347,7 +420,7 @@ const make = Effect.gen(function* () {
         newest === undefined
           ? Effect.fail<BoatThreadVmFailure>({ reason: "template-missing" })
           : newest.labels[BOAT_LABEL.version] === version
-            ? Effect.succeed({ sandboxId: newest.id })
+            ? Effect.succeed({ sandboxId: newest.id, environment: newest.environment })
             : Effect.fail<BoatThreadVmFailure>({ reason: "template-outdated" }),
       ),
       Effect.mapError((failure) => new BoatThreadVmError({ failure })),

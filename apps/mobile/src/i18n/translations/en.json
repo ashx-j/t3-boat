@@ -3942,6 +3942,7 @@
   "f123394a6cd2f77b": "Boat does not let this key read the account.",
   "1e9028fc55712fa6": ["This key lacks the action ", ["action"], "."],
   "ab70c33db4910c62": "This Boat account is out of compute or has no active plan.",
+  "1723c18cf553967c": "As many sandboxes are running as this Boat account allows. Stop one in Boat, then try again.",
   "96f573ec804bdbce": "Boat is limiting requests. Try again later.",
   "eff7d93b99b7bfdf": "Boat did not answer. Try again.",
   "ff92d7cb46312064": "Boat sent an answer that this version of T3 Code cannot read.",

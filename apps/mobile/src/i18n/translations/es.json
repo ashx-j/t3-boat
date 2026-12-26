@@ -3949,6 +3949,7 @@
   "f123394a6cd2f77b": "Boat no permite que esta clave lea la cuenta.",
   "1e9028fc55712fa6": ["A esta clave le falta la acción ", ["action"], "."],
   "ab70c33db4910c62": "Esta cuenta de Boat se quedó sin cómputo o no tiene un plan activo.",
+  "1723c18cf553967c": "Ya se están ejecutando todos los sandboxes que permite esta cuenta de Boat. Detén uno en Boat e inténtalo de nuevo.",
   "96f573ec804bdbce": "Boat está limitando las solicitudes. Inténtalo más tarde.",
   "eff7d93b99b7bfdf": "Boat no respondió. Inténtalo de nuevo.",
   "ff92d7cb46312064": "Boat envió una respuesta que esta versión de T3 Code no puede leer.",

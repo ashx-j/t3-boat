@@ -403,7 +403,7 @@ export const layer = McpToolAccess.toLayer(EnvironmentToolkit, {
         yield* check;
         yield* access;
         const template = yield* BoatTemplateVm.BoatTemplateVm;
-        yield* template.setUp;
+        yield* template.setUp();
         return yield* template.read;
       }),
     ),

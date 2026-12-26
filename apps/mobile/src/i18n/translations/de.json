@@ -3987,6 +3987,7 @@
   "f123394a6cd2f77b": "Boat erlaubt diesem Schlüssel nicht, das Konto zu lesen.",
   "1e9028fc55712fa6": ["Diesem Schlüssel fehlt die Aktion ", ["action"], "."],
   "ab70c33db4910c62": "Dieses Boat-Konto hat keine Rechenzeit mehr oder keinen aktiven Tarif.",
+  "1723c18cf553967c": "Es laufen bereits so viele Sandboxes, wie dieses Boat-Konto erlaubt. Stoppe eine in Boat und versuche es dann erneut.",
   "96f573ec804bdbce": "Boat begrenzt die Anfragen. Versuche es später erneut.",
   "eff7d93b99b7bfdf": "Boat hat nicht geantwortet. Versuche es erneut.",
   "ff92d7cb46312064": "Boat hat eine Antwort gesendet, die diese Version von T3 Code nicht lesen kann.",

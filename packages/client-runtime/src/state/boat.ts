@@ -43,6 +43,8 @@ export function createBoatEnvironmentAtoms<R, E>(
     cloud: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
       label: "environment-data:boat:cloud",
       tag: WS_METHODS.boatSubscribe,
+      // A view that opens again makes the server ask Boat again. Its last state comes first.
+      idleTtlMs: 0,
     }),
     setUpTemplate: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:boat:set-up-template",
@@ -85,6 +87,12 @@ export function boatProblemText(problem: BoatProblem, resolve: M = mSource): str
         : resolve(msg`This key lacks the action ${{ action: problem.actions.join(", ") }}.`);
     case "payment-required":
       return resolve(msg("This Boat account is out of compute or has no active plan."));
+    case "too-many-running":
+      return resolve(
+        msg(
+          "As many sandboxes are running as this Boat account allows. Stop one in Boat, then try again.",
+        ),
+      );
     case "limit-reached":
       return resolve(msg("Boat is limiting requests. Try again later."));
     case "unreachable":

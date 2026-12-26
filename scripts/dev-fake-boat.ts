@@ -50,6 +50,8 @@ type FakeKey = keyof typeof KEYS;
 
 const MAX_RUNNING = 10;
 const DEFAULT_TTL_SECONDS = 3600;
+/** Boat's name for an account's default environment. */
+const ENVIRONMENT = "base";
 const BOOT_FILE = ".boat-fake/boot";
 const BOOT_LOG = ".boat-fake/boot.log";
 /** Where Boat puts a key on a VM. The real one works for that VM only. */
@@ -63,7 +65,10 @@ const NewSandboxFields = {
   type: Schema.optionalKey(Schema.Literals(["small", "default", "large", "xlarge"])),
   ttlSeconds: Schema.optionalKey(Ttl),
 };
-const ForkBody = Schema.Struct(NewSandboxFields);
+const ForkBody = Schema.Struct({
+  ...NewSandboxFields,
+  environment: Schema.optionalKey(Schema.String),
+});
 const CreateBody = Schema.Struct({ ...NewSandboxFields, name: Schema.optionalKey(Schema.String) });
 const ResumeBody = Schema.Struct({ ttlSeconds: Schema.optionalKey(Ttl) });
 const StopBody = Schema.Struct({
@@ -281,6 +286,8 @@ const makeFakeBoat = Effect.fn("devFakeBoat.make")(function* (options: {
       createdAt: isoTime(sandbox.createdAt),
       archiveAfter: sandbox.archiveAfter === null ? null : isoTime(sandbox.archiveAfter),
       dataExpiredAt: null,
+      access: "owner",
+      environment: ENVIRONMENT,
       error: null,
       stop: state === "archiving" ? { id: sandbox.stop?.id, status: "pending" } : sandbox.stop,
     };
@@ -447,7 +454,7 @@ const makeFakeBoat = Effect.fn("devFakeBoat.make")(function* (options: {
     const { url } = yield* HttpServerRequest.HttpServerRequest;
     const query = new URL(url, "http://localhost").searchParams;
     for (const name of query.keys()) {
-      if (!["limit", "label", "cursor"].includes(name)) {
+      if (!["limit", "label", "cursor", "include"].includes(name)) {
         return yield* refuse(400, "invalid_query", `Unknown query parameter ${name}.`);
       }
     }
@@ -462,7 +469,13 @@ const makeFakeBoat = Effect.fn("devFakeBoat.make")(function* (options: {
     const from = Number(query.get("cursor") ?? 0);
     const hasMore = matching.length > from + limit;
     return answer("sandbox.list", {
-      sandboxes: yield* Effect.forEach(matching.slice(from, from + limit), view),
+      sandboxes: yield* Effect.forEach(matching.slice(from, from + limit), (sandbox) =>
+        Effect.map(view(sandbox), (seen) =>
+          query.get("include") === "variables"
+            ? { ...seen, variables: Object.keys(sandbox.env).sort() }
+            : seen,
+        ),
+      ),
       pageInfo: { hasMore, nextCursor: hasMore ? String(from + limit) : null, limit },
     });
   });
@@ -499,7 +512,10 @@ const makeFakeBoat = Effect.fn("devFakeBoat.make")(function* (options: {
     const sandbox = yield* once(
       Effect.gen(function* () {
         yield* requireRoom;
-        const { env = source.env, labels = {}, type = source.type } = body;
+        const { env = source.env, labels = {}, type = source.type, environment } = body;
+        if (environment !== undefined && environment !== ENVIRONMENT) {
+          return yield* refuse(400, "unknown_environment", `No environment ${environment}.`);
+        }
         const fresh = yield* newSandbox({ name: null, type, labels, env });
         // Node's copy rewrites relative links to point into the source.
         yield* run("cp", ["-a", homeOf(source.id), homeOf(fresh.id)]);

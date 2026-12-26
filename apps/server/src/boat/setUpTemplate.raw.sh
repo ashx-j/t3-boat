@@ -42,6 +42,11 @@ sudo -n loginctl enable-linger "$(id -un)" || fail "The VM could not turn on bac
 
 # --- The service starts only on a fork that was made for a thread ---
 
+# The user's services were turned on a moment ago and may still be starting.
+for _ in {1..20}; do
+  ! systemctl --user show-environment >/dev/null 2>&1 || break
+  sleep 0.5
+done
 # This folder is in memory. The mark is gone at the next boot, so no fork has it.
 template_mark="$XDG_RUNTIME_DIR/t3-template"
 touch "$template_mark" || fail "The VM has no running systemd user session."

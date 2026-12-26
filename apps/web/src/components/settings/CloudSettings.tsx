@@ -14,7 +14,7 @@ import {
 import { settingSecretSources } from "@t3tools/client-runtime/secret-request";
 import { AuthProvidersManageScope, AuthSettingsWriteScope } from "@t3tools/contracts/auth";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
-import type { BoatAccount, BoatTemplate } from "@t3tools/contracts/boat";
+import type { BoatAccount, BoatSetUpTemplateInput, BoatTemplate } from "@t3tools/contracts/boat";
 import { isManagedSettingPath } from "@t3tools/contracts/managedPolicy";
 import type { SecretProviderId } from "@t3tools/contracts/secretReference";
 import {
@@ -110,9 +110,9 @@ function CloudThreadsRow({ environmentId }: { readonly environmentId: Environmen
   const setUpTemplate = useAtomCommand(boatEnvironment.setUpTemplate, { reportFailure: false });
   const [requestFailed, setRequestFailed] = useState(false);
 
-  const setUp = async () => {
+  const setUp = async (input: BoatSetUpTemplateInput = {}) => {
     setRequestFailed(false);
-    const result = await setUpTemplate({ environmentId, input: {} });
+    const result = await setUpTemplate({ environmentId, input });
     if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) setRequestFailed(true);
   };
   const button = (label: string, variant: "default" | "outline", onClick: () => void) => (
@@ -181,7 +181,8 @@ function CloudThreadsRow({ environmentId }: { readonly environmentId: Environmen
       ) : (
         <SettingsRow
           title={gt({ context: "cloud threads are set up" })`Ready`}
-          control={<span className="text-sm tabular-nums">{template.version}</span>}
+          status={requestProblem ?? template.version}
+          control={button(gt`Set up again`, "outline", () => void setUp({ again: true }))}
         />
       );
     case "failed":

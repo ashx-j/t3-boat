@@ -55,6 +55,8 @@ export const BoatProblem = Schema.Union([
       "key-unreadable",
       "key-refused",
       "payment-required",
+      /** As many sandboxes run as the account may run at once. Waiting does not help. */
+      "too-many-running",
       "unreachable",
       "unexpected-answer",
     ]),
@@ -83,6 +85,12 @@ export const BoatAccountInput = Schema.Struct({
   apiKey: Schema.optionalKey(Schema.Union([Schema.RedactedFromValue(BoatApiKey), SecretReference])),
 });
 export type BoatAccountInput = typeof BoatAccountInput.Type;
+
+export const BoatSetUpTemplateInput = Schema.Struct({
+  /** Also builds a new template when the current one can be used, and then replaces that one. */
+  again: Schema.optionalKey(Schema.Boolean),
+});
+export type BoatSetUpTemplateInput = typeof BoatSetUpTemplateInput.Type;
 
 /**
  * The template is a stopped VM with T3 Code and the user's tools. Every thread VM is a fork of it.

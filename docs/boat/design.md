@@ -119,12 +119,23 @@ Proposed:
 - The template carries the version of the server that built it, and only a server of that version
   forks it. Setup installs that version from this fork's releases, so a version without a release
   cannot be set up.
-- A label with the server's environment id marks a template that is not finished. A server that
-  restarts during a build deletes its half-built VM and starts over, because the setup takes less
-  time than finding out how far it got. It leaves the unfinished VM of another server alone. A
-  build that failed deletes its VM and waits for the user.
-- A new template replaces the old one only once it is stopped and complete, and deletes only
-  templates that are older than itself. Two servers that finish together then keep the newer one.
+- A label with the server's environment id marks a template that is not finished. After a restart
+  during a build, the server deletes its half-built VM the next time somebody looks, and the user
+  starts the setup again. A read never creates a VM. The server leaves the unfinished VM of another
+  server alone. A build that failed deletes its VM.
+- A new template replaces the old one only once it is stopped and complete. It deletes only templates
+  that are older than itself and whose version is not higher. Two servers that finish together then
+  keep the newer one, and two machines on different versions can each keep a template. A server
+  takes the newest template of its own version, or else shows the newest one as outdated.
+- The user can set up again at any time, which replaces a template that works.
+- A server counts only templates of the person behind the key. In a Boat organization the list also
+  holds the sandboxes of teammates.
+- A sandbox that was forked with `T3_BOAT_VM` is never the template, whatever its labels say. A VM
+  can change its own labels but not its variables, and an agent on it could otherwise offer its disk
+  for every later thread. Boat lists the variables' names only.
+- A fork names the template's Boat environment, so a new thread gets the variables and sign-ins that
+  the user has in Boat now. A fork that names none gets the version the template was built with. When
+  Boat no longer knows the name, the fork takes that version.
 - A server ignores a template with a label that is neither T3's nor in its own `T3_BOAT_LABELS`. A
   dev server and an install can then share an account.
 - The server asks Boat for the template only when somebody looks at it or needs it, never at its
@@ -582,6 +593,12 @@ A seventh round on 2026-12-26 set up a template from T3 Code's Cloud page on Boa
 
 ### From Boat's docs, not tested
 
+- A sandbox keeps the version of its Boat environment for life. A fork gets the version of its
+  source, or the current one when it names the environment.
+- `include=variables` on the sandbox list adds the names of the variables that each sandbox was
+  created or forked with. An update of a sandbox takes no variables.
+- `access` on a sandbox is `owner` for the person who created it, and `use` or `view` for a
+  teammate's sandbox.
 - A fork request takes up to 100 variables and 64 KB in total, plus an idempotency key. It takes
   no file and no setup script. A fork can pick a VM size, and a resume can change it.
 - Boat has no idle timer, no scheduled resume and no wake on request.
