@@ -4,8 +4,8 @@ This fork adds cloud threads to T3 Code. You pick Cloud as the machine, the thre
 your own [Boat](https://boat.dev) account, and the result is there when you come back. It has to
 work for someone who has no always-on machine.
 
-The fork's own releases are built. The rest of this page is not. The page records the design so that work can start from it.
-Each section lists what the maintainer decided and what was proposed and not objected to. A
+The fork's own releases are built. The rest of this page is not. The page records the design so
+that work can start from it. Each section lists what the maintainer decided and what was proposed and not objected to. A
 proposal can still change. [Evidence](#evidence) says what was measured, what comes from Boat's
 docs and what nobody has tested. Rewrite the affected text when a decision changes.
 
@@ -33,7 +33,6 @@ Proposed:
 
 - All Boat code sits in its own folder, so a rebase on upstream only conflicts where that code is
   called.
-
 - A version is upstream's plus `-boat.N`, such as `0.1.18-boat.1`. `N` counts up and compares as a
   number. A test build adds a name and a number after a dot, such as `0.1.18-boat.1.rc.1`, which
   sorts between `boat.1` and `boat.2`. With a dash it would sort above every `boat.N`, so the
