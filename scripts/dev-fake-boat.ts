@@ -85,6 +85,7 @@ const CommandBody = Schema.Struct({
   command: Schema.String,
   cwd: Schema.optionalKey(Schema.String),
   env: Schema.optionalKey(Variables),
+  stdin: Schema.optionalKey(Schema.String),
   timeoutSeconds: Schema.optionalKey(
     Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 600 })),
   ),
@@ -620,7 +621,8 @@ const makeFakeBoat = Effect.fn("devFakeBoat.make")(function* (options: {
           cwd: path.resolve(home, input.cwd ?? "."),
           env: environmentOf(sandbox, input.env),
           extendEnv: false,
-          stdin: "ignore",
+          stdin:
+            input.stdin === undefined ? "ignore" : Stream.make(input.stdin).pipe(Stream.encodeText),
           stdout: "pipe",
           stderr: "pipe",
           forceKillAfter: "2 seconds",

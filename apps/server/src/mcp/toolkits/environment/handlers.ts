@@ -12,7 +12,6 @@ import type { ServerSettings } from "@t3tools/contracts/settings";
 import { mcpServerStartsEagerly } from "@t3tools/shared/agentTools";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
-import * as BoatTemplateVm from "../../../boat/BoatTemplateVm.ts";
 import * as Environment from "../../../environment/ServerEnvironment.ts";
 import * as HostResources from "../../../resourceTelemetry/HostResources.ts";
 import * as ThreadCommandExecutor from "../../../orchestration-v2/ThreadCommandExecutor.ts";
@@ -395,23 +394,5 @@ export const layer = McpToolAccess.toLayer(EnvironmentToolkit, {
         ? update
         : executor.withLock(scope.thread.threadId, update);
     }),
-  ),
-  t3_cloud_set_up: McpToolAccess.either(
-    ({ start }) => start === true,
-    McpToolAccess.writesEnvironment((_, check) =>
-      Effect.gen(function* () {
-        yield* check;
-        yield* access;
-        const template = yield* BoatTemplateVm.BoatTemplateVm;
-        yield* template.setUp();
-        return yield* template.read;
-      }),
-    ),
-    McpToolAccess.reads(() =>
-      Effect.gen(function* () {
-        yield* access;
-        return yield* (yield* BoatTemplateVm.BoatTemplateVm).read;
-      }),
-    ),
   ),
 });

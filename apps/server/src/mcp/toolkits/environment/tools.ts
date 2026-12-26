@@ -1,6 +1,5 @@
 import { McpServerName } from "@t3tools/contracts/agentTools";
 import { ProjectId, SecretRef, TrimmedNonEmptyString } from "@t3tools/contracts/baseSchemas";
-import { BoatTemplate } from "@t3tools/contracts/boat";
 import { ExecutionEnvironmentDescriptor } from "@t3tools/contracts/environment";
 import {
   OrchestratorMcpEnvironmentTarget,
@@ -16,7 +15,6 @@ import {
 import * as Schema from "effect/Schema";
 import * as Tool from "effect/ai/Tool";
 import * as Toolkit from "effect/ai/Toolkit";
-import * as BoatTemplateVm from "../../../boat/BoatTemplateVm.ts";
 import * as ServerEnvironment from "../../../environment/ServerEnvironment.ts";
 import * as McpSignIn from "../../../mcpApps/McpSignIn.ts";
 import * as HostResources from "../../../resourceTelemetry/HostResources.ts";
@@ -156,21 +154,9 @@ const McpServerUpdateTool = Tool.make("t3_mcp_server_update", {
     servers: Schema.Record(McpServerName, mcpServerFields(McpValueRead)),
   }),
 }).annotate(Tool.Destructive, true);
-const CloudSetUpTool = Tool.make("t3_cloud_set_up", {
-  ...shared,
-  dependencies: [...shared.dependencies, BoatTemplateVm.BoatTemplateVm],
-  description:
-    "Read whether cloud threads are set up in the user's Boat account. `start: true` sets them up or updates them in about a minute; read again for progress. `no-key`: the user saves a Boat key in Settings > Cloud.",
-  parameters: Schema.Struct({
-    environmentId: OrchestratorMcpEnvironmentTarget,
-    start: Schema.optionalKey(Schema.Boolean),
-  }),
-  success: BoatTemplate,
-}).annotate(Tool.Destructive, false);
 export const EnvironmentToolkit = Toolkit.make(
   EnvironmentReadTool,
   EnvironmentPreferencesTool,
   McpServersReadTool,
   McpServerUpdateTool,
-  CloudSetUpTool,
 );

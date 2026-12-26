@@ -7,12 +7,35 @@ import { CLI_RELEASE_REPOSITORY } from "../../packages/shared/src/cliRelease.ts"
 const RELEASE_FILES = `https://github.com/${CLI_RELEASE_REPOSITORY}/releases/download/*`;
 const TAG_FILES = `https://raw.githubusercontent.com/${CLI_RELEASE_REPOSITORY}/*`;
 
-/** Stands in for the T3 service. Like the real one, it starts T3 only on a fork for a thread. */
-const BOOT = `#!/bin/bash
+/**
+ * Stands in for the T3 service. Like the real one, it starts T3 only on a fork for a thread. A dev
+ * server at `webUrl` serves the web app and brings the Replay provider.
+ */
+export const fakeVmBoot = (webUrl?: string) => `#!/bin/bash
 [ -n "$${THREAD_VM_REQUEST_VARIABLE}" ] || exit 0
 set -a; . "$HOME/.t3/service.env"; set +a
-export ${THREAD_VM_MARKER_VARIABLE} T3CODE_AUTO_BOOTSTRAP_PROJECT_FROM_CWD=0
-exec "$HOME/.local/bin/t3" serve --base-dir "$HOME/.t3" --host 127.0.0.1 --port "$PORT"
+export T3CODE_AUTO_BOOTSTRAP_PROJECT_FROM_CWD=0 T3CODE_TELEMETRY_ENABLED=false
+trap 'kill "$server"; wait "$server"; exit 0' TERM INT
+while :; do
+  "$HOME/.local/bin/t3" serve --base-dir "$HOME/.t3" --host 127.0.0.1 --port "$PORT" ${webUrl === undefined ? "" : `--dev-url ${webUrl} `}&
+  server=$!
+  echo "$server" >"$HOME/.boat-fake/server.pid"
+  wait "$server"
+  : >"$HOME/.boat-fake/server.pid"
+  sleep 1
+done
+`;
+
+/** What the setup script writes to `service.env`, for a template that was made without it. */
+export const FAKE_VM_SERVICE_ENV = `T3CODE_ENVIRONMENT_MACHINE_KIND=cloud
+T3CODE_ENVIRONMENT_LABEL=Cloud
+${THREAD_VM_MARKER_VARIABLE}=1
+`;
+
+/** Boat's `host`, which needs a variable that a VM only has in a login shell. */
+export const FAKE_VM_HOST = `#!/bin/sh
+[ -n "$ASCII_API_URL" ] || exit 1
+echo "http://127.0.0.1:$PORT"
 `;
 
 /**
@@ -44,13 +67,18 @@ fi
 while [ "$1" != -o ]; do shift; done
 echo 'mkdir -p "$HOME/.local/bin" && cp "$(command -v fake-t3)" "$HOME/.local/bin/t3"' >"$2"
 `,
+  // The boot script starts a server again that ended, so a restart only has to end it.
   "fake-t3": `#!/bin/bash
 [ "$1" = service ] || exec "${node}" "${serverEntry}" "$@"
+if [ "$2" = restart ] && [ -s "$HOME/.boat-fake/server.pid" ]; then
+  kill "$(cat "$HOME/.boat-fake/server.pid")"
+fi
 [ "$2" = install ] || exit 0
 mkdir -p "$HOME/.boat-fake" "$HOME/.ascii"
 cat >"$HOME/.boat-fake/boot" <<'BOOT'
-${BOOT}BOOT
-printf '#!/bin/sh\\n[ -n "$ASCII_API_URL" ] || exit 1\\necho "http://127.0.0.1:$PORT"\\n' >"$HOME/.ascii/host"
+${fakeVmBoot()}BOOT
+cat >"$HOME/.ascii/host" <<'HOST'
+${FAKE_VM_HOST}HOST
 chmod +x "$HOME/.boat-fake/boot" "$HOME/.ascii/host"
 `,
 });

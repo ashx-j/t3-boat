@@ -85,35 +85,29 @@ the services `BoatTemplateVm` and `BoatThreadVms` in `apps/server/src/boat/`, an
       answers with its own identity and a second fork has a different one. Step 1.9 shows the same on
       Boat.
 
-- [ ] **1.7 A VM for a project.** The server side of the user picking Cloud.
-  - `BoatThreadVms.start` forks the template with the variable from step 1.5. The caller makes up the
-    environment id. It is also the request id and Boat's idempotency key, so a retry finds the same
-    VM, also after this server restarted. Label the VM with its role, the environment id, the
-    repository and the version. An environment variable of the server can add labels, so that VMs
-    of a dev server carry `t3boat=dev`.
-  - Variables in a fork request replace the ones of the template, they do not add to them. Send
-    all that the VM needs. A fork takes no name either, so set it with `updateSandbox` after.
-  - `BoatTemplateVm.find` compares the template's version with this server first. A template from
-    another version may not understand the request, so the user is asked to update it.
-  - Wait until the VM answers as the expected environment and its record says that the project is
-    ready. Boat's exec reads the record. The record shows the previous start until a restarted
-    server reaches its preparation, so compare `updatedAt`. Give the start and the clone their own
-    time limits, and each request a short one, because a VM that sleeps lets a request hang. If the
-    service was skipped, start it once through exec. If the VM is stopped, resume it. If the record
-    says that the port is not hosted, host it through exec.
-  - `BoatThreadVms.pair` creates a pairing code on the VM through Boat's exec with
-    `t3 auth pairing create --base-url <public address> --json`, a new one for each call. It finds
-    the VM by its labels, so it also works for a VM that another server started. Never log the code.
-  - The MCP tool starts a cloud thread with a message and returns the thread, not the code. The
-    server can start it on the VM with `t3 thread start` through exec.
-  - Done with the fake Boat API when `boat.pairThreadVm` returns a link to a second local server
-    that has the project cloned.
+- [x] **1.7 A VM for a project.** The server side of the user picking Cloud.
+      `BoatThreadVms` in `apps/server/src/boat/` starts a VM, pairs with it and sends it a first
+      message. The tool `t3_cloud_thread_start` gives agents the last one.
+      `vp run dev:boat <new folder>` starts everything that steps 1.8 and later need, without Boat
+      and without a model. building.md says how. With `--without-template` you set the
+      template up yourself on the Cloud page.
 
 - [ ] **1.8 Cloud in the app.**
   - The machine selector gets a Cloud entry beside its two special entries
     (`apps/web/src/components/BranchToolbarEnvironmentSelector.tsx`). `BranchToolbar.tsx` has a
     second menu for narrow windows, and both are hidden today when the project is on one machine
     only. Show Cloud when `boat.subscribe` reports a template and the project has a GitHub remote.
+    The server clones `repositoryIdentity.origin` where that is set and `repositoryIdentity`
+    otherwise, so look at the same one. Its `canonicalKey` has to be `github.com/<owner>/<name>` or
+    `ssh.github.com/<owner>/<name>`.
+  - A failed start goes on with the same VM when the app calls `boat.startThreadVm` again with the
+    same id. The branch and the project are fixed by then. With another one the start fails with
+    `project-failed`, so make up a new id. A VM that the user deleted in Boat needs one too.
+  - `boat.pairThreadVm` waits for a start of the same VM and wakes the VM if it sleeps, which can
+    take half a minute. Show that it works, and do not cut it off early. Redeem the link at once,
+    because its code lasts 1 minute.
+  - `threadVms` in `boat.subscribe` also lists VMs that an agent started. The app has to pair with
+    those too, or the user cannot see their threads. The list is empty after a server restart.
   - A cloud draft stays on the user's machine until its VM is ready. The VM starts once the draft
     has text. The draft keeps the environment id it made up, so a reload finds the same VM. When
     `boat.subscribe` says `ready`, the app asks for a pairing link, registers the VM without a
@@ -135,7 +129,15 @@ the services `BoatTemplateVm` and `BoatThreadVms` in `apps/server/src/boat/`, an
       public repository, send a short prompt to the cheapest Claude model and watch it finish.
       Repeat with a private repository, once the maintainer has given Boat's GitHub connection
       access to one. Record a clip with the `record-feature-clip` skill and write the timings into
-      design.md. Then show the maintainer.
+      design.md. Then show the maintainer. The fake could not show these parts of steps 1.6 and
+      1.7, so watch them:
+  - A thread VM gets a variable that was added in Boat after the setup, because the fork names the
+    environment.
+  - The address that `BoatThreadVms` derives for T3's port, `https://<name>-3773.on.boat.dev`.
+  - `~/.ascii/host 3773 --public` through exec, when the record says that the port is not hosted.
+  - `systemctl --user start` through exec on a service that systemd skipped, and `t3 service restart`
+    after a failed clone.
+  - `t3_cloud_thread_start` from an agent, with a message that holds quotes and line breaks.
 
 ## Milestone 2: VMs sleep and wake
 
