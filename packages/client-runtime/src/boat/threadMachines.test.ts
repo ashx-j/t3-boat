@@ -11,7 +11,7 @@ import { v2Project } from "../state/orchestrationV2TestFixtures.ts";
 import type { EnvironmentProject } from "../state/models.ts";
 import { buildProjectGroups } from "../state/projectGrouping.ts";
 import { resolveNewThreadProject } from "../state/newThreadProject.ts";
-import { createOwnMachinesAtom } from "./threadMachines.ts";
+import { createOwnMachinesAtom, newThreadHomeRef } from "./threadMachines.ts";
 
 const laptop = EnvironmentId.make("laptop");
 const vm = EnvironmentId.make("cloud-1");
@@ -90,6 +90,12 @@ it("groups a VM's project with the one it came from and never opens a new thread
       hasReadyProvider: () => true,
     }),
   ).toBe(home);
+
+  const vmRef = { environmentId: vm, projectId: onVm.id };
+  const homeRef = { environmentId: laptop, projectId: home.id };
+  expect(newThreadHomeRef(vmRef, [onVm, home])).toEqual(homeRef);
+  expect(newThreadHomeRef(vmRef, [onVm])).toBeNull();
+  expect(newThreadHomeRef(homeRef, [onVm, home])).toBe(homeRef);
 
   // Without the project it came from, its thread still needs a place in the sidebar.
   expect(buildProjectGroups({ projects: [onVm], settings })).toHaveLength(1);

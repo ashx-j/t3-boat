@@ -17,6 +17,7 @@ import {
   scopeProjectRef,
   scopeThreadRef,
 } from "@t3tools/client-runtime/environment";
+import { translatableError } from "@t3tools/client-runtime/errors";
 import { projectHasReadyProvider } from "@t3tools/client-runtime/state/new-thread-project";
 import {
   type AtomCommand,
@@ -49,6 +50,7 @@ import {
   joinPreparedImagesToDraft,
   releaseHeldComposerSend,
   useComposerSendHeld,
+  usePreparingComposerImages,
 } from "../components/chat/preparingComposerImages";
 import { Button } from "../components/ui/button";
 import { Spinner } from "../components/ui/spinner";
@@ -201,22 +203,21 @@ async function connectVm({ environmentId, host }: CloudDraft) {
   }, CONNECT_TIMEOUT_MS);
 }
 
-/** The base on the VM. Undefined when the VM has no such branch. */
+/** The base on the VM. Undefined when the VM has no such branch, `failed` when it did not answer. */
 async function readBaseBranch({ environmentId, projectId }: ScopedProjectRef, ref: string | null) {
   const cwd = readProject({ environmentId, projectId })?.workspaceRoot;
-  if (cwd === undefined) return null;
-  let missing = 0;
+  if (cwd === undefined) return { failed: true } as const;
   for (const name of ref === null ? [] : [ref, `origin/${ref}`]) {
     const target = { environmentId, cwd, name };
     const exists = await readRefExists(appAtomRegistry, vcsEnvironment.readRefs, target);
-    if (exists) return name;
-    if (exists === false) missing += 1;
+    if (exists === null) return { failed: true } as const;
+    if (exists) return { name };
   }
-  if (missing === 2) return undefined;
+  if (ref !== null) return { name: undefined };
   const result = await run(vcsEnvironment.readRefs, { environmentId, input: { cwd, limit: 2 } });
   return result._tag === "Success"
-    ? (result.value.refs.find((branch) => branch.current)?.name ?? null)
-    : null;
+    ? { name: result.value.refs.find((branch) => branch.current)?.name ?? null }
+    : ({ failed: true } as const);
 }
 
 /** Puts the draft on its VM with everything in it. A model that the VM lacks is not swapped for a held send. */
@@ -226,7 +227,7 @@ async function moveToVm(input: {
   readonly composerRef: { readonly current: ChatComposerHandle | null };
   readonly providers: ReadonlyArray<ServerProvider>;
   readonly m: MessageResolver;
-}) {
+}): Promise<void> {
   const { cloud, draftId, m } = input;
   const store = useComposerDraftStore.getState();
   const project = scopeProjectRef(cloud.environmentId, cloud.host.projectId);
@@ -254,7 +255,7 @@ async function moveToVm(input: {
   const before = store.getDraftSession(draftId);
   if (!before) return;
   const ref = cloudRef(before);
-  const branch = await readBaseBranch(project, ref);
+  const base = await readBaseBranch(project, ref);
   const draft = useComposerDraftStore.getState().getDraftSession(draftId);
   if (
     !draft ||
@@ -264,6 +265,17 @@ async function moveToVm(input: {
   ) {
     return;
   }
+  if (cloudRef(draft) !== ref) return moveToVm(input);
+  if ("failed" in base) {
+    setProgress(cloud.environmentId, {
+      failure: {
+        reason: "request-failed",
+        error: translatableError(msg("The branches in Cloud could not be read.")),
+      },
+    });
+    return;
+  }
+  const branch = base.name;
   if (branch === undefined && ref !== cloud.ref) {
     store.setDraftThreadContext(draftId, { cloud: withNextAttempt(cloud) });
     return;
@@ -390,9 +402,13 @@ export function useCloudDraft(input: {
   const m = useMessages();
   const cloud = (draftId !== null && !draft?.promotedTo && draft?.cloud) || null;
   const vmId = cloud?.environmentId ?? null;
-  const hasContent = useComposerDraftStore(
-    (store) => draftId !== null && composerDraftHasUserContent(store.getComposerDraft(draftId)),
+  const hasSavedContent = useComposerDraftStore(
+    (store) =>
+      cloud !== null &&
+      draftId !== null &&
+      composerDraftHasUserContent(store.getComposerDraft(draftId)),
   );
+  const hasContent = usePreparingComposerImages(draftId ?? "").length > 0 || hasSavedContent;
   const hostState = useAtomValue(cloudStateOf(cloud?.host.environmentId ?? null));
   const hostConnected = useEnvironmentConnectedWithConfig(cloud?.host.environmentId ?? null);
   const hostConnection = useAtomValue(
@@ -469,6 +485,14 @@ export function useCloudDraft(input: {
       loadBalancedEnvironmentId: null,
     });
     const selected = composerRef.current?.getSendContext();
+    if (selected?.multipleModelSelections) {
+      const { environmentId, threadId } = draft;
+      appAtomRegistry.set(
+        draftFanoutSelectionsAtom(scopedThreadKey(scopeThreadRef(environmentId, threadId))),
+        null,
+      );
+      toastManager.add({ type: "info", title: m(msg("Cloud runs one model for each message")) });
+    }
     if (!selected || canRunInCloud(selected.selectedProvider)) return;
     const settings = readEnvironment(draft.environmentId)?.serverConfig?.settings;
     const selection =
@@ -514,6 +538,8 @@ export function useCloudDraft(input: {
   };
 
   return {
+    /** The draft runs on a VM, which has one thread. */
+    active: cloud !== null,
     onEnvironmentChange,
     /** Holds a send until the draft is on its VM. Null when it can go now. */
     holdSend: (): Promise<HeldComposerSendResult> | null => {

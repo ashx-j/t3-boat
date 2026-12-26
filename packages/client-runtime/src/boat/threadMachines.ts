@@ -1,5 +1,5 @@
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
-import { repositoryGroupingKeyOf } from "@t3tools/contracts/environment";
+import { repositoryGroupingKeyOf, type ScopedProjectRef } from "@t3tools/contracts/environment";
 import * as Option from "effect/Option";
 import * as Atom from "effect/reactivity/Atom";
 
@@ -59,6 +59,19 @@ export function homeProject<TProject extends EnvironmentProject>(
     ) ??
     project
   );
+}
+
+/** Where a new thread for `ref` goes, because a VM keeps its one thread. Null without a home. */
+export function newThreadHomeRef(
+  ref: ScopedProjectRef,
+  projects: ReadonlyArray<EnvironmentProject>,
+): ScopedProjectRef | null {
+  const project = projects.find(
+    ({ environmentId, id }) => environmentId === ref.environmentId && id === ref.projectId,
+  );
+  if (project?.threadMachine !== true) return ref;
+  const home = homeProject(project, projects);
+  return home === project ? null : { environmentId: home.environmentId, projectId: home.id };
 }
 
 /** The projects without those of VMs that have a home, and which of the user's projects each of those belongs to. */

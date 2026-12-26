@@ -67,37 +67,40 @@ export function useCloudMachine(input: {
 } {
   const { draft, draftId, environmentId, machines, project } = input;
   const gt = useGT();
-  const isTriage = useComposerDraftStore((store) =>
-    draftId === null ? false : isTriagePrompt(store.getComposerDraft(draftId)?.prompt ?? ""),
-  );
-  const offered =
-    draft !== null && !input.isScratch && !isTriage && isOnGitHub(project?.repositoryIdentity);
+  const canOffer = draft !== null && !input.isScratch && isOnGitHub(project?.repositoryIdentity);
   const templates = useAtomValue(
-    templatesAtom(JSON.stringify(offered ? machines.map((machine) => machine.environmentId) : [])),
+    templatesAtom(JSON.stringify(canOffer ? machines.map((machine) => machine.environmentId) : [])),
+  );
+  const isSetUp = templates.some((template) => template?.status === "ready");
+  const offered = useComposerDraftStore(
+    (store) =>
+      isSetUp &&
+      (draftId === null || !isTriagePrompt(store.getComposerDraft(draftId)?.prompt ?? "")),
   );
   if (project === null) return { machines, host: null };
-  const host = offered
-    ? selectCloudHost(
-        machines.flatMap((machine, index) => {
-          const template = templates[index] ?? null;
-          // The machine's first project of a repository is not always the one the draft is in.
-          const projectId =
-            machine.environmentId === project.environmentId ? project.id : machine.projectId;
-          return projectId === null
-            ? []
-            : [
-                {
-                  environmentId: machine.environmentId,
-                  projectId,
-                  isPrimary: machine.isPrimary,
-                  template: template?.status ?? null,
-                  outdated: template?.status === "ready" && template.outdated,
-                },
-              ];
-        }),
-        draft.environmentId,
-      )
-    : null;
+  const host =
+    offered && draft !== null
+      ? selectCloudHost(
+          machines.flatMap((machine, index) => {
+            const template = templates[index] ?? null;
+            // The machine's first project of a repository is not always the one the draft is in.
+            const projectId =
+              machine.environmentId === project.environmentId ? project.id : machine.projectId;
+            return projectId === null
+              ? []
+              : [
+                  {
+                    environmentId: machine.environmentId,
+                    projectId,
+                    isPrimary: machine.isPrimary,
+                    template: template?.status ?? null,
+                    outdated: template?.status === "ready" && template.outdated,
+                  },
+                ];
+          }),
+          draft.environmentId,
+        )
+      : null;
   const vmId =
     draft?.cloud?.environmentId ??
     (project.threadMachine ? environmentId : null) ??

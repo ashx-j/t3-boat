@@ -1,3 +1,4 @@
+import { newThreadHomeRef } from "@t3tools/client-runtime/boat/thread-machines";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { type M, msg, T, useGT, useMessages, plural, part } from "gt-react";
 import { useSearchQueryHistoryStore } from "../searchQueryHistoryStore";
@@ -4253,8 +4254,10 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                             }}
                             newThreadDestinations={() =>
                               threadGroupDestinations({
-                                members: threads.filter(
-                                  (t) => t.group?.id === outline.group.id && t.archivedAt === null,
+                                members: threads.flatMap((t) =>
+                                  t.group?.id === outline.group.id && t.archivedAt === null
+                                    ? (newThreadHomeRef(t, projects) ?? [])
+                                    : [],
                                 ),
                                 projectLabel: (projectRef) => {
                                   const key =
