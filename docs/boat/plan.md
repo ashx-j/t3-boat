@@ -19,14 +19,13 @@ The user pastes a Boat key, sets up cloud once, picks Cloud for a project that i
 sends a message. The thread runs on a new VM and shows up live in the app. VMs do not stop
 themselves yet. Boat's auto-stop ends them.
 
-- [ ] **1.1 Workspace.** Create `cloud-threads` from `main` and push it. Make a linked worktree,
+- [x] **1.1 Workspace.** Create `cloud-threads` from `main` and push it. Make a linked worktree,
       run `vp i`, start dev by the rules in building.md and run one thread with the Replay
       provider. Done when that thread finishes and the dev runner's state folder is inside the
       worktree.
 
-- [ ] **1.2 Prove the connection on a real VM.** The pairing design rests on two things nobody
-      has tested, so this comes before any code. It needs the maintainer's permission to host a
-      port without Boat's token.
+- [x] **1.2 Prove the connection on a real VM.** The pairing design rests on two things nobody
+      has tested, so this comes before any code.
   - Start a `small` VM, install stock T3 Code with upstream's installer, start the server on all
     interfaces and host its port without a token.
   - Create a code with `t3 auth pairing create --base-url <public address> --json` and add the VM
@@ -73,75 +72,90 @@ themselves yet. Boat's auto-stop ends them.
     Boat's `GET /limits` says about the account.
   - Write a fake Boat API for tests. Make its fork start a second local server, as
     `scripts/scenarios/second-server.ts` does, so the later steps run end to end with no VM.
-  - Done when the page accepts a real key in dev and shows the account.
+  - The maintainer has given a key with the nine actions from design.md and no environment limit.
+    It is on the build machine and not in the repository. design.md says what it could do.
+  - Done when the page accepts that key in dev and shows the account.
 
 - [ ] **1.5 Cloud mode on a VM.** What this server does when it runs on a thread VM.
-      `T3CODE_ENVIRONMENT_MACHINE_KIND=cloud` already marks the machine.
-  - Start the Boat code with `ServerActivation.forkParked`
-    (`apps/server/src/serverActivation.ts`), so nothing runs before recovery ends or while an
-    update is being checked.
-  - Boat puts its variables, and the ones from the fork request, in a file that only login shells
-    load. `readLoginShellVariables` in `apps/server/src/os-jank.ts` reads named variables from
-    the login shell. Read the Claude and Codex sign-in variables there before the application
-    loads, because a provider copies the environment when it is built
-    (`apps/server/src/serverStartup.ts`).
-  - Write the environment id from the fork request into the state folder before the server
-    creates one (`apps/server/src/environment/ServerEnvironment.ts`). Set the display name with
-    `T3CODE_ENVIRONMENT_LABEL`.
-  - A service listens on loopback by default. Set `T3CODE_HOST` so Boat's proxy can reach it,
-    and host the port from inside the VM. Boat's `host` command works there with the VM's own
-    token.
-  - On first boot, clone the project and create it. Call `ProjectCloneTracker.start` with your
-    own `createProject` and `onCloned`. The app's are inline in `apps/server/src/ws.ts`. Pass an
-    HTTPS URL, because the clone tries SSH first. Pass the project's setup scripts in the fork
-    request, because the server reads scripts from settings and ignores `t3.json`.
-  - Report the VM as ready only after the clone. A launch during the clone fails.
-  - Keep a full clone. The clone arguments are fixed in `SourceControlRepositoryService.ts`, and
-    design.md says why they stay.
+  - `apps/server/src/boat/` gets the schema of the fork request's variable `T3_BOAT_VM`. It
+    carries a version, the request id, the environment id and the project: id, title, HTTPS
+    repository URL, ref, subdirectory and the resolved scripts. `resolveProjectScripts` in
+    `packages/shared/src/projectScripts.ts` resolves them on the user's machine, because the server
+    reads scripts from settings and ignores `t3.json`.
+  - The server reads the variable from the login shell with `readLoginShellVariables`
+    (`apps/server/src/os-jank.ts`), or its stored copy. Nothing happens on a server without one.
+  - Write the environment id into the state folder before `ServerEnvironment.ts` creates one. A
+    server that already has another id refuses to start as this VM.
+  - The preparation starts with `ServerActivation.forkParked` (`apps/server/src/serverActivation.ts`),
+    so nothing runs before recovery ends or while an update is being checked. It hosts T3's port
+    with Boat's `host` command, clones with `SourceControlRepositoryService.cloneRepository` over
+    HTTPS into a temporary folder, checks that the ref exists, moves the checkout into place and
+    creates the project. It records each phase and the reason of a failure on disk. After a
+    restart it continues from the record, and a finished checkout is never cloned again.
+  - The descriptor gets an optional capability `threadMachine`.
   - Done when a second local server in cloud mode, given a fake fork request, clones a public
-    repository and answers under the given id and name.
+    repository and answers under the given id and name, also when it is killed during the clone.
 
 - [ ] **1.6 The template.**
   - A service builds the template on Boat: new VM, this server's own version through the
-    installer, the service configuration in `~/.t3/service.env`, stop, and a label that marks it
-    as the template and names its version.
-  - T3 starts on a VM only when the fork request names it a thread VM. A template that boots for
-    an update then starts nothing. Record this in design.md, where it settles the open point
-    about updating a template.
+    installer, the service, stop, and labels that mark it as the template and name its version.
+  - The `ExecCondition` goes onto the VM before the service, because `t3 service install` starts
+    the service. While the template is being built, the condition fails at once. On a fork, Boat's
+    variables were there 1 second before the user's services started, so a short wait is enough.
+    Wait for the variables file on every boot, also when the VM has its stored copy of the request.
+  - `service.env` sets `T3CODE_ENVIRONMENT_MACHINE_KIND=cloud`, `T3CODE_ENVIRONMENT_LABEL=Cloud`
+    and `T3CODE_HOST=0.0.0.0`. T3's settings on the template point Claude and Codex at a wrapper
+    that loads `/run/ascii-secrets/env.sh`, so an agent also gets the variables the user set in
+    Boat. `/etc/boat-exact-stop` turns on exact stops.
+  - Before the stop, check that the state folder holds no `environment-id` and no recovery copy.
   - Reach it from the Cloud page as "Set up cloud", with progress, and as an MCP tool.
   - Done when a fork of the new template answers as a T3 server with its own identity and a
     second fork has a different one.
 
 - [ ] **1.7 A VM for a project.** The server side of the user picking Cloud.
-  - Fork the template with a new environment id, the name, the repository URL and ref, and the
-    setup scripts. Label the VM with its role, the environment id and the project. Send an
-    idempotency key, so a retry cannot make two VMs.
-  - Wait until the VM answers as the expected environment. Retry while it answers 503 or
-    nothing, for up to 30 seconds.
+  - Fork the template with the variable from step 1.5. The request id becomes the environment id
+    and Boat's idempotency key, so a retry finds the same VM. Label the VM with its role, the
+    environment id, the repository and the version. An environment variable of the server can add
+    labels, so that VMs of a dev server carry `t3boat=dev`.
+  - Compare the template's version label with this server first. A template from another version may
+    not understand the request, so the user is asked to update it.
+  - Wait until the VM answers as the expected environment and its record says that the project is
+    ready. Boat's exec reads the record. Give the start and the clone their own time limits, and
+    each request a short one, because a VM that sleeps lets a request hang. If the service was
+    skipped, start it once through exec. If the VM is stopped, resume it.
   - Create a pairing code on the VM through Boat's exec with
-    `t3 auth pairing create --base-url <public address> --json`. Return the address, the id and
-    the code. Never log the code.
-  - Expose one RPC with a declared scope, and the matching MCP tool.
+    `t3 auth pairing create --base-url <public address> --json`. Create a new one for each call.
+    Return the address, the ids and the code. Never log the code.
+  - Expose one RPC with a declared scope. A second call with the same request id joins the first.
+  - The MCP tool starts a cloud thread with a message and returns the thread, not the code. The
+    server can start it on the VM with `t3 thread start` through exec.
   - Done with the fake Boat API when the RPC returns a pairing for a second local server that
     has the project cloned.
 
 - [ ] **1.8 Cloud in the app.**
   - The machine selector gets a Cloud entry beside its two special entries
-    (`apps/web/src/components/BranchToolbarEnvironmentSelector.tsx`). Show it when the server has
-    a key and a template and the project has a GitHub remote.
-  - Picking it calls the RPC, shows progress in the composer, and registers the VM without a
-    prompt through `ConnectionOnboarding.registerPairing` with `expectedEnvironmentId`
-    (`packages/client-runtime/src/connection/`).
-  - The existing path does the rest. The draft points at the VM and its copy of the project
-    (`useDraftEnvironmentRouting.ts`), and sending calls `orchestration.launchThread` on the
-    VM's own connection.
-  - Keep VMs out of the machine list and the machine picker.
+    (`apps/web/src/components/BranchToolbarEnvironmentSelector.tsx`). `BranchToolbar.tsx` has a
+    second menu for narrow windows, and both are hidden today when the project is on one machine
+    only. Show Cloud when the server has a key and a template and the project has a GitHub remote.
+  - A cloud draft stays on the user's machine until its VM is ready. The VM starts once the draft
+    has text. Then the app registers the VM without a prompt through
+    `ConnectionOnboarding.registerPairing` with `expectedEnvironmentId`
+    (`packages/client-runtime/src/connection/`) and moves the draft to the VM's project
+    (`useDraftEnvironmentRouting.ts`).
+  - A send before that waits, the way a send waits for load balancing today (`refreshBeforeSend`
+    and `waitBeforeSend` in `useComposerSend.ts`). A draft that was not delivered keeps its text,
+    also after a failure or when the user leaves.
+  - Keep VMs out of the machine list, the picker, load balancing, handoff targets
+    (`apps/web/src/hooks/useLogicalProjectEnvironments.ts` feeds the last three), the choice of
+    machine for a new thread (`packages/client-runtime/src/state/newThreadProject.ts`) and
+    settings for all machines. Remember on the client which environments are VMs.
   - Done with the fake Boat API and the Replay provider when picking Cloud and sending runs the
     thread on the second server.
 
 - [ ] **1.9 Check on real VMs.** Build the template from a release of `cloud-threads`. In the
       dev web client, pick Cloud for a small public repository, send a short prompt to the
-      cheapest Claude model and watch it finish. Repeat with a private repository. Record a clip
+      cheapest Claude model and watch it finish. Repeat with a private repository, once the
+      maintainer has given Boat's GitHub connection access to one. Record a clip
       with the `record-feature-clip` skill and write the timings into design.md. Then show the
       maintainer.
 
@@ -166,6 +180,8 @@ the app says "asleep" in between.
     Make the durations configurable for tests.
   - Before the stop, write what the VM waits for and when the next timer is due into Boat's
     labels. Setting labels replaces all of them, so send the full set.
+  - Boat runs `~/.boat/pre-stop` before every stop, also when its auto-stop ends the VM. Put the
+    checkpoint there too, so that path does not lose data.
   - Then checkpoint the database with `PRAGMA wal_checkpoint(TRUNCATE)`, as
     `DatabaseMaintenance.ts` does, and sync the disk. SQLite does not sync each commit here, so
     a stop that cuts power can lose the last 30 seconds.
@@ -175,6 +191,7 @@ the app says "asleep" in between.
 
 - [ ] **2.3 Wake from the user's machine.**
   - Read a VM's state from Boat without touching the VM. Wake it with a resume, then wait for T3.
+  - A resume with `freshMachine` forces a cold wake, which saves the 10 minutes in a test.
   - A wake within about 10 minutes keeps the process. A later one restarts the server, and then
     a turn that was cut resumes by itself (`continueThreadsAfterServerUpdate`), a pending
     question survives and its answer starts a new run, and a pending approval is lost.
@@ -199,10 +216,11 @@ Each gets its steps when its turn comes. This is what is known now.
 
 The user sends and can close the app at once. Attachments and work that GitHub lacks go along.
 
-- A plain prompt on pushed code fits in the fork request, which returned in 0.4 seconds.
-- For anything else, the user's server delivers once the VM answers, so it needs its own way
-  into the VM. A peer link made with a code from exec (`PeerLinks.link`, full access) lets it
-  launch, send and upload.
+- The user's server delivers the message once the VM is ready, so it needs its own way into the
+  VM. Boat's exec takes up to 5 MB on standard input and needs no T3 session, so `t3 thread start`
+  through exec may be enough for text. A peer link made with a code from exec (`PeerLinks.link`,
+  full access) lets it launch, send and upload.
+- A repeated delivery reuses the same thread, message and command ids. T3 then recognises it.
 - Work that GitHub lacks travels as the move bundle: `HandoffGit.pack` on the user's machine,
   upload, `HandoffGit.apply` on the VM, then a launch with `existing_worktree`. The limit is 50
   MiB. Ignored files and LFS contents stay behind.

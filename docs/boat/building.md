@@ -89,8 +89,11 @@ once. If the job itself runs out of time, raise its limit in `ci.yml`.
 - Fork a template, never resume one. If a template has to boot for an update, T3 must not start
   on it, because a template that ran T3 once gives every fork the same identity. Check that the
   state folder holds no `environment-id` before you stop a template.
-- The design hosts T3's port on a VM without Boat's access token. Do that only once the
-  maintainer has allowed it, only for T3's port, and only on sandboxes with the label above.
+- The maintainer has allowed hosting T3's port on a test VM without Boat's access token,
+  because the design needs it. Host nothing else that way, and only on sandboxes with the label
+  above.
+- The feature takes a Boat API key. Ask the maintainer for one when a step first needs a real
+  key, through the harness's secret request and never in chat.
 - Test threads run on the maintainer's own subscriptions. Use the cheapest Claude model and
   short prompts.
 - Write the VM time that each check used into its pull request.
@@ -114,7 +117,7 @@ Ask only for these. For everything else, decide, write the decision under Propos
 - A change to anything that `design.md` lists under Decided.
 - The end of a milestone. Show it working, then wait for the word to merge `cloud-threads` into
   `main`.
-- Permission to host T3's port without Boat's token, before the first VM test.
+- A Boat API key, when a step first needs a real one.
 - Boat refuses to start a VM because the account is out of compute.
 - A cost that keeps running, such as an always-on VM.
 - How the Boat key gets from one machine to another, before that is built.
