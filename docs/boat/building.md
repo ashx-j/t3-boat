@@ -96,7 +96,7 @@ Use the cheapest test that can show the behaviour.
 2. A local run with no VM and no model. `vp run dev` registers the Replay provider, which plays
    recorded agent turns. `scripts/scenarios/second-server.ts` starts a second paired server,
    which can stand in for a VM.
-   For cloud threads, run `vp run dev:boat <new folder>` and open the pairing URL it prints in a
+   For cloud threads, run `node scripts/dev-boat.ts <new folder>` and open the pairing URL it prints in a
    browser on the same machine. It starts a fake Boat that already has a finished template, and a
    dev server with a key and a public GitHub project. Each thread VM is a second T3 server from this
    checkout with the Replay provider. Ctrl-C stops all of it. The same folder goes on where it

@@ -1,6 +1,6 @@
 // Development only: cloud threads without Boat and without a model. Serves the fake Boat with a
 // template in it, and a dev server that has its key and a GitHub project. Every VM is a second T3
-// server from this checkout. Usage: vp run dev:boat <new folder>. Ctrl-C stops all of it. The same
+// server from this checkout. Usage: node scripts/dev-boat.ts <new folder>. Ctrl-C stops all of it. The same
 // folder goes on where it stopped; delete it when done.
 import * as NodeRuntime from "@effect/platform-node/NodeRuntime";
 import * as NodeServices from "@effect/platform-node/NodeServices";
