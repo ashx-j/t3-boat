@@ -12,7 +12,6 @@ import {
   type ServerSettings,
   type ServerSettingsPatch,
 } from "@t3tools/contracts/settings";
-import * as Option from "effect/Option";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
 import * as AtomRegistry from "effect/reactivity/AtomRegistry";
@@ -64,8 +63,8 @@ const {
   registryState: {
     registry: null as AtomRegistry.AtomRegistry | null,
     catalogAtom: null as Atom.Writable<
-      { readonly entries: ReadonlyMap<EnvironmentId, { readonly profile: Option.Option<never> }> },
-      { readonly entries: ReadonlyMap<EnvironmentId, { readonly profile: Option.Option<never> }> }
+      { readonly entries: ReadonlyMap<EnvironmentId, { readonly environmentId: EnvironmentId }> },
+      { readonly entries: ReadonlyMap<EnvironmentId, { readonly environmentId: EnvironmentId }> }
     > | null,
     connectionAtoms: new Map<
       EnvironmentId,
@@ -270,7 +269,7 @@ function setEnvironment(id: EnvironmentId, state: Partial<MockEnvState> = {}) {
   );
   registry.set(registryState.catalogAtom!, {
     entries: new Map(
-      [...registryState.envs.keys()].map((envId) => [envId, { profile: Option.none() }]),
+      [...registryState.envs.keys()].map((envId) => [envId, { environmentId: envId }]),
     ),
   });
 }
@@ -315,7 +314,7 @@ function setup({
 
   registryState.registry = AtomRegistry.make();
   registryState.catalogAtom = Atom.make<{
-    readonly entries: ReadonlyMap<EnvironmentId, { readonly profile: Option.Option<never> }>;
+    readonly entries: ReadonlyMap<EnvironmentId, { readonly environmentId: EnvironmentId }>;
   }>({ entries: new Map() }).pipe(Atom.keepAlive);
   registryState.connectionAtoms.clear();
   registryState.settingsAtoms.clear();

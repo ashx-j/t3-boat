@@ -8,11 +8,12 @@ import type { EnvironmentProject } from "../state/models.ts";
 
 /** Whether the connection leads to the VM of one cloud thread. The saved profile remembers it, so this holds while the VM sleeps. */
 export function isThreadMachine(
-  entry: Pick<ConnectionCatalogEntry, "profile" | "alternateRoutes"> | undefined,
+  entry: Pick<ConnectionCatalogEntry, "target" | "profile" | "alternateRoutes"> | undefined,
 ): boolean {
   if (entry === undefined) return false;
   return [entry, ...(entry.alternateRoutes ?? [])].some(
-    ({ profile }) =>
+    ({ target, profile }) =>
+      target._tag === "BearerConnectionTarget" &&
       Option.isSome(profile) &&
       profile.value._tag === "BearerConnectionProfile" &&
       profile.value.threadMachine === true,
