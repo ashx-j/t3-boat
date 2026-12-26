@@ -1,0 +1,119 @@
+# Building in this fork
+
+This fork adds cloud threads on Boat to T3 Code. [design.md](design.md) says what gets built and
+why. [plan.md](plan.md) lists the steps in order while the build is running. This page holds the
+rules for working here. Where it disagrees with [AGENTS.md](../../AGENTS.md), this page wins.
+
+## Branches
+
+- `main` is upstream's main plus this fork's merged work. It changes in two ways: a merge from
+  upstream, and a merge of the build branch that the maintainer asked for.
+- `cloud-threads` is the build branch. Every step of the plan is a pull request against it.
+- Open pull requests in this repository only. In a fork, `gh pr create` targets upstream unless
+  told otherwise, so always pass `--repo` with the repository of `origin` and
+  `--base cloud-threads`.
+- Merge your own pull request into `cloud-threads` once CI passes and a review by a second agent
+  has no finding that matters. Squash it.
+- Nothing reaches upstream's repository without the maintainer's word: no pull request, issue,
+  discussion or comment.
+
+## Staying close to upstream
+
+- Sync before each step. Merge `upstream/main` into `main`, push, then merge `main` into
+  `cloud-threads`. Use a merge commit. A squash or a rebase of a sync turns upstream's history
+  into one commit and breaks every later sync.
+- After a sync, check that CI names no runner the fork lacks. This command must print no
+  `runs-on` line:
+  `grep -n blacksmith .github/workflows/ci.yml .github/workflows/mobile-fingerprint-check.yml`
+- Boat code lives in folders of its own, starting with `apps/server/src/boat/`. An upstream file
+  gets the smallest hook that calls into them.
+- T3's internal names stay: `~/.t3`, `T3CODE_`, the `t3` command and `t3code://`.
+- Never change `ORCHESTRATION_PROTOCOL_VERSION`. A client and a server need the same number, so
+  a change cuts the fork off from stock apps and from every VM that has not updated. Announce a
+  new ability with a capability on the environment.
+
+## Which of upstream's rules apply
+
+`AGENTS.md` and the internal docs apply, with these differences.
+
+- **Clients.** Web and desktop get the feature. The two mobile apps get no Boat screens in the
+  first version. Logic that does not render still goes in `packages/client-runtime`, and the
+  mobile apps must keep building.
+- **Pull requests.** A pull request against `cloud-threads` is the normal way to land a step.
+  Keep the body short: what changed, why, and what you ran.
+- **Plans.** `plan.md` is committed on purpose. Delete it in the change that finishes the last
+  step.
+
+## The live T3 Code on the build machine
+
+The machine you build on usually runs a real T3 Code, and that T3 Code started your shell. This
+fork uses the same names, so a careless command acts on that install.
+
+- Work in a linked git worktree next to the main checkout. A dev server in a linked worktree
+  keeps its state in `<worktree>/.t3/userdata`.
+- Clear the inherited variables first:
+  `unset T3CODE_HOME T3_BOOT_SERVICE_UNIT T3_SERVICE_LAUNCHER_CONTEXT T3CODE_THREAD_ID`
+- Start dev with `vp run dev --home-dir "$PWD/.t3" --no-seed`. Without `--no-seed`, the first
+  start copies the live database into your worktree. `--dry-run` prints the folders and ports it
+  would use.
+- Call the server and the command line as `node apps/server/src/bin.ts` with
+  `--base-dir "$PWD/.t3"`.
+- Never run the installed `t3` command there. It talks to the live server.
+- Never run `t3 service` there. A user has one service unit, so an install replaces the live
+  one. Test the service on a VM.
+
+## Testing
+
+Use the cheapest test that can show the behaviour.
+
+1. A unit test against a fake Boat API. Most of the feature is a decision about one of Boat's
+   answers.
+2. A local run with no VM and no model. `vp run dev` registers the Replay provider, which plays
+   recorded agent turns. `scripts/scenarios/second-server.ts` starts a second paired server,
+   which can stand in for a VM.
+3. A real VM, for what the first two cannot show: Boat's own behaviour, the service, sign-ins,
+   sleep and wake.
+
+Before a push, run `vp run check:changed` and the test files you touched. CI runs the full
+suite. Give a visible change one pass in a real client with the `test-t3-app` skill.
+
+## Real VMs
+
+- Give every sandbox you create the label `t3boat=dev`, the `small` size and an auto-stop of 30
+  minutes or less. Delete it when the check ends. List sandboxes by that label, and never touch
+  one without it.
+- Fork a template, never resume one. If a template has to boot for an update, T3 must not start
+  on it, because a template that ran T3 once gives every fork the same identity. Check that the
+  state folder holds no `environment-id` before you stop a template.
+- The design hosts T3's port on a VM without Boat's access token. Do that only once the
+  maintainer has allowed it, only for T3's port, and only on sandboxes with the label above.
+- Test threads run on the maintainer's own subscriptions. Use the cheapest Claude model and
+  short prompts.
+- Write the VM time that each check used into its pull request.
+- Keep the Boat key, sign-in tokens and the pairing code of a VM that still exists out of logs,
+  pull requests and docs.
+- Boat's docs for agents start at <https://docs.boat.dev/llms.txt>.
+
+## A public repository
+
+- Keep machine names, network addresses, home folder paths, account names and private
+  repositories out of code, docs, commit messages, pull requests, screenshots and recordings.
+- Upstream's [TRADEMARK.md](../../TRADEMARK.md) asks a published fork to use its own branding
+  and to say plainly that it is unofficial. The README says so. A build that other people install
+  needs its own name and icons first.
+
+## When to ask the maintainer
+
+Ask only for these. For everything else, decide, write the decision under Proposed in
+`design.md` with its reason, and go on.
+
+- A change to anything that `design.md` lists under Decided.
+- The end of a milestone. Show it working, then wait for the word to merge `cloud-threads` into
+  `main`.
+- Permission to host T3's port without Boat's token, before the first VM test.
+- Boat refuses to start a VM because the account is out of compute.
+- A cost that keeps running, such as an always-on VM.
+- How the Boat key gets from one machine to another, before that is built.
+- A name and icons, before a build is published for other people.
+- Anything on upstream's repository.
+- Anything that deletes or changes what you did not create.

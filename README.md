@@ -1,3 +1,5 @@
+> **Unofficial fork.** This repository is a fork of [T3 Code](https://github.com/pingdotgg/t3code) that adds cloud threads on [boat.dev](https://boat.dev). It is a work in progress. It is not affiliated with, endorsed by or maintained by T3 Tools, Inc. The design is in [docs/boat/design.md](docs/boat/design.md).
+
 <p align="center">
   <a href="https://t3.codes">
     <img src="./assets/prod/t3-black-web-icon-192x192.png" width="80" height="80" alt="T3 Code logo" />
