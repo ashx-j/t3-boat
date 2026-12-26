@@ -40,18 +40,20 @@ Decided:
 - The key stays off thread VMs for now. An agent in a cloud thread cannot start another VM, and its
   subagents share its VM. Letting VMs start more VMs when one runs out of compute is a topic for
   later.
+- The key is not limited to one Boat environment.
 
 Proposed:
 
 - The key carries eight actions: `sandbox.create`, `sandbox.read`, `sandbox.fork`,
   `sandbox.resume`, `sandbox.stop`, `sandbox.update`, `sandbox.delete-own` and `exec`. A fork
-  needs both `sandbox.create` and `sandbox.fork`.
+  needs both `sandbox.create` and `sandbox.fork`. The test of this list used a key that was
+  limited to one environment.
 
-Whether the key is also limited to one Boat environment is open. A limited key cannot reach the
-user's other sandboxes, but the test found three costs. The template has to sit inside that
-environment. A new environment withholds every sign-in and the VM's own Boat key until its "safe
-for third parties" setting is turned off. A fork or a resume has to name the environment to pick
-up a changed setting. The default environment has none of these costs.
+A key limited to one environment cannot reach the user's other sandboxes, but the test found
+three costs. The template has to sit inside that environment. A new environment withholds every
+sign-in and the VM's own Boat key until its "safe for third parties" setting is turned off. A
+fork or a resume has to name the environment to pick up a changed setting. Without the limit,
+the template and the VMs stay in the default environment, which has none of these costs.
 
 "Sign in with Boat" lost against the key for two reasons. Two places that renew the same sign-in
 end it, so it cannot be copied between machines. An app signed in this way can never create API
@@ -231,12 +233,13 @@ Proposed:
 Any sandbox that sleeps needs two small changes in T3 Code, and both are planned as PRs to
 upstream. A machine can be asleep. Today the app says a stopped machine "is reconnecting" and
 then that it "did not answer", with a "Retry now" button, while the thread's working timer keeps
-counting. A machine can say how to wake it, and T3 does that before it sends a message. A
-discussion that proposes both is drafted and not posted.
+counting. A machine can say how to wake it, and T3 does that before it sends a message.
+
+Upstream closes feature PRs from outside its team unless a maintainer asks for one, so a PR for
+either change needs a yes in a discussion first. That discussion is drafted and not posted.
 
 ## Open design points
 
-- Whether the key is limited to one Boat environment. See [Boat access](#boat-access).
 - How the key travels between the user's machines.
 - How a client pairs with a new VM, and how a second device learns that the VM exists. The link
   that `t3 pair` prints on a VM uses the VM's private address, so T3 has to build the link with
@@ -339,6 +342,7 @@ A third round used the T3 web app in a browser, on a VM in an environment other 
 
 - "Retry now" after a cold wake, and answering a question while the VM is asleep.
 - Why the T3 service restarted once right after a fork.
+- The eight actions on a key with no environment limit.
 - A wake within 10 minutes that lands on a different machine. Boat says it usually returns the
   same one, so T3 has to handle the cold case every time.
 - The lifetime of the Claude token. The server should read it when each agent session starts, not
