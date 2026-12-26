@@ -11,7 +11,6 @@
     "dev:web": "node scripts/dev-runner.ts dev:web",
     "dev:marketing": "vp run --filter @t3tools/marketing dev",
     "dev:desktop": "node scripts/dev-runner.ts dev:desktop",
-    "dev:boat": "node scripts/dev-boat.ts",
     "dev:boat-vm": "node scripts/boat-thread-vm.ts",
     "dev:fake-boat": "node scripts/dev-fake-boat.ts",
     "dev:fake-github": "node scripts/dev-fake-github.ts",

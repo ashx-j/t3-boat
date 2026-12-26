@@ -106,7 +106,7 @@ useful yet, and the atoms in `packages/client-runtime/src/state/boat.ts`.
 - [x] **1.7 A VM for a project.** The server side of the user picking Cloud.
       `BoatThreadVms` in `apps/server/src/boat/` starts a VM, pairs with it and sends it a first
       message. The tool `t3_cloud_thread_start` gives agents the last one.
-      `vp run dev:boat <new folder>` starts everything that steps 1.8 and later need, without Boat
+      `node scripts/dev-boat.ts <new folder>` starts everything that steps 1.8 and later need, without Boat
       and without a model. building.md says how. It needs step 1.6, because until then the server
       finds no template.
 
