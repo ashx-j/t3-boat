@@ -9,6 +9,9 @@ Each section lists what the maintainer decided and what was proposed and not obj
 proposal can still change. [Evidence](#evidence) says what was measured, what comes from Boat's
 docs and what nobody has tested. Rewrite the affected text when a decision changes.
 
+[building.md](building.md) holds the rules for working in this fork, and [plan.md](plan.md) the
+order of work.
+
 ## Ground rules
 
 Decided:
@@ -80,6 +83,31 @@ Proposed:
 One VM per thread was chosen over one shared cloud machine because every thread gets its own CPU
 and memory, the cost follows use, and one thread cannot disturb another's checkout or processes.
 
+## Reaching a VM
+
+Proposed:
+
+- T3's port on a VM is hosted without Boat's access token. Boat's protected link refuses a write
+  or a WebSocket that comes from another site, so an app that is served from anywhere but the VM
+  could not use it. T3's pairing and sessions stay the only lock, as the ground rules say.
+- The machine that forks a VM sets the VM's environment id and display name before T3 first
+  starts there. It then knows which server it expects, and the name stays fixed when the hostname
+  changes.
+- A machine with the Boat key creates a one-time pairing code on the VM through Boat's exec, with
+  the public address as the code's base URL. The client checks the environment id and redeems the
+  code without asking the user. T3 Code's desktop app pairs with an SSH host in the same way.
+- Boat is the directory. Any machine with the key lists the user's VMs from Boat and creates a
+  code for a client that is connected to it. A second device learns of a VM through one of those
+  machines.
+- With no such machine reachable, a paired client can still create a code for another device on
+  the VM itself. T3 Code has this today.
+- A VM is not listed as a machine. The client shows cloud threads and keeps their VMs out of the
+  machine list, where one entry per thread would bury the user's own machines.
+
+Two other routes were rejected. Working through the user's own server over a peer link stops
+everything when that machine is off, and that relay only reads today. A credential planted in
+the fork request passes a secret through Boat and does not help a second device.
+
 ## Getting code onto a VM
 
 Decided:
@@ -89,8 +117,9 @@ Decided:
 
 Proposed:
 
-- The clone and the project's setup start as soon as the VM boots, before the user sends. The
-  clone fetches file contents on demand, so a long history does not slow it.
+- The clone and the project's setup start as soon as the VM boots, before the user sends. It is
+  a full clone. Fetching file contents on demand saved 0.7 seconds on a large monorepo, which
+  does not pay for a change to T3's clone code.
 - The bundle from T3's thread move carries what GitHub does not have: unpushed commits,
   uncommitted changes and untracked files, up to 50 MB.
 - Ignored files such as `.env` do not travel, as in a new worktree on the user's own machine.
@@ -241,10 +270,8 @@ either change needs a yes in a discussion first. That discussion is drafted and 
 ## Open design points
 
 - How the key travels between the user's machines.
-- How a client pairs with a new VM, and how a second device learns that the VM exists. The link
-  that `t3 pair` prints on a VM uses the VM's private address, so T3 has to build the link with
-  the public one.
 - How the template gets a new T3 version without ever starting T3.
+- When a thread's VM is deleted.
 
 ## Evidence
 
@@ -337,8 +364,36 @@ A third round used the T3 web app in a browser, on a VM in an environment other 
   background. A fork of a running VM uses a background snapshot that can miss the last minute of
   writes.
 - Boat refreshes the Claude token before every VM start.
+- A hosted port is protected by default. The link carries a token that Boat turns into a cookie.
+  With the cookie, Boat refuses a write or a WebSocket whose `Origin` is another site.
+
+### From T3 Code's source, not tested
+
+Read on 2026-12-26 in T3 Code's main branch.
+
+- `t3 auth pairing create --base-url <url> --json` creates a pairing code for a given public
+  address and does not need a running server. `t3 pair` picks the machine's first network address
+  instead, which is why it printed a private one.
+- A pairing code works once and lasts 5 minutes by default. A session that is bound to a device
+  key renews itself and ends after 30 days without use.
+- The server takes its environment id from a file in its state folder and creates the file on
+  first start only if it is missing. The display name comes from a setting, then from
+  `T3CODE_ENVIRONMENT_LABEL`, then from the hostname. `T3CODE_ENVIRONMENT_MACHINE_KIND=cloud`
+  marks the machine as a cloud machine.
+- A client adds a machine in code through one registration call. Asking the user first happens
+  only in the interface.
+- A server cannot tell a connected client to add another machine. Saved machines sync between
+  devices only through T3 Connect.
+- A paired client can ask the server it is paired with for a pairing code for another device.
+- The client can reconnect at once in code. It already does this while a server updates.
+- The server checks a device-bound session against the address of the request. It accepts a
+  forwarded protocol and no forwarded host.
 
 ### Not tested yet
+
+- Whether Boat's proxy passes the `Host` header on unchanged. If it does not, a device-bound
+  session fails on a VM's public address.
+- Pairing an app that is served from another address with a VM.
 
 - "Retry now" after a cold wake, and answering a question while the VM is asleep.
 - Why the T3 service restarted once right after a fork.
