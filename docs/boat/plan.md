@@ -25,8 +25,7 @@ themselves yet. Boat's auto-stop ends them.
       worktree.
 
 - [ ] **1.2 Prove the connection on a real VM.** The pairing design rests on two things nobody
-      has tested, so this comes before any code. It needs the maintainer's permission to host a
-      port without Boat's token.
+      has tested, so this comes before any code.
   - Start a `small` VM, install stock T3 Code with upstream's installer, start the server on all
     interfaces and host its port without a token.
   - Create a code with `t3 auth pairing create --base-url <public address> --json` and add the VM
@@ -73,7 +72,9 @@ themselves yet. Boat's auto-stop ends them.
     Boat's `GET /limits` says about the account.
   - Write a fake Boat API for tests. Make its fork start a second local server, as
     `scripts/scenarios/second-server.ts` does, so the later steps run end to end with no VM.
-  - Done when the page accepts a real key in dev and shows the account.
+  - Ask the maintainer for a key with the eight actions from design.md and no environment
+    limit. design.md lists that combination as untested, so say what it could and could not do.
+  - Done when the page accepts that key in dev and shows the account.
 
 - [ ] **1.5 Cloud mode on a VM.** What this server does when it runs on a thread VM.
       `T3CODE_ENVIRONMENT_MACHINE_KIND=cloud` already marks the machine.
