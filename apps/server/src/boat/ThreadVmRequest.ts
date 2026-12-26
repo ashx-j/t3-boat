@@ -1,0 +1,116 @@
+import { EnvironmentId, ProjectId, TrimmedNonEmptyString } from "@t3tools/contracts/baseSchemas";
+import { ProjectScript } from "@t3tools/contracts/project";
+import * as Effect from "effect/Effect";
+import * as Schema from "effect/Schema";
+
+/** The variable of Boat's fork request that carries a `ThreadVmRequest`. */
+export const THREAD_VM_REQUEST_VARIABLE = "T3_BOAT_VM";
+
+/**
+ * Set to `1` in the T3 service's own environment on the template, next to
+ * `T3CODE_ENVIRONMENT_MACHINE_KIND=cloud`. Every shell on a VM sees `T3_BOAT_VM`, so without this a
+ * T3 server that someone starts by hand there would take the VM's identity as well.
+ */
+export const THREAD_VM_MARKER_VARIABLE = "T3_BOAT_THREAD_VM";
+
+const GITHUB_REPOSITORY_URL =
+  /^https:\/\/github\.com\/[A-Za-z0-9][A-Za-z0-9_-]*\/(?!\.{1,2}(?:\.git)?$)(?!\.git$)[A-Za-z0-9._-]+$/;
+
+const GitHubRepositoryUrl = Schema.String.check(
+  Schema.isMaxLength(300),
+  Schema.isPattern(GITHUB_REPOSITORY_URL, {
+    expected: "https://github.com/<owner>/<repository> without credentials",
+  }),
+);
+
+// The rules of `git check-ref-format --branch`, which also keep a name from reading as an option.
+const isBranchName = (name: string) =>
+  name !== "HEAD" &&
+  name !== "@" &&
+  !name.startsWith("-") &&
+  !name.endsWith(".") &&
+  !name.includes("..") &&
+  !name.includes("@{") &&
+  !/[~^:?*[\\]/.test(name) &&
+  Array.from(name).every((character) => character > " " && character !== "\x7f") &&
+  name
+    .split("/")
+    .every((part) => part.length > 0 && !part.startsWith(".") && !part.endsWith(".lock"));
+
+const BranchName = Schema.String.check(
+  Schema.isMaxLength(250),
+  Schema.makeFilter(isBranchName, { expected: "a Git branch name" }),
+);
+
+const isPathInsideCheckout = (path: string) =>
+  !path.includes("\\") &&
+  !path.includes("\0") &&
+  path.split("/").every((part) => part.length > 0 && part !== "." && part !== "..");
+
+const CheckoutSubdirectory = Schema.String.check(
+  Schema.isMaxLength(1024),
+  Schema.makeFilter(isPathInsideCheckout, {
+    expected: "a relative path inside the checkout, with / between its folders",
+  }),
+);
+
+/**
+ * What a VM has to know to become the machine of one cloud thread. The machine that forks the VM
+ * writes it and the VM reads it. Fields that a VM does not know are ignored. Raise `version` only
+ * for a change that an older VM must refuse.
+ */
+export const ThreadVmRequest = Schema.Struct({
+  version: Schema.Literal(1),
+  /** Also Boat's idempotency key, so a repeated request finds the same VM. */
+  requestId: TrimmedNonEmptyString,
+  /** The id this VM's server answers under. */
+  environmentId: EnvironmentId,
+  project: Schema.Struct({
+    id: ProjectId,
+    title: TrimmedNonEmptyString,
+    repositoryUrl: GitHubRepositoryUrl,
+    /**
+     * A branch on `origin`, without `origin/`, or null for the repository's default branch. Tags
+     * and commits are refused: a thread starts from the branch the project has checked out, and
+     * those leave it without one.
+     */
+    ref: Schema.NullOr(BranchName),
+    /** The project's folder in the checkout, or null for its root. The root also stands in for a folder the branch lacks. */
+    subdirectory: Schema.NullOr(CheckoutSubdirectory),
+    /** As `resolveProjectScripts` gives them on the user's machine. */
+    scripts: Schema.Array(ProjectScript),
+  }),
+});
+export type ThreadVmRequest = typeof ThreadVmRequest.Type;
+
+// Boat writes the variable into a shell file, and base64url needs no quoting there.
+const ThreadVmRequestValue = Schema.StringFromBase64Url.pipe(
+  Schema.decodeTo(Schema.fromJsonString(ThreadVmRequest)),
+);
+
+export class ThreadVmRequestInvalidError extends Schema.TaggedError<ThreadVmRequestInvalidError>()(
+  "ThreadVmRequestInvalidError",
+  { cause: Schema.Defect() },
+) {
+  override get message(): string {
+    return `The cloud thread request in ${THREAD_VM_REQUEST_VARIABLE} is not one this version of T3 Code understands.`;
+  }
+}
+
+const encodeValue = Schema.encodeEffect(ThreadVmRequestValue);
+const decodeValue = Schema.decodeEffect(ThreadVmRequestValue);
+
+/** Gives the value for `T3_BOAT_VM`. */
+export const encodeThreadVmRequest = Effect.fn("ThreadVmRequest.encode")(function* (
+  request: ThreadVmRequest,
+) {
+  return yield* encodeValue(request).pipe(
+    Effect.mapError((cause) => new ThreadVmRequestInvalidError({ cause })),
+  );
+});
+
+export const decodeThreadVmRequest = Effect.fn("ThreadVmRequest.decode")(function* (value: string) {
+  return yield* decodeValue(value.trim()).pipe(
+    Effect.mapError((cause) => new ThreadVmRequestInvalidError({ cause })),
+  );
+});
