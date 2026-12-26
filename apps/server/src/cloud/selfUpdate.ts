@@ -26,8 +26,10 @@ import * as HttpClient from "effect/http/HttpClient";
 
 import {
   CLI_RELEASE_BASE_URL_ENV,
+  CLI_RELEASE_REPOSITORY,
   cliReleaseChannelOf,
   crossesReleaseTrack,
+  leavesFork,
 } from "@t3tools/shared/cliRelease";
 
 import packageJson from "../../package.json" with { type: "json" };
@@ -242,6 +244,12 @@ export const make = Effect.fn("cloud.server_self_update.make")(function* () {
     const targetVersion = input.targetVersion.trim();
     if (!isExactServiceVersion(targetVersion)) {
       return yield* failWith(`'${targetVersion}' is not an exact t3 version.`);
+    }
+    // A stock client asks every server for its own version.
+    if (leavesFork(packageJson.version, targetVersion)) {
+      return yield* failWith(
+        `This server runs t3@${packageJson.version} from ${CLI_RELEASE_REPOSITORY} and only updates to builds from there, not to t3@${targetVersion}.`,
+      );
     }
     // The pinned runtime lock serializes preparation. A click can wait for staging, but only
     // one request may hand off to the launcher.
