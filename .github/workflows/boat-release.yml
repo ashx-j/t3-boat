@@ -46,12 +46,6 @@ jobs:
             echo "::error::The version must look like 0.1.18-boat.1 or 0.1.18-boat.1.rc.1."
             exit 1
           fi
-          # `gh release create` would reuse an existing tag and ignore the commit built here.
-          if [[ "$EVENT_NAME" != push ]] &&
-            git ls-remote --exit-code "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" "refs/tags/v$version"; then
-            echo "::error::Tag v$version already exists. Pick a new version."
-            exit 1
-          fi
           prerelease=true
           if [[ "$EVENT_NAME" == push && -z "${BASH_REMATCH[5]}" ]]; then prerelease=false; fi
           {
@@ -67,6 +61,17 @@ jobs:
             /*
             !/.repos/
           sparse-checkout-cone-mode: false
+
+      # A mistyped number would make installed servers refuse every later release as a downgrade.
+      - name: Check the upstream version
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          upstream="$(jq -r .version apps/server/package.json)"
+          if [[ "${VERSION%%-boat.*}" != "$upstream" ]]; then
+            echo "::error::This commit is version $upstream, so the release must start with $upstream-boat."
+            exit 1
+          fi
 
       - name: Setup dependencies
         uses: ./.github/actions/setup-ci-deps
@@ -145,11 +150,16 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ needs.build.outputs.version }}
           PRERELEASE: ${{ needs.build.outputs.prerelease }}
+          EVENT_NAME: ${{ github.event_name }}
         run: |
           (cd release-cli && sha256sum --check SHA256SUMS)
+          # `gh release create` would reuse an existing tag of another commit. This call fails on one.
+          if [[ "$EVENT_NAME" != push ]]; then
+            gh api "repos/$GITHUB_REPOSITORY/git/refs" -f "ref=refs/tags/v$VERSION" -f "sha=$GITHUB_SHA"
+          fi
           gh release create "v$VERSION" release-cli/* \
             --repo "$GITHUB_REPOSITORY" \
-            --target "$GITHUB_SHA" \
+            --verify-tag \
             --title "$VERSION" \
             --prerelease="$PRERELEASE" \
             --notes "Unofficial build of T3 Code from a fork, for Linux x64. The T3 Code team does not support it."

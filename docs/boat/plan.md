@@ -40,7 +40,7 @@ themselves yet. Boat's auto-stop ends them.
   - If stock T3 Code and the dev client disagree on the protocol number, do this step after 1.3
     with the fork's own build.
 
-- [x] **1.3 The fork ships its own server.** `.github/workflows/boat-release.yml` builds and
+- [ ] **1.3 The fork ships its own server.** `.github/workflows/boat-release.yml` builds and
       publishes it, and building.md says how to cut a build. The server, the command line, the
       service and the installers download only from this repository, and design.md has the version
       rules. Left for a VM: install a build of `cloud-threads` on a new VM, check `t3 --version`,
@@ -272,6 +272,9 @@ The user's global instructions, skills and tools are on every VM.
   (`apps/server/src/provider/ModelManifest.ts`), the desktop update links, the install commands the
   web app shows (`apps/web/src/components/InstallT3Commands.tsx`) and the one in the SSH error
   (`packages/ssh/src/tunnel.ts`).
+- The mobile apps and the desktop app's SSH setup now look for releases in this repository. The
+  mobile apps could offer a stock server a fork version, and SSH setup with a plain version finds no
+  archive. Choose the repository by version before either ships.
 - The release workflow builds Linux x64 only. A server on another platform needs its own archive.
 - Write the user page in `docs/user/`.
 - Cut the two changes from step 2.4 as branches from upstream's main, and tell the maintainer
