@@ -40,6 +40,7 @@ import * as HttpServer from "effect/http/HttpServer";
 import * as HttpApiBuilder from "effect/http-api/HttpApiBuilder";
 
 import * as ThreadVmPreparation from "./boat/ThreadVmPreparation.ts";
+import * as ThreadVmSleep from "./boat/ThreadVmSleep.ts";
 import * as BackgroundPolicy from "./background/BackgroundPolicy.ts";
 import * as HostPowerMonitor from "./background/HostPowerMonitor.ts";
 import * as KeepAwake from "./background/KeepAwake.ts";
@@ -1102,6 +1103,7 @@ const layerMakeRoutes = Layer.mergeAll(
   // Shares the WebSocket's ProviderMaintenanceRunner, so its updates queue behind manual ones.
   ProviderAutoUpdate.layer,
   ThreadVmPreparation.layer,
+  ThreadVmSleep.layer.pipe(Layer.provide(ProjectionStoreV2.layer)),
 ).pipe(
   Layer.provide(
     PullRequestReviewGuideService.layer.pipe(Layer.provide(PullRequestReviewGuides.layer)),

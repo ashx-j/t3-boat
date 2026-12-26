@@ -98,6 +98,7 @@ const fakeBoat = (options: {
     archiveAfter: null,
     dataExpiredAt: null,
     error: null,
+    stop: null,
   });
   const boat = BoatApi.BoatApi.of({
     limits: () => Effect.fail(new BoatApi.BoatKeyMissingError()),

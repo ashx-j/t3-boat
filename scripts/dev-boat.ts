@@ -61,11 +61,13 @@ const decodeSandboxes = Schema.decodeUnknownEffect(
 );
 
 /** Stands in for the T3 service. Like the real one, it starts T3 only on a fork for a thread. */
-const bootScript = (webUrl: string) => `#!/bin/sh
+const bootScript = (webUrl: string, apiUrl: string) => `#!/bin/sh
 [ -n "$${THREAD_VM_REQUEST_VARIABLE}" ] || exit 0
 export T3CODE_ENVIRONMENT_MACHINE_KIND=cloud ${THREAD_VM_MARKER_VARIABLE}=1
 export T3CODE_ENVIRONMENT_LABEL=Cloud T3CODE_TELEMETRY_ENABLED=false
 export T3CODE_AUTO_BOOTSTRAP_PROJECT_FROM_CWD=0
+# The server stops its own VM. Without this it would ask the real Boat.
+export T3CODE_BOAT_API_URL=${apiUrl}
 trap 'kill "$server"; wait "$server"; exit 0' TERM INT
 while :; do
   "$HOME/.local/bin/t3" serve --base-dir "$HOME/.t3" --host 127.0.0.1 --port "$PORT" --dev-url ${webUrl} &
@@ -129,7 +131,7 @@ const prepareTemplate = Effect.fn("devBoat.prepareTemplate")(function* (input: {
     yield* fs.writeFileString(path.join(home, file), contents, { mode });
   });
   const entry = path.resolve(import.meta.dirname, "../apps/server/src/bin.ts");
-  yield* write(".boat-fake/boot", bootScript(input.webUrl), 0o755);
+  yield* write(".boat-fake/boot", bootScript(input.webUrl, input.apiUrl), 0o755);
   yield* write(".local/bin/t3", t3Script(node, entry), 0o755);
   yield* write(".local/bin/systemctl", SYSTEMCTL_SCRIPT, 0o755);
   yield* write(".ascii/host", HOST_SCRIPT, 0o755);

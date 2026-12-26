@@ -41,7 +41,7 @@ import * as BoatTemplateVm from "./BoatTemplateVm.ts";
 import { decodeThreadVmRecord, THREAD_VM_RECORD_FILE } from "./ThreadVmRecord.ts";
 import { encodeThreadVmRequest, THREAD_VM_REQUEST_VARIABLE } from "./ThreadVmRequest.ts";
 
-/** The longest that a Boat trial allows. Milestone 2 lets a VM stop itself before this. */
+/** The longest that a Boat trial allows. The server on the VM stops it earlier, and moves this. */
 const DEFAULT_AUTO_STOP = Duration.hours(2);
 const POLL_INTERVAL = "1 second";
 /** A fork or a cold wake needs about 25 seconds until T3 Code answers. */
