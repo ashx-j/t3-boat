@@ -214,6 +214,9 @@ Proposed:
   creates.
 - The clone does not wait for Boat's `host` command when that fails. T3 keeps trying to host the
   port, and the record says whether it did, so the user's machine can do it through exec instead.
+- T3 runs `host` through a login shell. The command needs `ASCII_API_URL`, which Boat sets in
+  `~/.bashrc` and not for services. Hosting through Boat's API instead would take one more
+  permission on the user's key.
 - The app gets the VM once the clone is done. T3 refuses a thread during a clone, and one started
   on a half-finished checkout would work on the wrong files.
 - A cloud thread uses T3's normal worktree. That names the branch, runs the project's setup
@@ -560,6 +563,23 @@ its own home folder and its own systemd user session, with the files of release
   the reason.
 - With the condition taken out, the script refused the template because T3 had run on it.
 
+A seventh round on 2026-12-26 set up a template from T3 Code's Cloud page on Boat, with release
+`0.1.18-boat.1.rc.1`, and forked it 3 times.
+
+- The template was ready 93 seconds after the click. The VM took 3 seconds to start, the script 27
+  and the stop that saves the disk 64. A second click during the setup started no second VM.
+- `sudo` asked for no password, and `claude` and `codex` started through T3's wrappers.
+- 2 forks with a request ran T3 under the environment ids of their requests, each with the display
+  name "Cloud". A small public repository was cloned 17 seconds after the service started.
+- A thread on Haiku ran to its end on a fork in its own worktree. Nobody had signed in on the VM.
+- `host` failed when the T3 service ran it, because `ASCII_API_URL` was missing. It worked in a
+  login shell and through Boat's exec, and both forks then answered on their public addresses.
+- That address is the VM's own address with `-3773` added to its first label.
+- Boat's API refused to host a port with the user's key, because the key lacks that permission.
+- With the sign-in that Boat puts on a VM, a fork could read its own sandbox and move its auto-stop.
+- A fork without a request skipped the service with the result `exec-condition` and had no
+  `environment-id`.
+
 ### From Boat's docs, not tested
 
 - A fork request takes up to 100 variables and 64 KB in total, plus an idempotency key. It takes
@@ -613,7 +633,5 @@ Read on 2026-12-26 in T3 Code's main branch.
 - Why the T3 service restarted once right after a fork.
 - A wake within 10 minutes that lands on a different machine. Boat says it usually returns the
   same one, so T3 has to handle the cold case every time.
-- The setup script on a Boat VM: that `sudo` asks for no password there, that `claude` and `codex` are
-  on the path of a login shell, and that the condition reads the variables in time.
 - The lifetime of the Claude token. The server should read it when each agent session starts, not
   once when the service starts.

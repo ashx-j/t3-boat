@@ -50,7 +50,7 @@ echo 'mkdir -p "$HOME/.local/bin" && cp "$(command -v fake-t3)" "$HOME/.local/bi
 mkdir -p "$HOME/.boat-fake" "$HOME/.ascii"
 cat >"$HOME/.boat-fake/boot" <<'BOOT'
 ${BOOT}BOOT
-printf '#!/bin/sh\\necho "http://127.0.0.1:$PORT"\\n' >"$HOME/.ascii/host"
+printf '#!/bin/sh\\n[ -n "$ASCII_API_URL" ] || exit 1\\necho "http://127.0.0.1:$PORT"\\n' >"$HOME/.ascii/host"
 chmod +x "$HOME/.boat-fake/boot" "$HOME/.ascii/host"
 `,
 });

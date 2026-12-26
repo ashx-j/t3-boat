@@ -476,10 +476,11 @@ const makeFakeBoat = Effect.fn("devFakeBoat.make")(function* (options: {
         const { env = {}, labels = {}, type = "default", name = null } = body;
         const fresh = yield* newSandbox({ name, type, labels, env });
         yield* fs.makeDirectory(path.join(homeOf(fresh.id), ".boat-fake"), { recursive: true });
-        // A login shell can set PATH anew, as /etc/profile does on Debian.
+        // A login shell can set PATH anew, as /etc/profile does on Debian. The `host` command needs
+        // ASCII_API_URL, which a service on a VM does not have.
         yield* fs.writeFileString(
           path.join(homeOf(fresh.id), ".profile"),
-          `export PATH="${commands}:$HOME/.local/bin:${nodeDirectory}:$PATH"\n`,
+          `export ASCII_API_URL=http://boat.test PATH="${commands}:$HOME/.local/bin:${nodeDirectory}:$PATH"\n`,
         );
         return yield* start(fresh, ttlSecondsOf(body));
       }),
