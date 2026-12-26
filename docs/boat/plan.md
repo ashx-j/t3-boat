@@ -113,12 +113,14 @@ useful yet, and the atoms in `packages/client-runtime/src/state/boat.ts`.
     second menu for narrow windows, and both are hidden today when the project is on one machine
     only. Show Cloud when `boat.subscribe` reports a template and the project has a GitHub remote.
     The server clones `repositoryIdentity.origin` where that is set and `repositoryIdentity`
-    otherwise, so look at the same one. Its `canonicalKey` has to be `github.com/<owner>/<name>`.
+    otherwise, so look at the same one. Its `canonicalKey` has to be `github.com/<owner>/<name>` or
+    `ssh.github.com/<owner>/<name>`.
   - A failed start goes on with the same VM when the app calls `boat.startThreadVm` again with the
-    same id. The branch and the project are fixed by then, so another branch needs a new id. So
-    does a VM that the user deleted in Boat.
+    same id. The branch and the project are fixed by then. With another one the start fails with
+    `project-failed`, so make up a new id. A VM that the user deleted in Boat needs one too.
   - `boat.pairThreadVm` waits for a start of the same VM and wakes the VM if it sleeps, which can
-    take half a minute. Show that it works, and do not cut it off early.
+    take half a minute. Show that it works, and do not cut it off early. Redeem the link at once,
+    because its code lasts 1 minute.
   - `threadVms` in `boat.subscribe` also lists VMs that an agent started. The app has to pair with
     those too, or the user cannot see their threads. The list is empty after a server restart.
   - A cloud draft stays on the user's machine until its VM is ready. The VM starts once the draft
@@ -145,7 +147,8 @@ useful yet, and the atoms in `packages/client-runtime/src/state/boat.ts`.
       maintainer. The fake could not show these parts of step 1.7, so watch them:
   - The address that `BoatThreadVms` derives for T3's port, `https://<name>-3773.on.boat.dev`.
   - `~/.ascii/host 3773 --public` through exec, when the record says that the port is not hosted.
-  - `t3 service restart` through exec, on a service that systemd skipped and after a failed clone.
+  - `systemctl --user start` through exec on a service that systemd skipped, and `t3 service restart`
+    after a failed clone.
   - `t3_cloud_thread_start` from an agent, with a message that holds quotes and line breaks.
 
 ## Milestone 2: VMs sleep and wake

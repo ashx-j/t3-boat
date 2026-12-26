@@ -30,10 +30,28 @@ import {
 import { serveFakeBoat } from "./dev-fake-boat.ts";
 import { findFirstAvailableOffset } from "./dev-runner.ts";
 import { run } from "./scenarios/shell.ts";
-import { BASE_WEB_PORT, replayOnlySettings } from "./scenarios/start-app.ts";
+import { BASE_WEB_PORT, REAL_PROVIDERS, REPLAY } from "./scenarios/start-app.ts";
 
 const KEY = "boat_fake_key";
-const NO_MODEL = "/bin/false";
+
+/** Nothing reaches a paid model. start-app.ts says why Codex is a command that only fails. */
+const REPLAY_ONLY_SETTINGS = {
+  defaultModelSelection: REPLAY,
+  providerInstances: Object.fromEntries(
+    REAL_PROVIDERS.map((driver) => [
+      driver,
+      {
+        driver,
+        enabled: false,
+        ...(driver === "codex" ? { config: { binaryPath: "/bin/false" } } : {}),
+      },
+    ]),
+  ),
+};
+
+class DevBoatError extends Schema.TaggedError<DevBoatError>()("DevBoatError", {
+  message: Schema.String,
+}) {}
 
 const encodeJson = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
 const Sandbox = Schema.Struct({ id: Schema.String, state: Schema.String });
@@ -68,6 +86,8 @@ fi
 exec "${node}" "${entry}" "$@"
 `;
 
+/** Stands in for `systemctl --user start`. The boot script already keeps the server running. */
+const SYSTEMCTL_SCRIPT = "#!/bin/sh\nexit 0\n";
 const HOST_SCRIPT = '#!/bin/sh\necho "http://127.0.0.1:$PORT"\n';
 
 /** Gives the fake one stopped sandbox with the labels and the files of a finished template. */
@@ -111,12 +131,9 @@ const prepareTemplate = Effect.fn("devBoat.prepareTemplate")(function* (input: {
   const entry = path.resolve(import.meta.dirname, "../apps/server/src/bin.ts");
   yield* write(".boat-fake/boot", bootScript(input.webUrl), 0o755);
   yield* write(".local/bin/t3", t3Script(node, entry), 0o755);
+  yield* write(".local/bin/systemctl", SYSTEMCTL_SCRIPT, 0o755);
   yield* write(".ascii/host", HOST_SCRIPT, 0o755);
-  yield* write(
-    ".t3/userdata/settings.json",
-    yield* encodeJson(replayOnlySettings(NO_MODEL)),
-    0o600,
-  );
+  yield* write(".t3/userdata/settings.json", yield* encodeJson(REPLAY_ONLY_SETTINGS), 0o600);
   yield* call("PATCH", `/sandboxes/${template.id}`, { labels });
   yield* call("POST", `/sandboxes/${template.id}/stop`, { exact: true });
 });
@@ -153,6 +170,12 @@ const startDevBoat = Effect.fn("devBoat.start")(function* (input: {
   });
   const webUrl = `http://127.0.0.1:${BASE_WEB_PORT + offset}`;
 
+  const net = yield* NetService.NetService;
+  if (!(yield* net.isPortAvailableOnLoopback(input.port))) {
+    return yield* new DevBoatError({
+      message: `Port ${input.port} is taken, probably by another fake Boat. Stop that one or pass --port.`,
+    });
+  }
   yield* fs.makeDirectory(directory, { recursive: true });
   yield* serveFakeBoat({
     stateDirectory: boatDirectory,
@@ -175,7 +198,7 @@ const startDevBoat = Effect.fn("devBoat.start")(function* (input: {
     yield* fs.makeDirectory(path.dirname(settings), { recursive: true });
     // The server moves the key into its secret store when it starts.
     const contents = yield* encodeJson({
-      ...replayOnlySettings(NO_MODEL),
+      ...REPLAY_ONLY_SETTINGS,
       boat: { apiKey: KEY },
     });
     yield* fs.writeFileString(settings, contents, { mode: 0o600 });

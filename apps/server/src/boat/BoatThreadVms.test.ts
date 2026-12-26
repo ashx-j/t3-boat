@@ -69,6 +69,8 @@ interface FakeVm {
   serving: boolean;
   record: Partial<ThreadVmRecord>;
   threads: number;
+  /** In place of the address that a pairing link was asked for. */
+  linkOrigin?: string;
   readonly commands: Array<string>;
 }
 
@@ -158,7 +160,7 @@ const fakeBoat = (options: {
         sandbox.commands.push(command);
         if (command.endsWith("service restart")) startServer(sandboxId);
         if (command.includes("auth pairing create")) {
-          const baseUrl = /--base-url '([^']+)'/.exec(command)![1];
+          const baseUrl = sandbox.linkOrigin ?? /--base-url '([^']+)'/.exec(command)![1];
           return answer(JSON.stringify({ pairUrl: `${baseUrl}/pair#token=${PAIRING_CODE}` }));
         }
         if (command.includes("thread list")) {
@@ -210,16 +212,21 @@ const becomesReady = (sandbox: FakeVm) => {
   sandbox.record = { phase: "ready", workspacePath: "/home/vm/app" };
 };
 
-const awaitPhase = (name: string, phase: BoatThreadVm["state"]["phase"]) =>
+type State = BoatThreadVm["state"];
+const awaitState = (name: string, matches: (state: State) => boolean) =>
   Effect.gen(function* () {
     const { changes } = yield* BoatThreadVms.BoatThreadVms;
     const found = yield* changes.pipe(
       Stream.map((vms) => vms.find(({ environmentId }) => environmentId === name)?.state),
-      Stream.filter((state) => state?.phase === phase),
+      Stream.filter((state) => state !== undefined && matches(state)),
       Stream.runHead,
     );
     return Option.getOrThrow(found);
   });
+const awaitPhase = (name: string, phase: State["phase"]) =>
+  awaitState(name, (state) => state.phase === phase);
+/** Until then a start reads the project with a real Git, whose time limit is on the test clock. */
+const awaitProjectRead = (name: string) => awaitState(name, (state) => state.phase !== "starting");
 
 /** Lets `effect` run while the clock moves by `minutes`, and gives its result. */
 const within = <A, E, R>(minutes: number, effect: Effect.Effect<A, E, R>) =>
@@ -242,10 +249,15 @@ it.layer(layerProject)("BoatThreadVms", (it) => {
           [threadVms.start(input("vm-1", "feature")), threadVms.start(input("vm-1", "feature"))],
           { concurrency: 2 },
         );
+        yield* awaitProjectRead("vm-1");
         yield* within(1, awaitPhase("vm-1", "ready"));
         yield* threadVms.start(input("vm-1", "feature"));
         const { pairingUrl } = yield* threadVms.pair({ environmentId: vm("vm-1") });
         assert.strictEqual(pairingUrl, `https://box-1-3773.on.boat.dev/pair#token=${PAIRING_CODE}`);
+
+        yield* threadVms.start(input("vm-1", "other"));
+        yield* awaitProjectRead("vm-1");
+        yield* within(1, awaitPhase("vm-1", "failed"));
 
         assert.strictEqual(sandboxes.size, 1);
         const { env, ...fork } = sandboxes.get("box-1")!.fork;
@@ -262,6 +274,7 @@ it.layer(layerProject)("BoatThreadVms", (it) => {
               "t3.role": "thread",
               "t3.environment": "vm-1",
               "t3.repository": "Me/App",
+              "t3.branch": "feature",
             },
           },
         );
@@ -295,11 +308,13 @@ it.layer(layerProject)("BoatThreadVms", (it) => {
       const threadVms = yield* BoatThreadVms.BoatThreadVms;
       yield* threadVms.start(input("vm-hangs"));
       yield* threadVms.start(input("vm-1"));
+      yield* Effect.all([awaitProjectRead("vm-hangs"), awaitProjectRead("vm-1")]);
       assert.deepStrictEqual(yield* within(0.5, awaitPhase("vm-1", "failed")), {
         phase: "failed",
         failure: { reason: "project-failed", message: "GitHub refused." },
       });
       yield* threadVms.start(input("vm-1"));
+      yield* awaitProjectRead("vm-1");
       yield* within(0.5, awaitPhase("vm-1", "ready"));
       assert.strictEqual(sandboxes.size, 2);
       assert.deepStrictEqual(yield* within(3, awaitPhase("vm-hangs", "failed")), {
@@ -311,18 +326,67 @@ it.layer(layerProject)("BoatThreadVms", (it) => {
 
   it.effect("sends the first message once, also after this server restarted", () => {
     const { sandboxes, layer } = fakeBoat({ onServerStart: becomesReady });
-    const startThread = BoatThreadVms.BoatThreadVms.use((threadVms) =>
-      threadVms.startThread({ ...input("vm-1"), message: "Say 'hi' to $HOME" }),
-    );
+    const startThread = Effect.gen(function* () {
+      const { startThread } = yield* BoatThreadVms.BoatThreadVms;
+      const send = startThread({ ...input("vm-1"), message: "Say 'hi' to $HOME" });
+      const fiber = yield* Effect.forkChild(Effect.all([send, send], { concurrency: 2 }));
+      yield* awaitProjectRead("vm-1");
+      return yield* within(1, Fiber.join(fiber));
+    });
     return Effect.gen(function* () {
-      const both = Effect.all([startThread, startThread], { concurrency: 2 });
-      const [first] = yield* within(1, both).pipe(Effect.provide(layer));
-      assert.strictEqual(first.threadId, THREAD);
-      const again = yield* within(1, startThread).pipe(Effect.provide(layer));
-      assert.deepStrictEqual(again, first);
+      const first = yield* startThread.pipe(Effect.provide(layer));
+      assert.strictEqual(first[0].threadId, THREAD);
+      assert.deepStrictEqual(yield* startThread.pipe(Effect.provide(layer)), first);
       assert.strictEqual(sandboxes.size, 1);
       assert.strictEqual(sandboxes.get("box-1")!.threads, 1);
     });
+  });
+
+  it.effect("refuses another branch on a VM that this server started before a restart", () => {
+    const { sandboxes, layer } = fakeBoat({ onServerStart: becomesReady });
+    const start = (branch: string) =>
+      BoatThreadVms.BoatThreadVms.use(({ start }) => start(input("vm-1", branch))).pipe(
+        Effect.andThen(awaitProjectRead("vm-1")),
+        Effect.andThen(
+          within(
+            1,
+            awaitState("vm-1", ({ phase }) => phase === "ready" || phase === "failed"),
+          ),
+        ),
+        Effect.provide(layer),
+      );
+    return Effect.gen(function* () {
+      assert.deepStrictEqual(yield* start("one"), { phase: "ready" });
+      assert.deepStrictEqual(yield* start("two"), {
+        phase: "failed",
+        failure: {
+          reason: "project-failed",
+          message:
+            "This cloud VM was started for the branch one of Me/App. Start a new cloud thread for another branch or repository.",
+        },
+      });
+      assert.strictEqual(sandboxes.size, 1);
+    });
+  });
+
+  it.effect("does not restart a T3 Code that is silent for a minute, so its turns go on", () => {
+    const { sandboxes, layer } = fakeBoat({ onServerStart: becomesReady });
+    return Effect.gen(function* () {
+      const threadVms = yield* BoatThreadVms.BoatThreadVms;
+      yield* threadVms.start(input("vm-1"));
+      yield* awaitProjectRead("vm-1");
+      yield* within(1, awaitPhase("vm-1", "ready"));
+      const sandbox = sandboxes.get("box-1")!;
+      sandbox.serving = false;
+      const pairing = yield* Effect.forkChild(threadVms.pair({ environmentId: vm("vm-1") }), {
+        startImmediately: true,
+      });
+      yield* TestClock.adjust("1 minute");
+      sandbox.serving = true;
+      yield* within(1, Fiber.join(pairing));
+      assert.isTrue(sandbox.commands.some((command) => command.includes("systemctl --user start")));
+      assert.isFalse(sandbox.commands.some((command) => command.includes("restart")));
+    }).pipe(Effect.provide(layer));
   });
 
   it.effect("wakes a sleeping VM to pair and keeps the link out of logs and spans", () => {
@@ -338,10 +402,11 @@ it.layer(layerProject)("BoatThreadVms", (it) => {
       },
     });
     const start = BoatThreadVms.BoatThreadVms.use(({ start }) => start(input("vm-1"))).pipe(
-      Effect.andThen(awaitPhase("vm-1", "ready")),
+      Effect.andThen(awaitProjectRead("vm-1")),
+      Effect.andThen(within(1, awaitPhase("vm-1", "ready"))),
     );
     return Effect.gen(function* () {
-      yield* within(1, start).pipe(Effect.provide(layer));
+      yield* start.pipe(Effect.provide(layer));
       const sandbox = sandboxes.get("box-1")!;
       sandbox.state = "archived";
       const pair = BoatThreadVms.BoatThreadVms.use(({ pair }) =>
@@ -355,5 +420,24 @@ it.layer(layerProject)("BoatThreadVms", (it) => {
       const exported = spans.map(({ name, attributes, events }) => ({ name, attributes, events }));
       assert.notInclude(NodeUtil.inspect([seen, exported], { depth: 12 }), PAIRING_CODE);
     }).pipe(Effect.withTracer(tracer), Effect.provide(Logger.layer([logger])));
+  });
+
+  it.effect("gives no link that a VM points elsewhere or that two VMs could have written", () => {
+    const { sandboxes, layer } = fakeBoat({ onServerStart: becomesReady });
+    return Effect.gen(function* () {
+      const threadVms = yield* BoatThreadVms.BoatThreadVms;
+      const pair = threadVms.pair({ environmentId: vm("vm-1") });
+      yield* threadVms.start(input("vm-1"));
+      yield* awaitProjectRead("vm-1");
+      yield* within(1, awaitPhase("vm-1", "ready"));
+      const sandbox = sandboxes.get("box-1")!;
+      sandbox.linkOrigin = "https://box-1-3773.on.boat.dev.example.com";
+      const elsewhere = yield* Effect.flip(within(1, pair));
+      assert.deepStrictEqual(elsewhere.failure, { reason: "vm-failed" });
+      delete sandbox.linkOrigin;
+      sandboxes.set("box-2", { ...sandbox });
+      const ambiguous = yield* Effect.flip(within(1, pair));
+      assert.deepStrictEqual(ambiguous.failure, { reason: "vm-failed" });
+    }).pipe(Effect.provide(layer));
   });
 });

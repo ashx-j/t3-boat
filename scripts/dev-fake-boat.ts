@@ -234,6 +234,8 @@ const makeFakeBoat = Effect.fn("devFakeBoat.make")(function* (options: {
       HOME: home,
       PATH: [path.join(home, ".local/bin"), nodeDirectory, hostEnvironment.PATH ?? ""].join(":"),
       PORT: String(sandbox.port),
+      // Without it, `systemctl --user` in a sandbox reaches the services of this machine.
+      XDG_RUNTIME_DIR: path.join(home, ".boat-fake/run"),
     };
   };
 

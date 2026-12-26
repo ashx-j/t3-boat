@@ -165,15 +165,25 @@ Proposed:
   reload. No new thread, load balancing or settings change for all machines picks a VM either.
 - An agent that starts a cloud thread gets the thread, never the pairing code. A pairing code
   gives its holder a terminal on the VM.
-- Only an agent with full access can start a cloud thread. The thread runs under the VM's own
-  settings, which the agent's limits do not reach.
+- Only an agent with full access can start a cloud thread, also when an administrator allows less
+  on the user's machine. The thread runs under the VM's own settings, which no limit from that
+  machine reaches.
 - Such a thread starts on the VM with `t3 thread start` through exec, and the message goes in on
   standard input. Boat keeps the text of a command in its history, but not what it reads.
 - A VM has one top-level thread. Before the server sends the first message it asks the VM for its
   threads, and one that is there is the answer. A repeated call then never sends twice.
 - T3 gets 3 minutes to answer on a VM and 15 minutes to clone the project. A start that takes
   longer fails and can be repeated on the same VM. When T3 stays silent, the user's machine hosts
-  the port once after 15 seconds and starts the service once after 40 seconds.
+  the port once after 15 seconds and starts the service once after 40 seconds. That start does
+  nothing to a service that runs. A silent server can be busy or cut off, and a restart would end
+  its turns. Only a VM whose project failed gets a restart, because it has no turns.
+- A VM keeps the repository and the branch of its first start, and its labels name them. A start
+  that names others fails and says so. For an agent's thread the branch and the project are part of
+  the environment id, so a corrected branch gets a new VM.
+- A VM can change its own labels and writes its pairing link itself. Two VMs with one environment
+  id therefore fail, and so does a link that points anywhere but to the VM's own address.
+- A pairing code from exec lasts 1 minute instead of 5. Boat keeps what a command printed for 24
+  hours, so an unused code can be read there while it lasts. A client redeems its code at once.
 - Until a VM can stop itself, Boat stops it 2 hours after its start or its last wake, which is the
   most that a trial allows.
 
@@ -502,7 +512,7 @@ about 5 minutes of VM time.
 - A sandbox has the address `https://<name>.on.boat.dev`, and a hosted port
   `https://<name>-<port>.on.boat.dev`.
 - A command takes up to 5 MB on standard input. Boat keeps that and the command's variables out of
-  its command history.
+  its command history. It keeps the output for 24 hours.
 - An idempotency key counts for 24 hours. The same key with another request is refused.
 - A fork request takes up to 100 variables and 64 KB in total, plus an idempotency key. It takes
   no file and no setup script. A fork can pick a VM size, and a resume can change it.

@@ -16,6 +16,8 @@ export const BOAT_LABEL = {
   environment: "t3.environment",
   /** On a thread VM: `<owner>/<repository>`. */
   repository: "t3.repository",
+  /** On a thread VM: the branch it was started for. Missing for the default branch. */
+  branch: "t3.branch",
 } as const;
 
 const LABEL_KEY = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,62}$/;

@@ -9,6 +9,7 @@ import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as BoatThreadVms from "../../../boat/BoatThreadVms.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import {
+  assertFullAccess,
   launchCommandId,
   MAX_WAIT_TIMEOUT_MS,
   readCaller,
@@ -43,15 +44,22 @@ function failureText(failure: BoatThreadVmFailure): string {
 }
 
 const handlers = {
-  // The thread runs in the modes of the VM's own server, so the caller must hold the broadest ones.
   t3_cloud_thread_start: McpToolAccess.writesOwnerWork("start a cloud thread", (input) =>
     Effect.gen(function* () {
       const vms = yield* BoatThreadVms.BoatThreadVms;
       const caller = yield* readCaller();
+      // The VM's server does not have this server's ceiling, so a caller at a lower one is refused.
+      yield* assertFullAccess(
+        caller,
+        "Only a caller with full-access/default access can start a cloud thread, because the VM has no limits from here.",
+      );
       const projectId = yield* resolveProjectId(caller, input.projectId);
       const clientRequestId =
         input.clientRequestId ?? (yield* (yield* SecureRandom.SecureRandom).uuidV4());
-      const launch = yield* launchCommandId(caller.scope.requestNamespace, clientRequestId);
+      const launch = yield* launchCommandId(
+        caller.scope.requestNamespace,
+        [clientRequestId, projectId, input.branch ?? ""].join("\n"),
+      );
       const environmentId = EnvironmentId.make(launch.replace("mcp:launch:", "cloud-"));
       const started = yield* vms
         .startThread({
@@ -68,7 +76,7 @@ const handlers = {
             (error) =>
               new OrchestratorMcpFailure({
                 code: "orchestration_error",
-                message: `${error._tag === "BoatThreadVmError" ? failureText(error.failure) : error.message} Retry with clientRequestId "${clientRequestId}" to continue with the same VM.`,
+                message: `${error._tag === "BoatThreadVmError" ? failureText(error.failure) : error.message} Retry with clientRequestId "${clientRequestId}" to continue with the same VM. Another branch or project gets a new one.`,
               }),
           ),
         );
