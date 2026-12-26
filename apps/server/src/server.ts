@@ -86,6 +86,7 @@ import * as SqlitePersistence from "./persistence/Sqlite.ts";
 import * as PullRequestFilesViewed from "./persistence/PullRequestFilesViewed.ts";
 import * as PullRequestReviewGuides from "./persistence/PullRequestReviewGuides.ts";
 import * as PullRequestReviewGuideService from "./pullRequest/PullRequestReviewGuideService.ts";
+import * as Scheduler from "./scheduling/Scheduler.ts";
 import * as ServerLifecycleEvents from "./serverLifecycleEvents.ts";
 import * as AnalyticsService from "./telemetry/AnalyticsService.ts";
 import * as DelegatedTaskAnalytics from "./telemetry/DelegatedTaskAnalytics.ts";
@@ -1105,7 +1106,7 @@ const layerMakeRoutes = Layer.mergeAll(
   ProviderAutoUpdate.layer,
   ThreadVmPreparation.layer,
   ThreadVmSleep.layer.pipe(Layer.provide(ProjectionStoreV2.layer)),
-  BoatThreadVmTimers.layer,
+  BoatThreadVmTimers.layer.pipe(Layer.provide(Scheduler.layer)),
 ).pipe(
   Layer.provide(
     PullRequestReviewGuideService.layer.pipe(Layer.provide(PullRequestReviewGuides.layer)),

@@ -74,8 +74,6 @@ export T3CODE_AUTO_BOOTSTRAP_PROJECT_FROM_CWD=0
 # The server stops its own VM. Without this it would ask the real Boat.
 export T3CODE_BOAT_API_URL=${input.apiUrl}
 export T3_BOAT_IDLE_STOP_SECONDS=${input.idleSeconds} T3_BOAT_WAITING_STOP_SECONDS=${input.waitingSeconds}
-# A new boot, which the server knows by the kernel's boot id. Here that id is this machine's.
-rm -f "$HOME/.t3/userdata/boat-thread-vm-clocks.json"
 trap 'kill "$server"; wait "$server"; exit 0' TERM INT
 while :; do
   "$HOME/.local/bin/t3" serve --base-dir "$HOME/.t3" --host 127.0.0.1 --port "$PORT" --dev-url ${input.webUrl} &
