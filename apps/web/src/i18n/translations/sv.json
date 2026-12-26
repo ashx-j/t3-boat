@@ -8011,6 +8011,7 @@
   "4223666c518bc5b9": "Återstående beräkningstid",
   "5dee48d66c1b31d2": "Sandlådor som körs",
   "eb6681c8253e7b19": [["running"], " av ", ["limit"]],
+  "b5668d2c0fd4a884": "En API-nyckel från Boat börjar med boat_.",
   "73076e4b1abe7154": "OpenRouter-modell",
   "3dd684fce2f7fd48": "Sök transkriberingsmodeller",
   "d6a83a50104ff552": "Kunde inte spara ändringen. Kontrollera anslutningen och försök igen.",

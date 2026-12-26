@@ -18,10 +18,11 @@ export const BOAT_KEY_ACTIONS = [
 export const BoatKeyAction = Schema.Literals(BOAT_KEY_ACTIONS);
 export type BoatKeyAction = typeof BoatKeyAction.Type;
 
-// Printable ASCII only, so a key always fits in a header. A URL is a secret reference or a mistake.
+// Every Boat key starts like this, so the key of another service is never sent to Boat. Printable
+// ASCII only, so a key always fits in a header.
 export const BoatApiKey = TrimmedNonEmptyString.check(
   Schema.isMaxLength(4096),
-  Schema.isPattern(/^(?![a-z][a-z\d+.-]*:\/\/)[!-~]+$/i),
+  Schema.isPattern(/^boat_[!-~]+$/),
 );
 
 /** The account behind a Boat key, as Boat's `GET /limits` reports it. */

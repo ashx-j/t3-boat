@@ -26,7 +26,11 @@ const sentence = (value: string | null | undefined) =>
   value && value.trim().includes(" ") ? value.trim().slice(0, 500) : null;
 
 function boatAccountState(limits: BoatApi.BoatLimits): BoatAccountState {
-  const { trialComputeCapSeconds: trialSeconds, planIncluded } = limits;
+  const {
+    trialComputeCapSeconds: trialSeconds,
+    trialComputeUsedSeconds: trialUsedSeconds,
+    planIncluded,
+  } = limits;
   const trial = trialSeconds !== null || limits.sandboxPlanKey === "trial";
   return {
     plan: limits.unlimited
@@ -39,13 +43,12 @@ function boatAccountState(limits: BoatApi.BoatLimits): BoatAccountState {
     compute: limits.unlimited
       ? null
       : trialSeconds !== null
-        ? {
-            totalHours: hours(trialSeconds),
-            remainingHours: Math.max(
-              0,
-              hours(trialSeconds - (limits.trialComputeUsedSeconds ?? 0)),
-            ),
-          }
+        ? trialUsedSeconds === null
+          ? null
+          : {
+              totalHours: hours(trialSeconds),
+              remainingHours: Math.max(0, hours(trialSeconds - trialUsedSeconds)),
+            }
         : planIncluded && {
             totalHours: planIncluded.vmHours,
             remainingHours: planIncluded.vmHoursRemaining,

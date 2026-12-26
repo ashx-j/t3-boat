@@ -7739,6 +7739,7 @@
   "4223666c518bc5b9": "Compute left",
   "5dee48d66c1b31d2": "Running sandboxes",
   "eb6681c8253e7b19": [["running"], " of ", ["limit"]],
+  "b5668d2c0fd4a884": "A Boat API key starts with boat_.",
   "73076e4b1abe7154": "OpenRouter model",
   "3dd684fce2f7fd48": "Search transcription models",
   "d6a83a50104ff552": "Couldn’t save this change. Check your connection and try again.",

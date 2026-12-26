@@ -18,7 +18,7 @@ import * as ServerSettings from "../serverSettings.ts";
 import * as BoatAccount from "./BoatAccount.ts";
 import * as BoatApi from "./BoatApi.ts";
 
-const KEY = "boat_fixture_key";
+const KEY = "boat_f1xtureKey";
 const VARIABLE = "variable-fixture-value";
 
 type Answer = Response | "no answer";
@@ -223,7 +223,7 @@ describe("BoatApi", () => {
       seen.push(entry.message, entry.cause);
     });
     // Boat quoting the request back must not carry a secret into an error either.
-    const echo = { message: `${KEY} ${VARIABLE}`, code: `${KEY} ${VARIABLE}`, sandbox: VARIABLE };
+    const echo = { message: `${KEY} ${VARIABLE}`, code: KEY, error: VARIABLE, sandbox: VARIABLE };
     const answers: ReadonlyArray<() => Answer> = [
       () => "no answer",
       () => json(echo, 500),
