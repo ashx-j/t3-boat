@@ -4,19 +4,18 @@ import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Redacted from "effect/Redacted";
-import * as Result from "effect/Result";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import * as BackgroundPolicy from "../background/BackgroundPolicy.ts";
 import * as ServerConfig from "../config.ts";
-import * as ThreadViewers from "../orchestration-v2/ThreadViewers.ts";
 import { readLoginShellVariables } from "../os-jank.ts";
 import * as ProcessRunner from "../processRunner.ts";
 import { forkParked } from "../serverActivation.ts";
@@ -50,7 +49,9 @@ const CLOCKS_FILE = "boat-thread-vm-clocks.json";
 const MAX_LOOK_INTERVAL_MS = 30_000;
 /** A sleep that takes this much longer than asked means that Boat froze the VM meanwhile. */
 const FROZEN_MS = 20_000;
-const STOP_POLLS = 15;
+/** Boat can take over 6 minutes: 1 for the pre-stop file and 5 in which it retries the save. */
+const MAX_STOP_MS = 10 * 60_000;
+const MAX_UNANSWERED_POLLS = 5;
 const STOP_RETRY_MS = 60_000;
 const MAX_STOP_RETRY_MS = 15 * 60_000;
 
@@ -114,6 +115,8 @@ const hasSameLabels = (
 const isStopRunning = ({ status }: { readonly status: string }) =>
   status === "pending" || status === "failing";
 
+const uptime = Effect.map(Clock.monotonicTimeNanos, (nanos) => Number(nanos / 1_000_000n));
+
 const Clocks = Schema.Struct({
   bootId: Schema.String,
   /** When the VM last booted or was woken, in epoch milliseconds. */
@@ -150,7 +153,8 @@ const makeClocks = Effect.fn("ThreadVmSleep.makeClocks")(function* () {
       Effect.catch((cause) => Effect.logWarning("Could not save the VM's clocks", { cause })),
     );
   });
-  yield* set({});
+  // The wall clock can have been ahead when they were saved.
+  yield* set({ wokeAt: Math.min(clocks.wokeAt, now), usedAt: Math.min(clocks.usedAt, now) });
   return { get: () => clocks, set };
 });
 
@@ -175,30 +179,35 @@ export const sleepWhenDone = Effect.fn("ThreadVmSleep.sleepWhenDone")(function* 
     MAX_LOOK_INTERVAL_MS,
     Math.max(1000, Math.min(limits.idle, limits.waiting, limits.silent, limits.autoStop) / 10),
   );
-  let extendAt = 0;
+  // These two follow `uptime`, which nobody can set back.
+  let extendAt = -Infinity;
+  let stopAgainAt = -Infinity;
   let failedStops = 0;
-  let stopAgainAt = 0;
 
   const look = Effect.gen(function* () {
     const work = yield* options.readWork;
     const isUserActive = yield* options.isUserActive;
     const now = yield* Clock.currentTimeMillis;
-    const { wokeAt } = clocks.get();
+    const last = clocks.get();
     const outputAt = Math.min(now, work.outputAt ?? 0);
+    // `now` is behind the clocks after the wall clock was set back.
+    const wokeAt = Math.min(now, last.wokeAt);
     const usedAt =
-      work.state === "working" || isUserActive ? now : Math.max(clocks.get().usedAt, outputAt);
-    if (usedAt > clocks.get().usedAt) yield* clocks.set({ usedAt });
+      work.state === "working" || isUserActive
+        ? now
+        : Math.max(Math.min(now, last.usedAt), outputAt);
+    if (usedAt !== last.usedAt || wokeAt !== last.wokeAt) yield* clocks.set({ wokeAt, usedAt });
     const stopAt =
       work.state === "working"
         ? Math.max(wokeAt, outputAt) + limits.silent
         : usedAt + limits[work.state];
-    return { work, now, isDue: now >= stopAt };
+    return { work, isDue: now >= stopAt };
   });
 
   const woke = Effect.gen(function* () {
     const now = yield* Clock.currentTimeMillis;
     yield* clocks.set({ wokeAt: now, usedAt: now });
-    extendAt = 0;
+    extendAt = -Infinity;
     failedStops = 0;
     yield* Effect.logInfo("The cloud thread VM was woken");
   });
@@ -249,7 +258,10 @@ export const sleepWhenDone = Effect.fn("ThreadVmSleep.sleepWhenDone")(function* 
     readonly isAccepted: boolean;
     readonly endedStopId: string | undefined;
   }) {
-    for (let poll = 0; poll < STOP_POLLS; poll++) {
+    const since = yield* uptime;
+    let unanswered = 0;
+    let wasFrozen = false;
+    while (unanswered < MAX_UNANSWERED_POLLS && (yield* uptime) - since < MAX_STOP_MS) {
       const before = yield* Clock.currentTimeMillis;
       yield* Effect.sleep("2 seconds");
       // Short, because a request that was open when the VM froze gets no answer.
@@ -257,8 +269,12 @@ export const sleepWhenDone = Effect.fn("ThreadVmSleep.sleepWhenDone")(function* 
         Effect.timeoutOption("5 seconds"),
         Effect.orElseSucceed(() => Option.none<BoatApi.BoatSandbox>()),
       );
-      if ((yield* Clock.currentTimeMillis) - before > 7000 + FROZEN_MS) return "woken";
-      if (Option.isNone(answer)) continue;
+      if ((yield* Clock.currentTimeMillis) - before > 7000 + FROZEN_MS) wasFrozen = true;
+      if (Option.isNone(answer)) {
+        unanswered += 1;
+        continue;
+      }
+      unanswered = 0;
       const { state } = answer.value;
       const stop = answer.value.stop?.id === from.endedStopId ? null : answer.value.stop;
       if (stop?.status === "failed") return "failed";
@@ -266,7 +282,8 @@ export const sleepWhenDone = Effect.fn("ThreadVmSleep.sleepWhenDone")(function* 
       if (stop != null && isStopRunning(stop)) continue;
       return from.isAccepted || stop != null ? "woken" : "failed";
     }
-    return "failed";
+    // Boat also freezes the VM for a save that then fails, so its answer counts before the clock.
+    return wasFrozen ? "woken" : "failed";
   });
 
   const stop = Effect.fn("ThreadVmSleep.stop")(function* (work: ThreadVmWork) {
@@ -279,7 +296,7 @@ export const sleepWhenDone = Effect.fn("ThreadVmSleep.sleepWhenDone")(function* 
         state: work.state,
         waitsFor: work.waitsFor,
       });
-      const isAccepted = yield* boat.stopSandbox({ sandboxId, exact: true }).pipe(
+      const isAccepted = yield* boat.stopSandbox({ sandboxId, exact: true, retry: false }).pipe(
         Effect.as(true),
         // The VM can freeze before the answer arrives.
         Effect.catchTags({ BoatUnavailableError: () => Effect.succeed(false) }),
@@ -290,32 +307,35 @@ export const sleepWhenDone = Effect.fn("ThreadVmSleep.sleepWhenDone")(function* 
   });
 
   const step = Effect.gen(function* () {
-    const { work, now, isDue } = yield* look;
+    const { work, isDue } = yield* look;
+    const now = yield* uptime;
     if (!isDue) {
       failedStops = 0;
-      stopAgainAt = 0;
+      stopAgainAt = -Infinity;
       if (now >= extendAt) yield* extend(now);
       return;
     }
     // From here the auto-stop stays where it is, so it ends a VM that cannot stop itself.
     if (now < stopAgainAt) return;
-    const result = yield* Effect.result(stop(work));
-    if (Result.isSuccess(result) && result.success === "woken") return yield* woke;
-    if (Result.isSuccess(result) && result.success === "needed") return;
+    const result = yield* Effect.exit(stop(work));
+    if (Exit.isSuccess(result) && result.value === "woken") return yield* woke;
+    if (Exit.isSuccess(result) && result.value === "needed") return;
     const wait = Math.min(MAX_STOP_RETRY_MS, STOP_RETRY_MS * 2 ** failedStops);
     failedStops += 1;
-    stopAgainAt = (yield* Clock.currentTimeMillis) + wait;
+    stopAgainAt = (yield* uptime) + wait;
     yield* Effect.logWarning("The cloud thread VM could not stop itself", {
       retryInSeconds: wait / 1000,
-      ...(Result.isFailure(result) ? { cause: result.failure } : {}),
+      ...(Exit.isFailure(result) ? { cause: result.cause } : {}),
     });
   });
 
   while (true) {
     yield* step.pipe(
       // Without the state it neither stops the VM nor moves the auto-stop.
-      Effect.catch((cause) =>
-        Effect.logWarning("Could not read what the cloud thread VM does", { cause }),
+      Effect.catchCause((cause) =>
+        Cause.hasInterrupts(cause)
+          ? Effect.interrupt
+          : Effect.logWarning("Could not read what the cloud thread VM does", { cause }),
       ),
     );
     const before = yield* Clock.currentTimeMillis;
@@ -378,13 +398,17 @@ export const layer = Layer.effectDiscard(
   Effect.gen(function* () {
     if ((yield* ThreadVm.ThreadVm) === undefined) return;
     const policy = yield* BackgroundPolicy.BackgroundPolicy;
-    const viewers = yield* ThreadViewers.ThreadViewers;
-    // Someone who types or scrolls while a thread of this VM is open. An open app is not enough.
+    // Someone who types or scrolls while a thread or a draft of this VM is open. Every client
+    // watches the checkout's Git status then, and a sidebar row does so without the remote, which
+    // reports no scope. An open app is not enough.
     const isUserActive = policy.snapshot.pipe(
-      Effect.map(
-        ({ leases }) =>
-          viewers.isAnyViewed() &&
-          leases.some((lease) => lease.visible && lease.recentlyInteracted),
+      Effect.map(({ leases }) =>
+        leases.some(
+          (lease) =>
+            lease.visible &&
+            lease.recentlyInteracted &&
+            lease.scopes.some((scope) => scope.type === "vcs-status"),
+        ),
       ),
     );
     yield* Effect.gen(function* () {

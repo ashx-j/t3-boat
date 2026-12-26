@@ -189,6 +189,10 @@ the app says "asleep" in between.
       `T3_BOAT_SILENT_STOP_SECONDS` and `T3_BOAT_AUTO_STOP_SECONDS` in the fork request to shorten
       the timers. Check the idle stop, a wake by opening, a wake by sending, and a question across a
       cold wake. Record a clip. Then show the maintainer.
+  - Check that `/proc/sys/kernel/random/boot_id` differs after a cold wake. If it stays the same,
+    the VM counts on from before the stop and stops again soon after the wake.
+  - Check whether a T3 run counts as use for Boat after a stop that ended as `failed`. If not, Boat
+    keeps trying to stop a VM that works again.
 
 ## Later milestones
 

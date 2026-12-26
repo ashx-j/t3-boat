@@ -331,6 +331,8 @@ export class BoatApi extends Context.Service<
       readonly sandboxId: string;
       /** Saves every file as it is on disk, which a database needs. Later stops stay exact. */
       readonly exact?: boolean;
+      /** Off for a VM that stops itself: a call that the stop cut off would run after the wake. */
+      readonly retry?: boolean;
     }) => Effect.Effect<void, BoatApiError>;
     readonly updateSandbox: (input: {
       readonly sandboxId: string;
@@ -624,14 +626,14 @@ export const make = Effect.fnUntraced(function* (
         repeatable: false,
       });
     }),
-    stopSandbox: Effect.fn("BoatApi.stopSandbox")(function* ({ sandboxId, exact }) {
+    stopSandbox: Effect.fn("BoatApi.stopSandbox")(function* ({ sandboxId, exact, retry = true }) {
       yield* send({
         operation: "stopSandbox",
         method: "POST",
         path: sandboxPath(sandboxId, "/stop"),
         body: { exact },
         decode: Effect.succeed,
-        repeatable: true,
+        repeatable: retry,
       });
     }),
     updateSandbox: Effect.fn("BoatApi.updateSandbox")(function* ({ sandboxId, ...changes }) {

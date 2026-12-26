@@ -12,7 +12,6 @@ export class ThreadViewers extends Context.Service<
     readonly view: (threadId: string) => Effect.Effect<void, never, Scope.Scope>;
     readonly whenViewed: (threadId: string) => Effect.Effect<void>;
     readonly isViewed: (threadId: string) => boolean;
-    readonly isAnyViewed: () => boolean;
     readonly previewTheme: (threadId: string) => HtmlPreviewTheme | undefined;
     readonly watchPreviewTheme: (threadId: string, theme: HtmlPreviewTheme) => Stream.Stream<true>;
   }
@@ -55,7 +54,6 @@ export const layer = Layer.sync(ThreadViewers, () => {
       }),
     ),
     isViewed: (threadId) => viewers.has(threadId),
-    isAnyViewed: () => viewers.size > 0,
     previewTheme: (threadId) => [...(previewThemes.get(threadId) ?? [])].at(-1),
     // Once a viewer leaves, use the previous viewer's palette without persisting device settings.
     watchPreviewTheme: (threadId, theme) =>

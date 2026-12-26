@@ -48,7 +48,7 @@ const makeVm = Effect.gen(function* () {
   const clock = yield* Clock.Clock;
   const asleep = Latch.makeUnsafe(false);
   let sleepers = 0;
-  let frozenFor = 0;
+  let wallClockShift = 0;
   const vm = {
     work: IDLE,
     isUserActive: false,
@@ -65,8 +65,8 @@ const makeVm = Effect.gen(function* () {
     /** What the VM did, with the minute in which it did it. */
     log: [] as Array<string>,
     newWork,
-    freeze: (duration: Duration.Input) => {
-      frozenFor += Duration.toMillis(duration);
+    moveWallClock: (duration: Duration.Input) => {
+      wallClockShift += Duration.toMillis(duration);
     },
   };
   const note = (text: string) =>
@@ -131,10 +131,10 @@ const makeVm = Effect.gen(function* () {
             ? Effect.sync(() => vm.bootId)
             : files.readFileString(file, encoding),
       }),
-      // The process sleeps on, and the wall clock is ahead once it runs again.
+      // A frozen process sleeps on, and the wall clock is ahead once it runs again.
       Effect.provideService(Clock.Clock, {
-        currentTimeMillisUnsafe: () => clock.currentTimeMillisUnsafe() + frozenFor,
-        currentTimeMillis: Effect.map(clock.currentTimeMillis, (now) => now + frozenFor),
+        currentTimeMillisUnsafe: () => clock.currentTimeMillisUnsafe() + wallClockShift,
+        currentTimeMillis: Effect.map(clock.currentTimeMillis, (now) => now + wallClockShift),
         currentTimeNanosUnsafe: () => clock.currentTimeNanosUnsafe(),
         currentTimeNanos: clock.currentTimeNanos,
         monotonicTimeNanosUnsafe: () => clock.monotonicTimeNanosUnsafe(),
@@ -268,6 +268,45 @@ describe("a thread VM's sleep", () => {
     }).pipe(Effect.provide(layerTest)),
   );
 
+  it.effect("holds new commands for as long as Boat still stops the VM", () =>
+    Effect.gen(function* () {
+      const vm = yield* makeVm;
+      vm.onStop = () =>
+        Effect.sync(() => {
+          vm.stop = { id: "stop-1", status: "pending" };
+        });
+      yield* vm.start;
+      yield* vm.pass(13);
+      assert.isFalse(vm.newWork.isOpen());
+      // Boat froze the VM for a save that then failed, so nobody woke it.
+      vm.moveWallClock("1 minute");
+      vm.stop = { id: "stop-1", status: "failed" };
+      yield* vm.pass(1);
+      assert.isTrue(vm.newWork.isOpen());
+      yield* vm.pass(2);
+      assert.equal(vm.stops().length, 2);
+    }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect("goes on after a defect and after the wall clock was set back", () =>
+    Effect.gen(function* () {
+      const vm = yield* makeVm;
+      vm.work = WORKING;
+      vm.onExtend = () => Effect.die("broken");
+      vm.moveWallClock("2 hours");
+      yield* vm.start;
+      yield* vm.pass(1);
+      vm.onExtend = () => Effect.void;
+      vm.moveWallClock("-1 hour");
+      vm.log.length = 0;
+      yield* vm.pass(12);
+      assert.equal(vm.log.filter((line) => line.includes("extend")).length, 2);
+      vm.work = IDLE;
+      yield* vm.pass(11);
+      assert.equal(vm.stops().length, 1);
+    }).pipe(Effect.provide(layerTest)),
+  );
+
   it.effect("gives a user 10 minutes after a wake", () =>
     Effect.gen(function* () {
       const vm = yield* makeVm;
@@ -278,7 +317,7 @@ describe("a thread VM's sleep", () => {
       yield* vm.pass(7);
       assert.equal(vm.stops().length, 1);
       // Boat's auto-stop froze it, and a user woke it 8 hours later.
-      vm.freeze("8 hours");
+      vm.moveWallClock("8 hours");
       yield* vm.pass(9);
       assert.equal(vm.stops().length, 1);
       yield* vm.pass(2);

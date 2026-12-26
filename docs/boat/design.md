@@ -269,6 +269,11 @@ Proposed:
   and a connected app do not count.
 - A turn that waits for the user's answer is Waiting, and so is a message queued behind it. A
   question that the agent asks while it works on leaves the thread Working.
+- A message in the queue of a thread that runs nothing is Waiting. T3 starts such a message within
+  seconds, unless a usage limit or the thread's access mode blocks it, and that can last for hours.
+- A project's setup script counts as Working until it ends, also after the agent has started. A setup
+  script that starts a dev server and never ends therefore keeps the VM awake until the 24-hour
+  limit. T3 cannot tell it from a slow install.
 - A timer that Claude set for its own turn counts as Working, as T3 shows it. It lives in Claude's
   process, so a cold wake would lose it. Claude's cron jobs count as Waiting, because one can stay
   for days, and a cold wake loses them.
@@ -279,9 +284,10 @@ Proposed:
   the last wake. A user who answers in the last minute therefore gets the full time again, and so
   does a user whose visit woke the VM.
 - A user counts as active for about 2 minutes after typing, clicking or scrolling in an app that has
-  a thread of this VM open. T3's clients already report that. Without it, a long message would be
-  cut off in the middle. An app that is only open does not count, or a forgotten tab would keep
-  the VM awake.
+  a thread or a draft of this VM open. T3's clients already report that. Without it, a long message
+  would be cut off in the middle. An app that is only open does not count, or a forgotten tab would
+  keep the VM awake. The mobile apps cannot tell the two apart, so there a thread that is open in the
+  foreground counts.
 - The clocks are kept in a file next to the id of the boot. A restart of the server continues them,
   and a cold wake starts them over. A server notices a warm wake because Boat says that the stop is
   over, or because the wall clock jumped while it slept.
@@ -291,7 +297,9 @@ Proposed:
   in a row do no harm and a trial's limit of 2 hours is not reached. Once a stop is due, the server
   leaves the auto-stop alone. It then ends a VM that cannot stop itself, and a VM whose server is
   dead.
-- Just before the stop, the server holds new commands from clients and looks once more. A command
+- Just before the stop, the server holds new commands from clients and looks once more. The hold
+  lasts until Boat reports how the stop ended, at most 10 minutes. Boat allows 1 minute for the
+  pre-stop file and retries a failed save for 5. A command
   that it holds is not confirmed, so the client sends it again after a cold wake. Work from a timer,
   a watched PR or an agent's tool call is not held. If it starts in the last second, the stop
   freezes it, and after a cold wake it is recovered as after a restart of the server. Boat has no

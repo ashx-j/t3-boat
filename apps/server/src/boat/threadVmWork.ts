@@ -15,12 +15,16 @@ import * as SqlClient from "effect/sql/SqlClient";
 
 import * as ServerConfig from "../config.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
+import * as WorktreeSetupTracker from "../project/WorktreeSetupTracker.ts";
 import { decodeThreadVmRecord, THREAD_VM_RECORD_FILE } from "./ThreadVmRecord.ts";
 
 export interface ThreadVmWork {
   /** `waiting` runs nothing and starts again by itself or once the user answers. */
   readonly state: "working" | "waiting" | "idle";
-  /** `question`, `timer`, `usage-limit`, `workflow` and `pull-request:<host>/<owner>/<repo>#<n>`. */
+  /**
+   * `question`, `queued-message`, `timer`, `usage-limit`, `workflow` and
+   * `pull-request:<host>/<owner>/<repo>#<n>`.
+   */
   readonly waitsFor: ReadonlyArray<string>;
   /** When the next timer is due, in epoch milliseconds. Set in every state. */
   readonly nextTimerAt: number | null;
@@ -33,12 +37,13 @@ const isClaudeCronJob = (task: PendingBackgroundWorkTask) =>
   task.taskId.startsWith("claude-session-cron:");
 
 /**
- * Says what the VM does from what T3 shows on its threads. `runThreadIds` are the threads with a
- * run that is active or queued and not held.
+ * Says what the VM does from what T3 shows on its threads. `runThreadIds` are the threads with an
+ * active run. `queuedThreadIds` are those whose only open runs are queued and not held.
  */
 export function threadVmWork(input: {
   readonly threads: ReadonlyArray<ProjectionStore.AgentAwarenessThread>;
   readonly runThreadIds: ReadonlySet<string>;
+  readonly queuedThreadIds: ReadonlySet<string>;
   readonly preparing: boolean;
   readonly workflows: { readonly running: boolean; readonly waiting: boolean };
   readonly timers: {
@@ -87,6 +92,8 @@ export function threadVmWork(input: {
   const { scheduledTask, usageLimit, workflow } = input.timers;
   const waitsFor = [
     ...(asking.size > 0 ? ["question"] : []),
+    // A free thread starts it within seconds, so one that stays is behind a usage limit or a mode.
+    ...([...input.queuedThreadIds].some((id) => !blocked.has(id)) ? ["queued-message"] : []),
     ...(scheduledTask !== null || tasks.some(isClaudeCronJob) ? ["timer"] : []),
     ...(usageLimit !== null ? ["usage-limit"] : []),
     ...(input.workflows.waiting ? ["workflow"] : []),
@@ -114,19 +121,30 @@ export const readThreadVmWork = Effect.fn("ThreadVmWork.read")(function* () {
   const { stateDir } = yield* ServerConfig.ServerConfig;
   const now = yield* DateTime.now;
 
-  const { threads } = yield* projections.getAgentAwarenessSnapshot(undefined, {
+  const { threads: listed } = yield* projections.getAgentAwarenessSnapshot(undefined, {
     completedAfter: DateTime.formatIso(now),
   });
+  // The snapshot leaves side chats out unless it is asked for one by its id.
+  const sideChatIds = yield* sql<{ readonly thread_id: ThreadId }>`
+    SELECT thread_id FROM orchestration_v2_projection_threads
+    WHERE deleted_at IS NULL AND archived_at IS NULL
+      AND CASE WHEN json_valid(payload_json)
+        THEN json_extract(payload_json, '$.lineage.sideChat') END = 1
+  `.pipe(NodeSqliteClient.readOnly);
+  const sideChats = yield* Effect.forEach(sideChatIds, (row) =>
+    projections.getAgentAwarenessSnapshot(row.thread_id),
+  );
   const usageLimit = yield* projections.getLimitRecoveryWakeAt(now);
-  // Runs are read apart from the snapshot, which leaves out side chats and does not say that a
-  // queued run is held. SQLite needs the index's own WHERE term to pick a partial index.
-  const runs = yield* sql<{ readonly thread_id: string }>`
-    SELECT DISTINCT thread_id FROM orchestration_v2_projection_runs
+  const setups = yield* WorktreeSetupTracker.WorktreeSetupTracker;
+  // The snapshot does not tell a queued run from a held one. SQLite needs the index's own WHERE term to pick a partial index.
+  const runs = yield* sql<{ readonly thread_id: string; readonly started: number }>`
+    SELECT thread_id, MAX(status <> 'queued') AS started FROM orchestration_v2_projection_runs
       INDEXED BY orchestration_v2_projection_runs_recovery_idx
     WHERE status IN ('queued', 'preparing', 'starting', 'running', 'waiting')
       AND status <> 'waiting'
       AND NOT (status = 'queued' AND json_valid(payload_json)
         AND json_extract(payload_json, '$.queueHeld') IS 1)
+    GROUP BY thread_id
   `.pipe(NodeSqliteClient.readOnly);
   const [row] = yield* sql<{
     readonly task_due_at: string | null;
@@ -168,9 +186,10 @@ export const readThreadVmWork = Effect.fn("ThreadVmWork.read")(function* () {
     );
 
   return threadVmWork({
-    threads,
-    runThreadIds: new Set(runs.map((run) => run.thread_id)),
-    preparing,
+    threads: [...listed, ...sideChats.flatMap(({ threads }) => threads)],
+    runThreadIds: new Set(runs.flatMap((run) => (run.started === 1 ? [run.thread_id] : []))),
+    queuedThreadIds: new Set(runs.flatMap((run) => (run.started === 1 ? [] : [run.thread_id]))),
+    preparing: preparing || (yield* setups.isAnyRunning),
     workflows: { running: row?.workflows_running === 1, waiting: row?.workflows_waiting === 1 },
     timers: {
       scheduledTask: epochMillis(row?.task_due_at ?? null),

@@ -1,4 +1,11 @@
-import { ProjectId, RuntimeRequestId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import {
+  ProjectId,
+  ProviderThreadId,
+  RunId,
+  RuntimeRequestId,
+  ThreadId,
+} from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2ProviderThread } from "@t3tools/contracts/orchestrationV2";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -9,9 +16,18 @@ import * as Layer from "effect/Layer";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as TestClock from "effect/testing/TestClock";
 
+import {
+  makeProviderThread,
+  makeRun,
+  makeThread,
+  providerThreadUpdatedEvent,
+  runEvent,
+  threadCreatedEvent,
+} from "../../testkit/PersistenceFixtures.ts";
 import * as ServerConfig from "../config.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import * as WorktreeSetupTracker from "../project/WorktreeSetupTracker.ts";
 import { readThreadVmWork, threadVmWork } from "./threadVmWork.ts";
 
 const AT = DateTime.makeUnsafe("2026-12-26T12:00:00.000Z");
@@ -67,6 +83,7 @@ type Input = Parameters<typeof threadVmWork>[0];
 const NOTHING: Input = {
   threads: [],
   runThreadIds: new Set(),
+  queuedThreadIds: new Set(),
   preparing: false,
   workflows: { running: false, waiting: false },
   timers: { scheduledTask: null, usageLimit: null, workflow: null },
@@ -86,6 +103,12 @@ describe("threadVmWork", () => {
       },
       "waiting",
       ["question"],
+    ],
+    [
+      "a message behind a usage limit",
+      { queuedThreadIds: new Set(["a"]) },
+      "waiting",
+      ["queued-message"],
     ],
     [
       "a run that goes on past its question",
@@ -229,10 +252,11 @@ describe("threadVmWork", () => {
 
 const layerTest = Layer.mergeAll(
   ProjectionStore.layer.pipe(Layer.provideMerge(SqlitePersistence.layerMemory)),
+  WorktreeSetupTracker.layer,
   ServerConfig.layerTest(process.cwd(), { prefix: "thread-vm-work-" }),
 ).pipe(Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)));
 
-it.effect("reads runs, timers and output from the database", () =>
+it.effect("reads runs, timers, side chats, setups and output", () =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
     yield* TestClock.setTime(DateTime.toEpochMillis(AT));
@@ -278,6 +302,61 @@ it.effect("reads runs, timers and output from the database", () =>
     assert.equal(waiting.nextTimerAt, Date.parse("2026-12-26T18:00:00.000Z"));
 
     yield* insertRun("queued", 3, "queued");
+    const queued = yield* readThreadVmWork();
+    assert.deepEqual(
+      [queued.state, queued.waitsFor],
+      ["waiting", ["queued-message", "timer", "workflow"]],
+    );
+
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const sideChat = ThreadId.make("side-chat");
+    const parent = ThreadId.make("thread-1");
+    const setBackgroundTasks = (
+      id: string,
+      pendingBackgroundTasks: OrchestrationV2ProviderThread["pendingBackgroundTasks"],
+    ) =>
+      projections.apply(
+        providerThreadUpdatedEvent(
+          id,
+          makeProviderThread(sideChat, ProviderThreadId.make("provider-thread"), AT, {
+            pendingBackgroundTasks,
+          }),
+        ),
+      );
+    yield* projections.apply(
+      threadCreatedEvent(
+        "side-chat",
+        makeThread(sideChat, AT, {
+          lineage: {
+            parentThreadId: parent,
+            relationshipToParent: "fork",
+            rootThreadId: parent,
+            sideChat: true,
+          },
+        }),
+      ),
+    );
+    yield* projections.apply(
+      runEvent("side-chat-run", "run.created", makeRun(sideChat, RunId.make("side-chat-run"), AT)),
+    );
+    yield* setBackgroundTasks("build", [{ taskId: "build", kind: "command", awaited: true }]);
+    assert.equal((yield* readThreadVmWork()).state, "working");
+    yield* setBackgroundTasks("built", []);
+    assert.equal((yield* readThreadVmWork()).state, "waiting");
+
+    const setups = yield* WorktreeSetupTracker.WorktreeSetupTracker;
+    yield* setups.begin({
+      threadId: parent,
+      branch: null,
+      baseRef: null,
+      stages: ["setup-script"],
+      fiber: null,
+    });
+    assert.equal((yield* readThreadVmWork()).state, "working");
+    yield* setups.finish(parent, "done");
+    assert.equal((yield* readThreadVmWork()).state, "waiting");
+
+    yield* insertRun("running", 4, "running");
     assert.equal((yield* readThreadVmWork()).state, "working");
   }).pipe(Effect.provide(layerTest)),
 );
