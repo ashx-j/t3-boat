@@ -138,11 +138,11 @@ Proposed:
 
 A VM is in one of three states.
 
-| State | Meaning | VM |
-| --- | --- | --- |
-| Working | A thread on the VM shows as Working in T3. | Stays awake, with no cap. |
+| State   | Meaning                                                                                   | VM                            |
+| ------- | ----------------------------------------------------------------------------------------- | ----------------------------- |
+| Working | A thread on the VM shows as Working in T3.                                                | Stays awake, with no cap.     |
 | Waiting | Nothing runs, but a watched PR, a timer or a question for the user will restart a thread. | Stays awake for up to 1 hour. |
-| Idle | Nothing is pending. | Stops after 10 minutes. |
+| Idle    | Nothing is pending.                                                                       | Stops after 10 minutes.       |
 
 Decided:
 
@@ -252,15 +252,15 @@ either change needs a yes in a discussion first. That discussion is drafted and 
 
 Measured on 2026-12-25 with `small` Boat VMs and stock T3 Code 0.1.17.
 
-| Step | Time |
-| --- | --- |
-| New empty VM is ready | 3 s |
-| T3 install and service setup | 6 s |
-| Fork of the stopped template is ready | 11 to 14 s |
-| Fork answers as a T3 server | 22 s |
-| Wake within 10 minutes of the stop | 3 s |
-| Wake 13 minutes after the stop | 24 s |
-| Fork request with the task inside returns | 0.4 s |
+| Step                                              | Time            |
+| ------------------------------------------------- | --------------- |
+| New empty VM is ready                             | 3 s             |
+| T3 install and service setup                      | 6 s             |
+| Fork of the stopped template is ready             | 11 to 14 s      |
+| Fork answers as a T3 server                       | 22 s            |
+| Wake within 10 minutes of the stop                | 3 s             |
+| Wake 13 minutes after the stop                    | 24 s            |
+| Fork request with the task inside returns         | 0.4 s           |
 | That thread starts, then finishes, with no client | 28 s, then 33 s |
 
 - The T3 server uses about 400 MB. The whole VM uses 1.2 GB of 3.9 GB.
@@ -282,15 +282,15 @@ Measured on 2026-12-25 with `small` Boat VMs and stock T3 Code 0.1.17.
 A second round on the same day covered labels, a limited key, a cold start of a project and a
 question pending across a sleep.
 
-| Step | Time |
-| --- | --- |
-| Clone that fetches file contents on demand | 6.2 s |
-| Full clone of the same repository | 6.9 s |
-| Node and pnpm install | 6.2 s |
-| Cold `pnpm install` of 1,077 packages | 12.9 s |
-| Wake 60 seconds after the stop | 2.6 s |
-| Wake 13 minutes after the stop | 11.6 s |
-| T3 answers after that cold wake | 19 s |
+| Step                                       | Time   |
+| ------------------------------------------ | ------ |
+| Clone that fetches file contents on demand | 6.2 s  |
+| Full clone of the same repository          | 6.9 s  |
+| Node and pnpm install                      | 6.2 s  |
+| Cold `pnpm install` of 1,077 packages      | 12.9 s |
+| Wake 60 seconds after the stop             | 2.6 s  |
+| Wake 13 minutes after the stop             | 11.6 s |
+| T3 answers after that cold wake            | 19 s   |
 
 - A VM set labels on itself with the key Boat put on it, and the labels stayed readable from
   outside after the VM stopped. The same key was refused on another sandbox.
