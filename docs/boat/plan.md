@@ -102,9 +102,11 @@ themselves yet. Boat's auto-stop ends them.
   - The `ExecCondition` goes onto the VM before the service, because `t3 service install` starts
     the service. While the template is being built, the condition fails at once. On a fork, Boat's
     variables were there 1 second before the user's services started, so a short wait is enough.
+    Wait for the variables file on every boot, also when the VM has its stored copy of the request.
   - `service.env` sets `T3CODE_ENVIRONMENT_MACHINE_KIND=cloud`, `T3CODE_ENVIRONMENT_LABEL=Cloud`
-    and `T3CODE_HOST=0.0.0.0`. T3's settings on the template point Claude at the wrapper that loads
-    `/run/ascii-secrets/env.sh`. `/etc/boat-exact-stop` turns on exact stops.
+    and `T3CODE_HOST=0.0.0.0`. T3's settings on the template point Claude and Codex at a wrapper
+    that loads `/run/ascii-secrets/env.sh`, so an agent also gets the variables the user set in
+    Boat. `/etc/boat-exact-stop` turns on exact stops.
   - Before the stop, check that the state folder holds no `environment-id` and no recovery copy.
   - Reach it from the Cloud page as "Set up cloud", with progress, and as an MCP tool.
   - Done when a fork of the new template answers as a T3 server with its own identity and a
@@ -113,7 +115,10 @@ themselves yet. Boat's auto-stop ends them.
 - [ ] **1.7 A VM for a project.** The server side of the user picking Cloud.
   - Fork the template with the variable from step 1.5. The request id becomes the environment id
     and Boat's idempotency key, so a retry finds the same VM. Label the VM with its role, the
-    environment id, the repository and the version.
+    environment id, the repository and the version. An environment variable of the server can add
+    labels, so that VMs of a dev server carry `t3boat=dev`.
+  - Compare the template's version label with this server first. A template from another version may
+    not understand the request, so the user is asked to update it.
   - Wait until the VM answers as the expected environment and its record says that the project is
     ready. Boat's exec reads the record. Give the start and the clone their own time limits, and
     each request a short one, because a VM that sleeps lets a request hang. If the service was
@@ -140,9 +145,10 @@ themselves yet. Boat's auto-stop ends them.
   - A send before that waits, the way a send waits for load balancing today (`refreshBeforeSend`
     and `waitBeforeSend` in `useComposerSend.ts`). A draft that was not delivered keeps its text,
     also after a failure or when the user leaves.
-  - Keep VMs out of the machine list, the picker, load balancing, the choice of machine for a new
-    thread (`packages/client-runtime/src/state/newThreadProject.ts`) and settings for all
-    machines. Remember on the client which environments are VMs.
+  - Keep VMs out of the machine list, the picker, load balancing, handoff targets
+    (`apps/web/src/hooks/useLogicalProjectEnvironments.ts` feeds the last three), the choice of
+    machine for a new thread (`packages/client-runtime/src/state/newThreadProject.ts`) and
+    settings for all machines. Remember on the client which environments are VMs.
   - Done with the fake Boat API and the Replay provider when picking Cloud and sending runs the
     thread on the second server.
 
