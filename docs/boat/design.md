@@ -83,6 +83,13 @@ Proposed:
 - Everything the VM has to know travels in one variable of the fork request, `T3_BOAT_VM`, as
   versioned JSON. The VM keeps a copy in its state folder. One schema serves both sides, so a new
   field changes one file.
+- The request counts only on a server whose own environment marks it as a thread VM, with
+  `T3_BOAT_THREAD_VM=1` and the machine kind `cloud` from the service's settings. Every shell on a
+  VM has `T3_BOAT_VM`, so an agent that starts a T3 dev server there would otherwise get a second
+  server with the VM's identity. The server removes both variables from the environment that its
+  agents and terminals inherit.
+- A marked server that finds no request, or already has another identity, exits with the reason. A
+  start under a new identity would leave the user's machine waiting for a server that never comes.
 - The VM records on disk how far it got with preparing the project. A clone that a restart cut
   short is then started again and never taken for a finished one. T3's own clone tracker keeps
   its state in memory and forgets it.
@@ -137,6 +144,18 @@ Proposed:
 - The clone starts as soon as the VM boots, before the user sends. It is a full clone. Fetching
   file contents on demand saved 0.7 seconds on a large monorepo, which does not pay for a change
   to T3's clone code.
+- The clone happens in a temporary folder next to the project's folder, and one rename moves it into
+  place with the right branch checked out. The project's folder therefore exists only for a finished
+  checkout, and T3 never clones over it or changes it.
+- A request names a branch on GitHub or nothing, which means the default branch. A thread starts
+  from the branch the project has checked out, and a tag or a commit leaves it without one.
+- A failed clone is tried 3 more times within about 15 seconds, also when GitHub refuses the VM.
+  Boat writes the VM's GitHub sign-in about a second after it starts T3, so the first try of a
+  private repository can come too early.
+- The clone goes to `projects/<repository>` in T3's own folder, where T3 puts the projects it
+  creates.
+- The clone does not wait for Boat's `host` command when that fails. T3 keeps trying to host the
+  port, and the record says whether it did, so the user's machine can do it through exec instead.
 - The app gets the VM once the clone is done. T3 refuses a thread during a clone, and one started
   on a half-finished checkout would work on the wrong files.
 - A cloud thread uses T3's normal worktree. That names the branch, runs the project's setup
