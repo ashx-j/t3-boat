@@ -96,13 +96,20 @@ Use the cheapest test that can show the behaviour.
 2. A local run with no VM and no model. `vp run dev` registers the Replay provider, which plays
    recorded agent turns. `scripts/scenarios/second-server.ts` starts a second paired server,
    which can stand in for a VM.
-   For Boat, run `vp run dev:fake-boat <state folder>` and start dev with
+   For cloud threads, run `node scripts/dev-boat.ts <new folder>` and open the pairing URL it prints in a
+   browser on the same machine. It starts a fake Boat that already has a finished template, and a
+   dev server with a key and a public GitHub project. Each thread VM is a second T3 server from this
+   checkout with the Replay provider. Ctrl-C stops all of it. The same folder goes on where it
+   stopped, and `--help` lists the options, such as another repository or an outdated template.
+   To see other answers from Boat, run `vp run dev:fake-boat <state folder>` and start dev with
    `T3CODE_BOAT_API_URL` set to the address it prints. The key you save picks how it answers, and
    it prints the keys. A sandbox is a folder that acts as HOME. An executable `.boat-fake/boot` in
    it runs while the sandbox does and gets the port of the sandbox's `url` in `PORT`, so a script
    there can start a second T3 server in place of a VM. That server can stop its own sandbox once it
    has `T3CODE_BOAT_API_URL` too. The fake has no systemd, no `boat` command and no variables file,
    it does not run `~/.boat/pre-stop`, and a stop ends every process, so it shows no warm wake.
+   `systemctl --user` fails in it, so a command that is meant for a VM cannot reach the live T3 Code
+   service of your machine.
 3. A real VM, for what the first two cannot show: Boat's own behaviour, the service, sign-ins,
    sleep and wake.
 
@@ -112,9 +119,9 @@ calls boat.dev unless it replaces the HTTP client or sets the address itself.
 Before a push, run `vp run check:changed` and the test files you touched. CI runs the full
 suite. Give a visible change one pass in a real client with the `test-t3-app` skill.
 
-CI's `Test` job takes about 9 of its 10 minutes on GitHub's runners, and a benchmark in
-`packages/client-runtime/benchmarks` ran out of time once under that load. Rerun such a failure
-once. If the job itself runs out of time, raise its limit in `ci.yml`.
+CI runs on GitHub's free runners, which are slower than upstream's. A benchmark in
+`packages/client-runtime/benchmarks` has run out of time there, and at busy hours no Mac runner
+takes the `Mobile Native Static Analysis` job. Rerun such a failure.
 
 ## Real VMs
 
