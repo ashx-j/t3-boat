@@ -61,11 +61,6 @@ themselves yet. Boat's auto-stop ends them.
     Boat's `GET /limits` says about the account.
   - `scripts/dev-fake-boat.ts` is a fake Boat API, so the later steps run end to end with no VM.
     building.md says how to use it.
-  - Write a fake Boat API for tests. Make its fork start a second local server, as
-    `scripts/scenarios/second-server.ts` does, so the later steps run end to end with no VM. To act
-    as a thread VM, that server needs what `service.env` sets on a real one, next to the fork's
-    variables: `T3CODE_ENVIRONMENT_MACHINE_KIND=cloud`, `T3_BOAT_THREAD_VM=1`, and
-    `T3_BOAT_HOST_COMMAND` with a program that stands in for Boat's `host`.
   - The maintainer has given a key with the nine actions from design.md and no environment limit.
     It is on the build machine and not in the repository. design.md says what it could do.
   - Done when the page accepts that key in dev and shows the account.
@@ -105,29 +100,12 @@ useful yet, and the atoms in `packages/client-runtime/src/state/boat.ts`.
   - Done when a fork of the new template answers as a T3 server with its own identity and a
     second fork has a different one.
 
-- [ ] **1.7 A VM for a project.** The server side of the user picking Cloud.
-  - `BoatThreadVms.start` forks the template with the variable from step 1.5. The caller makes up the
-    environment id. It is also the request id and Boat's idempotency key, so a retry finds the same
-    VM, also after this server restarted. Label the VM with its role, the environment id, the
-    repository and the version. An environment variable of the server can add labels, so that VMs
-    of a dev server carry `t3boat=dev`.
-  - Variables in a fork request replace the ones of the template, they do not add to them. Send
-    all that the VM needs. A fork takes no name either, so set it with `updateSandbox` after.
-  - `BoatTemplateVm.find` compares the template's version with this server first. A template from
-    another version may not understand the request, so the user is asked to update it.
-  - Wait until the VM answers as the expected environment and its record says that the project is
-    ready. Boat's exec reads the record. The record shows the previous start until a restarted
-    server reaches its preparation, so compare `updatedAt`. Give the start and the clone their own
-    time limits, and each request a short one, because a VM that sleeps lets a request hang. If the
-    service was skipped, start it once through exec. If the VM is stopped, resume it. If the record
-    says that the port is not hosted, host it through exec.
-  - `BoatThreadVms.pair` creates a pairing code on the VM through Boat's exec with
-    `t3 auth pairing create --base-url <public address> --json`, a new one for each call. It finds
-    the VM by its labels, so it also works for a VM that another server started. Never log the code.
-  - The MCP tool starts a cloud thread with a message and returns the thread, not the code. The
-    server can start it on the VM with `t3 thread start` through exec.
-  - Done with the fake Boat API when `boat.pairThreadVm` returns a link to a second local server
-    that has the project cloned.
+- [x] **1.7 A VM for a project.** The server side of the user picking Cloud.
+      `BoatThreadVms` in `apps/server/src/boat/` starts a VM, pairs with it and sends it a first
+      message. The tool `t3_cloud_thread_start` gives agents the last one.
+      `vp run dev:boat <new folder>` starts everything that steps 1.8 and later need, without Boat
+      and without a model. building.md says how. It needs step 1.6, because until then the server
+      finds no template.
 
 - [x] **1.8 Cloud in the app.** The decisions are in `packages/client-runtime/src/boat/`:
       `threadMachines.ts` says which environments are VMs and folds their projects into the user's
@@ -144,7 +122,11 @@ useful yet, and the atoms in `packages/client-runtime/src/state/boat.ts`.
       cheapest Claude model and watch it finish. Repeat with a private repository, once the
       maintainer has given Boat's GitHub connection access to one. Record a clip
       with the `record-feature-clip` skill and write the timings into design.md. Then show the
-      maintainer.
+      maintainer. The fake could not show these parts of step 1.7, so watch them:
+  - The address that `BoatThreadVms` derives for T3's port, `https://<name>-3773.on.boat.dev`.
+  - `~/.ascii/host 3773 --public` through exec, when the record says that the port is not hosted.
+  - `t3 service restart` through exec, on a service that systemd skipped and after a failed clone.
+  - `t3_cloud_thread_start` from an agent, with a message that holds quotes and line breaks.
 
 ## Milestone 2: VMs sleep and wake
 
