@@ -19,12 +19,12 @@ The user pastes a Boat key, sets up cloud once, picks Cloud for a project that i
 sends a message. The thread runs on a new VM and shows up live in the app. VMs do not stop
 themselves yet. Boat's auto-stop ends them.
 
-- [ ] **1.1 Workspace.** Create `cloud-threads` from `main` and push it. Make a linked worktree,
+- [x] **1.1 Workspace.** Create `cloud-threads` from `main` and push it. Make a linked worktree,
       run `vp i`, start dev by the rules in building.md and run one thread with the Replay
       provider. Done when that thread finishes and the dev runner's state folder is inside the
       worktree.
 
-- [ ] **1.2 Prove the connection on a real VM.** The pairing design rests on two things nobody
+- [x] **1.2 Prove the connection on a real VM.** The pairing design rests on two things nobody
       has tested, so this comes before any code.
   - Start a `small` VM, install stock T3 Code with upstream's installer, start the server on all
     interfaces and host its port without a token.
@@ -72,8 +72,8 @@ themselves yet. Boat's auto-stop ends them.
     Boat's `GET /limits` says about the account.
   - Write a fake Boat API for tests. Make its fork start a second local server, as
     `scripts/scenarios/second-server.ts` does, so the later steps run end to end with no VM.
-  - Ask the maintainer for a key with the eight actions from design.md and no environment
-    limit. design.md lists that combination as untested, so say what it could and could not do.
+  - The maintainer has given a key with the nine actions from design.md and no environment limit.
+    It is on the build machine and not in the repository. design.md says what it could do.
   - Done when the page accepts that key in dev and shows the account.
 
 - [ ] **1.5 Cloud mode on a VM.** What this server does when it runs on a thread VM.
@@ -142,7 +142,8 @@ themselves yet. Boat's auto-stop ends them.
 
 - [ ] **1.9 Check on real VMs.** Build the template from a release of `cloud-threads`. In the
       dev web client, pick Cloud for a small public repository, send a short prompt to the
-      cheapest Claude model and watch it finish. Repeat with a private repository. Record a clip
+      cheapest Claude model and watch it finish. Repeat with a private repository, once the
+      maintainer has given Boat's GitHub connection access to one. Record a clip
       with the `record-feature-clip` skill and write the timings into design.md. Then show the
       maintainer.
 
@@ -167,6 +168,8 @@ the app says "asleep" in between.
     Make the durations configurable for tests.
   - Before the stop, write what the VM waits for and when the next timer is due into Boat's
     labels. Setting labels replaces all of them, so send the full set.
+  - Boat runs `~/.boat/pre-stop` before every stop, also when its auto-stop ends the VM. Put the
+    checkpoint there too, so that path does not lose data.
   - Then checkpoint the database with `PRAGMA wal_checkpoint(TRUNCATE)`, as
     `DatabaseMaintenance.ts` does, and sync the disk. SQLite does not sync each commit here, so
     a stop that cuts power can lose the last 30 seconds.

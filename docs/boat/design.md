@@ -47,10 +47,11 @@ Decided:
 
 Proposed:
 
-- The key carries eight actions: `sandbox.create`, `sandbox.read`, `sandbox.fork`,
-  `sandbox.resume`, `sandbox.stop`, `sandbox.update`, `sandbox.delete-own` and `exec`. A fork
-  needs both `sandbox.create` and `sandbox.fork`. The test of this list used a key that was
-  limited to one environment.
+- The key carries nine actions: `sandbox.create`, `sandbox.read`, `sandbox.fork`,
+  `sandbox.resume`, `sandbox.stop`, `sandbox.update`, `sandbox.delete-own`, `exec` and
+  `account.read`. A fork needs both `sandbox.create` and `sandbox.fork`. `account.read` lets the
+  Cloud page show the account's limits. It also lists the names of the account's keys, never a
+  secret.
 
 A key limited to one environment cannot reach the user's other sandboxes, but the test found
 three costs. The template has to sit inside that environment. A new environment withholds every
@@ -201,6 +202,9 @@ Proposed:
 - The client reconnects as soon as it knows the VM is ready. Left alone, the app waits longer
   between tries the longer a machine is away, and it reconnected 4.5 minutes after a VM was ready.
 - A cloud machine gets a fixed display name, because its hostname changes on a cold wake.
+- The template turns on Boat's exact stop with `/etc/boat-exact-stop`. A plain stop saves only
+  files whose size or time changed, and Boat's docs name SQLite as a database that this can
+  corrupt. The file is on the disk, so every fork has it.
 
 A thread that sets a new timer after every run never reaches the cap. It stays awake while it
 loops.
@@ -350,12 +354,35 @@ A third round used the T3 web app in a browser, on a VM in an environment other 
   and came back 6 seconds later. The cause is unknown. In that gap `t3 project add` reported
   success although no server was running.
 
+A fourth round on 2026-12-26 used stock T3 Code 0.1.18 on a VM and the web app of a dev server on
+another machine. It took 3 minutes of VM time.
+
+- The app paired with the VM on Boat's public address, without Boat's token. The VM lists the
+  session as `dpop-access-token`, so it is bound to a device key. The VM's thread appeared in the
+  app over the WebSocket.
+- Boat's proxy passes `Host` on unchanged and sets `X-Forwarded-Proto: https`. T3 needs no setting
+  for its public address.
+- A thread with Claude Haiku finished 3 seconds after `t3 thread start`, on a server started from
+  a shell that had Boat's variables.
+- Boat keeps its variables in `/run/ascii-secrets/env.sh`. `~/.bashrc` loads it before its check
+  for an interactive shell, and `~/.profile` loads `~/.bashrc`.
+- The key with nine actions and no environment limit read the account's limits and listed every
+  sandbox. Boat refused it the environments.
+- Boat's GitHub sign-in on the VM could read public repositories. It saw no private one, because
+  the user chooses in Boat which repositories it may use.
+- A `small` VM uses the trial's compute at half rate. 3 minutes counted as 88 seconds.
+
 ### From Boat's docs, not tested
 
 - A fork request takes up to 100 variables and 64 KB in total, plus an idempotency key. It takes
   no file and no setup script. A fork can pick a VM size, and a resume can change it.
 - Boat has no idle timer, no scheduled resume and no wake on request.
 - A stopped disk is kept for at least 14 days. Boat's cleanup job does not delete anything yet.
+- A stop kills programs without a signal. Before it saves the disk, it runs `~/.boat/pre-stop` for
+  up to 60 seconds, also when the auto-stop ends the VM.
+- On the free trial, an auto-stop lies at most 2 hours ahead and only 2 sandboxes run at once.
+- A port on loopback can be hosted with a relay that Boat runs on the VM. A fork does not keep
+  the relay.
 - A resume within 10 minutes of a stop usually returns the same machine with its processes alive,
   and does not count as a start.
 - The $20 plan includes $20 of VM time, 100 running sandboxes and 200 starts a day. `small` costs
@@ -391,13 +418,9 @@ Read on 2026-12-26 in T3 Code's main branch.
 
 ### Not tested yet
 
-- Whether Boat's proxy passes the `Host` header on unchanged. If it does not, a device-bound
-  session fails on a VM's public address.
-- Pairing an app that is served from another address with a VM.
-
 - "Retry now" after a cold wake, and answering a question while the VM is asleep.
 - Why the T3 service restarted once right after a fork.
-- The eight actions on a key with no environment limit.
+- Forking, stopping and deleting with the key that has no environment limit.
 - A wake within 10 minutes that lands on a different machine. Boat says it usually returns the
   same one, so T3 has to handle the cold case every time.
 - The lifetime of the Claude token. The server should read it when each agent session starts, not
