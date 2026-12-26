@@ -1,0 +1,106 @@
+import {
+  BOAT_KEY_ACTIONS,
+  BoatApiKey,
+  type BoatAccount,
+  type BoatAccountProblem,
+} from "@t3tools/contracts/boat";
+import { WS_METHODS } from "@t3tools/contracts/rpc";
+import type { SettingsSecretValue } from "@t3tools/contracts/settingsSecretValue";
+import * as Schema from "effect/Schema";
+import type * as Atom from "effect/reactivity/Atom";
+import { mSource, msg, type M } from "gt-i18n";
+
+import type { EnvironmentRegistry } from "../connection/registry.ts";
+import type * as Persistence from "../platform/persistence.ts";
+import { secretRequestReference, type SecretRequestSource } from "../secretRequest.ts";
+import { createEnvironmentRpcCommand, createEnvironmentRpcQueryAtomFamily } from "./runtime.ts";
+
+export const BOAT_API_KEYS_URL = "https://boat.dev/dashboard?tab=api-keys";
+export const BOAT_BILLING_URL = "https://boat.dev/dashboard?tab=billing";
+/** Creates a key that can do what cloud threads need and nothing else. */
+export const BOAT_KEY_COMMAND = `boat api-key create t3-code --ttl 365d --actions ${BOAT_KEY_ACTIONS.join(",")}`;
+
+export function createBoatEnvironmentAtoms<R, E>(
+  runtime: Atom.AtomRuntime<EnvironmentRegistry | Persistence.EnvironmentCacheStore | R, E>,
+) {
+  return {
+    /** The account behind the saved key. Needs `settings:write`, like `checkKey`. */
+    account: createEnvironmentRpcQueryAtomFamily(runtime, {
+      label: "environment-data:boat:account",
+      tag: WS_METHODS.boatAccount,
+    }),
+    /** Reads the account with a key that is not saved, so a refused one never replaces a good one. */
+    checkKey: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:boat:check-key",
+      tag: WS_METHODS.boatAccount,
+    }),
+  };
+}
+
+const isBoatApiKey = Schema.is(BoatApiKey);
+
+/** The key typed into `draft`, or the reference to it in `source`; undefined when it is neither. */
+export function boatKeyFromDraft(
+  draft: string,
+  source: SecretRequestSource | null,
+): SettingsSecretValue | undefined {
+  if (source !== null) return secretRequestReference(source, draft);
+  const key = draft.trim();
+  return isBoatApiKey(key) ? key : undefined;
+}
+
+export function boatProblemText(problem: BoatAccountProblem, resolve: M = mSource): string {
+  switch (problem.reason) {
+    case "key-unreadable":
+      return resolve(msg("This key could not be read."));
+    case "key-refused":
+      return resolve(msg("Boat refused this key. It is wrong, revoked or expired."));
+    case "key-not-allowed":
+      return problem.actions.length === 0
+        ? resolve(msg("Boat does not let this key read the account."))
+        : resolve(msg`This key lacks the action ${{ action: problem.actions.join(", ") }}.`);
+    case "payment-required":
+      return resolve(msg("This Boat account is out of compute or has no active plan."));
+    case "limit-reached":
+      return resolve(msg("Boat is limiting requests. Try again later."));
+    case "unreachable":
+      return resolve(msg("Boat did not answer. Try again."));
+    case "unexpected-answer":
+      return resolve(msg("Boat sent an answer that this version of T3 Code cannot read."));
+  }
+}
+
+export function boatPlanText(plan: NonNullable<BoatAccount["plan"]>, resolve: M = mSource): string {
+  switch (plan.kind) {
+    case "trial":
+      return resolve(msg("Free trial"));
+    case "unlimited":
+      return resolve(msg({ context: "Boat plan without limits" })`Unlimited`);
+    case "paid":
+      return resolve(msg`$${{ dollars: plan.monthlyDollars }} a month`);
+  }
+}
+
+const oneDecimal = (value: number) => Math.round(value * 10) / 10;
+
+export function boatComputeText(
+  { remainingHours, totalHours }: NonNullable<BoatAccount["compute"]>,
+  resolve: M = mSource,
+): string {
+  return resolve(
+    msg`${{ remaining: oneDecimal(remainingHours) }} of ${{ total: oneDecimal(totalHours) }} hours`,
+  );
+}
+
+/** Why Boat would start nothing for this account, or null when it would. */
+export function boatStartBlockedText(account: BoatAccount, resolve: M = mSource): string | null {
+  if (account.canStart) return null;
+  if (account.startBlockedReason !== null) return account.startBlockedReason;
+  if (account.sandboxes.running >= account.sandboxes.limit) {
+    return resolve(msg("As many sandboxes are running as this account allows."));
+  }
+  if (account.compute !== null && account.compute.remainingHours <= 0) {
+    return resolve(msg("No compute is left."));
+  }
+  return resolve(msg("Boat did not say why."));
+}

@@ -70,6 +70,21 @@ Proposed:
   `account.read`. A fork needs both `sandbox.create` and `sandbox.fork`. `account.read` lets the
   Cloud page show the account's limits. It also lists the names of the account's keys, never a
   secret.
+- The Cloud page asks Boat about a new key before it saves it, and saves only a key that Boat
+  accepts. A mistyped key then never replaces one that works. The check reads the account, so it
+  proves `account.read` and none of the other eight actions. Proving those would start a VM, so a
+  missing one shows when a call first needs it. Boat's answer does not name the missing action.
+  The error lists what the call needs.
+- Reading the account needs the permission to change settings, like saving the key. It shows
+  billing details of the person who owns the key.
+- A server announces the feature with a capability named `boat`. The Cloud page says so when a
+  machine runs a T3 Code without it.
+- An error from the Boat client carries Boat's code and drops the original failure. The original
+  holds the request, with the key in a header and a VM's variables in the body.
+- The client sends a call again only if a second one does no more than the first, at most 3 times.
+  Create and fork qualify because they carry an idempotency key. A resume and a command do not, so
+  the client repeats them only when Boat says it did not run them. A wait of more than 10 seconds
+  goes to the caller, who can show it.
 
 A key limited to one environment cannot reach the user's other sandboxes, but the test found
 three costs. The template has to sit inside that environment. A new environment withholds every

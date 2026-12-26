@@ -47,7 +47,7 @@ themselves yet. Boat's auto-stop ends them.
       run `t3 service install`, and check that it starts the installed version. With a second,
       higher version published, check that the server updates itself to it.
 
-- [ ] **1.4 Boat client and key.**
+- [x] **1.4 Boat client and key.**
   - `apps/server/src/boat/` gets an Effect service for Boat's API with the calls the design
     needs: read a sandbox, list by label, fork with variables, labels and an idempotency key,
     resume, stop, set labels, and run a command. Errors are tagged, and the key never appears in
@@ -59,8 +59,8 @@ themselves yet. Boat's auto-stop ends them.
     `settings.json` as plain text and reaches clients.
   - A Cloud page in Settings (`apps/web/src/components/settings/`) takes the key and shows what
     Boat's `GET /limits` says about the account.
-  - Write a fake Boat API for tests. Make its fork start a second local server, as
-    `scripts/scenarios/second-server.ts` does, so the later steps run end to end with no VM.
+  - `scripts/dev-fake-boat.ts` is a fake Boat API, so the later steps run end to end with no VM.
+    building.md says how to use it.
   - The maintainer has given a key with the nine actions from design.md and no environment limit.
     It is on the build machine and not in the repository. design.md says what it could do.
   - Done when the page accepts that key in dev and shows the account.
@@ -86,6 +86,11 @@ themselves yet. Boat's auto-stop ends them.
     repository and answers under the given id and name, also when it is killed during the clone.
 
 - [ ] **1.6 The template.**
+  - `BoatApi` in `apps/server/src/boat/` makes the calls. `server.ts` provides it to `BoatAccount`
+    only, so change that `Layer.provide` to `Layer.provideMerge` for the next service.
+  - `createSandbox` and `forkSandbox` return while the VM still starts. Poll `getSandbox` until the
+    state is `ready`, `idle` or `running`, and give up on `error` and `cancelled`.
+  - Give the template a second section on the Cloud page (`CloudSettings.tsx`).
   - A service builds the template on Boat: new VM, this server's own version through the
     installer, the service, stop, and labels that mark it as the template and name its version.
   - The installer needs `T3CODE_VERSION`, and `cliInstallScriptUrl` in
@@ -109,6 +114,8 @@ themselves yet. Boat's auto-stop ends them.
     and Boat's idempotency key, so a retry finds the same VM. Label the VM with its role, the
     environment id, the repository and the version. An environment variable of the server can add
     labels, so that VMs of a dev server carry `t3boat=dev`.
+  - Variables in a fork request replace the ones of the template, they do not add to them. Send
+    all that the VM needs. A fork takes no name either, so set it with `updateSandbox` after.
   - Compare the template's version label with this server first. A template from another version may
     not understand the request, so the user is asked to update it.
   - Wait until the VM answers as the expected environment and its record says that the project is

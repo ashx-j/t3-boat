@@ -108,6 +108,8 @@ import * as SourceControlBuiltInDrivers from "./sourceControl/builtInDrivers.ts"
 import * as SourceControlSignIn from "./sourceControl/SourceControlSignIn.ts";
 import { sourceControlDefinitions } from "./sourceControl/sourceControlDefinitions.ts";
 import * as TextGeneration from "./textGeneration/TextGeneration.ts";
+import * as BoatAccount from "./boat/BoatAccount.ts";
+import * as BoatApi from "./boat/BoatApi.ts";
 import * as SecretCheck from "./secrets/SecretCheck.ts";
 import * as SecretResolver from "./secrets/SecretResolver.ts";
 import * as ProviderInstanceRegistryHydration from "./provider/ProviderInstanceRegistryHydration.ts";
@@ -903,7 +905,9 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
       WrappedService.layer,
     ),
   ),
-  Layer.provideMerge(SecretCheck.layer),
+  Layer.provideMerge(
+    Layer.merge(SecretCheck.layer, BoatAccount.layer.pipe(Layer.provide(BoatApi.layer))),
+  ),
   Layer.provideMerge(SecretResolver.layer),
   // Above the settings it writes when a theme is applied.
   Layer.provideMerge(Layer.merge(EnvironmentTheme.layer, HomeWidgets.layer)),
