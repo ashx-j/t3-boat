@@ -265,6 +265,10 @@ const BoatSandbox = Schema.Struct({
 });
 export type BoatSandbox = typeof BoatSandbox.Type;
 
+/** Boat tries a failing stop again for 5 minutes, and then it is `failed`. */
+export const isStopRunning = ({ status }: { readonly status: string }) =>
+  status === "pending" || status === "failing";
+
 const SandboxAnswer = Schema.Struct({ sandbox: BoatSandbox });
 const CreatedAnswer = Schema.Struct({ sandbox: Schema.Struct({ id: Schema.String }) });
 const ForkedAnswer = Schema.Struct({ id: Schema.String });

@@ -114,6 +114,7 @@ import * as BoatAccount from "./boat/BoatAccount.ts";
 import * as BoatApi from "./boat/BoatApi.ts";
 import * as BoatTemplateVm from "./boat/BoatTemplateVm.ts";
 import * as BoatThreadVms from "./boat/BoatThreadVms.ts";
+import * as BoatThreadVmTimers from "./boat/BoatThreadVmTimers.ts";
 import * as SecretCheck from "./secrets/SecretCheck.ts";
 import * as SecretResolver from "./secrets/SecretResolver.ts";
 import * as ProviderInstanceRegistryHydration from "./provider/ProviderInstanceRegistryHydration.ts";
@@ -1104,6 +1105,7 @@ const layerMakeRoutes = Layer.mergeAll(
   ProviderAutoUpdate.layer,
   ThreadVmPreparation.layer,
   ThreadVmSleep.layer.pipe(Layer.provide(ProjectionStoreV2.layer)),
+  BoatThreadVmTimers.layer,
 ).pipe(
   Layer.provide(
     PullRequestReviewGuideService.layer.pipe(Layer.provide(PullRequestReviewGuides.layer)),

@@ -61,16 +61,24 @@ const decodeSandboxes = Schema.decodeUnknownEffect(
 );
 
 /** Stands in for the T3 service. Like the real one, it starts T3 only on a fork for a thread. */
-const bootScript = (webUrl: string, apiUrl: string) => `#!/bin/sh
+const bootScript = (input: {
+  readonly webUrl: string;
+  readonly apiUrl: string;
+  readonly idleSeconds: number;
+  readonly waitingSeconds: number;
+}) => `#!/bin/sh
 [ -n "$${THREAD_VM_REQUEST_VARIABLE}" ] || exit 0
 export T3CODE_ENVIRONMENT_MACHINE_KIND=cloud ${THREAD_VM_MARKER_VARIABLE}=1
 export T3CODE_ENVIRONMENT_LABEL=Cloud T3CODE_TELEMETRY_ENABLED=false
 export T3CODE_AUTO_BOOTSTRAP_PROJECT_FROM_CWD=0
 # The server stops its own VM. Without this it would ask the real Boat.
-export T3CODE_BOAT_API_URL=${apiUrl}
+export T3CODE_BOAT_API_URL=${input.apiUrl}
+export T3_BOAT_IDLE_STOP_SECONDS=${input.idleSeconds} T3_BOAT_WAITING_STOP_SECONDS=${input.waitingSeconds}
+# A new boot, which the server knows by the kernel's boot id. Here that id is this machine's.
+rm -f "$HOME/.t3/userdata/boat-thread-vm-clocks.json"
 trap 'kill "$server"; wait "$server"; exit 0' TERM INT
 while :; do
-  "$HOME/.local/bin/t3" serve --base-dir "$HOME/.t3" --host 127.0.0.1 --port "$PORT" --dev-url ${webUrl} &
+  "$HOME/.local/bin/t3" serve --base-dir "$HOME/.t3" --host 127.0.0.1 --port "$PORT" --dev-url ${input.webUrl} &
   server=$!
   echo "$server" >"$HOME/.boat-fake/server.pid"
   wait "$server"
@@ -98,6 +106,8 @@ const prepareTemplate = Effect.fn("devBoat.prepareTemplate")(function* (input: {
   readonly homes: string;
   readonly webUrl: string;
   readonly version: string;
+  readonly idleSeconds: number;
+  readonly waitingSeconds: number;
 }) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -131,7 +141,7 @@ const prepareTemplate = Effect.fn("devBoat.prepareTemplate")(function* (input: {
     yield* fs.writeFileString(path.join(home, file), contents, { mode });
   });
   const entry = path.resolve(import.meta.dirname, "../apps/server/src/bin.ts");
-  yield* write(".boat-fake/boot", bootScript(input.webUrl, input.apiUrl), 0o755);
+  yield* write(".boat-fake/boot", bootScript(input), 0o755);
   yield* write(".local/bin/t3", t3Script(node, entry), 0o755);
   yield* write(".local/bin/systemctl", SYSTEMCTL_SCRIPT, 0o755);
   yield* write(".ascii/host", HOST_SCRIPT, 0o755);
@@ -146,6 +156,8 @@ const startDevBoat = Effect.fn("devBoat.start")(function* (input: {
   readonly port: number;
   readonly startSeconds: number;
   readonly templateVersion: string;
+  readonly idleSeconds: number;
+  readonly waitingSeconds: number;
 }) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -190,6 +202,8 @@ const startDevBoat = Effect.fn("devBoat.start")(function* (input: {
     homes: path.join(boatDirectory, "sandboxes"),
     webUrl,
     version: input.templateVersion,
+    idleSeconds: input.idleSeconds,
+    waitingSeconds: input.waitingSeconds,
   });
 
   if (!(yield* fs.exists(path.join(project, ".git")))) {
@@ -261,6 +275,14 @@ const command = Command.make(
     startSeconds: Flag.Int("start-seconds").pipe(
       Flag.withDescription("How long a sandbox is provisioning. A real fork takes 12."),
       Flag.withDefault(2),
+    ),
+    idleSeconds: Flag.Int("idle-seconds").pipe(
+      Flag.withDescription("After how long a VM with nothing to do stops itself."),
+      Flag.withDefault(600),
+    ),
+    waitingSeconds: Flag.Int("waiting-seconds").pipe(
+      Flag.withDescription("The same for a VM that waits for a timer or an answer."),
+      Flag.withDefault(3600),
     ),
     templateVersion: Flag.String("template-version").pipe(
       Flag.withDescription("The version on the template. Another one shows it as outdated."),
