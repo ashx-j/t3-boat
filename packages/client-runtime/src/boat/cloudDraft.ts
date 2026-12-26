@@ -24,6 +24,8 @@ export const CloudDraft = Schema.Struct({
   environmentId: EnvironmentId,
   /** The project on the machine that starts the VM. */
   host: Schema.Struct({ environmentId: EnvironmentId, projectId: ProjectId }),
+  /** The branch of the first start. A VM keeps it, so a repeated start has to name the same one. */
+  ref: Schema.optionalKey(Schema.NullOr(Schema.String)),
 });
 export type CloudDraft = typeof CloudDraft.Type;
 
@@ -44,12 +46,12 @@ export function cloudDraftEnvironmentId(
   return EnvironmentId.make(attempt === 1 ? id : `${id}-try-${attempt}`);
 }
 
-/** The draft with a new VM for one that broke. Boat answers a repeated id with the broken VM. */
-export function withNextAttempt(cloud: CloudDraft): CloudDraft {
-  const attempt = /-try-(\d+)$/.exec(cloud.environmentId);
-  const base = attempt ? cloud.environmentId.slice(0, attempt.index) : cloud.environmentId;
+/** The draft with a new VM for one that broke or lacks the branch. Boat answers a repeated id with the broken VM. */
+export function withNextAttempt({ environmentId, host }: CloudDraft): CloudDraft {
+  const attempt = /-try-(\d+)$/.exec(environmentId);
+  const base = attempt ? environmentId.slice(0, attempt.index) : environmentId;
   const next = attempt ? Number(attempt[1]) + 1 : 2;
-  return { ...cloud, environmentId: EnvironmentId.make(`${base}-try-${next}`) };
+  return { environmentId: EnvironmentId.make(`${base}-try-${next}`), host };
 }
 
 /** A draft stops being a cloud draft when it goes to a project or machine other than its own VM. */
@@ -73,7 +75,8 @@ export function cloudDraftAfterChange(
 }
 
 export function isOnGitHub(identity: RepositoryIdentity | null | undefined): boolean {
-  return identity != null && repositoryGroupingKeyOf(identity).startsWith("github.com/");
+  // GitHub also serves SSH at ssh.github.com, for networks that block port 22.
+  return identity != null && /^(ssh\.)?github\.com\//.test(repositoryGroupingKeyOf(identity));
 }
 
 export interface CloudHost extends ScopedProjectRef {
@@ -126,6 +129,10 @@ export interface CloudDraftInput {
   readonly machineConnected: boolean;
   /** The VM's project has arrived and its agents have reported whether they are ready. */
   readonly projectReady: boolean;
+  /** This client has paired with the VM before. */
+  readonly known: boolean;
+  /** A send waits for the VM. */
+  readonly held: boolean;
   /** The draft already lives on the VM. */
   readonly moved: boolean;
   readonly failure: CloudDraftFailure | null;
@@ -143,6 +150,8 @@ export function cloudDraftStep(input: CloudDraftInput): CloudDraftStep {
   }
   if (!input.hasContent) return { step: "idle" };
   if (!input.hostConnected) return { step: "waiting", for: "host" };
+  // Such a VM fell asleep. Only a send wakes it, or an open draft would keep it running.
+  if (input.known && !input.held) return { step: "waiting", for: "connecting" };
   if (input.vm === undefined) return { step: "waiting", for: "starting" };
   if (input.vm === null) {
     return input.started ? { step: "waiting", for: "starting" } : { step: "start" };

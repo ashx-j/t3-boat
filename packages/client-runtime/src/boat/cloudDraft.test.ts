@@ -30,6 +30,8 @@ const base: CloudDraftInput = {
   connecting: false,
   machineConnected: false,
   projectReady: false,
+  known: false,
+  held: false,
   moved: false,
   failure: null,
 };
@@ -74,9 +76,14 @@ describe("the VM of a cloud draft", () => {
       failure: { reason: "secured-key" },
     });
     expect(cloudDraftStep({ ...connected, moved: true }).step).toBe("ready");
-    expect(cloudDraftStep({ ...connected, moved: true, machineConnected: false }).step).toBe(
-      "connect",
-    );
+  });
+
+  it("leaves a VM that fell asleep alone until a send needs it", () => {
+    const asleep = { ...base, vm: inPhase("ready"), known: true, moved: true };
+    expect(cloudDraftStep(asleep).step).toBe("waiting");
+    expect(cloudDraftStep({ ...asleep, vm: null }).step).toBe("waiting");
+    expect(cloudDraftStep({ ...asleep, held: true }).step).toBe("connect");
+    expect(cloudDraftStep({ ...asleep, held: true, vm: null }).step).toBe("start");
   });
 
   it("tries a refused start again under the same id, and a broken VM under a new one", () => {
@@ -94,6 +101,8 @@ describe("the VM of a cloud draft", () => {
 
     expect(needsNewVm({ reason: "vm-failed" })).toBe(true);
     const second = withNextAttempt(cloud);
+    // The branch may be what broke it, so the new VM takes the one that is picked now.
+    expect(withNextAttempt({ ...cloud, ref: "gone" })).toEqual(second);
     expect(new Set([cloud, second, withNextAttempt(second)].map((c) => c.environmentId)).size).toBe(
       3,
     );

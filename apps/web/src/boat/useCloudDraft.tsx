@@ -79,6 +79,8 @@ import { pairWithThreadVm } from "./connectThreadVms";
 import { cloudStateOf } from "./useCloudMachine";
 
 const CONNECT_TIMEOUT_MS = 60_000;
+/** How long a saved connection may take before the host has to wake the VM. */
+const RECONNECT_TIMEOUT_MS = 5_000;
 /** A new VM reports an agent as ready a moment before it has the whole list of its models. */
 const MODELS_TIMEOUT_MS = 15_000;
 
@@ -138,7 +140,17 @@ function failureOf(result: Parameters<typeof squashAtomCommandFailure>[0]): Clou
   return isThreadVmError(error) ? error.failure : { reason: "request-failed", error };
 }
 
-async function startVm(cloud: CloudDraft, ref: string | null, connection: number) {
+async function startVm(input: {
+  readonly draftId: DraftId;
+  readonly draft: DraftSessionState;
+  readonly cloud: CloudDraft;
+  readonly connection: number;
+}) {
+  const { cloud, connection, draft, draftId } = input;
+  const ref = cloud.ref === undefined ? cloudRef(draft) : cloud.ref;
+  if (cloud.ref === undefined) {
+    useComposerDraftStore.getState().setDraftThreadContext(draftId, { cloud: { ...cloud, ref } });
+  }
   setProgress(cloud.environmentId, { startedOn: connection });
   const result = await run(boatEnvironment.startThreadVm, {
     environmentId: cloud.host.environmentId,
@@ -152,17 +164,26 @@ async function startVm(cloud: CloudDraft, ref: string | null, connection: number
 const vmConnection = (environmentId: EnvironmentId) =>
   appAtomRegistry.get(environmentPresentations.connectionPhaseAtom(environmentId));
 
+async function reconnectVm(environmentId: EnvironmentId) {
+  const known = vmConnection(environmentId);
+  if (known === undefined || known === "error") return false;
+  await run(environmentCatalog.retryNow, environmentId);
+  return waitForAtomValue({
+    registry: appAtomRegistry,
+    atom: environmentPresentations.connectionPhaseAtom(environmentId),
+    predicate: (phase) => phase === "connected",
+    timeoutMs: RECONNECT_TIMEOUT_MS,
+  });
+}
+
 async function connectVm({ environmentId, host }: CloudDraft) {
   const since = Date.now();
   const isCurrent = () =>
     appAtomRegistry.get(progressAtom(environmentId)).connectingSince === since;
   setProgress(environmentId, { connectingSince: since });
-  const known = vmConnection(environmentId);
-  // A VM that sleeps wakes before it gives a code, and the host puts its own limit on that.
-  const result =
-    known !== undefined && known !== "error"
-      ? await run(environmentCatalog.retryNow, environmentId)
-      : await pairWithThreadVm({ environmentId, hostId: host.environmentId });
+  if (await reconnectVm(environmentId)) return;
+  // The host wakes the VM first and puts its own limit on that.
+  const result = await pairWithThreadVm({ environmentId, hostId: host.environmentId });
   if (!isCurrent()) return;
   if (result._tag === "Failure") {
     setProgress(environmentId, {
@@ -180,13 +201,18 @@ async function connectVm({ environmentId, host }: CloudDraft) {
   }, CONNECT_TIMEOUT_MS);
 }
 
+/** The base on the VM. Undefined when the VM has no such branch. */
 async function readBaseBranch({ environmentId, projectId }: ScopedProjectRef, ref: string | null) {
   const cwd = readProject({ environmentId, projectId })?.workspaceRoot;
   if (cwd === undefined) return null;
+  let missing = 0;
   for (const name of ref === null ? [] : [ref, `origin/${ref}`]) {
     const target = { environmentId, cwd, name };
-    if (await readRefExists(appAtomRegistry, vcsEnvironment.readRefs, target)) return name;
+    const exists = await readRefExists(appAtomRegistry, vcsEnvironment.readRefs, target);
+    if (exists) return name;
+    if (exists === false) missing += 1;
   }
+  if (missing === 2) return undefined;
   const result = await run(vcsEnvironment.readRefs, { environmentId, input: { cwd, limit: 2 } });
   return result._tag === "Success"
     ? (result.value.refs.find((branch) => branch.current)?.name ?? null)
@@ -204,8 +230,6 @@ async function moveToVm(input: {
   const { cloud, draftId, m } = input;
   const store = useComposerDraftStore.getState();
   const project = scopeProjectRef(cloud.environmentId, cloud.host.projectId);
-  const before = store.getDraftSession(draftId);
-  if (!before) return;
   const onVm = (selection: ModelSelection) => {
     const driver = input.providers.find(
       ({ instanceId }) => instanceId === selection.instanceId,
@@ -213,30 +237,35 @@ async function moveToVm(input: {
     const vmProviders = readEnvironmentProviders(cloud.environmentId) ?? [];
     return driver === undefined ? null : cloudModelSelection(selection, driver, vmProviders);
   };
-  const [branch] = await Promise.all([
-    readBaseBranch(project, cloudRef(before)),
-    waitForAtomValue({
-      registry: appAtomRegistry,
-      atom: environmentPresentations.providersByEnvironmentAtom,
-      predicate: () => {
-        const chosen = input.composerRef.current?.getSendContext();
-        return (
-          chosen === undefined ||
-          [chosen.selectedModelSelection, ...(chosen.multipleModelSelections ?? [])].every(
-            (selection) => onVm(selection) !== null,
-          )
-        );
-      },
-      timeoutMs: MODELS_TIMEOUT_MS,
-    }),
-  ]);
+  await waitForAtomValue({
+    registry: appAtomRegistry,
+    atom: environmentPresentations.providersByEnvironmentAtom,
+    predicate: () => {
+      const chosen = input.composerRef.current?.getSendContext();
+      return (
+        chosen === undefined ||
+        [chosen.selectedModelSelection, ...(chosen.multipleModelSelections ?? [])].every(
+          (selection) => onVm(selection) !== null,
+        )
+      );
+    },
+    timeoutMs: MODELS_TIMEOUT_MS,
+  });
+  const before = store.getDraftSession(draftId);
+  if (!before) return;
+  const ref = cloudRef(before);
+  const branch = await readBaseBranch(project, ref);
   const draft = useComposerDraftStore.getState().getDraftSession(draftId);
   if (
     !draft ||
     draft.promotedTo ||
-    draft.cloud !== cloud ||
+    draft.cloud?.environmentId !== cloud.environmentId ||
     draft.environmentId === cloud.environmentId
   ) {
+    return;
+  }
+  if (branch === undefined && ref !== cloud.ref) {
+    store.setDraftThreadContext(draftId, { cloud: withNextAttempt(cloud) });
     return;
   }
   const context = input.composerRef.current?.getSendContext();
@@ -276,7 +305,7 @@ async function moveToVm(input: {
         loadBalancedEnvironmentId: null,
         envMode: "worktree",
         worktreePath: null,
-        branch,
+        branch: branch ?? null,
       });
       const next = selection ?? fallback;
       if (next) store.setModelSelection(draftId, next, { explicit: true, replaceOptions: true });
@@ -373,6 +402,10 @@ export function useCloudDraft(input: {
   );
   const progress = useAtomValue(vmId === null ? NO_PROGRESS_ATOM : progressAtom(vmId));
   const machineConnected = useEnvironmentConnectedWithConfig(vmId);
+  const known = useAtomValue(
+    environmentCatalog.catalogValueAtom,
+    ({ entries }) => vmId !== null && entries.has(vmId),
+  );
   const vmProject = useProject(cloud && scopeProjectRef(cloud.environmentId, cloud.host.projectId));
   const agentsReady = useAtomValue(
     serverEnvironment.configValueAtom(vmId),
@@ -392,6 +425,8 @@ export function useCloudDraft(input: {
           vm: threadVmOf(hostState, cloud, progress.replaced),
           started: progress.startedOn === hostConnection,
           connecting: progress.connectingSince !== null,
+          known,
+          held,
           machineConnected,
           projectReady: vmProject !== null && agentsReady,
           moved: draft?.environmentId === vmId,
@@ -400,7 +435,7 @@ export function useCloudDraft(input: {
 
   const act = useEffectEvent((next: CloudDraftStep["step"], id: EnvironmentId | null) => {
     if (cloud?.environmentId !== id || !cloud || draftId === null || !draft) return;
-    if (next === "start") void startVm(cloud, cloudRef(draft), hostConnection);
+    if (next === "start") void startVm({ draftId, draft, cloud, connection: hostConnection });
     if (next === "connect") void connectVm(cloud);
     if (next === "move") {
       void moveToVm({ draftId, cloud, composerRef, providers, m });

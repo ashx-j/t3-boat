@@ -282,6 +282,11 @@ Proposed:
 - A cloud draft stays on the user's machine until its VM is ready, so writing, attaching and picking
   another machine work as before. It always starts in a new worktree. Its base is the branch the
   user picked, or the repository's default branch.
+- The draft remembers the branch of its first start and repeats it. A branch that the user picks
+  later becomes the base on the same VM, because the VM has all of them. Only a branch that the VM
+  lacks gets a new VM.
+- A draft that is open on a VM that fell asleep leaves it asleep. The send wakes it. An open draft
+  would otherwise start the VM again after every idle stop.
 - A VM signs in to Claude and Codex only. Picking Cloud with another agent chosen switches the draft
   to the user's Claude or Codex model at once, where the user sees it, and the other agents cannot
   be picked. If the VM lacks the exact model, the draft moves with the VM's default and a waiting

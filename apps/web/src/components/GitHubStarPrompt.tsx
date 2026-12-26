@@ -20,6 +20,7 @@ import * as Atom from "effect/reactivity/Atom";
 import * as Schema from "effect/Schema";
 import { type M, getMessages, msg } from "gt-react";
 import { StarIcon } from "lucide-react";
+import { isThreadMachine } from "@t3tools/client-runtime/boat/thread-machines";
 
 import { environmentCatalog } from "../connection/catalog";
 import {
@@ -37,7 +38,6 @@ import {
 } from "../hooks/useSettings";
 import { readLocalApi } from "../localApi";
 import { appAtomRegistry } from "../rpc/atomRegistry";
-import { environmentPresentations } from "../state/presentation";
 import { serverEnvironment } from "../state/server";
 import { environmentSession, sessionHasScope } from "../state/session";
 import { sourceControlEnvironment } from "../state/sourceControl";
@@ -49,19 +49,24 @@ const DISMISSED_KEY = GITHUB_STAR_PROMPT_DISMISSED_KEY;
 const ACTIVITY_EVENTS = ["pointerdown", "keydown", "wheel", "focus"] as const;
 
 const starPromptServersAtom = Atom.make((get): ReadonlyArray<StarPromptServer> =>
-  [...get(environmentPresentations.presentationsAtom).keys()].map((environmentId) => ({
-    environmentId,
-    generation: Option.match(AsyncResult.value(get(environmentCatalog.stateAtom(environmentId))), {
-      onNone: () => null,
-      onSome: (connection) => (connection.phase === "connected" ? connection.generation : null),
-    }),
-    dismissed:
-      get(serverEnvironment.settingsValueAtom(environmentId))?.githubStarPromptDismissed ?? null,
-    canWriteSettings: sessionHasScope(
-      get(environmentSession.sessionStateAtom(environmentId)),
-      AuthSettingsWriteScope,
-    ),
-  })),
+  [...get(environmentCatalog.catalogValueAtom).entries]
+    .filter(([, entry]) => !isThreadMachine(entry))
+    .map(([environmentId]) => ({
+      environmentId,
+      generation: Option.match(
+        AsyncResult.value(get(environmentCatalog.stateAtom(environmentId))),
+        {
+          onNone: () => null,
+          onSome: (connection) => (connection.phase === "connected" ? connection.generation : null),
+        },
+      ),
+      dismissed:
+        get(serverEnvironment.settingsValueAtom(environmentId))?.githubStarPromptDismissed ?? null,
+      canWriteSettings: sessionHasScope(
+        get(environmentSession.sessionStateAtom(environmentId)),
+        AuthSettingsWriteScope,
+      ),
+    })),
 ).pipe(Atom.withEquality(Equal.equals), Atom.withLabel("web-github-star-prompt-servers"));
 
 let shownThisSession = false;
