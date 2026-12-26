@@ -1,6 +1,6 @@
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
-import { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { expect, it } from "vite-plus/test";
 
 import { composerTargetKey, useComposerDraftStore } from "../../composerDraftStore";
@@ -13,6 +13,7 @@ import {
   joinPreparedImagesToDraft,
   movedPreparingImageThread,
   movePreparingComposerImagesToThread,
+  releaseHeldComposerSend,
   removePreparingComposerImages,
   returnPreparingComposerImagesFromThread,
   watchComposerSendEdits,
@@ -65,6 +66,39 @@ it("holds a message send until its images join the draft, and cancels on edit, c
     await expect(cancelled).resolves.toEqual({ status: "cancelled" });
     cancelPreparingComposerImages(target);
   }
+});
+
+it("holds a send for Cloud while the draft moves to its VM, and lets it go once", async () => {
+  const draftTarget = scopeThreadRef(EnvironmentId.make("environment-cloud"), ThreadId.make("vm"));
+  const target = composerTargetKey(draftTarget);
+  const drafts = useComposerDraftStore.getState();
+  using _store = { [Symbol.dispose]: () => drafts.clearComposerContent(draftTarget) };
+  const selectModel = (instanceId: string) =>
+    drafts.setModelSelection(draftTarget, {
+      instanceId: ProviderInstanceId.make(instanceId),
+      model: "model",
+    });
+  drafts.setPrompt(draftTarget, "fix the build");
+  let sent = 0;
+  const send = () =>
+    holdComposerSend(draftTarget, { untilReleased: true })?.then(({ status }) => {
+      if (status === "ready") sent += 1;
+    });
+
+  const first = send();
+  const second = send();
+  joinPreparedImagesToDraft(() => selectModel("claude-on-vm"));
+  releaseHeldComposerSend(target);
+  releaseHeldComposerSend(target);
+  await Promise.all([first, second]);
+  expect(sent).toBe(1);
+
+  const edited = send();
+  drafts.setPrompt(draftTarget, "fix the build and the tests");
+  releaseHeldComposerSend(target);
+  await edited;
+  expect(sent).toBe(1);
+  expect(drafts.getComposerDraft(draftTarget)?.prompt).toBe("fix the build and the tests");
 });
 
 it("distinguishes draft edits from attachment progress while routing a send", () => {

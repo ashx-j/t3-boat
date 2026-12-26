@@ -634,19 +634,21 @@ export interface ChatComposerProps {
   onSteerNextQueuedMessage: () => boolean;
   /** Queued messages, or background work the thread waits on. */
   threadOwesWork: () => boolean;
-  captureDetachedSend?: () => (
-    e?: { preventDefault: () => void },
-    dispatchMode?: ComposerDispatchMode,
-    submissionIntent?: ComposerSubmissionIntent,
-    directAnnotation?: {
-      annotation: PreviewAnnotationPayload;
-      image: ComposerImageAttachment | null;
-    },
-    detachedOverride?: {
-      readonly prompt: string;
-      readonly sendContext: ReturnType<ChatComposerHandle["getSendContext"]>;
-    },
-  ) => void;
+  captureDetachedSend?: () =>
+    | ((
+        e?: { preventDefault: () => void },
+        dispatchMode?: ComposerDispatchMode,
+        submissionIntent?: ComposerSubmissionIntent,
+        directAnnotation?: {
+          annotation: PreviewAnnotationPayload;
+          image: ComposerImageAttachment | null;
+        },
+        detachedOverride?: {
+          readonly prompt: string;
+          readonly sendContext: ReturnType<ChatComposerHandle["getSendContext"]>;
+        },
+      ) => void)
+    | null;
   onResume: () => void;
   onInterrupt: () => void;
   onSelectActivePendingUserInputOption: (questionId: string, optionValue: string) => boolean;

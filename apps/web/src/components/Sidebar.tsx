@@ -156,6 +156,7 @@ import { useCopyToClipboard } from "../hooks/useCopyToClipboard";
 import { useLocalStorage } from "../hooks/useLocalStorage";
 import {
   useEnvironmentIdentities,
+  useOwnMachineIdentities,
   useConnectedEnvironmentIds,
   useEnvironmentMachines,
   usePrimaryEnvironmentId,
@@ -956,7 +957,7 @@ function useSidebarLookups(excludedEnvironmentIds: ReadonlySet<EnvironmentId>) {
     })),
   );
   return {
-    environments,
+    environments: useOwnMachineIdentities(),
     projects,
     serverConfigs,
     projectGroups,

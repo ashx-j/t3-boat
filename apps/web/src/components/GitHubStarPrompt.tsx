@@ -37,6 +37,7 @@ import {
 } from "../hooks/useSettings";
 import { readLocalApi } from "../localApi";
 import { appAtomRegistry } from "../rpc/atomRegistry";
+import { environmentPresentations } from "../state/presentation";
 import { serverEnvironment } from "../state/server";
 import { environmentSession, sessionHasScope } from "../state/session";
 import { sourceControlEnvironment } from "../state/sourceControl";
@@ -48,7 +49,7 @@ const DISMISSED_KEY = GITHUB_STAR_PROMPT_DISMISSED_KEY;
 const ACTIVITY_EVENTS = ["pointerdown", "keydown", "wheel", "focus"] as const;
 
 const starPromptServersAtom = Atom.make((get): ReadonlyArray<StarPromptServer> =>
-  [...get(environmentCatalog.catalogValueAtom).entries.keys()].map((environmentId) => ({
+  [...get(environmentPresentations.presentationsAtom).keys()].map((environmentId) => ({
     environmentId,
     generation: Option.match(AsyncResult.value(get(environmentCatalog.stateAtom(environmentId))), {
       onNone: () => null,

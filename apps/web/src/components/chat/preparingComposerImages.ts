@@ -246,16 +246,24 @@ export function watchComposerSendEdits(
   };
 }
 
+/** Lets a send go that `holdComposerSend` holds `untilReleased`. */
+export function releaseHeldComposerSend(targetKey: string): void {
+  heldSends.get(targetKey)?.({ status: "ready" });
+}
+
 /**
  * Holds a send made while the draft still has images compressing. Resolves ready once they join
  * the draft, or cancelled if the draft is edited or the send cancelled. Null means nothing needs
  * to wait. Lives outside the composer so leaving the thread still completes the send.
+ * `untilReleased` waits for `releaseHeldComposerSend` instead of the images.
  */
 export function holdComposerSend(
   draftTarget: ComposerThreadTarget,
+  options?: { readonly untilReleased?: boolean },
 ): Promise<HeldComposerSendResult> | null {
   const targetKey = composerTargetKey(draftTarget);
-  if (countPreparingComposerImages(targetKey) === 0) return null;
+  const untilReleased = options?.untilReleased === true;
+  if (!untilReleased && countPreparingComposerImages(targetKey) === 0) return null;
   if (heldSends.has(targetKey)) return Promise.resolve({ status: "cancelled" });
   return new Promise((resolve) => {
     let draft = useComposerDraftStore.getState().getComposerDraft(draftTarget);
@@ -273,7 +281,7 @@ export function holdComposerSend(
     };
     heldSends.set(targetKey, settle);
     const stopWatchingImages = usePreparingComposerImageStore.subscribe((state) => {
-      if (state.byTargetKey[targetKey]) return;
+      if (untilReleased || state.byTargetKey[targetKey]) return;
       // Let joinPreparedImagesToDraft finish inserting compressed images in this tick first.
       queueMicrotask(() => settle({ status: "ready" }));
     });

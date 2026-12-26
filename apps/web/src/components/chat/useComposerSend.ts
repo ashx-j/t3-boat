@@ -140,6 +140,7 @@ import {
   retryAttachmentUpload,
   startAttachmentUpload,
 } from "../../lib/attachmentUploadQueue";
+import type { useCloudDraft } from "../../boat/useCloudDraft";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
 import {
   countPreparingComposerImages,
@@ -190,7 +191,7 @@ import type { useWorktreeSetup } from "./useWorktreeSetup";
 const ENVIRONMENT_UNAVAILABLE_SEND_TOAST_TRAIL_SIZE = 3;
 
 function readEnvironmentPresentation(environmentId: EnvironmentId) {
-  return appAtomRegistry.get(environmentPresentations.presentationsAtom).get(environmentId);
+  return appAtomRegistry.get(environmentPresentations.allPresentationsAtom).get(environmentId);
 }
 
 function liveAttachmentCapabilities(
@@ -293,6 +294,8 @@ interface ComposerSendInput {
   readonly needsLoadBalancing: boolean;
   readonly loadBalancing: DraftEnvironmentRouting["loadBalancing"];
   readonly refreshBeforeSend: DraftEnvironmentRouting["refreshBeforeSend"];
+  readonly holdForCloud: ReturnType<typeof useCloudDraft>["holdSend"];
+  readonly waitsForCloud: boolean;
   readonly readPendingEnvironmentChange: DraftEnvironmentRouting["readPendingEnvironmentChange"];
   readonly pendingApprovals: PendingThreadRequests["pendingApprovals"];
   readonly respondingRequestIds: PendingThreadRequests["respondingRequestIds"];
@@ -2097,6 +2100,13 @@ export function useComposerSend(input: ComposerSendInput) {
   const onSendWithRouting = async (...args: Parameters<typeof onSend>) => {
     args[0]?.preventDefault();
     toastManager.close(notSentToastId);
+    const waitingForCloud = input.holdForCloud();
+    if (waitingForCloud !== null) {
+      const { status } = await waitingForCloud;
+      if (status === "ready") return sendWithEnvironmentRefreshLatest(...args);
+      if (!isStillOpen()) reportDraftChangedBeforeSend();
+      return;
+    }
     const workspaceDefault =
       draftId && !sendInFlightRef.current ? readPendingWorkspaceDefault(draftId) : null;
     if (workspaceDefault === null) return sendWithEnvironmentRefresh(...args);
@@ -2108,6 +2118,7 @@ export function useComposerSend(input: ComposerSendInput) {
   };
   // No load-balancing refresh: it bails once the draft is no longer displayed, which is the
   // only time a detached send runs, so the draft keeps the environment it was dictated for.
-  const captureDetachedSend = useStableCallback(() => onSend);
+  // A draft that waits for Cloud has no machine to send to yet, so its dictation stays a draft.
+  const captureDetachedSend = useStableCallback(() => (input.waitsForCloud ? null : onSend));
   return { onSend: onSendWithRouting, captureDetachedSend };
 }
