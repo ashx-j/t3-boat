@@ -314,7 +314,10 @@ const layerAdvertisedTools = McpHttpServer.layerTools.pipe(
   Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
   Layer.provide(PullRequestSyncReactor.layer),
   Layer.provide(
-    BoatThreadVms.layer.pipe(Layer.provide(BoatTemplateVm.layer), Layer.provide(BoatApi.layer)),
+    BoatThreadVms.layer.pipe(
+      Layer.provideMerge(BoatTemplateVm.layer),
+      Layer.provide(BoatApi.layer),
+    ),
   ),
   Layer.provide(layerPeersAndHandoff),
 );

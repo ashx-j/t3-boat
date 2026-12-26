@@ -202,8 +202,8 @@ describe("BoatApi", () => {
       assert.deepEqual(
         boat.requests.map((request) => UrlParams.toString(request.urlParams)),
         [
-          "limit=200&label=role%3Dvm&label=project%3Da%3Db",
-          "limit=200&label=role%3Dvm&label=project%3Da%3Db&cursor=c1",
+          "limit=200&include=variables&label=role%3Dvm&label=project%3Da%3Db",
+          "limit=200&include=variables&label=role%3Dvm&label=project%3Da%3Db&cursor=c1",
         ],
       );
     }).pipe(Effect.provide(boat.layer));

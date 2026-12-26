@@ -8,10 +8,13 @@ import {
   boatPlanText,
   boatProblemText,
   boatStartBlockedText,
+  boatTemplateFailureText,
+  boatTemplatePhaseText,
 } from "@t3tools/client-runtime/state/boat";
 import { settingSecretSources } from "@t3tools/client-runtime/secret-request";
 import { AuthProvidersManageScope, AuthSettingsWriteScope } from "@t3tools/contracts/auth";
-import type { BoatAccount } from "@t3tools/contracts/boat";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { BoatAccount, BoatSetUpTemplateInput, BoatTemplate } from "@t3tools/contracts/boat";
 import { isManagedSettingPath } from "@t3tools/contracts/managedPolicy";
 import type { SecretProviderId } from "@t3tools/contracts/secretReference";
 import {
@@ -40,6 +43,7 @@ import {
 } from "../ui/alert-dialog";
 import { Button, InlineButton } from "../ui/button";
 import { Input } from "../ui/input";
+import { Spinner } from "../ui/spinner";
 import { SecretInput } from "./SecretInput";
 import { SecretSourceSelect } from "./SecretSourceInput";
 import { useSettingsScope } from "./SettingsScopeContext";
@@ -57,8 +61,14 @@ export function CloudSettingsPanel() {
   const setting = useSearchableSetting();
   const { environment, configPending } = useSettingsScope();
   const config = environment?.serverConfig;
+  const hasKey =
+    environment?.connection.phase === "connected" &&
+    config?.environment.capabilities.boat === true &&
+    config.settings.boat.apiKey !== "";
   return (
-    <SettingsPageContainer>
+    <SettingsPageContainer
+      searchTargetFallbacks={{ "cloud-threads": hasKey ? undefined : "boat-account" }}
+    >
       <SettingsSection {...setting("boat-account")}>
         {environment?.connection.phase === "connected" && config ? (
           config.environment.capabilities.boat === true ? (
@@ -80,8 +90,117 @@ export function CloudSettingsPanel() {
           </Notice>
         )}
       </SettingsSection>
+      {hasKey ? (
+        <SettingsSection {...setting("cloud-threads")}>
+          <CloudThreadsRow
+            key={environment.environmentId}
+            environmentId={environment.environmentId}
+          />
+        </SettingsSection>
+      ) : null}
     </SettingsPageContainer>
   );
+}
+
+function CloudThreadsRow({ environmentId }: { readonly environmentId: EnvironmentId }) {
+  const m = useMessages();
+  const gt = useGT();
+  const canSetUp = useEnvironmentScope(environmentId, AuthSettingsWriteScope);
+  const cloud = useEnvironmentQuery(boatEnvironment.cloud({ environmentId, input: {} }), m);
+  const setUpTemplate = useAtomCommand(boatEnvironment.setUpTemplate, { reportFailure: false });
+  const [requestFailed, setRequestFailed] = useState(false);
+
+  const setUp = async (input: BoatSetUpTemplateInput = {}) => {
+    setRequestFailed(false);
+    const result = await setUpTemplate({ environmentId, input });
+    if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) setRequestFailed(true);
+  };
+  const button = (label: string, variant: "default" | "outline", onClick: () => void) => (
+    <Button size="sm" variant={variant} disabled={!canSetUp} onClick={onClick}>
+      {label}
+    </Button>
+  );
+  const problem = (text: string) => (
+    <span role="alert" className="text-destructive">
+      {text}
+    </span>
+  );
+  const requestProblem = requestFailed
+    ? problem(gt`Couldn’t start the setup. Check your connection and try again.`)
+    : undefined;
+
+  const template: BoatTemplate | null = cloud.data?.template ?? null;
+  if (cloud.error !== null || template?.status === "unavailable") {
+    return (
+      <SettingsRow
+        title={gt`Status not loaded`}
+        status={problem(
+          template?.status === "unavailable"
+            ? boatProblemText(template.problem, m)
+            : (cloud.error ?? ""),
+        )}
+        control={
+          <Button size="sm" variant="outline" disabled={cloud.isPending} onClick={cloud.refresh}>
+            <T>Retry</T>
+          </Button>
+        }
+      />
+    );
+  }
+  switch (template?.status) {
+    case "missing":
+      return (
+        <SettingsRow
+          title={gt`Not set up`}
+          status={requestProblem}
+          control={button(gt`Set up cloud`, "default", () => void setUp())}
+        />
+      );
+    case "building":
+      return (
+        <SettingsRow
+          title={gt`Setting up`}
+          control={
+            <span
+              role="status"
+              className="inline-flex items-center gap-2 text-sm text-muted-foreground"
+            >
+              <Spinner size="sm" tone="muted" aria-hidden />
+              {boatTemplatePhaseText(template.phase, m)}
+            </span>
+          }
+        />
+      );
+    case "ready":
+      return template.outdated ? (
+        <SettingsRow
+          title={gt`Update needed`}
+          status={requestProblem ?? template.version}
+          control={button(gt`Update`, "default", () => void setUp())}
+        />
+      ) : (
+        <SettingsRow
+          title={gt({ context: "cloud threads are set up" })`Ready`}
+          status={requestProblem ?? template.version}
+          control={button(gt`Set up again`, "outline", () => void setUp({ again: true }))}
+        />
+      );
+    case "failed":
+      return (
+        <SettingsRow
+          title={gt`Setup failed`}
+          status={requestProblem ?? problem(boatTemplateFailureText(template.failure, m))}
+          control={button(gt`Retry`, "outline", () => void setUp())}
+        />
+      );
+    // `no-key` lasts until the server has seen a new key.
+    default:
+      return (
+        <Notice>
+          <SettingsLoadingNotice />
+        </Notice>
+      );
+  }
 }
 
 function Notice({ children }: { readonly children: ReactNode }) {
