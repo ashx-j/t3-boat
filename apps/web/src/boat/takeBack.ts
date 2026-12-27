@@ -22,7 +22,7 @@ import {
 } from "@t3tools/client-runtime/state/runtime";
 import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { BoatDiscardSendResult } from "@t3tools/contracts/boat";
-import type { ScopedProjectRef, ScopedThreadRef } from "@t3tools/contracts/environment";
+import type { ScopedProjectRef } from "@t3tools/contracts/environment";
 import * as Schema from "effect/Schema";
 import * as Atom from "effect/reactivity/Atom";
 import { getMessages, msg } from "gt-react";
@@ -42,7 +42,8 @@ import { readProject } from "../state/entities";
 import { environmentPresentations } from "../state/presentation";
 import { isThreadRoutePathname } from "../threadRoutes";
 import { takesLocalWork } from "./localWork";
-import { leavingVmsAtom, listsSends, threadSends } from "./threadSends";
+import { endVm } from "./draftVms";
+import { isDeletedThread, leaveThread, listsSends, threadSends } from "./threadSends";
 
 const QUIET = { reportFailure: false, reportDefect: false };
 const SAVED_KEY = "t3code:cloud-take-backs:v1";
@@ -136,20 +137,6 @@ function createDraft(
   store.applyStickyState(draftId);
 }
 
-/** Runs `leave` for a thread that will be gone. Until it ends, the thread's page does not say so. */
-async function leaveThread(
-  { environmentId }: Pick<ScopedThreadRef, "environmentId">,
-  leave: () => Promise<unknown>,
-) {
-  const others = () => appAtomRegistry.get(leavingVmsAtom).filter((id) => id !== environmentId);
-  appAtomRegistry.set(leavingVmsAtom, [...others(), environmentId]);
-  try {
-    await leave();
-  } finally {
-    appAtomRegistry.set(leavingVmsAtom, others());
-  }
-}
-
 const isConnected = (environmentId: EnvironmentId) =>
   appAtomRegistry.get(environmentPresentations.connectionPhaseAtom(environmentId)) === "connected";
 
@@ -197,10 +184,13 @@ async function putInDraft(
         ? { checkoutPullRequest: { url: launch.pullRequest.url, branch: baseRef } }
         : {}),
     });
-    const cloud: CloudDraft =
-      entry.keepsVm && !mayHaveArrived
-        ? { environmentId, host, ref }
-        : { environmentId: cloudDraftEnvironmentId(threadId, projectId), host };
+    const goesToSameVm = entry.keepsVm && !mayHaveArrived;
+    const cloud: CloudDraft = goesToSameVm
+      ? { environmentId, host, ref }
+      : { environmentId: cloudDraftEnvironmentId(threadId, projectId), host };
+    // The agent can be at work on one that may have the message.
+    if (!entry.keepsVm && !mayHaveArrived)
+      endVm({ hostId, environmentId, threadId: entry.threadId });
     store.setDraftThreadContext(draftId, {
       cloud: takesLocalWork(hostId) ? withLocalWork(cloud, askedLocalWork(localWork)) : cloud,
     });
@@ -353,6 +343,7 @@ export function startFollowingSends(router: AppRouter): () => void {
       for (const [vmId, entry] of previous) {
         const { state, threadId } = entry.send;
         if (sends.has(vmId) || vmOf.has(threadId) || state.phase === "sent") continue;
+        if (isDeletedThread(threadId)) continue;
         if (appAtomRegistry.get(isTakingBackAtom(vmId)) || !listsSends(entry.hostId)) continue;
         void leaveTakenBackThread(entry, router);
       }

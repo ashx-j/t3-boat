@@ -5,6 +5,7 @@ import { useGT, useMessages } from "gt-react";
 import { useEffect, useState } from "react";
 
 import { startThreadVmConnections } from "./boat/connectThreadVms";
+import { startDeletingDraftVms } from "./boat/draftVms";
 import { startFollowingSends, startTakeBacks } from "./boat/takeBack";
 import { startSavingArrivedThreads } from "./boat/threadSends";
 import { startThreadVmVisits } from "./boat/threadVisits";
@@ -42,6 +43,7 @@ function AppNotifications({ router }: { readonly router: AppRouter }) {
       startThreadVmVisits(),
       startFollowingSends(router),
       startTakeBacks(router),
+      startDeletingDraftVms(),
       startLegacyThreadMigrationToast(m),
       startPermissionUpdateNotices(router, m),
       startGuideRunNotifications(appAtomRegistry, router, m),

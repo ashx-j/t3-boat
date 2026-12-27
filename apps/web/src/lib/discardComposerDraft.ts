@@ -1,6 +1,7 @@
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { getMessages, msg } from "gt-react";
 
+import { holdDraftVm } from "../boat/draftVms";
 import { cancelPreparingComposerImages } from "../components/chat/preparingComposerImages";
 import {
   type ComposerThreadTarget,
@@ -55,7 +56,9 @@ export function discardComposerDraft(target: ComposerThreadTarget): void {
     store.clearComposerContent(target);
   }
 
+  const heldVm = discardsSession && session ? holdDraftVm(session) : null;
   const releaseDiscardedDraft = () => {
+    heldVm?.end();
     if (!draft) return;
     releaseDraftAttachments([...draft.images, ...draft.files]);
     // Draft-session removal already revoked these previews.
@@ -107,6 +110,7 @@ export function discardComposerDraft(target: ComposerThreadTarget): void {
           logicalProjectDraftThreadKeyByLogicalProjectKey,
         };
       });
+      heldVm?.keep();
       if (wasFollowUpDraft) markFollowUpDraft(target);
       return AsyncResult.success(undefined);
     },

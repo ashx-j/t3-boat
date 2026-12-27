@@ -976,6 +976,22 @@ Proposed:
   message is sent, taken back or deleted. Until then it stays, because the new VM can fail as well.
 - A server that knows of another owner from its own send or copy refuses. If it knows of none, it trusts
   the client.
+- The thread leaves every list of this client as soon as the user confirms, because Boat's answer can take
+  a minute. It comes back with the reason when no machine could delete the VM. Without a key that Boat
+  takes, the user can delete the thread in T3 only.
+- The app always asks when something would be lost, also when the user turned the question off or
+  deletes several threads at once. For work that is at home, the question offers the branch.
+- The app asks one of the user's machines after the other. One with another Boat account says that there is
+  no such VM, and one with another key may not delete it, so neither answer is the last word. A machine
+  that could not ask Boat is a reason to keep the thread.
+- A running VM knows best which thread is its first. The app asks it only when the copy or the send names
+  a thread that is not in the VM's list, because the answer needs Git and can take 15 seconds.
+- A draft starts its VM when the user begins to type, so dropping the draft deletes that VM, once the user can
+  no longer undo it. The same goes for a draft that moves to another machine. The client saves which
+  VMs have to go, because the machine can be away. It leaves out a VM that any thread, message or other
+  draft uses.
+- After a take-back the old VM goes only when the message cannot be there. Otherwise the agent may be at
+  work on it.
 - What T3 keeps about cloud threads on the user's disk ends as follows:
   - The copy and the work with it end when the user deletes the thread, and never on their own.
   - The note about a deleted thread ends after 30 days, once Boat's list no longer has the VM. One list

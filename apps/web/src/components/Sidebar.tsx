@@ -184,6 +184,7 @@ import { threadTriagePermitted, useOrchestrationCommand } from "../state/use-orc
 import { readEnvironmentScope, useEnvironmentsWithScope } from "../state/session";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { readCloudThreadMenu } from "../boat/cloudThreadMenu";
+import { canDeleteVm, deletesVm } from "../boat/deleteCloudThread";
 import { canShareWithGuestAtom } from "./chat/guestShareAvailability";
 import { openGuestShareDialog } from "./chat/guestShareDialogState";
 import { threadCanStartHandoff } from "@t3tools/client-runtime/state/peerLinks";
@@ -980,10 +981,13 @@ function canOperateThreads(
   );
 }
 
-/** Without the threads whose VM is gone, which only the user's own machines have to delete. */
+/** Without the threads that the user's own machines delete, because they delete the VM or it is gone. */
 const deletedOnServer = <T extends Pick<SidebarThreadSummary, "environmentId">>(
   threads: ReadonlyArray<T>,
-) => threads.filter(({ environmentId }) => !isMachineGone(environmentId));
+) =>
+  threads.filter(
+    ({ environmentId }) => !isMachineGone(environmentId) && !canDeleteVm(environmentId),
+  );
 
 function checkThreadOperations(
   threads: ReadonlyArray<Pick<SidebarThreadSummary, "environmentId">>,
@@ -3278,6 +3282,11 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       }
       if (clicked.value !== "delete") return;
       if (confirmThreadDelete) {
+        const vmDeletes = await Promise.all(
+          selectedThreads.map((thread) =>
+            deletesVm(scopeThreadRef(thread.environmentId, thread.id)),
+          ),
+        );
         const confirmed = await settlePromise(() =>
           api.dialogs.confirm(
             [
@@ -3289,6 +3298,9 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                 },
               )}`,
               gt`This permanently clears conversation history for these threads.`,
+              ...(vmDeletes.includes(true)
+                ? [gt`The cloud machines of these threads go too.`]
+                : []),
             ].join("\n"),
             { variant: "destructive" },
           ),
@@ -3644,7 +3656,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
             return;
           }
           case "delete": {
-            if (confirmThreadDelete) {
+            if (confirmThreadDelete && !(await deletesVm(threadRef))) {
               const confirmed = await settlePromise(() =>
                 api.dialogs.confirm(
                   [
