@@ -25,12 +25,34 @@ rules for working here. Where it disagrees with [AGENTS.md](../../AGENTS.md), th
 - After a sync, check that CI names no runner the fork lacks. This command must print no
   `runs-on` line:
   `grep -n blacksmith .github/workflows/ci.yml .github/workflows/mobile-fingerprint-check.yml`
+- These files equal upstream's, so a sync takes upstream's version of them and this must print
+  nothing: `git diff origin/main -- scripts/install.sh scripts/install.ps1 scripts/install.test.ts
+  scripts/npm-launcher apps/server/src/provider/agentContextBudget.json`. The context budget leaves
+  out tools whose name starts with `t3_cloud_`, so name a new Boat tool that way.
 - Boat code lives in folders of its own, starting with `apps/server/src/boat/`. An upstream file
   gets the smallest hook that calls into them.
 - T3's internal names stay: `~/.t3`, `T3CODE_`, the `t3` command and `t3code://`.
 - Never change `ORCHESTRATION_PROTOCOL_VERSION`. A client and a server need the same number, so
   a change cuts the fork off from stock apps and from every VM that has not updated. Announce a
   new ability with a capability on the environment.
+
+## Translations
+
+Upstream adds a text at the end of its catalogs almost every day, so a text of this fork at the end
+conflicts in every language at the next sync.
+
+- Boat's texts on the web have catalogs of their own, `boat.<locale>.json`. `gt.boat.config.json` lists
+  the files they come from, and `gt.config.json` leaves the same files out. A text in one of the
+  `boat` folders lands there by itself. `vp run i18n:generate` in `apps/web` writes both. Add a new
+  file outside of those folders to both lists.
+- A text in one of upstream's files stays in the shared catalogs, after the text before it in the
+  source. If it lands at the end of `en.json`, move its line up in every language. `gt` keeps the
+  order it finds.
+- If a sync still conflicts in a catalog, take upstream's version, run `vp run i18n:generate` and
+  translate the keys that it adds again from the version before the sync.
+- The mobile catalogs leave Boat's texts out. `vp run i18n:check` fails once a mobile app imports Boat
+  code. Then remove the Boat lines from `apps/mobile/gt.config.json` and the check in
+  `scripts/lib/boat-texts.ts`, regenerate and translate.
 
 ## Which of upstream's rules apply
 
@@ -66,8 +88,14 @@ Install a build by its version. The installer finds no fork version by itself:
 ```sh
 version=0.1.18-boat.1.rc.1
 curl -fsSL "https://raw.githubusercontent.com/ashx-j/t3-boat/v$version/scripts/install.sh" |
+  T3CODE_RELEASE_BASE_URL=https://github.com/ashx-j/t3-boat/releases/download \
   T3CODE_VERSION="$version" sh
 ```
+
+`install.sh` and `install.ps1` are upstream's files, unchanged, so without `T3CODE_RELEASE_BASE_URL`
+they look for the version in upstream's releases and fail with a 404. Code that prints an install
+command takes it from `cliInstallCommand`. `t3 update`, the update of a running server and
+`t3 service install` don't use these scripts and know this fork's releases by themselves.
 
 ## The live T3 Code on the build machine
 

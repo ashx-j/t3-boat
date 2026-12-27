@@ -14,6 +14,7 @@ import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
 import type { SettingsSecretValue } from "@t3tools/contracts/settingsSecretValue";
 import {
   CLI_RELEASE_CHECKSUMS_FILE,
+  CLI_RELEASE_DEFAULT_BASE_URL,
   cliInstallScriptUrl,
   cliReleaseAssetUrl,
 } from "@t3tools/shared/cliRelease";
@@ -429,6 +430,7 @@ const make = Effect.gen(function* () {
         T3_VERSION: version,
         T3_CHECKSUMS_URL: cliReleaseAssetUrl(version, CLI_RELEASE_CHECKSUMS_FILE),
         T3_INSTALL_URL: cliInstallScriptUrl(version, "install.sh"),
+        T3_RELEASES_URL: CLI_RELEASE_DEFAULT_BASE_URL,
       },
       timeoutSeconds: INSTALL_TIMEOUT_SECONDS,
     });

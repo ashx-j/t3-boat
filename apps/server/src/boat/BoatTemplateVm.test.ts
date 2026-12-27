@@ -433,7 +433,9 @@ const STUBS = {
   claude: "exit 0",
   codex: "exit 0",
   // Answers the check of the release, and downloads an installer that installs the `t3` below.
-  curl: `case "$*" in *http_code*) printf 200 ;; *) echo 'cp "$STUBS/installed-t3" "$HOME/.local/bin/t3"' >"\${@: -1}" ;; esac`,
+  curl: `case "$*" in *http_code*) printf 200 ;; *) cp "$STUBS/installer" "\${@: -1}" ;; esac`,
+  // The real one downloads from upstream, which has no build of this fork, unless it is told where.
+  installer: `[ "$T3CODE_RELEASE_BASE_URL/$T3CODE_VERSION" = "https://example.invalid/releases/${VERSION}" ] && cp "$STUBS/installed-t3" "$HOME/.local/bin/t3"`,
   "installed-t3": `[ -s "$HOME/.config/systemd/user/t3code.service.d/boat.conf" ] && [ -s "$HOME/.t3/service.env" ]`,
   systemctl: `case "$*" in *is-enabled*) echo enabled ;; *Result*) echo "$SERVICE_RESULT" ;; esac`,
   // The start condition waits 20 seconds for Boat's variables.
@@ -483,6 +485,7 @@ it.layer(NodeServices.layer)("setUpTemplate.raw.sh", (it) => {
       T3_VERSION: VERSION,
       T3_CHECKSUMS_URL: "https://example.invalid/checksums",
       T3_INSTALL_URL: "https://example.invalid/install.sh",
+      T3_RELEASES_URL: "https://example.invalid/releases",
     };
     const script = rawAsset("boat/setUpTemplate.raw.sh").replaceAll(
       "/run/ascii-secrets/env.sh",
