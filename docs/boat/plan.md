@@ -267,9 +267,11 @@ that never paired with the VM. design.md has the decisions under "Finished threa
       every server. `other-thread` means that the VM belongs to another thread. `not-saved` is worth
       another try.
     - The app drops its own saved sign-in for the VM.
-  - Not done: "Try again" on a new VM leaves the first, broken one in the Boat account.
-  - Not done: a VM whose message was taken back stays when the user drops the new draft for it too.
-    `boat.deleteThread` with the ids of the message that was taken back deletes it.
+    - A VM that no message is for goes with `boat.deleteThread` too, with the VM's id and the thread id of
+      the draft or of the message that was taken back. That is so when the user drops the draft, and when
+      the draft moves to another VM. A `boat.retrySend` with a new VM needs no such call. No VM can start
+      with that id again, and `cloudDraftEnvironmentId` gives a draft the same id for the same project. A
+      draft that goes back to a project then needs `nextVmId`.
 
 - [ ] **4.5 Check on a real VM**, with a key that has `snapshot.read`.
   - A thread finishes, its VM sleeps, and the copy arrives without a wake.

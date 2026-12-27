@@ -883,7 +883,7 @@ Proposed:
 
 - Each VM starts with a variable whose name is a hash of its environment id. Boat lists the names, and a VM
   cannot change them, unlike its labels. T3 looks for that name in all sandboxes of the account and
-  deletes the VM only if exactly one has it. A fork that the user made by hand may have it as well.
+  deletes the VM only if exactly one has it. A fork that the user makes by hand does not get it.
 - A VM from before that variable goes only if it has T3's request variable and the role of a thread, and
   no other sandbox claims its environment id.
 - A delete ends a start, a delivery or a wake that is under way on that server. It waits for a fork that
@@ -892,6 +892,9 @@ Proposed:
 - After that no server of the user's shows, wakes or changes the VM, also when Boat still has it. Each
   one needs a call for that, because they do not know of each other. One that was off at the time shows
   its copy until the user deletes the thread again.
+- "Try again" on a new VM leaves a VM that never got the message. It has an environment id of its own, so
+  it does not make the new one uncertain. The send remembers it, and the server deletes it once the
+  message is sent, taken back or deleted. Until then it stays, because the new VM can fail as well.
 - A server that knows of another owner from its own send or copy refuses. If it knows of none, it trusts
   the client.
 - What T3 keeps about cloud threads on the user's disk ends as follows:
@@ -1022,6 +1025,10 @@ question pending across a sleep.
 - A key limited to one environment listed, forked, labelled, stopped, resumed and deleted VMs in
   that environment. It was refused on a sandbox in the default environment, and it could not
   delete a sandbox it had not created.
+- A fork has the names of the variables from its own call only, and none from its source. The list
+  shows the names of a new sandbox at once, also while it is provisioning.
+- Boat answers a delete with an operation in the state `pending`. The VM was gone from the list 4
+  seconds later.
 - A VM in a new environment had no Claude sign-in, no Codex sign-in, no GitHub token and no Boat
   key. All four appeared once the environment's "safe for third parties" setting was off and the
   fork named the environment.
@@ -1291,8 +1298,6 @@ Read on 2026-12-26 in T3 Code's main branch.
 
 ### Not tested yet
 
-- Deleting a thread's VM on real Boat, and whether a fork that a user makes of it by hand gets the names of
-  its variables.
 - Reading a file from a real snapshot. The key at hand lacked `snapshot.read`, so the copies of
   finished threads ran against the fake Boat only.
 - How long the copy of a long thread takes on a `small` VM.

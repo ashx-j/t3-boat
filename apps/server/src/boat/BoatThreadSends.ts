@@ -188,6 +188,7 @@ function listed(
   const {
     version: _version,
     fingerprint: _fingerprint,
+    replacedVms: _replacedVms,
     payload: _payload,
     state,
     ...send
@@ -309,6 +310,34 @@ const make = Effect.gen(function* () {
       Effect.flatMap((at) => forgetMessage({ ...record, state: { phase: "sent", at } })),
     );
 
+  const current = (threadId: ThreadId) =>
+    SubscriptionRef.get(sends).pipe(Effect.map((all) => all.get(threadId)?.record));
+
+  /** Only with the send's lock. What fails is tried again each hour. */
+  const removeReplacedVms = Effect.fn("BoatThreadSends.removeReplacedVms")(function* (
+    threadId: ThreadId,
+  ) {
+    const record = yield* current(threadId);
+    if (record?.state.phase !== "sent" && record?.state.phase !== "discarded") return;
+    const { replacedVms, ...rest } = record;
+    if (replacedVms === undefined) return;
+    const left = yield* Effect.filter(replacedVms, (environmentId) =>
+      vms.remove(environmentId).pipe(
+        Effect.as(false),
+        Effect.catch((cause) =>
+          Effect.logWarning("Could not delete a VM that a new one replaced", { cause }).pipe(
+            Effect.as(true),
+          ),
+        ),
+      ),
+    );
+    yield* save(left.length === 0 ? rest : { ...rest, replacedVms: left });
+  });
+  const removeReplacedVmsLater = (threadId: ThreadId) =>
+    locks
+      .withLock(threadId, removeReplacedVms(threadId))
+      .pipe(Effect.ignore({ log: true }), Effect.forkIn(scope));
+
   const signIn = (
     { environmentId, projectId }: ThreadSendRecord,
     { ref, launch, localWork }: Payload,
@@ -330,9 +359,6 @@ const make = Effect.gen(function* () {
       changesSettings,
     });
   };
-
-  const current = (threadId: ThreadId) =>
-    SubscriptionRef.get(sends).pipe(Effect.map((all) => all.get(threadId)?.record));
 
   const readBundle = (file: string) =>
     fs.stat(file).pipe(
@@ -454,7 +480,10 @@ const make = Effect.gen(function* () {
         const record = yield* current(threadId);
         if (record?.payload == null || record.state.phase !== "pending") return;
         const result = yield* Effect.result(attempt(record, record.payload, asked));
-        if (Result.isSuccess(result)) return;
+        if (Result.isSuccess(result)) {
+          yield* removeReplacedVmsLater(threadId);
+          return;
+        }
         const error = result.failure;
         const { failure } = error;
         const canPass =
@@ -556,6 +585,7 @@ const make = Effect.gen(function* () {
     if (isDiscarded && age > TAKE_BACK_FOR_MS && record.payload !== null) {
       yield* forgetMessage(record);
     }
+    yield* removeReplacedVms(threadId);
   });
   const forgetAllOld = SubscriptionRef.get(sends).pipe(
     Effect.flatMap((all) =>
@@ -574,14 +604,17 @@ const make = Effect.gen(function* () {
     fingerprint: string,
   ) {
     for (const { record } of (yield* SubscriptionRef.get(sends)).values()) {
-      if (record.threadId !== threadId && record.environmentId !== environmentId) continue;
+      const isReplacedVm = record.replacedVms?.includes(environmentId) === true;
+      if (record.threadId !== threadId && record.environmentId !== environmentId && !isReplacedVm) {
+        continue;
+      }
       const isSame = record.fingerprint === fingerprint;
       if (record.state.phase !== "discarded") {
         if (isSame) return true;
         return yield* failed("other-send");
       }
       if (isSame) return yield* failed("discarded");
-      if (record.state.mayHaveArrived) return yield* failed("may-be-sent");
+      if (record.state.mayHaveArrived || isReplacedVm) return yield* failed("may-be-sent");
     }
     return false;
   });
@@ -732,17 +765,30 @@ const make = Effect.gen(function* () {
         if (state.phase === "discarded") return yield* failed("discarded");
         if (state.phase !== "failed" || payload === null) return;
         const environmentId = input.newEnvironmentId ?? record.environmentId;
-        if (environmentId !== record.environmentId) {
+        const isMoved = environmentId !== record.environmentId;
+        const replacedVms = [
+          ...(record.replacedVms ?? []),
+          ...(isMoved ? [record.environmentId] : []),
+        ];
+        if (isMoved) {
           if (payload.launched) return yield* failed("may-be-sent");
           const all = [...(yield* SubscriptionRef.get(sends)).values()];
-          if (all.some((other) => other.record.environmentId === environmentId)) {
+          const isTaken = all.some(
+            (other) =>
+              other.record.environmentId === environmentId ||
+              other.record.replacedVms?.includes(environmentId),
+          );
+          if (isTaken) {
             return yield* failed("other-send");
           }
         }
         yield* put(record.threadId, (send) => ({ ...send, delivering: payload.launched }));
-        yield* save({ ...record, environmentId, state: { phase: "pending" } }).pipe(
-          Effect.mapError(() => failed("not-saved")),
-        );
+        yield* save({
+          ...record,
+          environmentId,
+          ...(replacedVms.length > 0 && { replacedVms }),
+          state: { phase: "pending" },
+        }).pipe(Effect.mapError(() => failed("not-saved")));
         yield* deliverInBackground(record.threadId, asked);
       }).pipe(Effect.uninterruptible),
     );
@@ -813,6 +859,7 @@ const make = Effect.gen(function* () {
           yield* putBack(threadId, launch, discarded).pipe(
             Effect.mapError(() => failed("not-saved")),
           );
+          yield* removeReplacedVmsLater(threadId);
           return { launch, ref: payload.ref, mayHaveArrived, ...askedLocalWork(payload) };
         }
         const { launch, ref } = record.payload;
@@ -871,6 +918,7 @@ const make = Effect.gen(function* () {
           localWork: null,
           state: { phase: "discarded", at, mayHaveArrived: true, deletion: { isVmDeleted } },
         }).pipe(Effect.mapError(() => failed("not-saved")));
+        yield* removeReplacedVmsLater(threadId);
       }).pipe(
         Effect.ensuring(
           own.pipe(
