@@ -4496,6 +4496,8 @@ const layerWsRpc = (
           [WS_METHODS.boatSendThread]: (input) => boatThreadSends.send(input),
           [WS_METHODS.boatRetrySend]: (input) => boatThreadSends.retry(input),
           [WS_METHODS.boatDiscardSend]: (input) => boatThreadSends.discard(input),
+          [WS_METHODS.boatReadThreadVms]: () => boatThreadVms.read,
+          [WS_METHODS.boatWakeThreadVm]: (input) => boatThreadVms.wake(input),
           [WS_METHODS.serverGetTraceDiagnostics]: (_input) =>
             TraceDiagnostics.readTraceDiagnostics({
               traceFilePath: config.serverTracePath,

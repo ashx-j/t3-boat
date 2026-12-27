@@ -257,6 +257,8 @@ const BoatSandbox = Schema.Struct({
   url: nullable(Schema.String),
   /** When Boat stops the sandbox by itself, as an ISO time. */
   archiveAfter: nullable(Schema.String),
+  /** When it last stopped, by any cause. Null while it is not stopped. */
+  stoppedAt: nullable(Schema.String),
   /** Set once Boat has deleted the disk of a stopped sandbox, which can then never start again. */
   dataExpiredAt: nullable(Schema.String),
   /** Why the sandbox stopped or failed. */
@@ -274,6 +276,10 @@ const BoatSandbox = Schema.Struct({
   variables: nullable(Schema.Array(Schema.String)),
 });
 export type BoatSandbox = typeof BoatSandbox.Type;
+
+/** Boat tries a failing stop again for 5 minutes, and then it is `failed`. */
+export const isStopRunning = ({ status }: { readonly status: string }) =>
+  status === "pending" || status === "failing";
 
 const SandboxAnswer = Schema.Struct({ sandbox: BoatSandbox });
 const CreatedAnswer = Schema.Struct({ sandbox: Schema.Struct({ id: Schema.String }) });
