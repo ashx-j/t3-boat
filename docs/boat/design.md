@@ -87,8 +87,9 @@ Proposed:
   later messages and local work to another account.
 - A server announces the feature with a capability named `boat`. The Cloud page says so when a
   machine runs a T3 Code without it.
-- Agents see the two cloud tools only while a key is saved. The tools' text goes into every thread, also
-  for a user without Boat.
+- Agents see the tool that starts a cloud thread only while a key is saved, because its text goes into
+  every thread. The tool for the setup is always there. It says where the key goes, and it can set up
+  a linked machine.
 - An error from the Boat client carries Boat's code and drops the original failure. The original
   holds the request, with the key in a header and a VM's variables in the body.
 - The client sends a call again only if a second one does no more than the first, at most 3 times.
