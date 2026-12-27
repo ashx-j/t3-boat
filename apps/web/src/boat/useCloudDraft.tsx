@@ -3,7 +3,6 @@ import {
   cloudRef,
   cloudThreadSend,
   localWorkChoice,
-  runsInCloud,
   type CloudDraft,
   type CloudTurn,
   type LocalWorkChoice,
@@ -14,6 +13,7 @@ import {
   localWorkText,
   smallerLocalWork,
 } from "@t3tools/client-runtime/boat/local-work";
+import { isToolCheck } from "@t3tools/client-runtime/boat/tool-check";
 import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { runAtomCommand, squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
@@ -44,20 +44,16 @@ import {
 } from "../composerDraftStore";
 import { useStableCallback } from "../hooks/useStableCallback";
 import { randomUUID } from "../lib/utils";
-import { resolveProjectDefaultProviderModelSelection } from "../providerInstances";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { boatEnvironment } from "../state/boat";
-import { readEnvironment, useEnvironmentConnectedWithConfig } from "../state/environments";
+import { useEnvironmentConnectedWithConfig } from "../state/environments";
 import { serverEnvironment } from "../state/server";
 import { settleLocalWork, takesLocalWork } from "./localWork";
 import { chooseLocalWork, leaveCloud, ownLocalWork } from "./localWorkChoice";
+import { canRunInCloud, pickCloudModel, putDraftInCloud } from "./pickCloud";
 import { isRestoringAtom } from "./takeBack";
 
 const QUIET = { reportFailure: false, reportDefect: false };
-
-/** In dev also the Replay agent, which stands in for both without a sign-in. */
-const canRunInCloud = (driver: string) =>
-  runsInCloud(driver) || (import.meta.env.DEV && driver === "acpRegistry");
 
 // Kept outside the view, so leaving a draft and coming back does not ask again.
 const startedVms = new Set<EnvironmentId>();
@@ -125,12 +121,11 @@ export function useCloudDraft(input: {
   const { composerRef, draft, draftId, host, providers } = input;
   const m = useMessages();
   const cloud = (draftId !== null && !draft?.promotedTo && draft?.cloud) || null;
-  const hasSavedContent = useComposerDraftStore(
-    (store) =>
-      cloud !== null &&
-      draftId !== null &&
-      composerDraftHasUserContent(store.getComposerDraft(draftId)),
-  );
+  // The check of the tools comes with its text, so only sending it says that the user wants a VM.
+  const hasSavedContent = useComposerDraftStore((store) => {
+    const saved = cloud !== null && draftId !== null ? store.getComposerDraft(draftId) : null;
+    return composerDraftHasUserContent(saved) && !isToolCheck(saved?.prompt ?? "");
+  });
   const hasContent = usePreparingComposerImages(draftId ?? "").length > 0 || hasSavedContent;
   const hostId = cloud?.host.environmentId ?? null;
   const hostConnected = useEnvironmentConnectedWithConfig(hostId);
@@ -166,15 +161,7 @@ export function useCloudDraft(input: {
 
   const pickCloud = () => {
     if (draftId === null || draft === null || host === null || draft.cloud) return;
-    const machine = input.machines.find((candidate) => candidate.cloud);
-    if (!machine) return;
-    const store = useComposerDraftStore.getState();
-    store.setDraftThreadContext(draftId, {
-      projectRef: host,
-      cloud: { environmentId: machine.environmentId, host, ...ownLocalWork(draftId, host) },
-      environmentSelection: "manual",
-      loadBalancedEnvironmentId: null,
-    });
+    putDraftInCloud(draftId, host, ownLocalWork(draftId, host));
     const selected = composerRef.current?.getSendContext();
     if (selected?.multipleModelSelections) {
       const { environmentId, threadId } = draft;
@@ -185,17 +172,7 @@ export function useCloudDraft(input: {
       toastManager.add({ type: "info", title: m(msg("Cloud runs one model for each message")) });
     }
     if (!selected || canRunInCloud(selected.selectedProvider)) return;
-    const settings = readEnvironment(draft.environmentId)?.serverConfig?.settings;
-    const selection =
-      settings &&
-      resolveProjectDefaultProviderModelSelection(
-        providers.filter(({ driver }) => canRunInCloud(driver)),
-        settings,
-        draft.projectId,
-      );
-    if (selection) {
-      store.setModelSelection(draftId, selection, { explicit: true, replaceOptions: true });
-    }
+    pickCloudModel(draftId, draft, providers);
   };
   const onEnvironmentChange = useStableCallback((environmentId: EnvironmentId) => {
     if (
