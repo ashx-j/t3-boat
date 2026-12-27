@@ -121,8 +121,8 @@ Before a push, run `vp run check:changed` and the test files you touched. CI run
 suite. Give a visible change one pass in a real client with the `test-t3-app` skill.
 
 CI runs on GitHub's free runners, which are slower than upstream's. A benchmark in
-`packages/client-runtime/benchmarks` has run out of time there, and at busy hours no Mac runner
-takes the `Mobile Native Static Analysis` job. Rerun such a failure.
+`packages/client-runtime/benchmarks` has run out of time there. Rerun such a failure. The fork skips
+the `Mobile Native Static Analysis` job, because at busy hours no Mac runner takes it.
 
 ## Real VMs
 
