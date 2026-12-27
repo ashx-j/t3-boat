@@ -161,8 +161,14 @@ function fitWindowsFolder(folder: string, onVm: string) {
     );
 }
 
-/** Replaces the folders of this machine in a text by the ones of a VM with this home folder. */
+/**
+ * Replaces the folders of this machine in a text by the ones of a VM with this home folder. The VM
+ * says what that is, and it goes into every path, so a long one would fill this machine's memory.
+ */
 export function toVmPaths({ home, claude, codex }: AgentHomes, vmHome: string) {
+  if (!vmHome.startsWith("/") || vmHome.length > 1024) {
+    throw new Error("The cloud VM names no usable home folder.");
+  }
   const folders = [
     [claude, `${vmHome}/.claude`],
     [codex, `${vmHome}/.codex`],

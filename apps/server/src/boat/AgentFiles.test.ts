@@ -364,7 +364,8 @@ const layerVm = (input: {
   readonly agentHome: string;
   readonly commands: Array<string>;
   readonly templateLabels: Record<string, string>;
-  readonly onLook?: () => void;
+  /** Boat refuses to answer when this is false. */
+  readonly onLook?: () => boolean;
 }) => {
   const readTemplate = () => ({
     id: "template",
@@ -387,7 +388,7 @@ const layerVm = (input: {
             return Response.json({ ok: true });
           }
           if (!request.url.endsWith("/sandboxes/box-1/commands")) {
-            input.onLook?.();
+            if (input.onLook?.() === false) return Response.json({}, { status: 403 });
             return Response.json({ sandboxes: [readTemplate()] });
           }
           const { command, env, stdin } = decodeCommand(JSON.parse(sent.body));
@@ -553,14 +554,18 @@ it.live("keeps a VM's files in step with the source, and leaves what somebody el
   }).pipe(Effect.scoped, Effect.provide(layerNode)),
 );
 
-it.live("changes a VM's settings one after the other, and takes back only what T3 Code wrote", () =>
+it.live("changes a VM's settings one after the other, and takes back what it brought", () =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
     const commands: Array<string> = [];
     const templateLabels: Record<string, string> = { "t3.role": "template" };
     const homes = { vmHome: yield* makeHome({}), agentHome: yield* makeHome({}) };
     let looks = 0;
-    const onLook = () => void looks++;
+    let isBoatUp = false;
+    const onLook = () => {
+      looks++;
+      return isBoatUp;
+    };
     const context = yield* Layer.build(layerVm({ ...homes, templateLabels, commands, onLook }));
     const agentFiles = Context.get(context, AgentFiles.AgentFiles);
     const templates = Context.get(context, BoatTemplateVm.BoatTemplateVm);
@@ -599,7 +604,14 @@ it.live("changes a VM's settings one after the other, and takes back only what T
       Effect.map((all) => Option.getOrThrow(all)[0]),
     );
     const names = () => Object.keys(vm.mcpServers).toSorted();
+    const editOnVm = (name: string) => {
+      vm = applyServerSettingsPatch(vm, { mcpServers: { [name]: httpServer("edited") } });
+    };
 
+    // Nobody who never shared anything has to hear that Boat gives no answer.
+    yield* handOver;
+    assert.isUndefined(yield* problem);
+    isBoatUp = true;
     yield* templates.setAgentSource({ enabled: true });
     yield* updateSettings({
       mcpServers: { tracker: httpServer("tracker"), "of-the-vm": httpServer("source") },
@@ -617,24 +629,28 @@ it.live("changes a VM's settings one after the other, and takes back only what T
     });
     assert.isTrue(yield* handOver);
 
-    // It stops before the VM takes the new server, and somebody there adds one of that name.
-    yield* updateSettings({ mcpServers: { tracker: null, later: httpServer("later") } });
-    update = () => Effect.fail("lost");
+    // An edit on the VM stays for as long as the source does not change that server.
+    editOnVm("tracker");
+    yield* updateSettings({ mcpServers: { later: httpServer("later") } });
+    assert.isTrue(yield* handOver);
+    assert.deepStrictEqual(vm.mcpServers["tracker"], httpServer("edited"));
+    yield* updateSettings({ mcpServers: { tracker: httpServer("tracker-2") } });
     yield* handOver;
-    assert.include(yield* problem, { settings: "missing" });
-    vm = applyServerSettingsPatch(vm, { mcpServers: { later: httpServer("of-the-vm-too") } });
-    update = takes;
+    assert.deepStrictEqual(vm.mcpServers["tracker"], httpServer("tracker-2"));
+    editOnVm("tracker");
+    yield* updateSettings({ mcpServers: { tracker: null } });
     yield* handOver;
-    assert.isUndefined(yield* problem);
     assert.deepStrictEqual(names(), ["later", "of-the-vm"]);
 
     // It stops after the VM took it, so nobody knows here that the VM has it.
     yield* updateSettings({ mcpServers: { notes: httpServer("notes") } });
     update = (patch) => Effect.andThen(takes(patch), Effect.fail("lost"));
     yield* handOver;
+    assert.include(yield* problem, { settings: "missing" });
     update = takes;
     yield* updateSettings({ mcpServers: { notes: httpServer("notes-2") } });
     yield* handOver;
+    assert.isUndefined(yield* problem);
     assert.deepStrictEqual(vm.mcpServers["notes"], httpServer("notes-2"));
 
     // A wake while a delivery still writes. It may not even ask for the source before its turn.
@@ -663,10 +679,17 @@ it.live("changes a VM's settings one after the other, and takes back only what T
     yield* fs.writeFileString(agreement, "{");
     assert.isUndefined(yield* templates.agentSource);
     assert.isFalse(yield* handOver);
+    assert.include(yield* problem, { settings: "missing" });
     yield* fs.writeFileString(agreement, agreed);
-    assert.strictEqual(yield* templates.agentSource, SERVER);
+    yield* handOver;
+    assert.isUndefined(yield* problem);
 
+    editOnVm("later");
     yield* templates.setAgentSource({ enabled: false });
+    isBoatUp = false;
+    yield* handOver;
+    assert.include(yield* problem, { settings: "not-removed" });
+    isBoatUp = true;
     update = () => Effect.fail("lost");
     yield* handOver;
     const notRemoved = yield* problem;
@@ -676,11 +699,10 @@ it.live("changes a VM's settings one after the other, and takes back only what T
     update = takes;
     yield* handOver;
     assert.isUndefined(yield* problem);
-    assert.deepStrictEqual(vm.mcpServers, {
-      later: httpServer("of-the-vm-too"),
-      "of-the-vm": httpServer("vm"),
-    });
-    assert.isFalse(yield* handOver);
+    assert.deepStrictEqual(vm.mcpServers, { "of-the-vm": httpServer("vm") });
+    isBoatUp = false;
+    yield* handOver;
+    assert.isUndefined(yield* problem);
     // Boat keeps commands and their output.
     assert.notInclude(commands.join("\n"), "of-the-vm");
   }).pipe(Effect.scoped, Effect.provide(layerNode)),
@@ -843,6 +865,7 @@ it("fits every way to write a Windows home folder to the VM", () => {
   ] as const) {
     assert.strictEqual(toVm(written), onVm);
   }
+  assert.throws(() => toVmPaths(homesIn("/home/me"), `/${"x".repeat(1024)}`));
 });
 
 it("sees a secret in a file, and none in text about secrets", () => {

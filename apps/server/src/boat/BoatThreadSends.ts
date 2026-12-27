@@ -299,7 +299,7 @@ const make = Effect.gen(function* () {
     );
 
   const signIn = (
-    { environmentId }: ThreadSendRecord,
+    { environmentId, projectId }: ThreadSendRecord,
     { ref, launch, localWork }: Payload,
     repairs: boolean,
     bundleBytes = 0,
@@ -311,6 +311,7 @@ const make = Effect.gen(function* () {
     );
     return vms.signIn({
       environmentId,
+      projectId,
       repairs,
       ttlMinutes: SIGN_IN_MINUTES + Math.ceil(bytes / UPLOAD_BYTES_PER_MINUTE),
       branch:
@@ -366,6 +367,7 @@ const make = Effect.gen(function* () {
               sandboxId: session.sandboxId,
               environmentId,
               projectId,
+              // By the sign-in.
               isProjectConfirmed: true,
               connect: Effect.succeed(client),
             })

@@ -281,6 +281,14 @@ it.effect("is the source of the agent files only while its own user wants that",
     assert.strictEqual(yield* agentSource, SERVER);
     boat.secrets.set(key.reference, "boat_other");
     assert.isNull(yield* agentSource);
+
+    // Without a template the label is gone, and only the agreement here is left to end.
+    boat.secrets.set(key.reference, "boat_key");
+    yield* setAgentSource({ enabled: true });
+    boat.sandboxes.clear();
+    assert.isUndefined(yield* agentSource);
+    yield* setAgentSource({ enabled: false });
+    assert.isNull(yield* agentSource);
   }).pipe(Effect.provide(boat.layer));
 });
 

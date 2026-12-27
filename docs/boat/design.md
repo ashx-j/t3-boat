@@ -298,6 +298,10 @@ Decided:
   ready only after that. A VM that wakes gets newer ones in the background, so the wake does not wait.
 - **Every agent on a VM can read everything that was handed over, MCP secrets included.** The page
   says so and lists what goes along, and nobody can turn it on before that list is there.
+- In a Boat organization, teammates can open a VM that has none of its creator's personal logins, and so
+  read what was handed over. With the user's Claude or Codex login on it, a VM is private.
+- The arguments of an MCP server that is a command show up in Boat's process records for up to 7 days.
+  A secret for it belongs in an environment variable, and one for a remote server in a header.
 - What T3 brought goes away again. If no machine is the source, a wake takes back what a hand-over put
   on that VM, and a wake also brings the current T3 settings. A removed or replaced MCP secret so
   leaves every VM the next time it wakes. A server that somebody added on the VM stays.
@@ -361,21 +365,25 @@ Proposed:
   file, and it keeps the secrets of MCP servers in a store of its own, so a script would have to repeat
   how it does both. The session costs a sign-in, so T3 first asks a small list on the VM through exec
   whether anything differs.
-- That list says for each MCP server which versions T3 wrote or was about to write, as checksums. T3
-  adds the new version before the settings change, and drops the older ones after it. A server on the VM
-  is T3's only if it looks like one of them. A change that was cut short is therefore repeated, and it
-  never takes a server that somebody on the VM gave the same name. A name alone was not enough for that.
-  One that somebody edited on the VM is theirs, and stays when the user stops sharing. A VM shows no
-  secrets, so a new secret alone does not count as an edit.
+- That list has the names of the MCP servers that T3 brought, each with a checksum of the version that
+  arrived. As long as the source does not change a server, an edit on the VM stays. Once the source
+  changes or removes it, or sharing ends, T3 replaces or removes it, edited or not. Otherwise an old
+  secret could stay on a VM for good. A server that was on the VM before one of that name came from the
+  source is never touched.
+- T3 writes a name into the list before the settings change, so a change that was cut short is repeated
+  and leaves no server without an owner. The price is a rare case. If a new server did not arrive and
+  somebody adds one of the same name on that VM before the next wake, T3 takes it for its own. To
+  tell the two apart it would have to compare what they look like.
 - One lock for each VM covers every change of it, of the files and of the settings, by a delivery and by
   a wake. Whoever has the lock asks for the source only then. So the last change that runs follows
   the user's last decision, and an older one cannot overwrite it.
 - The list on the VM decides only what T3 replaces or removes there. An agent on the VM can change it, so
-  it never decides what the source sends. That is also why a wake does not believe the VM about its
-  project, whose MCP servers can have secrets. The fork request has a variable whose name stands for the
+  it never decides what the source sends. That is also why nobody believes the VM about its project, whose MCP servers can have secrets. The fork request has a variable whose name stands for the
   project, and Boat lists the names of variables, which a VM cannot change. A VM from before that
-  variable gets the files when it wakes, and no settings. Taking back needs no such proof.
-- Apart from added MCP servers, the settings of the source replace what somebody changed on the VM, once
+  variable gets the files when it wakes, and no settings, which the thread says. A delivery asks for the
+  same proof before it signs in, because the VM could also claim the id of a thread that has no VM yet.
+  Taking back needs no such proof.
+- Apart from MCP servers, the settings of the source replace what somebody changed on the VM, once
   they differ from the last ones that arrived.
 - A hand-over that fails does not stop the thread, because an agent without the user's files is more
   useful than none. The cloud state has a list `agentFilesProblems` with those VMs, the thread says it,
@@ -386,7 +394,11 @@ Proposed:
   wakes a VM through the source if that is connected. Otherwise it takes any machine with the key, and
   nothing changes on that wake.
 - An agreement that cannot be read, or a Boat key whose store is locked, is not a withdrawal. VMs stay as
-  they are until the answer is clear, and the page still shows the machine as the source.
+  they are until the answer is clear, and the page still shows the machine as the source. The same goes
+  for a Boat that gives no answer. The thread then says that something is missing or still there, going by
+  the last clear answer. Somebody who never shared anything sees nothing.
+- Without a template there is no label. The source is then unclear while this machine has an agreement,
+  and nobody once that is gone, so the user can still end the sharing.
 - The template's label and the agreement are read and changed under one lock. An answer of Boat from
   before the user turned sharing on would otherwise end the new agreement.
 - A VM that is awake keeps what it has until it sleeps and wakes. Nothing runs on a timer for this.

@@ -135,9 +135,14 @@ export class BoatTemplateVm extends Context.Service<
     >;
     /**
      * Asks Boat which server the agent files come from. Null for none, and for this server when its own
-     * user has not agreed to it. Undefined when nobody can tell, such as without a template.
+     * user has not agreed to it. Undefined when nobody can tell.
      */
     readonly agentSource: Effect.Effect<EnvironmentId | null | undefined, BoatThreadVmError>;
+    /**
+     * What the last clear answer to that was since this server started. `ended` if there was a source
+     * before and is none now, and null if there never was one.
+     */
+    readonly lastAgentSource: Effect.Effect<EnvironmentId | "ended" | null>;
     /** Makes this server the source, or ends that for whichever server it is. */
     readonly setAgentSource: (
       input: BoatSetAgentSourceInput,
@@ -205,6 +210,12 @@ const make = Effect.gen(function* () {
     }),
   );
 
+  let lastSource: EnvironmentId | "ended" | null = null;
+  const rememberSource = (source: EnvironmentId | null) =>
+    Effect.sync(() => {
+      lastSource = source ?? (lastSource === null ? null : "ended");
+    });
+
   /** The source that counts, and why this server no longer is it. Call it in a `sourceTurn`. */
   const confirmedSource = Effect.fn("BoatTemplateVm.confirmedSource")(function* (
     template: BoatApi.BoatSandbox,
@@ -215,12 +226,15 @@ const make = Effect.gen(function* () {
       yield* readKey,
       isNamed ? sourceIdOf(template) : null,
     );
-    return {
-      source: isNamed && holds === false ? null : source,
-      ended,
-      isUnclear: isNamed && holds === null,
-    };
+    const counts = isNamed && holds === false ? null : source;
+    yield* rememberSource(counts);
+    return { source: counts, ended, isUnclear: isNamed && holds === null };
   });
+
+  /** A template that is gone took its label along. The other machines then no longer count either. */
+  const sourceWithoutTemplate = Effect.flatMap(consent.mayHold, (mayHold) =>
+    mayHold ? Effect.undefined : Effect.as(rememberSource(null), null),
+  );
 
   const describe = Effect.fn("BoatTemplateVm.describe")(function* (
     template: BoatApi.BoatSandbox | undefined,
@@ -483,13 +497,29 @@ const make = Effect.gen(function* () {
     if (Result.isSuccess(found) && !isBuilding) yield* deleteAll(found.success.unfinished);
   }).pipe(Effect.withSpan("BoatTemplateVm.check"));
 
+  const notSaved = (cause: unknown) =>
+    Effect.logWarning("Could not save whether this machine shares its agent files", { cause }).pipe(
+      Effect.andThen(
+        Effect.fail(
+          new BoatThreadVmError({
+            failure: { reason: "boat", problem: { reason: "key-unreadable" } },
+          }),
+        ),
+      ),
+    );
+
   /** On every template, because each version of T3 Code forks its own. */
   const changeAgentSource = Effect.fn("BoatTemplateVm.changeAgentSource")(function* ({
     enabled,
   }: BoatSetAgentSourceInput) {
-    if (!enabled) yield* consent.withdraw;
+    if (!enabled) {
+      yield* consent.withdraw.pipe(Effect.catch(notSaved));
+      if (lastSource === environmentId) yield* rememberSource(null);
+    }
     const { finished } = yield* list.pipe(Effect.mapError(fromBoat));
     if (finished.length === 0) {
+      // Without a template there is no label, so the agreement was all there was.
+      if (!enabled) return;
       return yield* new BoatThreadVmError({ failure: { reason: "template-missing" } });
     }
     const agreementId = yield* random.uuidV4();
@@ -508,17 +538,9 @@ const make = Effect.gen(function* () {
       },
       { discard: true },
     ).pipe(Effect.mapError(fromBoat));
-    if (!enabled) return;
+    if (!enabled) return yield* rememberSource(null);
     // Last, because a label that does not name this server ends it.
-    yield* consent.give(yield* readKey, agreementId).pipe(
-      Effect.tapError((cause) => Effect.logWarning("Could not read the Boat key", { cause })),
-      Effect.mapError(
-        () =>
-          new BoatThreadVmError({
-            failure: { reason: "boat", problem: { reason: "key-unreadable" } },
-          }),
-      ),
-    );
+    yield* consent.give(yield* readKey, agreementId).pipe(Effect.catch(notSaved));
   });
   const setAgentSource = (input: BoatSetAgentSourceInput) =>
     changeAgentSource(input).pipe(sourceTurn.withPermit, Effect.ensuring(look));
@@ -567,7 +589,7 @@ const make = Effect.gen(function* () {
     agentSource: list.pipe(
       Effect.flatMap(({ newest }) =>
         newest === undefined
-          ? Effect.undefined
+          ? sourceWithoutTemplate
           : Effect.map(confirmedSource(newest), ({ source, isUnclear }) =>
               isUnclear ? undefined : source,
             ),
@@ -575,6 +597,12 @@ const make = Effect.gen(function* () {
       sourceTurn.withPermit,
       Effect.mapError(fromBoat),
       Effect.withSpan("BoatTemplateVm.agentSource"),
+    ),
+    // After a start without an answer yet, this machine's own agreement says enough.
+    lastAgentSource: Effect.suspend(() =>
+      lastSource === null
+        ? Effect.map(consent.mayHold, (mayHold) => (mayHold ? environmentId : null))
+        : Effect.succeed(lastSource),
     ),
     setAgentSource,
   });

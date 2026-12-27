@@ -69,7 +69,8 @@ export const connect = Effect.fnUntraced(function* (
   session: Pick<BoatVmSession, "address" | "token">,
 ) {
   const context = yield* Layer.build(layerVmProtocol(session));
-  return yield* RpcClient.make(WsRpcGroup).pipe(Effect.provide(context));
+  // A trace would keep an error of the VM, which can quote the settings with their secrets.
+  return yield* RpcClient.make(WsRpcGroup, { disableTracing: true }).pipe(Effect.provide(context));
 });
 export type VmClient = Effect.Success<ReturnType<typeof connect>>;
 
