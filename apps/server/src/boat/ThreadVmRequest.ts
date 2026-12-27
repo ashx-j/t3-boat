@@ -80,6 +80,13 @@ export const ThreadVmRequest = Schema.Struct({
     /** As `resolveProjectScripts` gives them on the user's machine. */
     scripts: Schema.Array(ProjectScript),
   }),
+  /** The user's Git name and address for this project, for commits on a VM that has none. */
+  author: Schema.optionalKey(
+    Schema.Struct({
+      name: Schema.optionalKey(TrimmedNonEmptyString),
+      email: Schema.optionalKey(TrimmedNonEmptyString),
+    }),
+  ),
 });
 export type ThreadVmRequest = typeof ThreadVmRequest.Type;
 

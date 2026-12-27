@@ -46,11 +46,12 @@ const request: ThreadVmRequest = {
     subdirectory: "apps/web",
     scripts: [],
   },
+  author: { name: "Someone", email: "someone@example.test" },
 };
 
 const layerNode = Layer.mergeAll(NodeServices.layer, NodeCrypto.layer);
 
-/** Real Git, except that a clone of the request's URL reads the repository in `<home>/origin`. */
+/** Real Git with a global config of its own, except that a clone of the request's URL reads the repository in `<home>/origin`. */
 const layerGit = Layer.effect(
   GitVcsDriver.GitVcsDriver,
   Effect.gen(function* () {
@@ -63,6 +64,8 @@ const layerGit = Layer.effect(
           ...input,
           env: {
             ...input.env,
+            GIT_CONFIG_GLOBAL: `${baseDir}/gitconfig`,
+            GIT_CONFIG_NOSYSTEM: "1",
             GIT_CONFIG_COUNT: "1",
             GIT_CONFIG_KEY_0: `url.${baseDir}/origin.insteadOf`,
             GIT_CONFIG_VALUE_0: request.project.repositoryUrl,
@@ -152,9 +155,20 @@ it.effect("a clone that a kill cut short is started again, also while hosting fa
       recursive: true,
     });
     yield* vm.writePhase("cloning");
+    const { baseDir } = yield* ServerConfig.ServerConfig;
+    yield* fileSystem.writeFileString(
+      path.join(baseDir, "gitconfig"),
+      "[user]\n\tname = Of the VM\n",
+    );
 
     yield* vm.start;
 
+    const readConfig = (key: string) =>
+      git
+        .execute({ operation: "test", cwd: vm.checkout, args: ["config", "--get", key] })
+        .pipe(Effect.map(({ stdout }) => stdout.trim()));
+    assert.equal(yield* readConfig("user.name"), "Of the VM");
+    assert.equal(yield* readConfig("user.email"), "someone@example.test");
     const record = yield* vm.readRecord;
     assert.equal(record.phase, "ready");
     assert.isFalse(record.hosted);

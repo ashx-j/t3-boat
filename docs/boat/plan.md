@@ -138,6 +138,10 @@ the services `BoatTemplateVm` and `BoatThreadVms` in `apps/server/src/boat/`, an
   - `systemctl --user start` through exec on a service that systemd skipped, and `t3 service restart`
     after a failed clone.
 
+- [x] **1.10 The user's name on commits.** A thread VM has no Git name and address, so agents commit
+      as themselves. The user's machine sends its own `user.name` and `user.email` for the project
+      with the request, and the VM sets them when it has none.
+
 ## Milestone 2: VMs sleep and wake
 
 A VM stops itself when it has nothing to do. Opening its thread or sending to it wakes it, and

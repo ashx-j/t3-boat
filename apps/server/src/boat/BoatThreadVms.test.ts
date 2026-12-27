@@ -32,6 +32,7 @@ import { decodeThreadVmRequest } from "./ThreadVmRequest.ts";
 
 const PROJECT = ProjectId.make("project-1");
 const PAIRING_CODE = "PA1RCODE";
+const AUTHOR = { name: "Someone", email: "someone@example.test" };
 const TOKEN = "s3ss10n-token";
 const vm = (name: string) => EnvironmentId.make(name);
 const input = (name: string, ref: string | null = null) => ({
@@ -52,6 +53,8 @@ const layerProject = Layer.effectDiscard(
       runner.run({ command: "git", args: ["-C", checkout, ...args] });
     yield* git("init");
     yield* git("remote", "add", "origin", "git@github.com:Me/App.git");
+    yield* git("config", "user.name", AUTHOR.name);
+    yield* git("config", "user.email", AUTHOR.email);
     yield* git("remote", "add", "upstream", "https://github.com/Upstream/App.git");
     const workspaceRoot = path.join(checkout, "packages/web");
     yield* fs.makeDirectory(workspaceRoot, { recursive: true });
@@ -337,6 +340,7 @@ it.layer(layerProject)("BoatThreadVms", (it) => {
             subdirectory: "packages/web",
             scripts: [],
           },
+          author: AUTHOR,
         });
       }).pipe(Effect.provide(layer));
     },
@@ -419,7 +423,7 @@ it.layer(layerProject)("BoatThreadVms", (it) => {
   });
 
   it.effect(
-    "wakes a sleeping VM and keeps its pairing link and sign-in out of logs and spans",
+    "wakes a sleeping VM and keeps its link, its sign-in and the user's address out of logs",
     () => {
       const { sandboxes, layer } = fakeBoat({ onServerStart: becomesReady });
       const seen: Array<unknown> = [];
@@ -465,6 +469,7 @@ it.layer(layerProject)("BoatThreadVms", (it) => {
         const written = NodeUtil.inspect([seen, exported], { depth: 12 });
         assert.notInclude(written, PAIRING_CODE);
         assert.notInclude(written, TOKEN);
+        assert.notInclude(written, AUTHOR.email);
       }).pipe(Effect.withTracer(tracer), Effect.provide(Logger.layer([logger])));
     },
   );

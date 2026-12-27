@@ -40,6 +40,7 @@ import { DEFAULT_PORT } from "../config.ts";
 import * as ProjectEnrichmentService from "../project/ProjectEnrichmentService.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as BoatApi from "./BoatApi.ts";
 import { BOAT_LABEL, boatServerVersion, extraLabels } from "./boatLabels.ts";
 import * as BoatTemplateVm from "./BoatTemplateVm.ts";
@@ -248,6 +249,7 @@ const make = Effect.gen(function* () {
   const projects = yield* ProjectService.ProjectService;
   const enrichment = yield* ProjectEnrichmentService.ProjectEnrichmentService;
   const settings = yield* ServerSettings.ServerSettingsService;
+  const git = yield* GitVcsDriver.GitVcsDriver;
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const http = yield* HttpClient.HttpClient;
@@ -341,6 +343,24 @@ const make = Effect.gen(function* () {
     return { project, repository, rootPath: identity?.rootPath };
   });
 
+  /** As a commit in the project's folder would have them. Empty where Git has none. */
+  const readAuthor = Effect.fn("BoatThreadVms.readAuthor")(function* (cwd: string) {
+    const read = (key: string) =>
+      git
+        .execute({
+          operation: "BoatThreadVms.readAuthor",
+          cwd,
+          args: ["config", "--get", key],
+          allowNonZeroExit: true,
+        })
+        .pipe(
+          Effect.map(({ stdout }) => stdout.trim()),
+          Effect.orElseSucceed(() => ""),
+        );
+    const [name, email] = yield* Effect.all([read("user.name"), read("user.email")]);
+    return { ...(name === "" ? {} : { name }), ...(email === "" ? {} : { email }) };
+  });
+
   const fork = Effect.fn("BoatThreadVms.fork")(function* (
     input: BoatStartThreadVmInput,
     { project, repository, rootPath }: Effect.Success<ReturnType<typeof readProject>>,
@@ -359,6 +379,7 @@ const make = Effect.gen(function* () {
         subdirectory: yield* subdirectoryOf(project.workspaceRoot, rootPath),
         scripts,
       },
+      author: yield* readAuthor(project.workspaceRoot),
     }).pipe(
       Effect.mapError(() =>
         projectFailed(
