@@ -306,11 +306,10 @@ const makeFakeBoat = Effect.fn("devFakeBoat.make")(function* (options: {
     return now < sandbox.settlesAt ? "archiving" : "archived";
   };
   const isoTime = (at: number) => DateTime.formatIso(DateTime.makeUnsafe(at));
-  const stopView = ({ forced, ...stop }: NonNullable<Sandbox["stop"]>, state: string) => ({
+  const stopView = (stop: NonNullable<Sandbox["stop"]>, state: string) => ({
     ...stop,
     status: state === "archiving" ? "pending" : stop.status,
     requestedAt: isoTime(stop.requestedAt),
-    ...(forced ? { forced } : {}),
   });
   const view = Effect.fnUntraced(function* (sandbox: Sandbox) {
     const state = stateOf(sandbox, yield* Clock.currentTimeMillis);
@@ -320,7 +319,10 @@ const makeFakeBoat = Effect.fn("devFakeBoat.make")(function* (options: {
       type: sandbox.type,
       state,
       labels: sandbox.labels,
-      url: sandbox.port === null ? null : `http://127.0.0.1:${sandbox.port}`,
+      url:
+        sandbox.port === null || state === "archived" ? null : `http://127.0.0.1:${sandbox.port}`,
+      // The fake has ports in place of names.
+      subdomain: null,
       createdAt: isoTime(sandbox.createdAt),
       archiveAfter: sandbox.archiveAfter === null ? null : isoTime(sandbox.archiveAfter),
       stoppedAt: state === "archived" ? isoTime(sandbox.settlesAt) : null,

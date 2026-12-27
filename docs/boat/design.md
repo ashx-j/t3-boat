@@ -702,9 +702,7 @@ Proposed:
 - The user's server does not trust the manifest alone. Boat must report the stop as completed and not
   forced, and the snapshot must be no older than the request for that stop. Both times come from Boat's
   clock. The copy must also be at most 15 minutes older than the end of the stop, which finds a VM that
-  something else stopped later. Boat's `GET /sandboxes/{id}/stops/{stopId}` has the time of the
-  request. Its docs name no action for that call. T3 expects `sandbox.read`, which every key has. If
-  Boat refuses it, or has no stop for this end, the copy counts as unknown.
+  something else stopped later. Without a stop for this end the copy counts as unknown.
 - A server without an answer from Boat cannot know whether a VM woke. It sends clients the time of
   Boat's last list, and none after a restart until the next list.
 - Writing the copy takes at most 20 seconds of the stop. After 15 seconds it adds no more history, and
@@ -720,7 +718,8 @@ Proposed:
 - A VM can also claim the id of any environment. A server collects nothing for its own id and nothing
   for an id that two VMs claim. If it has a link to the id, the link goes first. A copy answers only
   while the link reaches nobody and leads to the address that Boat gives for that VM. Otherwise the
-  list leaves the copy out too. A server cannot notice this for an environment that it has no link to.
+  list leaves the copy out too. The label with the environment id proves nothing here, because a VM can
+  change its own labels. A server cannot notice this for an environment that it has no link to.
 - The server looks when Boat's list arrives, which is at its start and every 5 minutes, and at once
   when a client opens such a thread. It takes 3 at a time, first those whose disk Boat may delete
   within 4 days, then the newest. A restart does not repeat a look. A disk without a readable copy is
@@ -974,6 +973,11 @@ Measured on 2026-12-27 with Boat's snapshot calls:
 - A stop took between 11 and 80 seconds. A sandbox is `archived` only after its last save, and its
   newest snapshot can be asked for right after that.
 - A key without `snapshot.read` gets 403 with the code `api_key_action_forbidden`.
+- `GET /sandboxes/{id}/stops/{stopId}` works with `sandbox.read`. It has the time of the request, which
+  is null in the same stop of `GET /sandboxes/{id}`. One stop took 24 seconds from the request to the
+  end.
+- A stopped sandbox has no `url`. T3 remembers the one it had while it ran, and otherwise makes it from
+  `subdomain`, which Boat's docs call stable.
 
 ### From Boat's docs, not tested
 

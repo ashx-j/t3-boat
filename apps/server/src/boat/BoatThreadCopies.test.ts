@@ -61,6 +61,7 @@ const stoppedVm = (environmentId: string, stoppedAt = STOPPED_AT): BoatApi.BoatS
   state: "archived",
   labels: {},
   url: null,
+  subdomain: environmentId,
   archiveAfter: null,
   stoppedAt,
   dataExpiredAt: null,
@@ -151,10 +152,7 @@ const makeWorld = Effect.gen(function* () {
     times.set(at.stoppedAt, at);
     yield* SubscriptionRef.update(onBoat, (known) => {
       const sandboxes = new Map(known?.sandboxes);
-      sandboxes.set(environmentId, {
-        ...stoppedVm(environmentId, at.stoppedAt),
-        url: `https://${environmentId}.on.boat.dev`,
-      });
+      sandboxes.set(environmentId, stoppedVm(environmentId, at.stoppedAt));
       return { at: 0, environmentIds: new Set(sandboxes.keys()), sandboxes };
     });
   });

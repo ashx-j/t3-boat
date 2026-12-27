@@ -260,8 +260,10 @@ const BoatSandbox = Schema.Struct({
   labels: Schema.Record(Schema.String, Schema.String).pipe(
     Schema.withDecodingDefault(Effect.succeed({})),
   ),
-  /** The public address of the sandbox, once it has a machine. */
+  /** The public address of the sandbox. Null while it is stopped. */
   url: nullable(Schema.String),
+  /** The name in that address, which a stopped sandbox keeps. */
+  subdomain: nullable(Schema.String),
   /** When Boat stops the sandbox by itself, as an ISO time. */
   archiveAfter: nullable(Schema.String),
   /** When it last stopped, by any cause. Null while it is not stopped. */

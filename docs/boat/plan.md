@@ -245,9 +245,9 @@ that never paired with the VM. design.md has the decisions under "Finished threa
     download takes.
   - Wake the VM within 10 minutes and after them, and stop it from Boat's side. Only a copy after which
     nothing ran may be `current`.
-  - Read a stop by its id with a key that has only the actions T3 asks for, and compare its
-    `requestedAt` with the `createdAt` of the snapshot. Look at the same after an auto-stop.
-  - Look whether a stopped sandbox still has its `url`. Without it, a copy of a linked VM does not
+  - Compare the `requestedAt` of a stop with the `createdAt` of its snapshot. Look at the same after an
+    auto-stop.
+  - Look whether a stopped sandbox still has its `subdomain`. Without it, a copy of a linked VM does not
     appear unless this server saw the VM while it ran.
 
 ## Milestone 5: agent files and tools

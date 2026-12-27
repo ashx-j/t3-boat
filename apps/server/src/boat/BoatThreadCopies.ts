@@ -192,8 +192,11 @@ const rowOf = ({ copy, environmentId, seen }: ThreadCopyRecord): ReadonlyArray<B
   return [{ environmentId, ...row, ...seen }];
 };
 
-const threadAddressOf = ({ url }: BoatApi.BoatSandbox) =>
-  url === null ? null : BoatThreadVms.portAddress(url, ServerConfig.DEFAULT_PORT);
+/** Where Boat serves T3 Code on the VM. A stopped one has only the name in the address. */
+const threadAddressOf = ({ subdomain, url }: BoatApi.BoatSandbox) => {
+  const address = url ?? (subdomain && `https://${subdomain}.on.boat.dev`);
+  return address ? BoatThreadVms.portAddress(address, ServerConfig.DEFAULT_PORT) : null;
+};
 
 /** These can change although the disk does not. */
 const isWorthAnotherLook = (
@@ -251,6 +254,13 @@ const make = Effect.gen(function* () {
       readonly untilAsked: number;
     }
   >();
+  /** By sandbox. Boat may give no address for a VM once it is stopped. */
+  const addresses = new Map<string, string>();
+  const addressOf = (sandbox: BoatApi.BoatSandbox) => {
+    const address = threadAddressOf(sandbox) ?? addresses.get(sandbox.id) ?? null;
+    if (address !== null) addresses.set(sandbox.id, address);
+    return address;
+  };
   /** Ends the look that runs at a VM's disk. */
   const looks = new Map<EnvironmentId, Deferred.Deferred<void>>();
   /** How many deletes wait for the lock of a VM. */
@@ -466,8 +476,7 @@ const make = Effect.gen(function* () {
       yield* save({
         version: 1,
         ...record,
-        address:
-          threadAddressOf(sandbox) ?? (known?.sandboxId === sandbox.id ? known.address : null),
+        address: addressOf(sandbox) ?? (known?.sandboxId === sandbox.id ? known.address : null),
         deleted: known?.deleted ?? [],
         copy,
         seen: seenOnBoat(record, latest, false),
@@ -638,7 +647,7 @@ const make = Effect.gen(function* () {
       const hasFailed = isSameVm && pauses.get(environmentId)?.stoppedAt === sandbox.stoppedAt;
       const next = {
         ...record,
-        address: (isSameVm ? threadAddressOf(sandbox) : null) ?? record.address,
+        address: (isSameVm ? addressOf(sandbox) : null) ?? record.address,
         seen: seenOnBoat(record, now, hasFailed),
       };
       if (!Equal.equals(next, record)) yield* save(next);
@@ -715,6 +724,7 @@ const make = Effect.gen(function* () {
       { discard: true },
     );
     yield* SubscriptionRef.set(askedAt, listed.at);
+    for (const sandbox of listed.sandboxes.values()) addressOf(sandbox);
     if ((yield* readHalt) !== null) return;
     const now = yield* Clock.currentTimeMillis;
     const known = yield* SubscriptionRef.get(records);
@@ -1018,7 +1028,7 @@ const make = Effect.gen(function* () {
       if (!isLinked) return true;
       const record = yield* recordOf(environmentId);
       const sandbox = (yield* onBoat)?.sandboxes.get(environmentId);
-      const address = record?.address ?? (sandbox ? threadAddressOf(sandbox) : null);
+      const address = record?.address ?? (sandbox ? addressOf(sandbox) : null);
       return yield* isBehindLink(environmentId, address);
     }),
     awaitWake: Effect.fn("BoatThreadCopies.awaitWake")((environmentId) =>

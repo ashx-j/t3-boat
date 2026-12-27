@@ -90,6 +90,7 @@ const makeVm = Effect.gen(function* () {
         state: "idle",
         labels: vm.labels,
         url: null,
+        subdomain: null,
         archiveAfter: null,
         stoppedAt: null,
         dataExpiredAt: null,
