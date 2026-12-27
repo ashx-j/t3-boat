@@ -131,10 +131,21 @@ it.effect("keeps an accepted message through a restart, a failure, a repeat and 
     const notes = yield* saveNotes;
     const { calls, server } = yield* fakeVms;
 
-    yield* BoatThreadSends.BoatThreadSends.use(({ send }) => send(input())).pipe(
-      Effect.andThen(Queue.take(calls)),
-      Effect.provide(server(Effect.never)),
-    );
+    yield* Effect.gen(function* () {
+      const sends = yield* BoatThreadSends.BoatThreadSends;
+      yield* sends.send(input());
+      yield* Queue.take(calls);
+      // The files cannot be given back, so the message stays and its delivery goes on.
+      const saved = path.join(yield* folder, "attachments");
+      yield* fs.rename(saved, `${saved}-away`);
+      assert.strictEqual(
+        yield* reasonOf(sends.discard({ environmentId: ENVIRONMENT })),
+        "not-saved",
+      );
+      yield* awaitSend("waiting");
+      assert.strictEqual(yield* Queue.take(calls), "start");
+      yield* fs.rename(`${saved}-away`, saved);
+    }).pipe(Effect.provide(server(Effect.never)));
     yield* fs.remove(notes);
     // Neither is a whole send, and neither may keep the real one from loading.
     const root = path.dirname(yield* folder);

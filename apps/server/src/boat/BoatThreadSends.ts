@@ -582,28 +582,42 @@ const make = Effect.gen(function* () {
   });
   const retry = (input: BoatRetrySendInput) => tryAgain(input, true);
 
-  /** Copies the files of a discarded message to the uploads that its launch names. */
+  /** Copies a message's files to the uploads its launch names. Leaves none if they or `finish` fail. */
   const putBack = Effect.fn("BoatThreadSends.putBack")(function* (
     threadId: ThreadId,
     { initialMessage }: BoatKeptLaunch,
+    finish: ReturnType<typeof save> | Effect.Effect<void> = Effect.void,
   ) {
+    const files = initialMessage.attachments.map((attachment) =>
+      resolveAttachmentPath({ attachmentsDir, attachment }),
+    );
     const folder = yield* folderOf(threadId);
     const now = yield* DateTime.nowAsDate;
     yield* fs.makeDirectory(attachmentsDir, { recursive: true });
-    yield* Effect.forEach(initialMessage.attachments, (attachment, index) => {
-      const file = resolveAttachmentPath({ attachmentsDir, attachment });
-      if (file === null) return Effect.void;
-      return fs
-        .copyFile(path.join(folder, ATTACHMENTS, String(index)), file)
-        .pipe(Effect.andThen(fs.utimes(file, now, now)));
-    });
+    yield* Effect.forEach(files, (file, index) =>
+      file === null
+        ? Effect.void
+        : fs
+            .copyFile(path.join(folder, ATTACHMENTS, String(index)), file)
+            .pipe(Effect.andThen(fs.utimes(file, now, now))),
+    ).pipe(
+      Effect.andThen(finish),
+      Effect.tapError((cause) =>
+        Effect.logError("Could not give back the files of a message", { cause }),
+      ),
+      Effect.onError(() =>
+        Effect.forEach(files, (file) =>
+          file === null ? Effect.void : fs.remove(file, { force: true }).pipe(Effect.ignore),
+        ),
+      ),
+    );
   });
 
   const discard = Effect.fn("BoatThreadSends.discard")(function* (input: BoatDiscardSendInput) {
     return yield* withSend(input.environmentId, ({ threadId }) =>
       Effect.gen(function* () {
         yield* FiberMap.remove(deliveries, threadId);
-        let record = yield* current(threadId);
+        const record = yield* current(threadId);
         if (record?.state.phase === "sent") return yield* failed("sent");
         if (record?.payload == null) return yield* failed("not-found");
         if (record.state.phase !== "discarded") {
@@ -617,33 +631,37 @@ const make = Effect.gen(function* () {
               )
             : false;
           if (arrived === true) {
-            yield* markSent(record).pipe(Effect.orDie);
+            yield* markSent(record).pipe(Effect.mapError(() => failed("not-saved")));
             return yield* failed("sent");
           }
-          record = {
+          const launch = withNewUploads(payload.launch);
+          const mayHaveArrived = arrived === null;
+          const at = yield* Clock.currentTimeMillis;
+          // Last, because the message must stay in the list until the user has all of it.
+          const discarded = save({
             ...record,
-            state: {
-              phase: "discarded",
-              at: yield* Clock.currentTimeMillis,
-              mayHaveArrived: arrived === null,
-            },
-            payload: { ...payload, launch: withNewUploads(payload.launch) },
-          };
-          yield* save(record).pipe(Effect.mapError(() => failed("not-saved")));
-        }
-        if (record.state.phase !== "discarded" || record.payload === null) {
-          return yield* failed("not-found");
+            state: { phase: "discarded", at, mayHaveArrived },
+            payload: { ...payload, launch },
+          });
+          yield* putBack(threadId, launch, discarded).pipe(
+            Effect.mapError(() => failed("not-saved")),
+          );
+          return { launch, mayHaveArrived };
         }
         const { launch } = record.payload;
-        yield* putBack(threadId, launch).pipe(
-          Effect.tapError((cause) =>
-            Effect.logError("Could not give back the files of a message", { cause }),
-          ),
-          Effect.mapError(() => failed("not-saved")),
-        );
+        yield* putBack(threadId, launch).pipe(Effect.mapError(() => failed("not-saved")));
         return { launch, mayHaveArrived: record.state.mayHaveArrived };
+      }).pipe(
+        Effect.ensuring(
+          current(threadId).pipe(
+            Effect.flatMap((record) =>
+              record?.state.phase === "pending" ? deliverInBackground(threadId) : Effect.void,
+            ),
+          ),
+        ),
         // It has stopped the delivery, so it has to come to an end without its caller too.
-      }).pipe(Effect.uninterruptible),
+        Effect.uninterruptible,
+      ),
     );
   });
 
@@ -724,6 +742,8 @@ const make = Effect.gen(function* () {
               threadVms,
               sends: shown(all, onBoat).flatMap((send) => listed(send, threadVms) ?? []),
             })),
+            // Each look at Boat runs this again, and mostly nothing has changed.
+            Stream.changes,
           ),
         ),
       ),
