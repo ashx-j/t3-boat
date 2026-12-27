@@ -11,6 +11,7 @@ import * as Layer from "effect/Layer";
 import * as Logger from "effect/Logger";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import * as Redacted from "effect/Redacted";
 import * as Stream from "effect/Stream";
 import * as Tracer from "effect/Tracer";
 import * as TestClock from "effect/testing/TestClock";
@@ -28,7 +29,7 @@ import { decodeThreadVmRequest } from "./ThreadVmRequest.ts";
 
 const PROJECT = ProjectId.make("project-1");
 const PAIRING_CODE = "PA1RCODE";
-const THREAD = "thread-on-vm";
+const TOKEN = "s3ss10n-token";
 const vm = (name: string) => EnvironmentId.make(name);
 const input = (name: string, ref: string | null = null) => ({
   environmentId: vm(name),
@@ -68,7 +69,6 @@ interface FakeVm {
   /** Whether T3 Code on it answers. */
   serving: boolean;
   record: Partial<ThreadVmRecord>;
-  threads: number;
   /** In place of the address that a pairing link was asked for. */
   linkOrigin?: string;
   readonly commands: Array<string>;
@@ -137,7 +137,6 @@ const fakeBoat = (options: {
           state: "ready",
           serving: false,
           record: {},
-          threads: 0,
           commands: [],
         });
         startServer(id);
@@ -149,7 +148,7 @@ const fakeBoat = (options: {
         sandboxes.get(sandboxId)!.state = "ready";
         startServer(sandboxId);
       }),
-    runCommand: ({ sandboxId, command, stdin }) =>
+    runCommand: ({ sandboxId, command }) =>
       Effect.sync(() => {
         const sandbox = sandboxes.get(sandboxId)!;
         const answer = (stdout: string) => ({ stdout, stderr: "", exitCode: 0, timedOut: false });
@@ -176,15 +175,8 @@ const fakeBoat = (options: {
           const baseUrl = sandbox.linkOrigin ?? /--base-url '([^']+)'/.exec(command)![1];
           return answer(JSON.stringify({ pairUrl: `${baseUrl}/pair#token=${PAIRING_CODE}` }));
         }
-        if (command.includes("thread list")) {
-          return answer(
-            JSON.stringify(Array.from({ length: sandbox.threads }, () => ({ threadId: THREAD }))),
-          );
-        }
-        if (command.includes("thread start")) {
-          assert.strictEqual(stdin, "Say 'hi' to $HOME");
-          sandbox.threads++;
-          return answer(JSON.stringify({ threadId: THREAD, projectId: PROJECT, runId: "run-1" }));
+        if (command.includes("auth session issue")) {
+          return answer(`main\n${JSON.stringify({ sessionId: "session-1", token: TOKEN })}`);
         }
         return answer("");
       }),
@@ -353,24 +345,6 @@ it.layer(layerProject)("BoatThreadVms", (it) => {
     }).pipe(Effect.provide(layer));
   });
 
-  it.effect("sends the first message once, also after this server restarted", () => {
-    const { sandboxes, layer } = fakeBoat({ onServerStart: becomesReady });
-    const startThread = Effect.gen(function* () {
-      const { startThread } = yield* BoatThreadVms.BoatThreadVms;
-      const send = startThread({ ...input("vm-1"), message: "Say 'hi' to $HOME" });
-      const fiber = yield* Effect.forkChild(Effect.all([send, send], { concurrency: 2 }));
-      yield* awaitProjectRead("vm-1");
-      return yield* within(1, Fiber.join(fiber));
-    });
-    return Effect.gen(function* () {
-      const first = yield* startThread.pipe(Effect.provide(layer));
-      assert.strictEqual(first[0].threadId, THREAD);
-      assert.deepStrictEqual(yield* startThread.pipe(Effect.provide(layer)), first);
-      assert.strictEqual(sandboxes.size, 1);
-      assert.strictEqual(sandboxes.get("box-1")!.threads, 1);
-    });
-  });
-
   it.effect("refuses another branch on a VM that this server started before a restart", () => {
     const { sandboxes, layer } = fakeBoat({ onServerStart: becomesReady });
     const start = (branch: string) =>
@@ -418,38 +392,56 @@ it.layer(layerProject)("BoatThreadVms", (it) => {
     }).pipe(Effect.provide(layer));
   });
 
-  it.effect("wakes a sleeping VM to pair and keeps the link out of logs and spans", () => {
-    const { sandboxes, layer } = fakeBoat({ onServerStart: becomesReady });
-    const seen: Array<unknown> = [];
-    const logger = Logger.make(({ message, cause }) => void seen.push(message, cause));
-    const spans: Array<Tracer.NativeSpan> = [];
-    const tracer = Tracer.make({
-      span: (options) => {
-        const span = new Tracer.NativeSpan(options);
-        spans.push(span);
-        return span;
-      },
-    });
-    const start = BoatThreadVms.BoatThreadVms.use(({ start }) => start(input("vm-1"))).pipe(
-      Effect.andThen(awaitProjectRead("vm-1")),
-      Effect.andThen(within(1, awaitPhase("vm-1", "ready"))),
-    );
-    return Effect.gen(function* () {
-      yield* start.pipe(Effect.provide(layer));
-      const sandbox = sandboxes.get("box-1")!;
-      sandbox.state = "archived";
-      const pair = BoatThreadVms.BoatThreadVms.use(({ pair }) =>
-        pair({ environmentId: vm("vm-1") }),
+  it.effect(
+    "wakes a sleeping VM and keeps its pairing link and sign-in out of logs and spans",
+    () => {
+      const { sandboxes, layer } = fakeBoat({ onServerStart: becomesReady });
+      const seen: Array<unknown> = [];
+      const logger = Logger.make(({ message, cause }) => void seen.push(message, cause));
+      const spans: Array<Tracer.NativeSpan> = [];
+      const tracer = Tracer.make({
+        span: (options) => {
+          const span = new Tracer.NativeSpan(options);
+          spans.push(span);
+          return span;
+        },
+      });
+      const start = BoatThreadVms.BoatThreadVms.use(({ start }) => start(input("vm-1"))).pipe(
+        Effect.andThen(awaitProjectRead("vm-1")),
+        Effect.andThen(within(1, awaitPhase("vm-1", "ready"))),
       );
-      const { pairingUrl } = yield* within(1, pair).pipe(Effect.provide(layer));
-      assert.include(pairingUrl, PAIRING_CODE);
-      assert.strictEqual(sandbox.state, "ready");
-      assert.isAbove(spans.length, 0);
-      // A span also holds the result of its effect, which no exporter writes.
-      const exported = spans.map(({ name, attributes, events }) => ({ name, attributes, events }));
-      assert.notInclude(NodeUtil.inspect([seen, exported], { depth: 12 }), PAIRING_CODE);
-    }).pipe(Effect.withTracer(tracer), Effect.provide(Logger.layer([logger])));
-  });
+      return Effect.gen(function* () {
+        yield* start.pipe(Effect.provide(layer));
+        const sandbox = sandboxes.get("box-1")!;
+        sandbox.state = "archived";
+        const pair = BoatThreadVms.BoatThreadVms.use(({ pair }) =>
+          pair({ environmentId: vm("vm-1") }),
+        );
+        const { pairingUrl } = yield* within(1, pair).pipe(Effect.provide(layer));
+        assert.include(pairingUrl, PAIRING_CODE);
+        assert.strictEqual(sandbox.state, "ready");
+
+        sandbox.state = "archived";
+        const signIn = BoatThreadVms.BoatThreadVms.use(({ signIn }) =>
+          signIn({ environmentId: vm("vm-1"), ttlMinutes: 5, branch: null }),
+        ).pipe(Effect.scoped);
+        const { token } = yield* within(1, signIn).pipe(Effect.provide(layer));
+        assert.strictEqual(Redacted.value(token), TOKEN);
+        assert.include(sandbox.commands.at(-1)!, "auth session revoke 'session-1'");
+
+        assert.isAbove(spans.length, 0);
+        // A span also holds the result of its effect, which no exporter writes.
+        const exported = spans.map(({ name, attributes, events }) => ({
+          name,
+          attributes,
+          events,
+        }));
+        const written = NodeUtil.inspect([seen, exported], { depth: 12 });
+        assert.notInclude(written, PAIRING_CODE);
+        assert.notInclude(written, TOKEN);
+      }).pipe(Effect.withTracer(tracer), Effect.provide(Logger.layer([logger])));
+    },
+  );
 
   it.effect("gives no link that a VM points elsewhere or that two VMs could have written", () => {
     const { sandboxes, layer } = fakeBoat({ onServerStart: becomesReady });

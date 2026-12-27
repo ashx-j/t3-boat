@@ -199,10 +199,7 @@ Proposed:
 - Only an agent with full access can start a cloud thread, also when an administrator allows less
   on the user's machine. The thread runs under the VM's own settings, which no limit from that
   machine reaches.
-- Such a thread starts on the VM with `t3 thread start` through exec, and the message goes in on
-  standard input. Boat keeps the text of a command in its history, but not what it reads.
-- A VM has one top-level thread. Before the server sends the first message it asks the VM for its
-  threads, and one that is there is the answer. A repeated call then never sends twice.
+- Such a thread reaches the VM the way a user's does, see [Sending a thread](#sending-a-thread).
 - T3 gets 3 minutes to answer on a VM and 15 minutes to clone the project. A start that takes
   longer fails and can be repeated on the same VM. When T3 stays silent, the user's machine hosts
   the port once after 15 seconds and starts the service once after 40 seconds. That start does
@@ -294,15 +291,47 @@ Proposed:
 
 Proposed:
 
-- The VM starts while the user types, so the prompt is written after the fork request has left.
-  The user's machine keeps the message and hands it to the VM once the VM is ready. The app can
-  close after sending, and the machine has to stay on for up to about 30 seconds. The thread shows
-  that it is still sending.
-- A send that comes before any VM was started, such as one from an agent, can travel inside the
-  fork request. That request returned in 0.4 seconds.
-- Attachments and unpushed work take the first way.
-- Until the user's machine can do this, the app itself waits for the VM. A draft that was not
-  delivered keeps its text.
+- The VM starts while the user types, so the prompt is written after the fork request has left. The
+  user's machine keeps the message and hands it to the VM once the VM is ready. The app can close as
+  soon as that machine has accepted the send. The machine has to stay on until the VM has the
+  message, or it goes on when it next starts.
+- The user's machine is an ordinary client of the VM. It uploads the attachments and launches the
+  thread with the calls that the app uses, so the VM needs no code for this. A peer link was
+  rejected because it is a lasting connection with full access, and this takes one short visit.
+  `t3 thread start` through exec was rejected because it takes no attachments, no modes and no ids
+  to recognise a repeat by.
+- It gets in with a session that it creates through exec, with the right to read and run threads
+  and nothing else. The session stays in memory and is revoked after the delivery. If the machine
+  dies in between, the session ends by itself, 5 minutes after it was made plus time for the
+  uploads. Boat keeps what a command printed for 24 hours, so the short life matters.
+- A pending send is a folder with a manifest and copies of the attachments, not a table. A migration
+  number of this fork would collide with upstream's next one. The folder gets its final name in one
+  rename, so a crash leaves a whole send or none. The manifest has a version, and local work that
+  GitHub lacks can become another file next to the attachments.
+- The ids of the thread, the command and the message are fixed when the send is accepted. A new
+  thread carries its first message from its creation, so a VM that has the thread has the message.
+  Every delivery asks for that first. This is what keeps a repeat from sending twice, also when the
+  machine died right after the launch left. A command that the VM refused gets a new id, because the
+  VM repeats its refusal for the old one.
+- The same send again joins the first. Another message for the same thread or the same VM is
+  refused. A delivered send leaves its manifest without the message for 30 days, so a client that
+  repeats a call late does not start a second VM.
+- The manifest records that the launch is about to leave. From then on the machine only wakes that VM
+  and never starts another, and "Try again" cannot move the send to a new one. Before that it can,
+  for a VM that is broken or deleted.
+- A VM or a Boat that does not answer gets repeated tries for 10 minutes. Then the send fails and
+  waits for "Try again" or for the user to take the message back. Every other failure shows at once.
+- The machine checks the model, its options and the mode against what the VM lists, because the VM
+  accepts any model and swaps a mode that it lacks. A thread never runs with a model that the user
+  did not pick. A second account of an agent has no instance on the VM, so the thread uses the VM's
+  instance of the same agent.
+- The base branch has to be on the VM. A branch that only the user's checkout has fails the send
+  until local work travels too.
+- Until the VM has the thread, the user's machine lists the send under the thread's final id. A sent
+  one stays in the list for 1 hour as sent, because an app that was closed still has to pair with
+  the VM before it sees the thread there. One that disappears without that was taken back.
+- Taking back a send whose launch may have left asks the VM first. If the VM cannot be asked, the
+  user gets the message back anyway, and the thread may still turn up on that VM.
 
 ## Sleep and wake
 

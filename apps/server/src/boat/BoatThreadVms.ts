@@ -1,4 +1,4 @@
-import { ProjectId, ThreadId, type EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
 import {
   BoatThreadVmError,
   type BoatPairThreadVmInput,
@@ -10,7 +10,6 @@ import {
   ExecutionEnvironmentDescriptor,
   type RepositoryIdentity,
 } from "@t3tools/contracts/environment";
-import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import { resolveProjectScripts } from "@t3tools/shared/projectScripts";
 import * as Clock from "effect/Clock";
@@ -18,11 +17,11 @@ import * as Config from "effect/Config";
 import * as Context from "effect/Context";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
-import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
@@ -61,6 +60,7 @@ const ACCEPTS_COMMANDS: ReadonlySet<string> = new Set(["ready", "idle", "running
 
 /** A client redeems the link at once. Boat keeps what a command printed for a day. */
 const PAIRING_TTL = "1m";
+const REVOKE_TIMEOUT = "20 seconds";
 
 const T3 = 'PATH="$HOME/.local/bin:$PATH" t3';
 const READ_RECORD = `cat "$HOME/.t3/userdata/${THREAD_VM_RECORD_FILE}"`;
@@ -72,22 +72,12 @@ const RESTART_SERVICE = `${T3} service restart`;
 
 const quote = (value: string) => `'${value.replaceAll("'", `'\\''`)}'`;
 
-export interface BoatCloudThread {
-  readonly environmentId: EnvironmentId;
-  readonly projectId: ProjectId;
-  readonly threadId: ThreadId;
-}
-
-/** `detail` is the one line that the VM's `t3` command prints for its user. */
-export class BoatThreadStartError extends Schema.TaggedError<BoatThreadStartError>()(
-  "BoatThreadStartError",
-  { exitCode: Schema.NullOr(Schema.Number), detail: Schema.String },
-) {
-  override get message(): string {
-    return this.exitCode === null
-      ? "T3 Code on the cloud VM did not finish starting the thread in time."
-      : `T3 Code on the cloud VM did not start the thread. ${this.detail}`.trim();
-  }
+/** A short sign-in of this server on a VM, as an ordinary client. */
+export interface BoatVmSession {
+  readonly address: string;
+  readonly token: Redacted.Redacted;
+  /** The branch that was asked for, as the VM's checkout names it. Null when it has none such. */
+  readonly branch: string | null;
 }
 
 /** The VMs this server starts for threads. `ThreadVm.ts` is the other side, on such a VM. */
@@ -108,18 +98,18 @@ export class BoatThreadVms extends Context.Service<
     readonly pair: (
       input: BoatPairThreadVmInput,
     ) => Effect.Effect<BoatPairThreadVmResult, BoatThreadVmError>;
+    /** Like `start`, but waits until the VM has the project. */
+    readonly ready: (input: BoatStartThreadVmInput) => Effect.Effect<void, BoatThreadVmError>;
     /**
-     * Starts the VM and sends its first message. This goes on when the caller stops waiting, and a
-     * repeated call joins it. A VM that already has a thread returns that thread.
+     * Wakes the VM if it sleeps and signs in there. Fails when the VM is gone, and never starts
+     * another one. The sign-in ends with the scope, or after `ttlMinutes` if this server dies.
      */
-    readonly startThread: (
-      input: BoatStartThreadVmInput & {
-        readonly message: string;
-        readonly title?: string | undefined;
-        /** Without it, the VM's default model. */
-        readonly modelSelection?: ModelSelection | undefined;
-      },
-    ) => Effect.Effect<BoatCloudThread, BoatThreadVmError | BoatThreadStartError>;
+    readonly signIn: (input: {
+      readonly environmentId: EnvironmentId;
+      readonly ttlMinutes: number;
+      /** A branch on GitHub, or null for the one that is checked out. */
+      readonly branch: string | null;
+    }) => Effect.Effect<BoatVmSession, BoatThreadVmError, Scope.Scope>;
   }
 >()("t3/boat/BoatThreadVms") {}
 
@@ -196,12 +186,23 @@ const decodeDescriptor = Schema.decodeUnknownEffect(
 const decodePairing = Schema.decodeUnknownEffect(
   Schema.fromJsonString(Schema.Struct({ pairUrl: Schema.String })),
 );
-const decodeStartedThread = Schema.decodeUnknownEffect(
-  Schema.fromJsonString(Schema.Struct({ threadId: ThreadId, projectId: ProjectId })),
+const decodeSession = Schema.decodeUnknownEffect(
+  Schema.fromJsonString(Schema.Struct({ sessionId: Schema.String, token: Schema.String })),
 );
-const decodeThreads = Schema.decodeUnknownEffect(
-  Schema.fromJsonString(Schema.Array(Schema.Struct({ threadId: ThreadId }))),
-);
+
+/** Prints how the checkout names a branch of GitHub, or an empty line. */
+const findBranch = (branch: string | null) =>
+  branch === null
+    ? "{ git symbolic-ref --quiet --short HEAD || echo; }"
+    : `{ ${[
+        [`refs/heads/${branch}`, branch],
+        [`refs/remotes/origin/${branch}`, `origin/${branch}`],
+      ]
+        .map(
+          ([ref = "", name = ""]) =>
+            `git show-ref --verify --quiet ${quote(ref)} && echo ${quote(name)}`,
+        )
+        .join(" || ")} || echo; }`;
 
 const make = Effect.gen(function* () {
   const boat = yield* BoatApi.BoatApi;
@@ -226,10 +227,6 @@ const make = Effect.gen(function* () {
 
   const vms = yield* SubscriptionRef.make<ReadonlyMap<EnvironmentId, BoatThreadVm>>(new Map());
   const branches = new Map<EnvironmentId, string | null>();
-  const threads = new Map<
-    EnvironmentId,
-    Fiber.Fiber<BoatCloudThread, BoatThreadVmError | BoatThreadStartError>
-  >();
 
   const find = Effect.fn("BoatThreadVms.find")(function* (environmentId: EnvironmentId) {
     const [sandbox, ...others] = yield* boat
@@ -564,88 +561,59 @@ const make = Effect.gen(function* () {
     );
   });
 
-  type StartThreadInput = Parameters<BoatThreadVms["Service"]["startThread"]>[0];
-
-  const sendFirstMessage = Effect.fn("BoatThreadVms.sendFirstMessage")(function* (
-    input: StartThreadInput,
-  ) {
-    const { environmentId, projectId } = input;
+  const ready = Effect.fn("BoatThreadVms.ready")(function* (input: BoatStartThreadVmInput) {
     yield* start(input);
     const ended = yield* SubscriptionRef.changes(vms).pipe(
-      Stream.map((current) => current.get(environmentId)?.state),
+      Stream.map((current) => current.get(input.environmentId)?.state),
       Stream.filter((state) => state?.phase === "ready" || state?.phase === "failed"),
       Stream.runHead,
     );
     if (Option.isSome(ended) && ended.value?.phase === "failed") {
       return yield* new BoatThreadVmError({ failure: ended.value.failure });
     }
-    return yield* withVm(environmentId, ({ sandboxId }) =>
-      Effect.gen(function* () {
-        const existing = yield* run(
-          sandboxId,
-          `${T3} thread list --project ${quote(projectId)} --json`,
-        ).pipe(
-          Effect.mapError(fromBoat),
-          Effect.flatMap(({ stdout }) => decodeThreads(stdout)),
-          Effect.catchTags({ SchemaError: () => Effect.fail(failed("vm-failed")) }),
-        );
-        // A VM has one thread. An earlier call started it and did not hear back.
-        const threadId = existing.at(-1)?.threadId;
-        if (threadId !== undefined) return { environmentId, projectId, threadId };
-        const record = Option.getOrUndefined(yield* readRecord(sandboxId, environmentId));
-        if (record?.workspacePath == null) return yield* failed("vm-failed");
-        const { title, modelSelection } = input;
-        const flags = [
-          ...(title === undefined ? [] : [`--title=${title}`]),
-          ...(modelSelection === undefined
-            ? []
-            : [
-                `--provider=${modelSelection.instanceId}`,
-                `--model=${modelSelection.model}`,
-                ...(modelSelection.options ?? []).map(({ id, value }) => `--option=${id}=${value}`),
-              ]),
-        ];
-        const result = yield* run(
-          sandboxId,
-          [
-            `cd ${quote(record.workspacePath)} &&`,
-            `${T3} thread start ${quote(projectId)} - --json`,
-            // The worktree's base has to be a branch name, for its pull request.
-            `--worktree "$(git symbolic-ref --short HEAD)"`,
-            ...flags.map(quote),
-          ].join(" "),
-          input.message,
-        ).pipe(Effect.mapError(fromBoat));
-        if (result.exitCode !== 0) {
-          return yield* new BoatThreadStartError({
-            exitCode: result.exitCode,
-            detail: result.stderr.trim().split("\n").at(-1)?.slice(0, 300) ?? "",
-          });
-        }
-        const started = yield* decodeStartedThread(result.stdout).pipe(
-          Effect.mapError(() => failed("vm-failed")),
-        );
-        return { environmentId, projectId: started.projectId, threadId: started.threadId };
-      }),
-    );
   });
 
-  const startThread = Effect.fn("BoatThreadVms.startThread")(function* (input: StartThreadInput) {
-    const running = threads.get(input.environmentId);
-    if (running !== undefined) return yield* Fiber.join(running);
-    const fiber = yield* sendFirstMessage(input).pipe(
-      Effect.onError(() => Effect.sync(() => threads.delete(input.environmentId))),
-      Effect.forkIn(scope),
+  const signIn = Effect.fn("BoatThreadVms.signIn")(function* (
+    input: Parameters<BoatThreadVms["Service"]["signIn"]>[0],
+  ) {
+    const issue = withVm(input.environmentId, ({ sandboxId, address, earlier }) =>
+      Effect.gen(function* () {
+        if (earlier?.workspacePath == null) return yield* failed("vm-failed");
+        const { stdout } = yield* run(
+          sandboxId,
+          [
+            `cd ${quote(earlier.workspacePath)}`,
+            findBranch(input.branch),
+            `${T3} auth session issue --scope orchestration:read --scope orchestration:operate --ttl ${input.ttlMinutes}m --label 'T3 Code send' --json`,
+          ].join(" && "),
+        ).pipe(Effect.mapError(fromBoat));
+        const lineEnd = stdout.indexOf("\n");
+        // The output holds the token, so nothing of it goes into the error.
+        const { sessionId, token } = yield* decodeSession(stdout.slice(lineEnd + 1)).pipe(
+          Effect.mapError(() => failed("vm-failed")),
+        );
+        const branch = stdout.slice(0, lineEnd).trim() || null;
+        return { sandboxId, sessionId, address, branch, token: Redacted.make(token) };
+      }),
     );
-    threads.set(input.environmentId, fiber);
-    return yield* Fiber.join(fiber);
+    return yield* Effect.acquireRelease(
+      issue,
+      ({ sandboxId, sessionId }) =>
+        run(sandboxId, `${T3} auth session revoke ${quote(sessionId)}`).pipe(
+          Effect.timeout(REVOKE_TIMEOUT),
+          Effect.ignore({ log: true }),
+        ),
+      // Waking the VM can take minutes.
+      { interruptible: true },
+    );
   });
 
   return BoatThreadVms.of({
     changes: SubscriptionRef.changes(vms).pipe(Stream.map((current) => [...current.values()])),
     start,
     pair,
-    startThread,
+    ready,
+    signIn,
   });
 });
 
