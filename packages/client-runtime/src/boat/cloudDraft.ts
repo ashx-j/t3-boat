@@ -24,6 +24,8 @@ export const CloudDraft = Schema.Struct({
   host: Schema.Struct({ environmentId: EnvironmentId, projectId: ProjectId }),
   /** The branch of the first start. A VM keeps it, so a repeated start has to name the same one. */
   ref: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  /** What goes along of the base's local work. Absent for all of it. */
+  localWork: Schema.optionalKey(Schema.Literals(["commits", "none"])),
   /** The text and the ids of what was attached, from the last time the user pressed send. */
   handedOver: Schema.optionalKey(Schema.mutable(Schema.Array(Schema.String))),
 });
@@ -40,12 +42,42 @@ export const runsInCloud = (driver: string) => CLOUD_DRIVERS.has(driver);
 export const cloudDraftEnvironmentId = (threadId: ThreadId, projectId: ProjectId) =>
   EnvironmentId.make(`cloud-${threadId}-${projectId}`);
 
-/** A draft stops being a cloud draft when it goes to another project or machine. */
+/** The id of a new VM for one that cannot be used. Boat answers a repeated id with the same VM. */
+export function nextVmId(environmentId: EnvironmentId): EnvironmentId {
+  const attempt = /-try-(\d+)$/.exec(environmentId);
+  const base = attempt ? environmentId.slice(0, attempt.index) : environmentId;
+  return EnvironmentId.make(`${base}-try-${attempt ? Number(attempt[1]) + 1 : 2}`);
+}
+
+export type LocalWorkChoice = "all" | NonNullable<CloudDraft["localWork"]>;
+
+/** A VM that started from a named branch cannot take local work. */
+export const localWorkChoice = ({ localWork, ref }: CloudDraft): LocalWorkChoice =>
+  typeof ref === "string" ? "none" : (localWork ?? "all");
+
+export function withLocalWork(cloud: CloudDraft, choice: LocalWorkChoice): CloudDraft {
+  const { localWork: _localWork, ref, ...rest } = cloud;
+  const needsNewVm = choice !== "none" && typeof ref === "string";
+  return {
+    ...rest,
+    ...(needsNewVm ? { environmentId: nextVmId(cloud.environmentId) } : {}),
+    ...(needsNewVm || ref === undefined ? {} : { ref }),
+    ...(choice === "all" ? {} : { localWork: choice }),
+  };
+}
+
+/**
+ * A draft stops being a cloud draft when it goes to another project or machine. Leaving all local
+ * work behind was a choice for one base, and GitHub may lack the next one.
+ */
 export function cloudDraftAfterChange(
-  existing: (ScopedProjectRef & { readonly cloud?: CloudDraft }) | undefined,
+  existing:
+    | (ScopedProjectRef & { readonly branch?: string | null; readonly cloud?: CloudDraft })
+    | undefined,
   change: {
     readonly cloud?: CloudDraft | null | undefined;
     readonly projectRef?: ScopedProjectRef | undefined;
+    readonly branch?: string | null | undefined;
     readonly environmentSelection?: "auto" | "manual" | undefined;
   },
 ): CloudDraft | undefined {
@@ -56,7 +88,13 @@ export function cloudDraftAfterChange(
     projectRef !== undefined &&
     (projectRef.environmentId !== existing?.environmentId ||
       projectRef.projectId !== existing.projectId);
-  return moves ? undefined : existing?.cloud;
+  const cloud = existing?.cloud;
+  if (moves || cloud === undefined) return undefined;
+  const changesBase =
+    change.branch !== undefined && existing?.branch != null && change.branch !== existing.branch;
+  if (!changesBase || cloud.localWork !== "none") return cloud;
+  const { localWork: _localWork, ...rest } = cloud;
+  return rest;
 }
 
 export function isOnGitHub(identity: RepositoryIdentity | null | undefined): boolean {
@@ -83,12 +121,14 @@ export function selectCloudHost(
   return [...able].sort((left, right) => rank(left) - rank(right))[0] ?? null;
 }
 
-/** The branch to ask the VM for: the base the user picked, or null for the repository's default. */
-export function cloudRef(draft: {
+interface DraftBase {
   readonly envMode: "local" | "worktree";
   readonly branch: string | null;
   readonly worktreePath: string | null;
-}): string | null {
+}
+
+/** The branch of GitHub's to start from: the base the user picked, or null for the default one. */
+export function cloudRef(draft: DraftBase): string | null {
   if (draft.envMode !== "worktree" || draft.worktreePath !== null) return null;
   return draft.branch?.replace(/^origin\//, "") ?? null;
 }
@@ -101,11 +141,18 @@ export type CloudTurn = Pick<
 /** What the user's machine keeps of a draft's first message until the VM has it. */
 export function cloudThreadSend(input: {
   readonly cloud: CloudDraft;
-  readonly baseRef: string | null;
+  readonly draft: DraftBase;
+  /** Whether the machine that sends it can pack local work. */
+  readonly takesLocalWork: boolean;
+  /** The machine refuses to pack files with merge conflicts. */
+  readonly hasConflicts: boolean;
   readonly commandId: CommandId;
   readonly turn: CloudTurn;
 }): BoatSendThreadInput {
-  const { baseRef, cloud, turn } = input;
+  const { cloud, draft, takesLocalWork, turn } = input;
+  const choice = takesLocalWork ? localWorkChoice(cloud) : "none";
+  // With `origin/` the machine finds no local work, and without it the local branch of that name.
+  const baseRef = choice === "none" ? cloudRef(draft) : draft.branch;
   const { messageId, text, context } = turn.message;
   const group = turn.bootstrap?.createThread?.group;
   // The machine only takes uploads, and one that takes sends always had them.
@@ -115,7 +162,10 @@ export function cloudThreadSend(input: {
   return {
     environmentId: cloud.environmentId,
     projectId: cloud.host.projectId,
-    ref: cloud.ref === undefined ? baseRef : cloud.ref,
+    ref: cloud.ref === undefined ? (takesLocalWork ? null : baseRef) : cloud.ref,
+    ...(choice === "none"
+      ? {}
+      : { localWork: { includeUncommitted: choice === "all" && !input.hasConflicts } }),
     launch: {
       commandId: input.commandId,
       creationSource: "web",

@@ -1,7 +1,21 @@
-import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import {
+  CommandId,
+  EnvironmentId,
+  MessageId,
+  ProjectId,
+  ThreadId,
+} from "@t3tools/contracts/baseSchemas";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { describe, expect, it } from "vite-plus/test";
 
-import { cloudDraftAfterChange, cloudDraftEnvironmentId, type CloudDraft } from "./cloudDraft.ts";
+import {
+  cloudDraftAfterChange,
+  cloudDraftEnvironmentId,
+  cloudThreadSend,
+  localWorkChoice,
+  withLocalWork,
+  type CloudDraft,
+} from "./cloudDraft.ts";
 
 const projectId = ProjectId.make("project");
 const host = { environmentId: EnvironmentId.make("laptop"), projectId };
@@ -17,5 +31,55 @@ describe("the VM of a cloud draft", () => {
     expect(cloudDraftAfterChange(draft, { projectRef: host })).toBe(cloud);
     expect(cloudDraftAfterChange(draft, { projectRef: desktop })).toBeUndefined();
     expect(cloudDraftAfterChange(draft, { environmentSelection: "auto" })).toBeUndefined();
+  });
+});
+
+describe("the local work of a cloud draft", () => {
+  const draft = { envMode: "worktree", branch: "origin/main", worktreePath: null } as const;
+  const send = (input: Partial<Parameters<typeof cloudThreadSend>[0]>) => {
+    const { launch, localWork, ref } = cloudThreadSend({
+      cloud,
+      draft,
+      takesLocalWork: true,
+      hasConflicts: false,
+      commandId: CommandId.make("command"),
+      turn: {
+        threadId: ThreadId.make("thread"),
+        message: {
+          messageId: MessageId.make("message"),
+          role: "user",
+          text: "Hi",
+          attachments: [],
+        },
+        modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt" },
+        runtimeMode: "full-access",
+        interactionMode: "default",
+      },
+      ...input,
+    });
+    return { ref, localWork, baseRef: launch.workspaceStrategy.baseRef };
+  };
+
+  it("is sent with the base as the user sees it, and never to a VM of a named branch", () => {
+    const all = { ref: null, localWork: { includeUncommitted: true }, baseRef: "origin/main" };
+    expect(send({})).toEqual(all);
+    const commits = { ...all, localWork: { includeUncommitted: false } };
+    expect(send({ hasConflicts: true })).toEqual(commits);
+    expect(send({ cloud: withLocalWork(cloud, "commits") })).toEqual(commits);
+    const without = { ref: "main", localWork: undefined, baseRef: "main" };
+    expect(send({ takesLocalWork: false })).toEqual(without);
+    const started = { ...cloud, ref: "main" };
+    expect(send({ cloud: started })).toEqual(without);
+    const moved = withLocalWork(started, "all");
+    expect(moved.environmentId).not.toBe(cloud.environmentId);
+    expect(send({ cloud: moved })).toEqual(all);
+  });
+
+  it("goes along again once the draft has another base", () => {
+    const existing = { ...host, branch: "main", cloud: withLocalWork(cloud, "none") };
+    const choiceAfter = (branch: string) =>
+      localWorkChoice(cloudDraftAfterChange(existing, { branch })!);
+    expect(choiceAfter("main")).toBe("none");
+    expect(choiceAfter("feature")).toBe("all");
   });
 });

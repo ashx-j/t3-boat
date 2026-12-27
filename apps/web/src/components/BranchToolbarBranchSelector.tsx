@@ -806,7 +806,7 @@ export function BranchToolbarBranchSelector({
       effectiveEnvMode,
       resolvedActiveBranch,
       resolvedActiveBranchIsRemote,
-      startFromOrigin,
+      startFromOrigin: startFromOrigin && !draftThread?.cloud,
     },
     messages,
   );
@@ -964,7 +964,8 @@ export function BranchToolbarBranchSelector({
             : "branch"
       }
       originControl={
-        isSelectingWorktreeBase
+        // A cloud thread takes along what GitHub lacks, or starts from GitHub.
+        isSelectingWorktreeBase && !draftThread?.cloud
           ? { checked: startFromOrigin, onCheckedChange: onStartFromOriginChange }
           : undefined
       }

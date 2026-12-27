@@ -3,24 +3,31 @@ import {
   cloudRef,
   cloudThreadSend,
   runsInCloud,
+  withLocalWork,
   type CloudDraft,
   type CloudTurn,
 } from "@t3tools/client-runtime/boat/cloud-draft";
+import { isLocalWorkRefusal, smallerLocalWork } from "@t3tools/client-runtime/boat/local-work";
 import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
-import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
+import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
+import { runAtomCommand, squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import { CommandId, type EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { BoatThreadSendError } from "@t3tools/contracts/boat";
 import type { ScopedProjectRef } from "@t3tools/contracts/environment";
 import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { ServerProvider } from "@t3tools/contracts/server";
+import * as Schema from "effect/Schema";
+import * as Atom from "effect/reactivity/Atom";
 import { CloudAlertIcon } from "lucide-react";
 import { msg, useMessages } from "gt-react";
-import { useEffect, useEffectEvent } from "react";
+import { type RefObject, useEffect, useEffectEvent } from "react";
 
 import type { EnvironmentOption } from "../components/BranchToolbar.logic";
 import type { ComposerBannerStackItem } from "../components/chat/ComposerBannerStack";
 import type { ChatComposerHandle } from "../components/chat/ChatComposer";
 import { draftFanoutSelectionsAtom } from "../components/chat/chatViewSend";
 import { usePreparingComposerImages } from "../components/chat/preparingComposerImages";
+import { Button } from "../components/ui/button";
 import { toastManager } from "../components/ui/toast";
 import {
   composerDraftHasUserContent,
@@ -35,6 +42,7 @@ import { appAtomRegistry } from "../rpc/atomRegistry";
 import { boatEnvironment } from "../state/boat";
 import { readEnvironment, useEnvironmentConnectedWithConfig } from "../state/environments";
 import { serverEnvironment } from "../state/server";
+import { hasConflicts, takesLocalWork } from "./localWork";
 import { isRestoringAtom } from "./takeBack";
 
 const QUIET = { reportFailure: false, reportDefect: false };
@@ -46,11 +54,23 @@ const canRunInCloud = (driver: string) =>
 // Kept outside the view, so leaving a draft and coming back does not ask again.
 const startedVms = new Set<EnvironmentId>();
 
+const isSendError = Schema.is(BoatThreadSendError);
+
+/** Why the user's machine did not take the message, for the base that the draft had then. */
+const refusalAtom = Atom.family((_draftId: DraftId | null) =>
+  Atom.make<{ readonly error: BoatThreadSendError; readonly branch: string | null } | null>(
+    null,
+  ).pipe(Atom.keepAlive),
+);
+
+const isRefusal = (error: unknown) => isSendError(error) && isLocalWorkRefusal(error.failure);
+
 /** Gives the VM a head start on the message. A failure shows once there is a message to keep. */
 function startVm(draftId: DraftId, draft: DraftSessionState, cloud: CloudDraft) {
   const { environmentId, host } = cloud;
   startedVms.add(environmentId);
-  const ref = cloud.ref === undefined ? cloudRef(draft) : cloud.ref;
+  const ownRef = takesLocalWork(host.environmentId) ? null : cloudRef(draft);
+  const ref = cloud.ref === undefined ? ownRef : cloud.ref;
   if (cloud.ref === undefined) {
     useComposerDraftStore.getState().setDraftThreadContext(draftId, { cloud: { ...cloud, ref } });
   }
@@ -73,6 +93,8 @@ export function useCloudDraft(input: {
   readonly providers: ReadonlyArray<ServerProvider>;
   readonly composerRef: { readonly current: ChatComposerHandle | null };
   readonly onEnvironmentChange: (environmentId: EnvironmentId) => void;
+  /** Sends what is in the composer. */
+  readonly sendRef: RefObject<(() => void) | null>;
 }) {
   const { composerRef, draft, draftId, host, providers } = input;
   const m = useMessages();
@@ -100,6 +122,8 @@ export function useCloudDraft(input: {
           : m(msg("This machine needs an update before it can send to Cloud."));
 
   const isRestoring = useAtomValue(isRestoringAtom(draftId));
+  const lastRefusal = useAtomValue(refusalAtom(draftId));
+  const refusal = lastRefusal?.branch === draft?.branch ? lastRefusal : null;
 
   const start = useEffectEvent(() => {
     if (draftId !== null && draft !== null && cloud !== null) startVm(draftId, draft, cloud);
@@ -159,9 +183,39 @@ export function useCloudDraft(input: {
     input.onEnvironmentChange(environmentId);
   });
 
+  const smaller = refusal && smallerLocalWork(refusal.error.failure);
+  const sendSmaller = () => {
+    if (cloud === null || draftId === null || smaller === null) return;
+    appAtomRegistry.set(refusalAtom(draftId), null);
+    useComposerDraftStore.getState().setDraftThreadContext(draftId, {
+      cloud: withLocalWork(cloud, smaller.choice),
+      ...(smaller.choice === "none"
+        ? { branch: smaller.githubBranch, worktreePath: null, envMode: "worktree" }
+        : {}),
+    });
+    input.sendRef.current?.();
+  };
+
   const bannerItem: ComposerBannerStackItem | null =
     blockReason === null
-      ? null
+      ? cloud === null || refusal === null
+        ? null
+        : {
+            id: "cloud-draft",
+            variant: "error",
+            icon: <CloudAlertIcon />,
+            title: m(msg("Message not sent")),
+            description: thrownErrorMessage(refusal.error, m),
+            actions: smaller && (
+              <Button size="xs" variant="outline" onClick={sendSmaller}>
+                {smaller.choice === "commits"
+                  ? m(msg("Send without uncommitted changes"))
+                  : m(msg("Send without local work"))}
+              </Button>
+            ),
+            dismissLabel: m(msg("Dismiss")),
+            onDismiss: () => appAtomRegistry.set(refusalAtom(draftId), null),
+          }
       : {
           id: "cloud-draft",
           variant: "error",
@@ -175,28 +229,39 @@ export function useCloudDraft(input: {
     onEnvironmentChange,
     /** Sends the draft to its VM through the user's machine. Null when it runs elsewhere. */
     send:
-      cloud === null || draftId === null
+      cloud === null || draftId === null || draft === null
         ? null
         : {
             /** Where the thread will be. */
             environmentId: cloud.environmentId,
-            start: ({ input: turn }: { readonly input: CloudTurn }) => {
+            start: async ({ input: turn }: { readonly input: CloudTurn }) => {
               const latest = useComposerDraftStore.getState().getDraftSession(draftId) ?? draft;
-              return runAtomCommand(
+              const latestCloud = latest.cloud ?? cloud;
+              appAtomRegistry.set(refusalAtom(draftId), null);
+              const result = await runAtomCommand(
                 appAtomRegistry,
                 boatEnvironment.sendThread,
                 {
                   environmentId: cloud.host.environmentId,
                   input: cloudThreadSend({
-                    cloud: latest?.cloud ?? cloud,
-                    baseRef: latest === null ? null : cloudRef(latest),
+                    cloud: latestCloud,
+                    draft: latest,
+                    takesLocalWork: takesLocalWork(cloud.host.environmentId),
+                    hasConflicts: hasConflicts(latestCloud, latest.branch),
                     commandId: CommandId.make(randomUUID()),
                     turn,
                   }),
                 },
                 QUIET,
               );
+              const error = result._tag === "Failure" ? squashAtomCommandFailure(result) : null;
+              if (isSendError(error) && isLocalWorkRefusal(error.failure)) {
+                appAtomRegistry.set(refusalAtom(draftId), { error, branch: latest.branch });
+              }
+              return result;
             },
+            /** Whether the banner shows it, with what the user can do. */
+            isRefusal,
           },
     sendBlockReason: blockReason ?? (isRestoring ? m(msg("Restoring attachments")) : null),
     bannerItem,

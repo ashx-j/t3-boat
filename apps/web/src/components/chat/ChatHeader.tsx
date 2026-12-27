@@ -359,7 +359,9 @@ export const ChatHeader = memo(function ChatHeader({
                 </SharedTooltipTrigger>
               )}
             </WorkspaceBreadcrumbItem>
-            {activeProject.threadMachine ? <CloudBreadcrumb /> : null}
+            {activeProject.threadMachine ? (
+              <CloudBreadcrumb environmentId={activeThreadEnvironmentId} />
+            ) : null}
             <WorkspaceBreadcrumbSeparator>
               <WorkspaceBreadcrumbText>/</WorkspaceBreadcrumbText>
             </WorkspaceBreadcrumbSeparator>
