@@ -286,9 +286,12 @@ design.md has the decisions under "Agent files and tools".
   - [ ] The same with a release from before step 5.1 on the VM, because older VMs have to work too.
   - [x] When T3 takes back an imported file, its empty folder goes too.
 
-- [ ] **5.7 What the first version leaves behind.** Decide what is worth taking from Claude's
-      `settings.json`, starting with the permissions, and whether MCP servers from the agents' own
-      config become T3's.
+- [x] **5.7 What the first version leaves behind.** `claudeSettings` in `agentHarnessConfig.ts` has the
+      list of what travels from Claude's `settings.json`, and `claudeRules.ts` gives the `deny` and
+      `ask` rules to Claude on the VM. MCP servers from the agents' own config stay,
+      and the report says how to add them to T3's list.
+  - [ ] Check on a real VM that a `deny` rule stops Claude in a thread with full access.
+  - [ ] The first turn after a wake can run before the hand-over has arrived. It then uses the old rules.
 
 ## Later milestones
 
@@ -307,6 +310,8 @@ Each gets its steps when its turn comes. This is what is known now.
   - Boot the template, call the same `handOver`, stop it. Setting the template up includes it.
   - Decide when it runs again. A boot costs a start and the template cannot be forked meanwhile.
   - T3's settings with MCP secrets would then be on the template's disk. Decide whether they go there.
+  - When another machine is the source and has not sent its `deny` and `ask` rules yet, a new VM has none
+    and shows no warning.
 - **The manager.** Setup asks whether the user has an always-on machine, wants one from Boat,
   or neither. An always-on VM costs money while it runs, so ask before starting one for a test.
 - **Timers.** A scheduled run at a fixed time is skipped when it is more than 10 minutes late,

@@ -382,7 +382,14 @@ export const BoatAgentFilesProblem = Schema.Struct({
   files: Schema.optionalKey(BoatAgentFilesProblemKind),
   /** T3 Code's settings, such as the MCP servers. */
   settings: Schema.optionalKey(BoatAgentFilesProblemKind),
-  /** When the newest of the two began. A repeat that fails in the same way does not change it. */
+  /**
+   * The `deny` and `ask` rules of the user's Claude, which count in full access too. They are `missing`,
+   * or were `unreadable` when the VM had none, or `incomplete` because one of them cannot go along.
+   */
+  rules: Schema.optionalKey(
+    readUnknownAs(Schema.Literals(["missing", "unreadable", "incomplete"]), "missing"),
+  ),
+  /** When the newest of them began. A repeat that fails in the same way does not change it. */
   since: IsoDateTime,
 });
 export type BoatAgentFilesProblem = typeof BoatAgentFilesProblem.Type;
@@ -1200,6 +1207,12 @@ export const BoatAgentFileLeft = Schema.Struct({
       "environment-value",
       /** This version of T3 Code hands over nothing of this kind. */
       "not-supported",
+      /** Its type is not the one that the agent takes. */
+      "invalid-value",
+      /** An MCP server that only an agent's own settings name. T3 Code hands over those of its list. */
+      "not-in-t3",
+      /** A permission rule that goes along and matches nothing there, such as one for a Windows drive. */
+      "not-in-cloud",
       "too-large",
       /** Not under the home folder, so it has no place on a VM. */
       "outside-home",
