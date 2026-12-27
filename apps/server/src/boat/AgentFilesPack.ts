@@ -60,6 +60,8 @@ const AGENT_HOME_FILES = [".credentials.json", ".claude.json", "auth.json", "his
 /** Folders of the user's own files in each agent's home. Everything else there is the agent's. */
 const CLAUDE_FOLDERS = ["rules", "skills", "agents", "commands", "output-styles", "workflows"];
 const CODEX_FOLDERS = ["skills", "agents", "prompts"];
+/** Always the agent's, also when the user moved them next to their own files. */
+const AGENT_DATA_FOLDERS = ["projects", "plugins"];
 
 export interface AgentHomes {
   readonly home: string;
@@ -159,8 +161,14 @@ function fitWindowsFolder(folder: string, onVm: string) {
     );
 }
 
-/** Replaces the folders of this machine in a text by the ones of a VM with this home folder. */
+/**
+ * Replaces the folders of this machine in a text by the ones of a VM with this home folder. The VM
+ * says what that is, and it goes into every path, so a long one would fill this machine's memory.
+ */
 export function toVmPaths({ home, claude, codex }: AgentHomes, vmHome: string) {
+  if (!vmHome.startsWith("/") || vmHome.length > 1024) {
+    throw new Error("The cloud VM names no usable home folder.");
+  }
   const folders = [
     [claude, `${vmHome}/.claude`],
     [codex, `${vmHome}/.codex`],
@@ -186,33 +194,36 @@ export function toVmPaths({ home, claude, codex }: AgentHomes, vmHome: string) {
   return (text: string) => text.replaceAll(paths, (from) => replacements.get(from) ?? from);
 }
 
-const KEEPS_NOTHING: AgentFilesPack["keeps"] = { paths: [], imports: false };
+export const KEEPS_NOTHING: AgentFilesPack["keeps"] = { paths: [], imports: false };
 
 const gzip = NodeUtil.promisify(NodeZlib.gzip);
+const gzipJson = (value: object) => gzip(JSON.stringify(value));
 
-const toJson = (
+const toInput = (
   { files, hash, keeps }: Pick<AgentFilesPack, "files" | "hash" | "keeps">,
   fitText: (text: string) => string,
-) =>
-  JSON.stringify({
-    hash,
-    keeps,
-    files: files.map(({ path, executable, content }) => {
-      const text = textOf(content);
-      return text === undefined
-        ? { path, executable, base64: Buffer.from(content).toString("base64") }
-        : { path, executable, text: fitText(text) };
-    }),
-  });
+) => ({
+  hash,
+  keeps,
+  files: files.map(({ path, executable, content }) => {
+    const text = textOf(content);
+    return text === undefined
+      ? { path, executable, base64: Buffer.from(content).toString("base64") }
+      : { path, executable, text: fitText(text) };
+  }),
+});
 
 /** The standard input of `applyAgentFiles.raw.mjs`. Compresses it outside of the event loop. */
-export const encodeAgentFiles = Effect.fn("AgentFiles.encode")(function* (
-  pack: Pick<AgentFilesPack, "files" | "hash" | "keeps">,
-  fitText: (text: string) => string = (text) => text,
-) {
-  const compressed = yield* Effect.promise(() => gzip(toJson(pack, fitText)));
+export const encodeScriptInput = Effect.fn("AgentFiles.encodeInput")(function* (input: object) {
+  const compressed = yield* Effect.promise(() => gzipJson(input));
   return compressed.toString("base64");
 });
+
+/** The same for its `apply`. */
+export const encodeAgentFiles = (
+  pack: Pick<AgentFilesPack, "files" | "hash" | "keeps">,
+  fitText: (text: string) => string = (text) => text,
+) => encodeScriptInput(toInput(pack, fitText));
 
 /**
  * Reads the user's own files out of the agents' folders. Takes only what is listed here by name, so
@@ -263,15 +274,30 @@ export const packAgentFiles = Effect.fn("AgentFiles.pack")(function* (homes: Age
     orItself,
   ).pipe(Effect.map((folders) => folders.filter((folder) => !isWithin(folder, realHome))));
 
+  const ownFolders = yield* Effect.forEach(
+    [
+      ...CLAUDE_FOLDERS.map((name) => path.join(homes.claude, name)),
+      ...CODEX_FOLDERS.map((name) => path.join(homes.codex, name)),
+      agentsSkills,
+    ],
+    orItself,
+  );
+  const holdsOneOf = (folders: ReadonlyArray<string>, target: string) =>
+    folders.some((folder) => isWithin(target, folder));
+
   /** Where the links in the agents' folders lead that are not to the user's own files. */
   const linkedAgentData: Array<string> = [];
-  const addAgentData = Effect.fnUntraced(function* (folder: string, names: ReadonlyArray<string>) {
+  const addAgentData = Effect.fnUntraced(function* (
+    folder: string,
+    names: ReadonlyArray<string>,
+    isPrivate: (name: string, target: string) => boolean = () => true,
+  ) {
     for (const name of names) {
       const target = yield* realPath(path.join(folder, name));
+      if (Option.isNone(target) || !isPrivate(name, target.value)) continue;
       // One that holds a home folder would leave nothing to hand over.
-      const holdsHome = (target: string) =>
-        [realHome, ...agentFolders.map(({ root }) => root)].some((home) => isWithin(target, home));
-      if (Option.isSome(target) && !holdsHome(target.value)) linkedAgentData.push(target.value);
+      const homeFolders = [realHome, ...agentFolders.map(({ root }) => root)];
+      if (!holdsOneOf(homeFolders, target.value)) linkedAgentData.push(target.value);
     }
   });
   const namesIn = (folder: string) =>
@@ -283,12 +309,24 @@ export const packAgentFiles = Effect.fn("AgentFiles.pack")(function* (homes: Age
     yield* addAgentData(
       root,
       names.filter((name) => !folders.includes(name) && !name.endsWith(".md")),
+      // A link of the user's own to a dotfiles folder says nothing about what is in it.
+      (name, target) => AGENT_DATA_FOLDERS.includes(name) || !holdsOneOf(ownFolders, target),
     );
   }
-  // Some people link each file in these.
-  for (const folder of [path.join(homes.claude, "hooks"), path.join(homes.codex, "rules")]) {
+  // Some people link what is in these.
+  const projects = path.join(homes.claude, "projects");
+  for (const folder of [
+    path.join(homes.claude, "hooks"),
+    path.join(homes.codex, "rules"),
+    path.join(homes.claude, "plugins"),
+    projects,
+  ]) {
     yield* addAgentData(folder, yield* namesIn(folder));
   }
+  yield* addAgentData(
+    projects,
+    (yield* namesIn(projects)).map((name) => path.join(name, "memory")),
+  );
 
   /** Whether a real path is among an agent's own files. A link or an import can lead there. */
   const isAgentData = (file: string) =>

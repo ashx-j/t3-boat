@@ -263,12 +263,16 @@ it.effect("is the source of the agent files only while its own user wants that",
     assert.isNull(yield* agentSource);
     yield* updateSettings({ boat: { apiKey: "boat_key" } });
     assert.isNull(yield* agentSource);
+    assert.include(yield* read, { agentSourceEnded: "key-changed" });
 
     // Another server became the source while this one was off, and somebody set the label back.
     yield* setAgentSource({ enabled: true });
     const { labels } = boat.sandboxes.get("current")!;
     boat.sandboxes.set("current", { labels: { ...labels, "t3.agent-source-id": "another" } });
     assert.isNull(yield* agentSource);
+    assert.include(yield* read, { agentSourceEnded: "changed-elsewhere" });
+    yield* setAgentSource({ enabled: false });
+    assert.notProperty(yield* read, "agentSourceEnded");
 
     const key = { provider: SecretProviderId.make("vault"), reference: "boat-key" };
     boat.secrets.set(key.reference, "boat_key");
@@ -276,6 +280,14 @@ it.effect("is the source of the agent files only while its own user wants that",
     yield* setAgentSource({ enabled: true });
     assert.strictEqual(yield* agentSource, SERVER);
     boat.secrets.set(key.reference, "boat_other");
+    assert.isNull(yield* agentSource);
+
+    // Without a template the label is gone, and only the agreement here is left to end.
+    boat.secrets.set(key.reference, "boat_key");
+    yield* setAgentSource({ enabled: true });
+    boat.sandboxes.clear();
+    assert.isUndefined(yield* agentSource);
+    yield* setAgentSource({ enabled: false });
     assert.isNull(yield* agentSource);
   }).pipe(Effect.provide(boat.layer));
 });

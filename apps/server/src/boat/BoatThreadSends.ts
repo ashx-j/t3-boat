@@ -59,6 +59,7 @@ import * as AgentFiles from "./AgentFiles.ts";
 import * as BoatThreadVms from "./BoatThreadVms.ts";
 import * as LocalWork from "./LocalWork.ts";
 import * as ThreadDelivery from "./ThreadDelivery.ts";
+import { ThreadDeliveryError } from "./VmClient.ts";
 import {
   decodeThreadSendRecord,
   encodeKeptLaunch,
@@ -298,7 +299,7 @@ const make = Effect.gen(function* () {
     );
 
   const signIn = (
-    { environmentId }: ThreadSendRecord,
+    { environmentId, projectId }: ThreadSendRecord,
     { ref, launch, localWork }: Payload,
     repairs: boolean,
     bundleBytes = 0,
@@ -310,6 +311,7 @@ const make = Effect.gen(function* () {
     );
     return vms.signIn({
       environmentId,
+      projectId,
       repairs,
       ttlMinutes: SIGN_IN_MINUTES + Math.ceil(bytes / UPLOAD_BYTES_PER_MINUTE),
       branch:
@@ -327,7 +329,7 @@ const make = Effect.gen(function* () {
       Effect.tapError((cause) => Effect.logError("Could not read saved local work", { cause })),
       Effect.mapError(
         () =>
-          new ThreadDelivery.ThreadDeliveryError({
+          new ThreadDeliveryError({
             failure: { reason: "refused", message: "The saved local work can no longer be read." },
           }),
       ),
@@ -349,27 +351,27 @@ const make = Effect.gen(function* () {
       : null;
     // A repair can lose the thread's work, so only the user decides on one. A VM without a thread
     // has none.
-    const { settingsPatch, settingsMissing } = launched
-      ? { settingsPatch: null, settingsMissing: record.agentSettingsMissing ?? false }
-      : yield* agentFiles.settingsFor(projectId).pipe(
-          Effect.map((settingsPatch) => ({ settingsPatch, settingsMissing: false })),
-          Effect.catch(({ failure }) =>
-            Effect.logWarning("A cloud thread starts without the user's settings", {
-              threadId,
-              reason: failure.reason,
-            }).pipe(Effect.as({ settingsPatch: null, settingsMissing: true })),
-          ),
-        );
+    const needsSettings = !launched && (yield* agentFiles.needsSettings(environmentId));
     const session = yield* signIn(
       record,
       payload,
       asked || !launched,
       bundle?.sizeBytes,
-      settingsPatch !== null,
+      needsSettings,
     );
     yield* ThreadDelivery.deliver({
       session,
-      settingsPatch,
+      handOverSettings: (client) =>
+        needsSettings
+          ? agentFiles.handOverSettings({
+              sandboxId: session.sandboxId,
+              environmentId,
+              projectId,
+              // By the sign-in.
+              isProjectConfirmed: true,
+              connect: Effect.succeed(client),
+            })
+          : Effect.void,
       projectId,
       launch,
       driver,
@@ -392,17 +394,10 @@ const make = Effect.gen(function* () {
         },
         formerBranches: payload.followsDiscarded?.branches ?? null,
       },
-      beforeLaunch: ({ settingsRefused }) =>
-        save({
-          ...record,
-          agentSettingsMissing: settingsMissing || settingsRefused,
-          payload: { ...payload, launched: true },
-        }).pipe(
-          Effect.tapError((cause) => Effect.logError("Could not save a send", { cause })),
-          Effect.mapError(
-            () => new ThreadDelivery.ThreadDeliveryError({ failure: { reason: "no-answer" } }),
-          ),
-        ),
+      beforeLaunch: save({ ...record, payload: { ...payload, launched: true } }).pipe(
+        Effect.tapError((cause) => Effect.logError("Could not save a send", { cause })),
+        Effect.mapError(() => new ThreadDeliveryError({ failure: { reason: "no-answer" } })),
+      ),
     });
     // Before the sign-in ends, which takes another command on the VM.
     yield* markSent((yield* current(threadId)) ?? record).pipe(Effect.orDie);

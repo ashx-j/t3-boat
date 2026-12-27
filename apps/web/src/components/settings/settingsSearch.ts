@@ -1858,6 +1858,13 @@ const SETTINGS_SEARCH_ITEMS = [
     environmentOnly: true,
   },
   {
+    id: "cloud-agent-files",
+    title: msg("Instructions, skills and MCP servers"),
+    to: "/settings/cloud",
+    searchTerms: [msg("share cloud agents files subagents commands sync"), "CLAUDE.md AGENTS.md"],
+    environmentOnly: true,
+  },
+  {
     id: "archive",
     title: msg("Archived threads"),
     to: "/settings/archived",
