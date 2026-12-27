@@ -2,12 +2,14 @@ import { useAtomValue } from "@effect/atom-react";
 import { nextVmId } from "@t3tools/client-runtime/boat/cloud-draft";
 import { sentLocalWorkText } from "@t3tools/client-runtime/boat/local-work";
 import {
+  needsAgentSignIn,
   needsCloudSettings,
   needsNewVm,
   threadSendFailureText,
   threadSendFailureTitle,
 } from "@t3tools/client-runtime/boat/thread-sends";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
+import { BOAT_AGENTS_URL } from "@t3tools/client-runtime/state/boat";
 import {
   type AtomCommand,
   type AtomCommandResult,
@@ -176,6 +178,15 @@ export function useCloudSend(threadRef: ScopedThreadRef) {
               {needsCloudSettings(failure) ? (
                 <Button size="xs" variant="ghost" render={<Link to="/settings/cloud" />}>
                   {m(msg("Open Cloud settings"))}
+                </Button>
+              ) : null}
+              {needsAgentSignIn(failure) ? (
+                <Button
+                  size="xs"
+                  variant="ghost"
+                  render={<a href={BOAT_AGENTS_URL} target="_blank" rel="noreferrer noopener" />}
+                >
+                  {m(msg("Open Boat"))}
                 </Button>
               ) : null}
               {takeBackButton}

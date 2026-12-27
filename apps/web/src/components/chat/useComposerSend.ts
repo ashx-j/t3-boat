@@ -1999,7 +1999,7 @@ export function useComposerSend(input: ComposerSendInput) {
       }
       if (!isAtomCommandInterrupted(failure)) {
         const error = squashAtomCommandFailure(failure);
-        if (cloudSend?.isRefusal(error) !== true) {
+        if (cloudSend?.isKnown(error) !== true) {
           setThreadError(
             threadIdForSend,
             thrownErrorMessage(error, m) ?? m(msg("Failed to send message.")),

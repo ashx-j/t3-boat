@@ -17,6 +17,7 @@ import { ModelSelection } from "./modelSelection.ts";
 import { OrchestrationV2ThreadLaunchInput, ThreadGroup } from "./orchestrationV2.ts";
 import { RuntimeMode } from "./providerPolicy.ts";
 import { SecretReference } from "./secretReference.ts";
+import { ThreadPullRequestKey } from "./threadPullRequest.ts";
 
 /** What a Boat API key must be allowed to do for cloud threads. */
 export const BOAT_KEY_ACTIONS = [
@@ -239,6 +240,12 @@ export const BoatThreadSendFailure = readUnknownAs(
     KnownBoatThreadVmFailure,
     /** The VM has no agent that offers this model. The message was not sent. */
     Schema.Struct({ reason: Schema.Literal("model-unavailable"), model: Schema.String }),
+    /**
+     * The VM has the agent, and it reports an error or no sign-in. The message was not sent. Boat
+     * writes the sign-ins when a VM starts, so only a new VM is sure to have the one that the user
+     * renewed since.
+     */
+    Schema.Struct({ reason: Schema.Literal("agent-unavailable"), agent: Schema.String }),
     /** The VM does not have the thread and said why, in English. */
     Schema.Struct({ reason: Schema.Literal("refused"), message: Schema.String }),
     Schema.Struct({
@@ -291,6 +298,11 @@ export const BoatLocalWork = Schema.Struct({
    * refused. An older server does not count them.
    */
   conflictedFiles: NonNegativeInt.pipe(Schema.withDecodingDefault(Effect.succeed(0))),
+  /**
+   * Whether the checkout is in a merge that nobody committed yet, also with every conflict resolved.
+   * It counts as a conflict. An older server does not look for it.
+   */
+  hasUnfinishedMerge: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   /**
    * The base's branch on GitHub, which a send without `localWork` can start from. Null if GitHub has
    * none, for a base that is not a local branch, and from an older server.
@@ -692,6 +704,11 @@ export const BoatCloudState = Schema.Struct({
    * paired with it. One that disappears without having been `sent` was discarded.
    */
   sends: Schema.Array(BoatThreadSend).pipe(Schema.withDecodingDefault(Effect.succeed([]))),
+  /**
+   * The VMs of messages whose local work this server packs right now, before it takes them. A client
+   * that has such a message in a draft says so. Nothing of it outlives this server.
+   */
+  packing: Schema.Array(EnvironmentId).pipe(Schema.withDecodingDefault(Effect.succeed([]))),
   /** What this server knows since it started. */
   agentFilesProblems: Schema.Array(BoatAgentFilesProblem).pipe(
     Schema.withDecodingDefault(Effect.succeed([])),
@@ -741,6 +758,10 @@ export const BoatThreadLaunch = Schema.Struct({
     ...fields,
     messageId: MessageId,
   })),
+  /** Linked to the thread as soon as the VM has it. */
+  pullRequest: Schema.optionalKey(
+    Schema.Struct({ ...ThreadPullRequestKey.fields, url: TrimmedNonEmptyString }),
+  ),
 });
 export type BoatThreadLaunch = typeof BoatThreadLaunch.Type;
 
@@ -748,8 +769,8 @@ export const BoatLocalWorkInput = Schema.Struct({
   /** Also takes changed and untracked files. Commits that GitHub lacks always go along. */
   includeUncommitted: Schema.Boolean,
   /**
-   * True when only a merge conflict keeps the uncommitted part here. A discard gives it back, so that
-   * the message takes that part along once the conflict is resolved.
+   * True when only an unfinished merge keeps the uncommitted part here. A discard gives it back, so
+   * that the message takes that part along once the merge is done.
    */
   wantsUncommitted: Schema.optionalKey(Schema.Boolean),
 });
@@ -786,7 +807,14 @@ export const BoatRetrySendInput = Schema.Struct({
 });
 export type BoatRetrySendInput = typeof BoatRetrySendInput.Type;
 
-export const BoatDiscardSendInput = Schema.Struct({ environmentId: EnvironmentId });
+export const BoatDiscardSendInput = Schema.Struct({
+  environmentId: EnvironmentId,
+  /**
+   * Only stops a send that is still in `packing`, and answers `not-found` for one that this server
+   * has taken by now. For a client that has the message itself.
+   */
+  onlyPacking: Schema.optionalKey(Schema.Boolean),
+});
 export type BoatDiscardSendInput = typeof BoatDiscardSendInput.Type;
 
 /** Null leaves the choice to the VM, for an agent that named none. */
@@ -840,8 +868,8 @@ export class BoatThreadSendError extends Schema.TaggedError<BoatThreadSendError>
           "project-not-found",
           "project-not-on-github",
           /**
-           * The files would travel with their conflict markers, and the VM would not know about the
-           * merge. Only for `includeUncommitted`.
+           * The checkout has conflicts or an unfinished merge. The files could have conflict markers,
+           * and the VM would not know about the merge. Only for `includeUncommitted`.
            */
           "local-work-conflicts",
         ]),
@@ -900,7 +928,7 @@ export class BoatThreadSendError extends Schema.TaggedError<BoatThreadSendError>
       case "no-commit-on-github":
         return "This branch shares no commit with GitHub. Push it, then try again.";
       case "local-work-conflicts":
-        return "The checkout has unresolved merge conflicts. Resolve them and stage the files, or send without the uncommitted changes.";
+        return "The checkout has an unfinished merge. Resolve its conflicts and commit it, or send without the uncommitted changes.";
       case "local-work-too-large":
         return `The local work is ${megabytes(failure.bytes)} MB, and at most ${megabytes(failure.maxBytes)} MB can go to a cloud VM.`;
       case "local-work-unreadable":

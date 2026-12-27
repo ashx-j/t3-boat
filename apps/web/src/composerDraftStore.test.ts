@@ -1297,7 +1297,9 @@ describe("composerDraftStore project draft thread mapping", () => {
   it.each([
     ["fix the build", undefined],
     ["fix the build and the docs", "fix the build and the docs"],
-  ])("a sent cloud draft that a reload brought back as %j leaves %j", (prompt, kept) => {
+    // The machine has the first version and refuses this one, which comes back into the composer.
+    ["fix the build and the docs", "fix the build and the docs", "sent again"],
+  ])("a sent cloud draft that a reload brought back as %j leaves %j", (prompt, kept, again) => {
     const store = useComposerDraftStore.getState();
     const vmId = EnvironmentId.make("cloud-vm");
     store.setProjectDraftThreadId(projectRef, draftId, { threadId });
@@ -1315,6 +1317,10 @@ describe("composerDraftStore project draft thread mapping", () => {
     );
     expect(draftByKey(draftId)?.prompt).toBe("fix the build");
     store.setPrompt(draftId, prompt);
+    if (again) {
+      store.clearComposerContent(draftId, { keepSavedUntil: new Promise<void>(() => {}) });
+      store.setPrompt(draftId, prompt);
+    }
     store.markDraftThreadPromoting(draftId, scopeThreadRef(vmId, threadId));
     store.finalizePromotedDraftThread(draftId);
 

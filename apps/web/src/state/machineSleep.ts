@@ -42,6 +42,17 @@ export function useCanOperateThreads(environmentId: EnvironmentId | null): boole
   return granted || (canWake && !denied);
 }
 
+const isAwayAtom = Atom.family((environmentId: EnvironmentId) =>
+  Atom.make((get) => {
+    const connection = get(environmentPresentations.connectionAtom(environmentId));
+    return connection?.sleep !== undefined && connection.phase !== "connected";
+  }),
+);
+
+/** Whether this is a machine that can sleep and has no connection, so that a call would wake it. */
+export const useIsMachineAway = (environmentId: EnvironmentId) =>
+  useAtomValue(isAwayAtom(environmentId));
+
 /** Connects to the machine, which wakes it, and waits for what it lets this client do. */
 async function connectMachine(environmentId: EnvironmentId) {
   const result = await runAtomCommand(

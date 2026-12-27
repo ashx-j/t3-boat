@@ -4885,7 +4885,11 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
                     ...state.draftThreadsByThreadKey,
                     [threadKey]: {
                       ...draftThread,
-                      cloud: { ...draftThread.cloud, handedOver: composerContentParts(current) },
+                      cloud: {
+                        // The first version stays. If the machine has that one, it refuses this one.
+                        handedOver: composerContentParts(current),
+                        ...draftThread.cloud,
+                      },
                     },
                   },
                 }),

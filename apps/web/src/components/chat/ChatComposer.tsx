@@ -21,7 +21,7 @@ import {
 } from "./runtimeModeConfig";
 import { isLocalEnvironmentDisabled } from "../../localEnvironment";
 import { usePrimaryEnvironmentId } from "../../state/environments";
-import { awaitSleepingMachine, useCanOperateThreads } from "../../state/machineSleep";
+import { useCanOperateThreads, useIsMachineAway } from "../../state/machineSleep";
 import { useRightPanelStore } from "~/rightPanelStore";
 import {
   importPastedComposerText,
@@ -1235,6 +1235,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
 
   // Not `canOperateThread`, which is also true for a thread whose VM cannot take a file yet.
   const canUpload = useCanOperateThreads(environmentId);
+  const isMachineAway = useIsMachineAway(environmentId);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- restores saved voice recordings from IndexedDB and starts or releases server attachment uploads as upload capability, limits and draft attachments change
   useEffect(() => {
     let cancelled = false;
@@ -1262,7 +1263,8 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       }
       return cancel;
     }
-    if (!canUpload) return cancel;
+    // Typing or sending wakes a machine. A file that a reload puts back into the composer does not.
+    if (!canUpload || isMachineAway) return cancel;
     const fitsLimit = (file: ComposerFileAttachment) =>
       fileFitsUploadLimit(file, maxFileAttachmentBytes, environmentId);
     const invalidFiles = composerFiles.filter((file) => !fitsLimit(file));
@@ -1279,7 +1281,6 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         environmentId,
         image: attachment,
         draftTarget: attachmentDraftTarget,
-        connect: async () => (await awaitSleepingMachine(environmentId)) === null,
       });
     }
     return cancel;
@@ -1290,6 +1291,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     composerFiles,
     composerImages,
     environmentId,
+    isMachineAway,
     maxFileAttachmentBytes,
     restoreComposerDraftFileBytes,
     supportsAttachmentUploads,

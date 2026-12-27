@@ -31,6 +31,8 @@ import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
+import * as Fiber from "effect/Fiber";
 import * as FiberMap from "effect/FiberMap";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
@@ -98,6 +100,7 @@ type SendInput = BoatStartThreadVmInput & {
    */
   readonly localBase?: string | undefined;
 };
+type PackedLocalWork = Effect.Success<ReturnType<LocalWork.LocalWork["Service"]["pack"]>>;
 type Payload = NonNullable<ThreadSendRecord["payload"]>;
 
 interface Send {
@@ -106,12 +109,17 @@ interface Send {
   readonly delivering: boolean;
 }
 
+interface Packing {
+  readonly input: SendInput;
+  readonly fiber: Fiber.Fiber<PackedLocalWork, BoatThreadSendError>;
+}
+
 /** Keeps the first message of a cloud thread on this server's disk until the thread's VM has it. */
 export class BoatThreadSends extends Context.Service<
   BoatThreadSends,
   {
     /** The VMs and the sends together, so that one change on a VM reaches clients once. */
-    readonly changes: Stream.Stream<Pick<BoatCloudState, "threadVms" | "sends">>;
+    readonly changes: Stream.Stream<Pick<BoatCloudState, "threadVms" | "sends" | "packing">>;
     /**
      * Returns once everything is on disk. The rest goes on without the caller, also after a
      * restart. `changes` has the progress.
@@ -253,6 +261,7 @@ const make = Effect.gen(function* () {
   const deliveries = yield* FiberMap.make<ThreadId, void, never>();
   const loaded = yield* Deferred.make<void>();
   const sends = yield* SubscriptionRef.make<ReadonlyMap<ThreadId, Send>>(new Map());
+  const packing = yield* SubscriptionRef.make<ReadonlyMap<EnvironmentId, Packing>>(new Map());
 
   const root = path.join(stateDir, SENDS_FOLDER);
   const hash = (text: string) =>
@@ -433,7 +442,9 @@ const make = Effect.gen(function* () {
     // The VM does not have the thread, so another command cannot send the message twice. The first
     // one's refusal stays on the VM, which would repeat it.
     const payload =
-      failure.reason === "refused" || failure.reason === "model-unavailable"
+      failure.reason === "refused" ||
+      failure.reason === "model-unavailable" ||
+      failure.reason === "agent-unavailable"
         ? {
             ...record.payload,
             launched: false,
@@ -592,6 +603,44 @@ const make = Effect.gen(function* () {
     return false;
   });
 
+  /** In a fiber of its own, because only a discard may stop it, and not a client that leaves. */
+  const pack = Effect.fn("BoatThreadSends.pack")(function* (
+    input: SendInput,
+    { includeUncommitted }: BoatLocalWorkInput,
+  ) {
+    const { environmentId, projectId } = input;
+    const fiber = yield* localWork
+      .pack({
+        projectId,
+        baseRef: input.launch.workspaceStrategy.baseRef ?? input.localBase ?? null,
+        includeUncommitted,
+      })
+      .pipe(Effect.interruptible, Effect.forkScoped);
+    yield* SubscriptionRef.update(packing, (all) =>
+      new Map(all).set(environmentId, { input, fiber }),
+    );
+    // Ends with the send, so that a client sees the message in one of the two lists all the time.
+    yield* Effect.addFinalizer(() =>
+      SubscriptionRef.update(
+        packing,
+        (all) => new Map([...all].filter(([, entry]) => entry.fiber !== fiber)),
+      ),
+    );
+    const exit = yield* Fiber.await(fiber);
+    return Exit.hasInterrupts(exit) ? yield* failed("discarded") : yield* exit;
+  });
+
+  const stopPacking = Effect.fn("BoatThreadSends.stopPacking")(function* (
+    environmentId: EnvironmentId,
+  ) {
+    const entry = (yield* SubscriptionRef.get(packing)).get(environmentId);
+    if (entry === undefined) return yield* failed("not-found");
+    yield* Fiber.interrupt(entry.fiber);
+    if (!Exit.hasInterrupts(yield* Fiber.await(entry.fiber))) return yield* failed("not-found");
+    const { launch, localWork, ref } = entry.input;
+    return { launch, ref, mayHaveArrived: false, ...(localWork && { localWork }) };
+  });
+
   const accept = Effect.fn("BoatThreadSends.accept")(function* (input: SendInput) {
     const { environmentId, projectId, ref } = input;
     const fingerprint = yield* encodeKeptLaunch(input.launch).pipe(
@@ -605,21 +654,14 @@ const make = Effect.gen(function* () {
     );
     if (yield* isAccepted(input, fingerprint)) return;
     // Can take a minute, so other threads' sends do not wait for it.
-    const packed =
-      input.localWork === undefined
-        ? null
-        : yield* localWork.pack({
-            projectId,
-            baseRef: input.launch.workspaceStrategy.baseRef ?? input.localBase ?? null,
-            includeUncommitted: input.localWork.includeUncommitted,
-          });
+    const packed = input.localWork === undefined ? null : yield* pack(input, input.localWork);
     yield* accepting.withPermit(finishAccept(input, fingerprint, packed));
   }, Effect.scoped);
 
   const finishAccept = Effect.fn("BoatThreadSends.finishAccept")(function* (
     input: SendInput,
     fingerprint: string,
-    packed: Effect.Success<ReturnType<LocalWork.LocalWork["Service"]["pack"]>> | null,
+    packed: PackedLocalWork | null,
   ) {
     if (yield* isAccepted(input, fingerprint)) return;
     const { environmentId, projectId, ref } = input;
@@ -787,6 +829,7 @@ const make = Effect.gen(function* () {
   });
 
   const discard = Effect.fn("BoatThreadSends.discard")(function* (input: BoatDiscardSendInput) {
+    if (input.onlyPacking) return yield* stopPacking(input.environmentId);
     return yield* withSend(input.environmentId, ({ threadId }) =>
       Effect.gen(function* () {
         yield* FiberMap.remove(deliveries, threadId);
@@ -919,6 +962,10 @@ const make = Effect.gen(function* () {
             Stream.zipLatestWith(SubscriptionRef.changes(sends), ([threadVms, onBoat], all) => ({
               threadVms,
               sends: shown(all, onBoat).flatMap((send) => listed(send, threadVms) ?? []),
+            })),
+            Stream.zipLatestWith(SubscriptionRef.changes(packing), (state, packed) => ({
+              ...state,
+              packing: [...packed.keys()],
             })),
             // Each look at Boat runs this again, and mostly nothing has changed.
             Stream.changes,

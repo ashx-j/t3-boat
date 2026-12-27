@@ -21,6 +21,7 @@ import { serverEnvironment } from "../state/server";
 import { environmentSnapshotAtom } from "../state/shell";
 
 const NO_SENDS: ReadonlyArray<BoatThreadSend> = [];
+const NO_VMS: ReadonlyArray<EnvironmentId> = [];
 const ARRIVED_KEY = "t3code:cloud-threads-arrived:v1";
 const DELETED_KEY = "t3code:cloud-threads-deleted:v1";
 const DELETED_LIMIT = 500;
@@ -39,7 +40,7 @@ export const unpairedSleepAtom = Atom.family((_environmentId: EnvironmentId) =>
 );
 
 // Asks for the connection nowhere, so a thread stays in the list while its host reconnects.
-const sendsOfHostAtom = Atom.family((environmentId: EnvironmentId) =>
+const cloudOfHostAtom = Atom.family((environmentId: EnvironmentId) =>
   Atom.make((get) => {
     const config = get(serverEnvironment.configValueAtom(environmentId));
     if (
@@ -47,11 +48,21 @@ const sendsOfHostAtom = Atom.family((environmentId: EnvironmentId) =>
       !get(boatEnvironment.startThreadVm.permissionAtom(environmentId)) ||
       !get(boatEnvironment.pairThreadVm.permissionAtom(environmentId))
     ) {
-      return NO_SENDS;
+      return null;
     }
     const cloud = get(boatEnvironment.cloud({ environmentId, input: {} }));
-    return AsyncResult.getOrElse(cloud, () => null)?.sends ?? NO_SENDS;
+    return AsyncResult.getOrElse(cloud, () => null);
   }),
+);
+const sendsOfHostAtom = Atom.family((environmentId: EnvironmentId) =>
+  Atom.make((get) => get(cloudOfHostAtom(environmentId))?.sends ?? NO_SENDS),
+);
+
+/** The VMs of messages that this machine packs before it takes them. */
+export const packingOfHostAtom = Atom.family((environmentId: EnvironmentId | null) =>
+  Atom.make((get) =>
+    environmentId === null ? NO_VMS : (get(cloudOfHostAtom(environmentId))?.packing ?? NO_VMS),
+  ),
 );
 
 const copiesOfHostAtom = Atom.family((environmentId: EnvironmentId) =>

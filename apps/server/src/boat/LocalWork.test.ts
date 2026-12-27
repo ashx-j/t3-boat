@@ -91,6 +91,7 @@ it.effect(
         untrackedFiles: 2,
         untrackedPaths: ["new file", "out/new"],
         conflictedFiles: 0,
+        hasUnfinishedMerge: false,
         githubBranch: "main",
         leftBehind: { ignoredFiles: 1, ignoredPaths: [".env"], lfsPaths: [], submodulePaths: [] },
       });
@@ -197,7 +198,7 @@ it.effect("leaves the files of an unfinished merge behind, and says what can go 
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
     const random = yield* SecureRandom.SecureRandom;
-    const { commit, git, mine, pack } = yield* makeTravel;
+    const { commit, git, mine, pack, write } = yield* makeTravel;
     const refusalOf = (...input: Parameters<typeof pack>) =>
       pack(...input).pipe(
         Effect.flip,
@@ -213,6 +214,11 @@ it.effect("leaves the files of an unfinished merge behind, and says what can go 
     const { sent } = yield* pack("main", false);
     assert.strictEqual(sent.conflictedFiles, 1);
     assert.strictEqual(sent.commits, 1);
+    yield* write(mine, { edited: "both\n" });
+    yield* git(mine, "add", "edited");
+    assert.deepStrictEqual(yield* refusalOf("main"), { reason: "local-work-conflicts" });
+    const resolved = (yield* pack("main", false)).sent;
+    assert.deepInclude(resolved, { conflictedFiles: 0, hasUnfinishedMerge: true, commits: 1 });
 
     yield* git(mine, "merge", "--abort");
     yield* fs.writeFile(`${mine}/large`, yield* random.randomBytes(51 * 1024 * 1024));

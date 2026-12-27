@@ -157,17 +157,16 @@ design.md has the decisions under "Sending a thread".
       lists the thread. The app reads those views from `apps/web/src/state/`. `useCloudSend.tsx`
       shows a send that waits or failed, and `takeBack.ts` puts a message back into a draft. The
       mobile apps do not read `sends`.
-  - [ ] A cloud draft that was made from a pull request loses the link to it. The VM's thread has to
-        get the link with the delivery, because the app may be closed by then.
-  - [ ] A notification for a send that fails while the user looks at something else.
+  - [x] The thread of a draft that was made from a pull request gets the link with the delivery.
+  - [x] A send that fails notifies like a turn that failed.
   - [ ] A second "Archive" or "Delete" while the first one still wakes the VM shows an error and
         loses the undo notice.
-  - [ ] A picture that waits in the composer of a sleeping thread wakes the VM when the browser
-        restores the page, also in a tab that nobody looks at.
+  - [x] A picture that waits in the composer of a sleeping thread does not wake the VM.
   - [ ] With 2 machines that hold the key, archived threads of one that is offline come back until
         their VMs are awake. `startSavingArrivedThreads` forgets ids of a machine without an answer.
-  - [ ] A draft that is edited and sent right after a reload, before the machine's list is there,
-        can lose the edit when the first version of the message arrives.
+  - [x] A draft that is edited and sent right after a reload keeps the edit when the first version of
+        the message arrives.
+  - [x] An agent that has an error or no sign-in on the VM fails the send with that reason.
 
 - [x] **3.3 Local work travels along.** Unpushed commits, uncommitted changes and untracked files.
       design.md has the decisions under "Local work".
@@ -177,12 +176,8 @@ design.md has the decisions under "Sending a thread".
         switched off. After a refusal, one click sends with less. The thread's header keeps what came
         along.
   - [x] During a merge with conflicts, only the commits can go.
-  - [ ] A merge whose conflicts are all resolved but not committed still travels as plain changes, and
-        the VM does not know about it. Decide whether the composer has to say so.
-  - [ ] A reload while the machine packs brings the text back into the draft, with no sign that the
-        send goes on. A changed message is then refused, and the first one goes. The machine lists a
-        send only once it is saved, so this needs a state for a send that is still packed, with a way
-        to cancel it and an answer to a crash in it.
+  - [x] The same for a merge that is resolved and not committed.
+  - [x] After a reload while the machine packs, the draft says so and can cancel it.
 
 - [x] **3.4 Check on real VMs.** The results are in design.md.
   - [ ] Start from a branch that was pushed after the VM's clone. That needs a test repository that we can
@@ -277,7 +272,7 @@ design.md has the decisions under "Agent files and tools".
 
 - [x] **5.6 Check on real VMs.** The results are in design.md.
   - [ ] The same with a release from before step 5.1 on the VM, because older VMs have to work too.
-  - [ ] When T3 takes back an imported file, an empty folder stays.
+  - [x] When T3 takes back an imported file, its empty folder goes too.
 
 - [ ] **5.7 What the first version leaves behind.** Decide what is worth taking from Claude's
       `settings.json`, starting with the permissions, and whether MCP servers from the agents' own

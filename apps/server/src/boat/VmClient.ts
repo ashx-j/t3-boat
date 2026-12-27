@@ -80,6 +80,10 @@ const answered = <A, E>(call: Effect.Effect<A, E>) =>
 
 export const readVmConfig = (client: VmClient) => answered(client[WS_METHODS.serverGetConfig]({}));
 
+/** Makes the VM look at its agents again, which it otherwise does every few minutes. */
+export const checkVmAgents = (client: VmClient) =>
+  answered(client[WS_METHODS.serverRefreshProviders]({}));
+
 /** Needs a sign-in that may change settings. */
 export const updateVmSettings = (client: VmClient, patch: ServerSettingsPatch) =>
   answered(client[WS_METHODS.serverUpdateSettings]({ patch }));

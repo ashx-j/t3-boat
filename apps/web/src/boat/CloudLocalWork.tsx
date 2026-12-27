@@ -3,6 +3,7 @@ import { localWorkChoice, type LocalWorkChoice } from "@t3tools/client-runtime/b
 import {
   countTaken,
   hasLocalWork,
+  keepsChangesHere,
   localWorkCount,
   localWorkText,
   takesLikelySecret,
@@ -263,7 +264,7 @@ function DraftLocalWork({
 }) {
   const m = useMessages();
   const { commits, githubBranch } = work;
-  const hasConflicts = work.conflictedFiles > 0;
+  const staysHere = keepsChangesHere(work);
   const goesAlong = takesUncommitted(work, choice);
   return (
     <div className="flex flex-col gap-4 text-sm">
@@ -300,13 +301,19 @@ function DraftLocalWork({
                 <Switch
                   size="sm"
                   checked={goesAlong}
-                  disabled={hasConflicts}
+                  disabled={staysHere}
                   onCheckedChange={(checked) => onChoice(checked ? "all" : "commits")}
                 />
               </label>
-              {hasConflicts ? (
+              {staysHere ? (
                 <p className="text-warning-foreground text-xs">
-                  {m(msg("Stays here until you resolve the merge conflicts and stage the files."))}
+                  {work.hasUnfinishedMerge
+                    ? m(msg("Stays here until you commit the merge."))
+                    : m(
+                        msg(
+                          "Stays here until you resolve the merge conflicts and stage the files.",
+                        ),
+                      )}
                 </p>
               ) : goesAlong ? (
                 <ChangedFiles work={work} />
@@ -390,7 +397,10 @@ function LocalWorkControl({
   });
   const readOnReturn = useEffectEvent(() => {
     const isFresh =
-      error === null && work?.conflictedFiles === 0 && Date.now() - dataUpdatedAt < FRESH_MS;
+      error === null &&
+      work !== null &&
+      !keepsChangesHere(work) &&
+      Date.now() - dataUpdatedAt < FRESH_MS;
     if (!isFresh) readAgain();
   });
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the user changes files in other apps, and no event tells about it

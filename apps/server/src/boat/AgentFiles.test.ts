@@ -460,7 +460,8 @@ it.live("keeps a VM's files in step with the source, and leaves what somebody el
       ".claude/skills/private-name/notes/one.md": "In a folder",
     });
     yield* writeTree(agentHome, {
-      ".claude/CLAUDE.md": `Run ${agentHome}/.claude/x.sh, not ${agentHome}-old/x.sh`,
+      ".claude/CLAUDE.md": `Run ${agentHome}/.claude/x.sh, not ${agentHome}-old/x.sh\n@~/rules/mine.md`,
+      "rules/mine.md": "Be brief",
     });
     const vmHome = yield* makeHome({
       ".claude/skills/boat/SKILL.md": "Boat's",
@@ -488,8 +489,9 @@ it.live("keeps a VM's files in step with the source, and leaves what somebody el
     yield* handOver;
     assert.strictEqual(
       yield* onVm("CLAUDE.md"),
-      `Run ${vmHome}/.claude/x.sh, not ${agentHome}-old/x.sh`,
+      `Run ${vmHome}/.claude/x.sh, not ${agentHome}-old/x.sh\n@~/rules/mine.md`,
     );
+    assert.isTrue(yield* fs.exists(`${vmHome}/rules/mine.md`));
     assert.strictEqual(yield* onVm("skills/private-name/SKILL.md"), "One");
     assert.strictEqual(yield* onVm("skills/boat/SKILL.md"), "Boat's");
     assert.isNull(yield* onVm("skills/boat/extra.md"));
@@ -542,6 +544,7 @@ it.live("keeps a VM's files in step with the source, and leaves what somebody el
     yield* templates.setAgentSource({ enabled: false });
     yield* handOver;
     assert.isNull(yield* onVm("CLAUDE.md"));
+    assert.isFalse(yield* fs.exists(`${vmHome}/rules`));
     assert.isNull(yield* onVm("skills/private-name/SKILL.md"));
     assert.strictEqual(yield* onVm("skills/boat/SKILL.md"), "Boat's");
     assert.strictEqual(yield* onVm("skills/gone/edited.md"), "Edited on the VM");

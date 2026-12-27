@@ -53,6 +53,7 @@ const noThreadCopies = (): BoatThreadCopies => ({
 });
 
 export const BOAT_API_KEYS_URL = "https://boat.dev/dashboard?tab=api-keys";
+export const BOAT_AGENTS_URL = "https://boat.dev/dashboard?tab=agents";
 export const BOAT_BILLING_URL = "https://boat.dev/dashboard?tab=billing";
 /** Creates a key that can do what cloud threads need and nothing else. */
 export const BOAT_KEY_COMMAND = `boat api-key create t3-code --ttl 365d --actions ${BOAT_KEY_ACTIONS.join(",")}`;
@@ -219,7 +220,7 @@ function threadSendErrorText({ failure }: BoatThreadSendError): Marked {
     case "no-commit-on-github":
       return msg("This branch shares no commit with GitHub. Push it, then send again.");
     case "local-work-conflicts":
-      return msg("A merge has conflicts. Resolve them and stage the files, then send again.");
+      return msg("A merge is not finished. Resolve its conflicts and commit it, then send again.");
     case "local-work-too-large": {
       const size = Math.ceil(failure.bytes / 1024 / 1024);
       const limit = Math.floor(failure.maxBytes / 1024 / 1024);

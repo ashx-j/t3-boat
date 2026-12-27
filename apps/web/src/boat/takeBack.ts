@@ -187,6 +187,9 @@ async function putInDraft(
       interactionMode: launch.interactionMode,
       ...(launch.runtimeMode === null ? {} : { runtimeMode: launch.runtimeMode }),
       ...(launch.group ? { group: launch.group } : {}),
+      ...(launch.pullRequest && baseRef !== null
+        ? { checkoutPullRequest: { url: launch.pullRequest.url, branch: baseRef } }
+        : {}),
     });
     const cloud: CloudDraft =
       entry.keepsVm && !mayHaveArrived

@@ -546,9 +546,13 @@ export function createSentThreadAtoms<E>(input: {
   };
 }
 
-/** Whether another try needs a new VM, because this one started and is broken. */
+/** Whether another try needs a new VM, because this one is broken or can keep an old sign-in. */
 export const needsNewVm = ({ reason }: BoatThreadSendFailure) =>
-  reason === "vm-failed" || reason === "project-failed";
+  reason === "vm-failed" || reason === "project-failed" || needsAgentSignIn({ reason });
+
+/** Whether the user can only solve it where Boat has the agents' sign-ins. */
+export const needsAgentSignIn = ({ reason }: Pick<BoatThreadSendFailure, "reason">) =>
+  reason === "agent-unavailable";
 
 /** Whether the user can only solve it on the Cloud page. */
 export const needsCloudSettings = ({ reason }: BoatThreadSendFailure) =>
@@ -595,6 +599,10 @@ export function threadSendFailureText(
       return resolve(msg("The cloud machine did not answer in time."));
     case "model-unavailable":
       return resolve(msg`${{ model: failure.model }} is not available in Cloud`);
+    case "agent-unavailable":
+      return resolve(
+        msg`${{ agent: failure.agent }} cannot run in Cloud. Check its sign-in in Boat.`,
+      );
     case "no-answer":
       return resolve(msg("It may have the message. Another try does not send it twice."));
     case "unknown":

@@ -1,14 +1,15 @@
-import type { ProjectId } from "@t3tools/contracts/baseSchemas";
+import { CommandId, type ProjectId } from "@t3tools/contracts/baseSchemas";
 import { ATTACHMENT_UPLOAD_URL_TTL_MS } from "@t3tools/contracts/assets";
 import type { BoatKeptLaunch } from "@t3tools/contracts/boat";
 import { ChatAttachmentId, type ChatAttachment } from "@t3tools/contracts/chatAttachment";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import {
   ORCHESTRATION_V2_WS_METHODS,
+  type OrchestrationV2Command,
   type OrchestrationV2ThreadLaunchError,
 } from "@t3tools/contracts/orchestrationV2";
 import { WS_METHODS } from "@t3tools/contracts/rpc";
-import type { ServerConfig } from "@t3tools/contracts/server";
+import type { ServerConfig, ServerProvider } from "@t3tools/contracts/server";
 import { remapComposerContextAttachments } from "@t3tools/shared/composerContextReferences";
 import { findProviderModel, replaceHiddenModel } from "@t3tools/shared/listedModels";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
@@ -31,6 +32,7 @@ import type { LocalWorkStart } from "./ThreadVmLocalWork.ts";
 import { uploadOf } from "./ThreadSendRecord.ts";
 import {
   CALL_TIMEOUT,
+  checkVmAgents,
   connect,
   noAnswer,
   readVmConfig,
@@ -99,17 +101,24 @@ export const resolveOnVm = Effect.fn("ThreadDelivery.resolveOnVm")(function* (
   const wanted: ModelSelection | null =
     launch.modelSelection ?? (yield* defaultSelection(config, projectId));
   if (wanted === null) return yield* refused("The cloud VM has no default model.");
-  const able = config.providers.filter(
-    (provider) =>
-      provider.enabled &&
-      (driver === null || provider.driver === driver) &&
-      findProviderModel(provider, wanted.model) !== undefined,
+  const agents = config.providers.filter(
+    (provider) => provider.enabled && (driver === null || provider.driver === driver),
   );
   // A second account of an agent has no instance of its own on a VM. An ACP instance is an agent
   // of its own, so another one is no replacement.
-  const provider =
+  const pick = (able: ReadonlyArray<ServerProvider>) =>
     able.find(({ instanceId }) => instanceId === wanted.instanceId) ??
     (driver === null || driver === "acpRegistry" ? undefined : able[0]);
+  const provider = pick(
+    agents.filter((agent) => findProviderModel(agent, wanted.model) !== undefined),
+  );
+  // One without a sign-in can list no models at all, or those that it always has.
+  const agent = provider ?? pick(agents);
+  if (agent?.status === "error" || agent?.auth.status === "unauthenticated") {
+    return yield* new ThreadDeliveryError({
+      failure: { reason: "agent-unavailable", agent: agent.displayName ?? agent.driver },
+    });
+  }
   if (provider === undefined) {
     return yield* new ThreadDeliveryError({
       failure: { reason: "model-unavailable", model: wanted.model },
@@ -158,6 +167,21 @@ export const hasThread = Effect.fn("ThreadDelivery.hasThread")(
   Effect.scoped,
   Effect.catchDefect(noAnswer),
 );
+
+/** The thread is there already, so a VM that refuses the link does not fail the send. */
+const linkPullRequest = (
+  client: VmClient,
+  command: Extract<OrchestrationV2Command, { type: "thread.pull-request.link" }>,
+) =>
+  client[ORCHESTRATION_V2_WS_METHODS.dispatchCommand](command).pipe(
+    Effect.timeout(CALL_TIMEOUT),
+    Effect.asVoid,
+    Effect.catchTags({ RpcClientError: noAnswer, TimeoutError: noAnswer }),
+    Effect.catchIf(
+      (error) => error._tag !== "ThreadDeliveryError",
+      (cause) => Effect.logWarning("A cloud VM did not link the pull request", { cause }),
+    ),
+  );
 
 interface DeliveryFile {
   readonly attachment: ChatAttachment;
@@ -237,9 +261,20 @@ export const deliver = Effect.fn("ThreadDelivery.deliver")(
     /** Runs just before the launch leaves, after which the VM may have it. */
     readonly beforeLaunch: Effect.Effect<void, ThreadDeliveryError>;
   }) {
-    const { launch, localWork, projectId, session } = input;
+    const { localWork, projectId, session } = input;
+    const { pullRequest, ...launch } = input.launch;
     const client = yield* connect(session);
-    if (yield* clientHasThread(client, launch.threadId)) return;
+    const link = pullRequest
+      ? linkPullRequest(client, {
+          type: "thread.pull-request.link",
+          // The VM takes a repeat of it once, so a link that somebody removed meanwhile stays away.
+          commandId: CommandId.make(`${launch.commandId}:pull-request`),
+          threadId: launch.threadId,
+          source: "manual",
+          ...pullRequest,
+        })
+      : Effect.void;
+    if (yield* clientHasThread(client, launch.threadId)) return yield* link;
     const { workspaceStrategy } = launch;
     const baseRef = localWork.start ? (localWork.branch ?? localWork.start.commit) : session.branch;
     if (baseRef === null) {
@@ -253,6 +288,12 @@ export const deliver = Effect.fn("ThreadDelivery.deliver")(
     const { config, choice } = yield* readVmConfig(client).pipe(
       Effect.flatMap((config) =>
         Effect.map(resolveOnVm(config, input), (choice) => ({ config, choice })),
+      ),
+      Effect.tapError(({ failure }) =>
+        // Boat writes the sign-ins a moment after it starts T3 Code.
+        failure.reason === "agent-unavailable"
+          ? checkVmAgents(client).pipe(Effect.ignore)
+          : Effect.void,
       ),
       Effect.retry({
         schedule: Schedule.spaced("1 second").pipe(Schedule.upTo({ duration: MODELS_LIMIT })),
@@ -313,6 +354,7 @@ export const deliver = Effect.fn("ThreadDelivery.deliver")(
         TimeoutError: noAnswer,
       }),
     );
+    yield* link;
   },
   Effect.scoped,
   // A lost connection reaches some calls as a defect.

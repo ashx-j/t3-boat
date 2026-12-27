@@ -525,6 +525,13 @@ Proposed:
   accepts any model and swaps a mode that it lacks. A thread never runs with a model that the user
   did not pick. A second account of an agent has no instance on the VM, so the thread uses the VM's
   instance of the same agent.
+- An agent that the VM has, but that reports an error or no sign-in there, fails the send with that
+  reason and a link to the sign-ins in Boat. The machine first makes the VM look at its agents again
+  for 20 seconds, because Boat writes the sign-ins a moment after T3 starts. "Try again" takes a new VM.
+  Boat says that it writes the ChatGPT sign-in at each start of a VM, and nothing about a VM that runs,
+  which can therefore keep the old one.
+- The link to a pull request goes to the VM after the launch, as a command with an id of its own. A
+  repeated delivery sends it again and the VM takes it once. A VM that refuses it does not fail the send.
 - A send without local work needs a base branch on GitHub. One that was pushed after the VM's clone is
   fetched at the delivery.
 - Until the VM has the thread, the user's machine lists the send under the thread's final id. A sent
@@ -558,6 +565,15 @@ Proposed:
   took back. It moves what was typed there to the new VM, or to a draft in the project.
 - Pressing send marks the draft with what it holds. A reload before the answer brings the text back,
   and a draft that still holds only that is dropped once its thread exists, or it would be sent twice.
+  The mark keeps the first version until the machine refuses that one. A later version that the machine
+  refuses therefore moves to the thread's composer.
+- The machine lists the VMs of the messages that it packs, and a draft for such a VM says so and offers
+  to cancel. The list is only in memory. Until the machine has saved the message, the draft still has all
+  of it, so a crash loses nothing. The rejected way was to save the message before the packing. A refused
+  or interrupted packing would then need a state of its own on every client.
+- A send that fails notifies through the same code and settings as a turn that failed, in each web or
+  desktop client that watched it wait. A phone gets nothing, because its notifications come from the
+  machine that has the thread, and no machine has it yet.
 - The app sends to Cloud only through a machine that can keep the message. An older server gets the
   hint to update instead of a second way to send.
 - A cloud draft stays on the user's machine, so writing, attaching and picking another machine work
@@ -610,8 +626,9 @@ Proposed:
   message starts from it, the send is refused, because T3 would start from the default branch.
 - A VM whose T3 is older than this feature takes unpushed commits, but not uncommitted changes. Such a
   send is refused, because the thread would start without them and nobody would notice.
-- During a merge or rebase with unresolved conflicts, only the commits can go. The files would arrive
-  with conflict markers, and Git on the VM would know nothing about the merge. The send says that the
+- During a merge that is not committed or a rebase with unresolved conflicts, only the commits can go.
+  The files could arrive with conflict markers, and Git on the VM would know nothing about the merge. The
+  next commit there would lose its second parent. The send says that the
   user wanted them, so a message that is taken back asks for them again.
 - In the app, everything goes along unless the user switches it off. Unpushed commits have a switch only
   if GitHub has the base, because the thread then can start from GitHub's version. Without the commits
@@ -712,6 +729,7 @@ Proposed:
   it has saved or the copy on the user's machine, and typing wakes the VM. Before there were copies,
   opening a thread always woke its VM. A user who only looks through finished threads would start one VM
   after the other.
+- A picture that a reload puts back into the composer uploads once the VM is awake, and does not wake it.
 - The app wakes a VM only for something the user did: opening a thread that it cannot show, typing
   in the composer, sending, answering, or the Wake button. An open tab, a reconnect or a timer would
   start the VM again after every idle stop.
@@ -1219,7 +1237,7 @@ A tenth round on 2026-12-27 checked sending and the hand-over of agent files, wi
   server that was added on the VM stayed.
 - After the user turned sharing off, a wake on a fresh machine took back the files, the servers and their
   secrets. That wake was begun through Boat, as another machine would. The added server stayed. The empty
-  folder of an imported file stayed too.
+  folder of an imported file stayed too, which T3 has removed since.
 - What T3 took back before Boat swapped `/home` was still gone after the swap.
 - Boat's command history had no name of a skill or a server, no text of the user's files and no secret.
   Boat's docs call it account data. A key needs its own permission to read it.

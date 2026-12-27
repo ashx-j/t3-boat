@@ -78,7 +78,7 @@ const skillOf = (name) => /^\.[^/]+\/skills\/[^/]+\//.exec(name)?.[0];
 
 const removeEmptyFolders = (file) => {
   let directory = NodePath.dirname(file);
-  while (NodePath.dirname(directory) !== home && directory !== home) {
+  while (directory !== home) {
     try {
       NodeFS.rmdirSync(directory);
     } catch {
