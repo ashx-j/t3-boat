@@ -19,6 +19,7 @@ import * as Atom from "effect/reactivity/Atom";
 import { getMessages, msg } from "gt-react";
 
 import { putMessageInComposer } from "../components/chat/chatViewSend";
+import { serializeComposerImages } from "../components/chat/composerImagePersistence";
 import { stackedThreadToast, toastManager } from "../components/ui/toast";
 import { composerDraftHasUserContent, DraftId, useComposerDraftStore } from "../composerDraftStore";
 import { getLocalStorageItem, setLocalStorageItem } from "../hooks/useLocalStorage";
@@ -137,9 +138,28 @@ async function leaveThread(
   }
 }
 
+const isConnected = (environmentId: EnvironmentId) =>
+  appAtomRegistry.get(environmentPresentations.connectionPhaseAtom(environmentId)) === "connected";
+
 const openDraft = (router: AppRouter, draftId: DraftId) =>
   router.navigate({ to: "/draft/$draftId", params: { draftId }, replace: true });
 
+/** An open composer saves its attachments. This draft may not be open when the app closes. */
+async function saveAttachments(
+  { draftId, hostId }: TakeBack,
+  { attachments }: BoatDiscardSendResult["launch"]["initialMessage"],
+) {
+  const store = useComposerDraftStore.getState();
+  // The user's machine has the files as uploads again, under the ids of the message.
+  for (const { id, type } of attachments) {
+    if (type === "file") store.setFileUpload(draftId, id, hostId, id);
+  }
+  const { images = [], persistedAttachments = [] } = store.getComposerDraft(draftId) ?? {};
+  const saved = await serializeComposerImages(images, persistedAttachments);
+  await store.appendPersistedAttachments(draftId, images, saved);
+}
+
+/** False if the attachments have to wait until the machine answers again. */
 async function putInDraft(
   entry: TakeBack,
   { launch, mayHaveArrived, ref }: BoatDiscardSendResult,
@@ -198,8 +218,8 @@ async function putInDraft(
   }
   if (isResumed) {
     const draft = store.getComposerDraft(draftId);
-    const names = new Set([...(draft?.images ?? []), ...(draft?.files ?? [])].map((f) => f.name));
-    if (message.attachments.every(({ name }) => names.has(name))) return;
+    const ids = new Set([...(draft?.images ?? []), ...(draft?.files ?? [])].map(({ id }) => id));
+    if (message.attachments.every(({ id }) => ids.has(id))) return true;
   }
   const { error } = await putMessageInComposer({
     message,
@@ -208,6 +228,7 @@ async function putInDraft(
     draftTarget: draftId,
     composerHasPendingAttachments: false,
     textIsInComposer: true,
+    keepsAttachmentIds: true,
     createAssetUrl: (target) =>
       executeAtomQuery(appAtomRegistry, assetEnvironment.createUrl(target), {
         ...QUIET,
@@ -215,7 +236,11 @@ async function putInDraft(
         refresh: true,
       }),
   });
-  if (error === null) return;
+  if (error === null) {
+    await saveAttachments(entry, message);
+    return true;
+  }
+  if (!isConnected(hostId)) return false;
   toastManager.add(
     stackedThreadToast({
       type: "warning",
@@ -223,10 +248,8 @@ async function putInDraft(
       description: error,
     }),
   );
+  return true;
 }
-
-const isConnected = (environmentId: EnvironmentId) =>
-  appAtomRegistry.get(environmentPresentations.connectionPhaseAtom(environmentId)) === "connected";
 
 async function finishTakeBack(entry: TakeBack, router: AppRouter) {
   const { environmentId, hostId } = entry;
@@ -241,7 +264,7 @@ async function finishTakeBack(entry: TakeBack, router: AppRouter) {
   const m = await getMessages();
   try {
     if (result._tag === "Failure") throw squashAtomCommandFailure(result);
-    await putInDraft(entry, result.value, router);
+    if (!(await putInDraft(entry, result.value, router))) return;
   } catch (error) {
     toastManager.add(
       stackedThreadToast({
@@ -262,9 +285,11 @@ const readyTakeBacksAtom = Atom.make((get) =>
   ),
 );
 
+/** Outlives a restart of the subscription, which does not stop what runs. */
+const running = new Set<EnvironmentId>();
+
 /** Runs the asked for take backs, also those from before a reload. */
 export function startTakeBacks(router: AppRouter): () => void {
-  const running = new Set<EnvironmentId>();
   return appAtomRegistry.subscribe(
     readyTakeBacksAtom,
     (entries) => {

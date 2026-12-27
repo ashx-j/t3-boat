@@ -28,7 +28,7 @@ import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { type M, getMessages, useMessages, msg, part, plural } from "gt-react";
 import { useRouter } from "@tanstack/react-router";
 
-import { threadSends } from "../boat/threadSends";
+import { isOnThreadVm, readUnsentSend } from "../boat/threadSends";
 import { getFallbackThreadIdAfterDelete, pinOrderKeyBetween } from "../components/Sidebar.logic";
 import { useComposerDraftStore } from "../composerDraftStore";
 import { environmentSession, readEnvironmentScope } from "../state/session";
@@ -367,8 +367,7 @@ function threadOperationFailure(target: ScopedThreadRef, m: M) {
 
 /** Its message is not on a VM yet, so there is no thread to change. */
 function unsentThreadFailure({ environmentId }: ScopedThreadRef, m: M) {
-  const phase = appAtomRegistry.get(threadSends.sendAtom(environmentId))?.send.state.phase;
-  return phase === undefined || phase === "sent"
+  return readUnsentSend(environmentId) === null
     ? null
     : AsyncResult.failure(Cause.fail(new Error(m(msg("Its first message is not sent yet.")))));
 }
@@ -744,6 +743,7 @@ export function useThreadActions() {
     let canDeleteWorktree = false;
     if (
       orphanedWorktreePath !== null &&
+      !isOnThreadVm(threadRef.environmentId) &&
       threadProject !== null &&
       !isScratchProject(threadProject, environmentConfig?.scratchWorkspaceRoot) &&
       localApi

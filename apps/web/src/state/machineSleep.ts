@@ -1,12 +1,14 @@
+import { useAtomValue } from "@effect/atom-react";
 import { createMachineSleepAtoms } from "@t3tools/client-runtime/state/machine-sleep";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import * as Atom from "effect/reactivity/Atom";
 
 import { openThreadVm } from "../boat/connectThreadVms";
 import { connectionAtomRuntime } from "../connection/runtime";
 import { appAtomRegistry } from "../rpc/atomRegistry";
-import { environmentPresentations, useEnvironmentConnection } from "./presentation";
+import { environmentPresentations } from "./presentation";
 import {
   environmentSession,
   readEnvironmentScope,
@@ -24,12 +26,20 @@ export const machineSleep = createMachineSleepAtoms(connectionAtomRuntime);
 const connectionOf = (environmentId: EnvironmentId) =>
   appAtomRegistry.get(environmentPresentations.connectionAtom(environmentId));
 
+const canWakeAtom = Atom.family((environmentId: EnvironmentId | null) =>
+  Atom.make(
+    (get) =>
+      environmentId !== null &&
+      canSendToMachine(get(environmentPresentations.connectionAtom(environmentId))?.sleep),
+  ),
+);
+
 /** See `readCanOperateThreads`. */
 export function useCanOperateThreads(environmentId: EnvironmentId | null): boolean {
   const granted = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
   const denied = useEnvironmentScopeDenied(environmentId, AuthOrchestrationOperateScope);
-  const { connection } = useEnvironmentConnection(environmentId);
-  return granted || (canSendToMachine(connection?.sleep) && !denied);
+  const canWake = useAtomValue(canWakeAtom(environmentId));
+  return granted || (canWake && !denied);
 }
 
 /** Connects to the machine, which wakes it, and waits for what it lets this client do. */

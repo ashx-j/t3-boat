@@ -255,6 +255,8 @@ interface RestoredMessage {
   readonly composerHasPendingAttachments: boolean;
   /** The composer has the text already, and only its chips still name the old attachments. */
   readonly textIsInComposer?: boolean;
+  /** Restores each attachment under its own id, so that a repeat can tell what is back. */
+  readonly keepsAttachmentIds?: boolean;
   readonly createAssetUrl: Parameters<
     typeof prepareRevertedMessageAttachments
   >[0]["createAssetUrl"];
@@ -320,9 +322,12 @@ export async function putMessageInComposer(
     const restoredFiles: ComposerFileAttachment[] = [];
     const chipsByAttachmentId = new Map<string, string>();
     files.forEach((file, index) => {
+      const originalId = message.attachments?.[index]?.id ?? "";
       const attachment = {
         // An annotation finds its screenshot by sharing its id.
-        id: annotationIdByScreenshot.get(message.attachments?.[index]?.id ?? "") ?? randomUUID(),
+        id:
+          annotationIdByScreenshot.get(originalId) ??
+          (input.keepsAttachmentIds ? originalId : randomUUID()),
         name: file.name,
         mimeType: file.type,
         sizeBytes: file.size,

@@ -160,6 +160,14 @@ design.md has the decisions under "Sending a thread".
   - [ ] A cloud draft that was made from a pull request loses the link to it. The VM's thread has to
         get the link with the delivery, because the app may be closed by then.
   - [ ] A notification for a send that fails while the user looks at something else.
+  - [ ] A second "Archive" or "Delete" while the first one still wakes the VM shows an error and
+        loses the undo notice.
+  - [ ] A picture that waits in the composer of a sleeping thread wakes the VM when the browser
+        restores the page, also in a tab that nobody looks at.
+  - [ ] With 2 machines that hold the key, archived threads of one that is offline come back until
+        their VMs are awake. `startSavingArrivedThreads` forgets ids of a machine without an answer.
+  - [ ] A draft that is edited and sent right after a reload, before the machine's list is there,
+        can lose the edit when the first version of the message arrives.
 
 - [ ] **3.3 Local work travels along.** Unpushed commits, uncommitted changes and untracked files.
       design.md has the decisions under "Local work".

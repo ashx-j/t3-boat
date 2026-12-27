@@ -50,6 +50,12 @@ const sendsOfHostAtom = Atom.family((environmentId: EnvironmentId) =>
   }),
 );
 
+/** Whether this machine exists for one thread, so that its checkout belongs to nothing else. */
+export const isOnThreadVm = (environmentId: EnvironmentId) =>
+  isThreadMachine(
+    appAtomRegistry.get(environmentCatalog.catalogValueAtom).entries.get(environmentId),
+  );
+
 /** Whether this machine's list is up to date, so that a message missing there is gone. */
 export function listsSends(environmentId: EnvironmentId): boolean {
   const connection = AsyncResult.getOrElse(
@@ -103,6 +109,16 @@ export const awaitsSendAtom = Atom.family((vmId: EnvironmentId | null) =>
     });
   }),
 );
+
+/** The message of this VM's thread while it is not there yet. Null for any other thread. */
+export function readUnsentSend(environmentId: EnvironmentId) {
+  const entry = appAtomRegistry.get(threadSends.sendAtom(environmentId));
+  return entry === null ||
+    entry.send.state.phase === "sent" ||
+    appAtomRegistry.get(arrivedThreadsAtom).includes(entry.send.threadId)
+    ? null
+    : entry;
+}
 
 /** The VMs whose page is about to give way to a draft, so it shows no error once they are gone. */
 export const leavingVmsAtom = Atom.make<ReadonlyArray<EnvironmentId>>([]).pipe(Atom.keepAlive);
