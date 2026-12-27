@@ -216,11 +216,18 @@ design.md has the decisions under "Agent files and tools".
 
 - [ ] **5.2 The Cloud page.** Only for a server with the capability `boatAgentFiles`.
   - Show who the source is, a button to make it this machine and one to end it. Name the machine if
-    the client knows it. Say before the first click what goes along, from `boat.readAgentFiles`.
+    the client knows it. Say before the first click what goes along, from `boat.readAgentFiles`, with
+    the `paths` and `linksTo` of each skill, and that every agent on a VM can read it, MCP secrets
+    included. The call needs the scopes to change settings and to manage providers.
   - Show what stays behind with a sentence for each reason. A reason, kind or agent from a newer
     server arrives as `unknown` or `other`.
   - "Set up cloud" offers to name this machine as the source.
   - A start with `agentFilesMissing` or a send with `agentSettingsMissing` says so in the thread.
+  - Taking back. Today, switching the source off removes nothing from a VM, and a VM that exists never
+    hears of an MCP secret that was removed or replaced at home. A wake with the source switched off
+    applies an empty set when no other machine is the source, and a wake also brings the current T3
+    settings. That needs a list on the VM of the servers that T3 brought, because the user can have
+    added some there.
 
 - [ ] **5.3 A copy in the template.** For threads that a machine other than the source starts.
   - Boot the template, call the same `handOver`, stop it. Setting the template up includes it.
@@ -237,21 +244,14 @@ design.md has the decisions under "Agent files and tools".
       `T3_BOAT_SERVER_VERSION`, and `T3_BOAT_AGENT_HOME` set to a fixture home such as the one that
       `scripts/dev-boat.ts` makes. A release from before step 5.1 on the VM is the better test, because
       older VMs have to work too.
-  - Set up the template and name the source, which needs no button:
-
-    ```sh
-    api=https://boat.dev/api/v1
-    boat() { curl -fsS -H "Authorization: Bearer $BOAT_KEY" -H 'Content-Type: application/json' "$@"; }
-    source=$(cat .t3/userdata/environment-id)
-    boat "$api/sandboxes/$template" |
-      jq --arg source "$source" '{labels: (.sandbox.labels + {"t3.agent-source": $source})}' |
-      boat -X PATCH "$api/sandboxes/$template" --data @-
-    ```
+  - Set up the template and name the source with the button of step 5.2. The label alone does not do it.
 
   - Start a cloud thread. As soon as the project is ready, run this, again after 60 seconds, and again
     after a resume with `freshMachine`:
 
     ```sh
+    api=https://boat.dev/api/v1
+    boat() { curl -fsS -H "Authorization: Bearer $BOAT_KEY" -H 'Content-Type: application/json' "$@"; }
     look='stat -c "%d %i" ~; cat /proc/uptime; cd ~ && find .claude .codex .agents .t3/boat/agent-files.json -type f \( -name "*.md" -o -name agent-files.json \) -exec sha256sum {} + | sort -k 2'
     jq -n --arg command "$look" '{command: $command, timeoutSeconds: 30}' |
       boat "$api/sandboxes/$vm/commands" --data @- | jq -r .stdout

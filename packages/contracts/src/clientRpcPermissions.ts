@@ -165,6 +165,10 @@ export function clientRpcRequiredScopes(
   if (method === WS_METHODS.serverCheckSecretSource) {
     return [AuthSettingsWriteScope, AuthProvidersManageScope];
   }
+  // The MCP servers and their secrets go along, which only this scope may change.
+  if (method === WS_METHODS.boatSetAgentSource) {
+    return [AuthSettingsWriteScope, AuthProvidersManageScope];
+  }
   return Object.hasOwn(CLIENT_GUARDED_RPC_SCOPES, method)
     ? [CLIENT_GUARDED_RPC_SCOPES[method as ClientGuardedRpcTag]]
     : [];

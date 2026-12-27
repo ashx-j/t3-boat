@@ -1,3 +1,4 @@
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
@@ -20,6 +21,7 @@ import * as UrlParams from "effect/http/UrlParams";
 import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
+import * as ServerConfig from "../config.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import { rawAsset } from "../rawAsset.ts";
 import * as ServerSettings from "../serverSettings.ts";
@@ -133,6 +135,8 @@ const withBoat = (
       ),
     ),
     Layer.provide(SecureRandom.layerWebCrypto),
+    Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "t3-boat-template-" })),
+    Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
   );
   return { sandboxes, layer };
 };
@@ -238,6 +242,23 @@ it.effect("setting up again keeps the current template until a new one is ready"
       ...NEW_TEMPLATE,
       "t3.agent-source": SERVER,
     });
+  }).pipe(Effect.provide(boat.layer));
+});
+
+it.effect("is the source of the agent files only while its own user wants that", () => {
+  const boat = withBoat({ current: { labels: template({ "t3.agent-source": SERVER }) } });
+  return Effect.gen(function* () {
+    const { agentSource, read, setAgentSource } = yield* BoatTemplateVm.BoatTemplateVm;
+    const { updateSettings } = yield* ServerSettings.ServerSettingsService;
+    // Everybody with access to the Boat account can set the label.
+    assert.isNull(yield* agentSource);
+    assert.notProperty(yield* read, "agentSource");
+    yield* setAgentSource({ enabled: true });
+    assert.strictEqual(yield* agentSource, SERVER);
+    yield* updateSettings({ boat: { apiKey: "boat_other" } });
+    assert.isNull(yield* agentSource);
+    yield* updateSettings({ boat: { apiKey: "boat_key" } });
+    assert.isNull(yield* agentSource);
   }).pipe(Effect.provide(boat.layer));
 });
 

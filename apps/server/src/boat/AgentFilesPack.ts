@@ -1,7 +1,12 @@
 import * as NodeUtil from "node:util";
 import * as NodeZlib from "node:zlib";
 
-import type { BoatAgentFile, BoatAgentFileLeft, BoatAgentFiles } from "@t3tools/contracts/boat";
+import {
+  BOAT_AGENT_FILE_MAX_PATHS,
+  type BoatAgentFile,
+  type BoatAgentFileLeft,
+  type BoatAgentFiles,
+} from "@t3tools/contracts/boat";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
@@ -10,7 +15,7 @@ import type * as PlatformError from "effect/PlatformError";
 import * as Digest from "effect/crypto/Digest";
 import * as Hex from "effect/encoding/Hex";
 
-import { hasSecret, isSecretFileName } from "./agentFileSecrets.ts";
+import { hasSecret, isLocalDataName, isSecretFileName } from "./agentFileSecrets.ts";
 import {
   claudeSubagent,
   codexSubagent,
@@ -34,12 +39,21 @@ const MAX_SKILL_DEPTH = 3;
 const MAX_IMPORT_HOPS = 4;
 const IMPORT_EXTENSIONS = [".md", ".mdx", ".mdc", ".markdown", ".txt"];
 
-const MACHINE_ONLY_NAMES: ReadonlySet<string> = new Set([".git", ".DS_Store", "__pycache__"]);
-const INSTALLED_NAMES: ReadonlySet<string> = new Set(["node_modules", ".venv", "venv"]);
+/** Of a folder such as `commands`. A link in it can lead to a folder of something else. */
+const MAX_FOLDER_FILES = 300;
+const INSTALLED_NAMES: ReadonlySet<string> = new Set([
+  "node_modules",
+  ".venv",
+  "venv",
+  "__pycache__",
+]);
+
+/** A folder with one of these is an agent's home, or a copy of one. */
+const AGENT_HOME_FILES = [".credentials.json", ".claude.json", "auth.json", "history.jsonl"];
 
 /** Folders of the user's own files in each agent's home. Everything else there is the agent's. */
 const CLAUDE_FOLDERS = ["rules", "skills", "agents", "commands", "output-styles", "workflows"];
-const CODEX_FOLDERS = ["skills", "agents", "prompts", "rules"];
+const CODEX_FOLDERS = ["skills", "agents", "prompts"];
 
 export interface AgentHomes {
   readonly home: string;
@@ -72,6 +86,7 @@ interface Unit {
   readonly kind: Kind;
   readonly name: string;
   readonly files: ReadonlyArray<AgentFile>;
+  readonly details?: Pick<BoatAgentFile, "linksTo" | "paths">;
 }
 
 const sizeOf = (files: ReadonlyArray<AgentFile>) =>
@@ -208,6 +223,12 @@ export const packAgentFiles = Effect.fn("AgentFiles.pack")(function* (homes: Age
       return rest.length === 0 && first.endsWith(".md") ? false : !folders.includes(first);
     });
 
+  /** Whether a link's target is, or is in, something that is a secret by its name. */
+  const isSecretPlace = (file: string) =>
+    (isWithin(realHome, file) ? path.relative(realHome, file) : file)
+      .split(path.sep)
+      .some(isSecretFileName);
+
   /** Where a file of this machine goes on a VM, or null for one outside of the home folder. */
   const toVm = (file: string) => {
     for (const [folder, onVm] of [
@@ -222,9 +243,9 @@ export const packAgentFiles = Effect.fn("AgentFiles.pack")(function* (homes: Age
     return null;
   };
 
+  /** `target` is the real path that was checked. A link that leads elsewhere by now is not read. */
   const readFile = Effect.fnUntraced(
-    function* (file: string) {
-      const target = yield* fs.realPath(file);
+    function* (file: string, target: string) {
       const { mode, size, type } = yield* fs.stat(target);
       if (type !== "File") return "unsupported-file" as const;
       if (isSecretFileName(path.basename(file)) || isSecretFileName(path.basename(target))) {
@@ -232,69 +253,106 @@ export const packAgentFiles = Effect.fn("AgentFiles.pack")(function* (homes: Age
       }
       if (Number(size) > MAX_FILE_BYTES) return "too-large" as const;
       const content = yield* fs.readFile(target);
+      if ((yield* fs.realPath(file)) !== target) return "unreadable" as const;
       if (hasSecret(latin1.decode(content))) return "looks-like-secret" as const;
       // Windows has no mode for it, so a script counts by its first line.
       const isScript = content[0] === 0x23 && content[1] === 0x21;
-      return { target, content, executable: isScript || (mode & 0o111) !== 0 };
+      return { content, executable: isScript || (mode & 0o111) !== 0 };
     },
     Effect.orElseSucceed(() => "unreadable" as const),
   );
 
   interface Found {
     readonly file: string;
+    readonly target: string;
     /** From the folder that was looked through, with `/` between its parts. */
     readonly name: string;
   }
-  /** Every file below a folder, in order. Follows a link only when `follows` allows its target. */
+  /**
+   * Every file below a folder, in order, without what is hidden, an agent's own or a secret by its
+   * name. Follows a link only when `follows` allows its target, and in a linked folder only links that
+   * stay in it.
+   */
   const filesIn = Effect.fn("AgentFiles.filesIn")(function* (
     root: string,
     options: {
       readonly follows: (target: string) => boolean;
-      readonly skips: (name: string) => boolean;
       readonly leaves: (name: string, reason: LeftReason) => void;
-      readonly limit?: number;
+      readonly limit: number;
+      /** The real path of the folder when it is itself a linked one. */
+      readonly linkedFolder?: string;
     },
   ) {
     const found: Array<Found> = [];
+    const checkName = (entry: string): LeftReason | null => {
+      if (INSTALLED_NAMES.has(entry)) return "installed-packages";
+      if (isSecretFileName(entry)) return "looks-like-secret";
+      if (entry.startsWith(".")) return "hidden";
+      return isLocalDataName(entry) ? "local-data" : null;
+    };
     // Within the span of the whole folder.
     const visit = Effect.fnUntraced(
       function* (
         folder: string,
         prefix: string,
         parents: ReadonlyArray<string>,
+        linkedFolder: string | undefined,
       ): Effect.fn.Return<void, PlatformError.PlatformError> {
         const real = yield* fs.realPath(folder);
-        if (parents.includes(real) || parents.length > MAX_FOLDER_DEPTH) return;
-        for (const entry of (yield* fs.readDirectory(real)).toSorted()) {
-          if (options.limit !== undefined && found.length > options.limit) return;
-          if (options.skips(entry)) continue;
+        if (parents.includes(real)) return;
+        if (parents.length > MAX_FOLDER_DEPTH)
+          return options.leaves(prefix.slice(0, -1), "too-large");
+        const entries = yield* fs.readDirectory(real);
+        if (prefix !== "" && AGENT_HOME_FILES.some((name) => entries.includes(name))) {
+          return options.leaves(prefix.slice(0, -1), "agent-data");
+        }
+        for (const entry of entries.toSorted()) {
+          if (found.length > options.limit) return;
           const name = prefix + entry;
           const file = path.join(folder, entry);
-          const target = yield* realPath(file);
-          if (Option.isNone(target)) {
+          const badName = checkName(entry);
+          if (badName !== null) {
+            options.leaves(name, badName);
+            continue;
+          }
+          const resolved = yield* realPath(file);
+          if (Option.isNone(resolved)) {
             options.leaves(name, "unreadable");
             continue;
           }
-          if (target.value !== path.join(real, entry) && !options.follows(target.value)) {
+          const target = resolved.value;
+          if (isAgentData(target)) {
+            options.leaves(name, "agent-data");
+            continue;
+          }
+          const isLink = target !== path.join(real, entry);
+          const isAllowed =
+            linkedFolder === undefined ? options.follows(target) : isWithin(linkedFolder, target);
+          if (isLink && !isAllowed) {
             options.leaves(name, "link-leaves-folder");
             continue;
           }
-          const { type } = yield* fs.stat(target.value);
+          if (isLink && isSecretPlace(target)) {
+            options.leaves(name, "looks-like-secret");
+            continue;
+          }
+          const { type } = yield* fs.stat(target);
           if (type !== "Directory") {
-            found.push({ file, name });
-          } else if (INSTALLED_NAMES.has(entry)) {
-            options.leaves(name, "installed-packages");
+            found.push({ file, target, name });
           } else {
-            yield* visit(file, `${name}/`, [...parents, real]);
+            const linkedFrom = linkedFolder ?? (isLink ? target : undefined);
+            yield* visit(file, `${name}/`, [...parents, real], linkedFrom);
           }
         }
       },
       (effect, _folder, prefix) =>
         effect.pipe(
-          Effect.catch(() => Effect.sync(() => options.leaves(prefix || ".", "unreadable"))),
+          Effect.catch(() =>
+            Effect.sync(() => options.leaves(prefix.slice(0, -1) || ".", "unreadable")),
+          ),
         ),
     );
-    yield* visit(root, "", []);
+    yield* visit(root, "", [], options.linkedFolder);
     return found;
   });
 
@@ -309,14 +367,16 @@ export const packAgentFiles = Effect.fn("AgentFiles.pack")(function* (homes: Age
     if (isAgentData(root.value) || isWithin(root.value, realHome)) {
       return leave(agent, "skill", skill, "agent-data");
     }
+    if (!skillFolders.some((parent) => isWithin(parent, root.value)) && isSecretPlace(root.value)) {
+      return leave(agent, "skill", skill, "looks-like-secret");
+    }
+    const isLink = root.value !== path.join(yield* orItself(path.dirname(folder)), skill);
     const left: Array<BoatAgentFileLeft> = [];
     const leaves = (name: string, reason: LeftReason) =>
       void left.push({ agent, kind: "skill", name: `${skill}/${name}`, reason });
     const found = yield* filesIn(folder, {
       follows: (target) =>
-        [root.value, ...skillFolders].some((allowed) => isWithin(allowed, target)) &&
-        !isAgentData(target),
-      skips: (name) => MACHINE_ONLY_NAMES.has(name),
+        [root.value, ...skillFolders].some((allowed) => isWithin(allowed, target)),
       leaves,
       limit: MAX_SKILL_FILES,
     });
@@ -327,9 +387,9 @@ export const packAgentFiles = Effect.fn("AgentFiles.pack")(function* (homes: Age
     if (!isSkill) return leave(agent, "skill", skill, "not-a-skill");
     const files: Array<AgentFile> = [];
     let isTooLarge = found.length > MAX_SKILL_FILES;
-    for (const { file, name } of found) {
+    for (const { file, name, target } of found) {
       if (isTooLarge) break;
-      const read = yield* readFile(file);
+      const read = yield* readFile(file, target);
       if (typeof read === "string") {
         leaves(name, read);
         continue;
@@ -340,14 +400,33 @@ export const packAgentFiles = Effect.fn("AgentFiles.pack")(function* (homes: Age
     }
     if (isTooLarge) return leave(agent, "skill", skill, "too-large");
     leftBehind.push(...left);
-    if (files.length > 0) units.push({ agent, kind: "skill", name: skill, files });
+    if (files.length === 0) return;
+    const skillPath = `${vmFolder}/${skill}/`;
+    const isMarkdown = (file: AgentFile) => (file.path.endsWith(".md") ? 1 : 0);
+    const paths = files
+      .toSorted((a, b) => isMarkdown(a) - isMarkdown(b) || sizeOf([b]) - sizeOf([a]))
+      .slice(0, BOAT_AGENT_FILE_MAX_PATHS)
+      .map((file) => file.path.slice(skillPath.length));
+    const linksTo = isWithin(realHome, root.value)
+      ? `~/${path.relative(realHome, root.value).split(path.sep).join("/")}`
+      : root.value;
+    units.push({
+      agent,
+      kind: "skill",
+      name: skill,
+      files,
+      details: { paths, ...(isLink ? { linksTo } : {}) },
+    });
   });
 
   const packSkills = Effect.fnUntraced(function* (agent: Agent, folder: string, vmFolder: string) {
     const names = yield* fs.readDirectory(folder).pipe(Effect.orElseSucceed(() => []));
     for (const name of names.toSorted()) {
       // Codex keeps its own skills in `.system`.
-      if (name.startsWith(".")) continue;
+      if (name.startsWith(".")) {
+        leave(agent, "skill", name, "hidden");
+        continue;
+      }
       if (agent === "claude" && name === "synced") {
         leave(agent, "skill", name, "from-account");
         continue;
@@ -373,32 +452,33 @@ export const packAgentFiles = Effect.fn("AgentFiles.pack")(function* (homes: Age
     const folder = path.join(homes[agent], folderName);
     const real = yield* realPath(folder);
     if (Option.isNone(real)) return [];
-    if (isAgentData(real.value)) {
+    if (isAgentData(real.value) || isWithin(real.value, realHome)) {
       leave(agent, kind, folderName, "agent-data");
       return [];
     }
+    if (isSecretPlace(real.value)) {
+      leave(agent, kind, folderName, "looks-like-secret");
+      return [];
+    }
     const packed: Array<Found & { readonly text: string }> = [];
+    const isLink = real.value !== path.join(yield* orItself(homes[agent]), folderName);
     const found = yield* filesIn(folder, {
-      follows: (target) => !isAgentData(target),
-      skips: (name) => name.startsWith("."),
-      leaves: (name, reason) =>
-        leave(
-          agent,
-          kind,
-          `${folderName}/${name}`,
-          reason === "link-leaves-folder" ? "agent-data" : reason,
-        ),
+      follows: (target) => !isWithin(target, realHome),
+      leaves: (name, reason) => leave(agent, kind, `${folderName}/${name}`, reason),
+      limit: MAX_FOLDER_FILES,
+      ...(isLink ? { linkedFolder: real.value } : {}),
     });
-    for (const { file, name: nameInFolder } of found) {
+    if (found.length > MAX_FOLDER_FILES) {
+      leave(agent, kind, folderName, "too-large");
+      return [];
+    }
+    for (const { file, name: nameInFolder, target } of found) {
       const name = `${folderName}/${nameInFolder}`;
-      const read = nameInFolder.endsWith(extension) ? yield* readFile(file) : "unsupported-file";
+      // A link can have the right name and lead to something else.
+      const isSupported = [file, target].every((name) => name.endsWith(extension));
+      const read = isSupported ? yield* readFile(file, target) : "unsupported-file";
       if (typeof read === "string") {
         leave(agent, kind, name, read);
-        continue;
-      }
-      // A link can have the right name and lead to something else.
-      if (!read.target.endsWith(extension)) {
-        leave(agent, kind, name, "unsupported-file");
         continue;
       }
       let text = textOf(read.content);
@@ -419,7 +499,7 @@ export const packAgentFiles = Effect.fn("AgentFiles.pack")(function* (homes: Age
         name,
         files: [{ path: `.${agent}/${name}`, content: encoder.encode(text), executable: false }],
       });
-      packed.push({ file, name, text });
+      packed.push({ file, target, name, text });
     }
     return packed;
   });
@@ -473,9 +553,11 @@ export const packAgentFiles = Effect.fn("AgentFiles.pack")(function* (homes: Age
           ? "agent-data"
           : onVm === null
             ? "outside-home"
-            : isText
-              ? yield* readFile(from)
-              : "unsupported-file";
+            : isSecretPlace(target)
+              ? "looks-like-secret"
+              : isText
+                ? yield* readFile(from, target)
+                : "unsupported-file";
       if (typeof read === "string" || onVm === null) {
         leave("claude", "instructions", name, typeof read === "string" ? read : "outside-home");
         continue;
@@ -494,12 +576,12 @@ export const packAgentFiles = Effect.fn("AgentFiles.pack")(function* (homes: Age
   const packInstructions = Effect.fnUntraced(function* (agent: "claude" | "codex", name: string) {
     const file = path.join(homes[agent], name);
     if (!(yield* fs.exists(file).pipe(Effect.orElseSucceed(() => false)))) return;
-    const read = yield* readFile(file);
+    const target = yield* orItself(file);
+    if (isAgentData(target)) return leave(agent, "instructions", name, "agent-data");
+    if (isSecretPlace(target)) return leave(agent, "instructions", name, "looks-like-secret");
+    if (!target.endsWith(".md")) return leave(agent, "instructions", name, "unsupported-file");
+    const read = yield* readFile(file, target);
     if (typeof read === "string") return leave(agent, "instructions", name, read);
-    if (isAgentData(read.target)) return leave(agent, "instructions", name, "agent-data");
-    if (!read.target.endsWith(".md")) {
-      return leave(agent, "instructions", name, "unsupported-file");
-    }
     imported.add(file);
     units.push({
       agent,
@@ -514,10 +596,25 @@ export const packAgentFiles = Effect.fn("AgentFiles.pack")(function* (homes: Age
   const reportConfig = Effect.fnUntraced(function* (
     agent: "claude" | "codex",
     file: string,
-    read: typeof leftInClaudeSettings,
+    namesIn: typeof leftInClaudeSettings,
   ) {
-    const text = yield* fs.readFileString(file).pipe(Effect.orElseSucceed(() => ""));
-    for (const { kind, name, reason } of read(text)) leave(agent, kind, name, reason);
+    if (!(yield* fs.exists(file).pipe(Effect.orElseSucceed(() => true)))) return;
+    const text = yield* fs.readFileString(file).pipe(Effect.option);
+    const left = Option.isNone(text) ? undefined : namesIn(text.value);
+    if (left === undefined) return leave(agent, "setting", path.basename(file), "unreadable");
+    for (const { kind, name, reason } of left) leave(agent, kind, name, reason);
+  });
+
+  /** Names a folder that never travels, if it is there. */
+  const reportFolder = Effect.fnUntraced(function* (
+    agent: "claude" | "codex",
+    kind: Kind,
+    name: string,
+  ) {
+    const isThere = yield* fs
+      .exists(path.join(homes[agent], name))
+      .pipe(Effect.orElseSucceed(() => false));
+    if (isThere) leave(agent, kind, name, "not-supported");
   });
 
   yield* packInstructions("claude", "CLAUDE.md");
@@ -535,9 +632,13 @@ export const packAgentFiles = Effect.fn("AgentFiles.pack")(function* (homes: Age
   yield* packSkills("codex", path.join(homes.codex, "skills"), ".codex/skills");
   yield* packFolder("codex", "subagent", "agents", ".toml", codexSubagent);
   yield* packFolder("codex", "command", "prompts", ".md");
-  yield* packFolder("codex", "permission", "rules", ".rules");
+  // Codex writes each command into it that the user allows, with any password in the command.
+  yield* reportFolder("codex", "permission", "rules");
+  yield* reportFolder("claude", "hook", "hooks");
 
-  yield* reportConfig("claude", path.join(homes.claude, "settings.json"), leftInClaudeSettings);
+  for (const name of ["settings.json", "settings.local.json"]) {
+    yield* reportConfig("claude", path.join(homes.claude, name), leftInClaudeSettings);
+  }
   // Without its own variable, Claude keeps this file next to its folder.
   const isDefaultClaude = homes.claude === path.join(homes.home, ".claude");
   const claudeState = path.join(isDefaultClaude ? homes.home : homes.claude, ".claude.json");
@@ -570,12 +671,13 @@ export const packAgentFiles = Effect.fn("AgentFiles.pack")(function* (homes: Age
     files,
     hash: yield* hashOf(encoder.encode([FORMAT, ...sums].join("\n"))),
     report: {
-      files: packed.map(({ agent, kind, name, files }) => ({
+      files: packed.map(({ agent, kind, name, files, details }) => ({
         agent,
         kind,
         name,
         files: files.length,
         sizeBytes: sizeOf(files),
+        ...details,
       })),
       leftBehind,
     },

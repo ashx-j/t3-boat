@@ -5,8 +5,10 @@
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- Effect has no function for a UUID.
 import * as NodeCrypto from "node:crypto";
 
+import * as NodeCryptoLayer from "@effect/platform-node/NodeCrypto";
 import * as NodeRuntime from "@effect/platform-node/NodeRuntime";
 import * as NodeServices from "@effect/platform-node/NodeServices";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as NetService from "@t3tools/shared/Net";
 import * as Console from "effect/Console";
@@ -25,6 +27,10 @@ import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import serverPackage from "../apps/server/package.json" with { type: "json" };
+import {
+  AGENT_SOURCE_CONSENT_FILE,
+  agentSourceConsent,
+} from "../apps/server/src/boat/agentSourceConsent.ts";
 import { BOAT_LABEL } from "../apps/server/src/boat/boatLabels.ts";
 import { serveFakeBoat } from "./dev-fake-boat.ts";
 import { findFirstAvailableOffset } from "./dev-runner.ts";
@@ -192,7 +198,13 @@ const startDevBoat = Effect.fn("devBoat.start")(function* (input: {
   yield* fs.makeDirectory(path.join(t3Home, "userdata"), { recursive: true });
   const environmentIdFile = path.join(t3Home, "userdata", "environment-id");
   if (!(yield* fs.exists(environmentIdFile))) {
-    yield* fs.writeFileString(environmentIdFile, `${NodeCrypto.randomUUID()}\n`);
+    const environmentId = EnvironmentId.make(NodeCrypto.randomUUID());
+    yield* fs.writeFileString(environmentIdFile, `${environmentId}\n`);
+    // As if the user had made this server the source, which needs more than the template's label.
+    yield* fs.writeFileString(
+      path.join(t3Home, "userdata", AGENT_SOURCE_CONSENT_FILE),
+      yield* agentSourceConsent(environmentId, KEY),
+    );
   }
   const agentHome = path.join(directory, "agent-home");
   if (!(yield* fs.exists(agentHome))) {
@@ -315,7 +327,12 @@ const command = Command.make(
 
 if (import.meta.main) {
   Command.run(command, { version: "0.0.0" }).pipe(
-    Effect.provide([NodeServices.layer, NetService.layer, FetchHttpClient.layer]),
+    Effect.provide([
+      NodeServices.layer,
+      NodeCryptoLayer.layer,
+      NetService.layer,
+      FetchHttpClient.layer,
+    ]),
     NodeRuntime.runMain,
   );
 }

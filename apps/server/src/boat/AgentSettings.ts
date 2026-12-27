@@ -135,14 +135,11 @@ const customModels = (settings: ServerSettings, driver: string) => {
 export function agentSettingsPatch(
   settings: ServerSettings,
   projectId: ProjectId,
-  /** Null when the paths of this machine are not to be fitted to the VM. */
-  homes: AgentHomes | null,
+  homes: AgentHomes,
   vm: Pick<ServerConfig, "settings" | "homeDirectory">,
 ): ServerSettingsPatch {
   const fitText =
-    homes === null || vm.homeDirectory === undefined
-      ? (text: string) => text
-      : toVmPaths(homes, vm.homeDirectory);
+    vm.homeDirectory === undefined ? (text: string) => text : toVmPaths(homes, vm.homeDirectory);
   // A thread's VM has one project, so it gets the servers of this project as its own.
   const mcpServers = serversOnVm(
     resolveProjectSettings(settings, projectId).settings.mcpServers,

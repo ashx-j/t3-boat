@@ -31,6 +31,7 @@ import * as SubscriptionRef from "effect/SubscriptionRef";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import { rawAsset } from "../rawAsset.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import { makeAgentSourceConsent } from "./agentSourceConsent.ts";
 import * as BoatApi from "./BoatApi.ts";
 import { BOAT_LABEL, boatServerVersion, extraLabels } from "./boatLabels.ts";
 import { THREAD_VM_REQUEST_VARIABLE } from "./ThreadVmRequest.ts";
@@ -117,7 +118,10 @@ export class BoatTemplateVm extends Context.Service<
       },
       BoatThreadVmError
     >;
-    /** Asks Boat which server the agent files come from. Null for none, or without a template. */
+    /**
+     * Asks Boat which server the agent files come from. Null for none, without a template, and for this
+     * server when its own user has not agreed to it.
+     */
     readonly agentSource: Effect.Effect<EnvironmentId | null, BoatThreadVmError>;
     /** Makes this server the source, or ends that for whichever server it is. */
     readonly setAgentSource: (
@@ -134,6 +138,8 @@ const make = Effect.gen(function* () {
   const extra = yield* extraLabels;
   const version = yield* boatServerVersion;
   const environmentId = yield* (yield* ServerEnvironment.ServerEnvironment).getEnvironmentId;
+
+  const consent = yield* makeAgentSourceConsent(environmentId);
 
   const finishedLabels = {
     ...extra,
@@ -179,16 +185,29 @@ const make = Effect.gen(function* () {
     }),
   );
 
-  const describe = (template: BoatApi.BoatSandbox | undefined): BoatTemplate => {
+  const confirmedSource = Effect.fn("BoatTemplateVm.confirmedSource")(function* (
+    template: BoatApi.BoatSandbox | undefined,
+  ) {
+    const source = agentSourceOf(template);
+    if (template === undefined) return null;
+    if (source === environmentId) return (yield* consent.has(yield* readKey)) ? source : null;
+    // Somebody ended it elsewhere, so that the label alone does not bring it back.
+    yield* consent.withdraw;
+    return source;
+  });
+
+  const describe = Effect.fn("BoatTemplateVm.describe")(function* (
+    template: BoatApi.BoatSandbox | undefined,
+  ): Effect.fn.Return<BoatTemplate> {
     if (template === undefined) return { status: "missing" };
     const templateVersion = template.labels[BOAT_LABEL.version] ?? "";
     return {
       status: "ready",
       version: templateVersion,
       outdated: templateVersion !== version,
-      ...withSource(agentSourceOf(template)),
+      ...withSource(yield* confirmedSource(template)),
     };
-  };
+  });
 
   const describeProblem = (error: BoatApi.BoatApiError): BoatTemplate =>
     error._tag === "BoatKeyMissingError"
@@ -205,10 +224,9 @@ const make = Effect.gen(function* () {
       const before = yield* SubscriptionRef.get(state);
       const key = yield* readKey;
       const found = yield* Effect.result(list);
-      const template = Result.match(found, {
-        onSuccess: ({ newest }) => describe(newest),
-        onFailure: describeProblem,
-      });
+      const template = Result.isSuccess(found)
+        ? yield* describe(found.success.newest)
+        : describeProblem(found.failure);
       const isUsable = template.status === "ready" && !template.outdated;
       const after = yield* SubscriptionRef.updateAndGet(state, (current) => {
         const isKept =
@@ -304,7 +322,7 @@ const make = Effect.gen(function* () {
     SubscriptionRef.update(state, (current) => ({ ...current, template }));
 
   const installAndSave = Effect.fn("BoatTemplateVm.installAndSave")(
-    function* (sandboxId: string, replaced: BoatApi.BoatSandbox | undefined) {
+    function* (sandboxId: string) {
       yield* waitForState(sandboxId, {
         reached: ["ready", "idle", "running"],
         over: ["error", "cancelled", "archiving", "archived"],
@@ -323,10 +341,11 @@ const make = Effect.gen(function* () {
         timeout: STOP_TIMEOUT,
         sentence: "Boat could not stop the VM.",
       });
-      // Somebody can have changed the source during the build.
+      // Somebody can have changed the source during the build. Without an answer there is none, because
+      // an old one could be what the user has ended since.
       const agentSource = yield* list.pipe(
-        Effect.map(({ newest }) => agentSourceOf(newest)),
-        Effect.orElseSucceed(() => agentSourceOf(replaced)),
+        Effect.flatMap(({ newest }) => confirmedSource(newest)),
+        Effect.orElseSucceed(() => null),
       );
       yield* boat.updateSandbox({
         sandboxId,
@@ -350,7 +369,7 @@ const make = Effect.gen(function* () {
     yield* SubscriptionRef.update(state, (current) => ({ ...current, key }));
     const before = yield* list;
     yield* deleteAll(before.unfinished);
-    const existing = describe(before.newest);
+    const existing = yield* describe(before.newest);
     if (!again && existing.status === "ready" && !existing.outdated) return existing;
 
     const { id: sandboxId } = yield* boat.createSandbox({
@@ -360,7 +379,7 @@ const make = Effect.gen(function* () {
       labels: { ...finishedLabels, [BOAT_LABEL.building]: environmentId },
       idempotencyKey: yield* random.uuidV4(),
     });
-    const agentSource = yield* installAndSave(sandboxId, before.newest);
+    const agentSource = yield* installAndSave(sandboxId);
 
     // Only older ones, because two servers that finish together must not delete each other's. A
     // higher version is the template of a server that has updated already.
@@ -430,6 +449,7 @@ const make = Effect.gen(function* () {
   const setAgentSource = Effect.fn("BoatTemplateVm.setAgentSource")(function* ({
     enabled,
   }: BoatSetAgentSourceInput) {
+    if (!enabled) yield* consent.withdraw;
     const { finished } = yield* list.pipe(Effect.mapError(fromBoat));
     if (finished.length === 0) {
       return yield* new BoatThreadVmError({ failure: { reason: "template-missing" } });
@@ -442,7 +462,12 @@ const make = Effect.gen(function* () {
           labels: enabled ? { ...labels, [BOAT_LABEL.agentSource]: environmentId } : labels,
         }),
       { discard: true },
-    ).pipe(Effect.mapError(fromBoat), Effect.ensuring(look));
+    ).pipe(
+      Effect.mapError(fromBoat),
+      // Last, because a label that does not name this server ends it.
+      Effect.andThen(enabled ? Effect.flatMap(readKey, consent.give) : Effect.void),
+      Effect.ensuring(look),
+    );
   });
 
   return BoatTemplateVm.of({
@@ -487,7 +512,7 @@ const make = Effect.gen(function* () {
       Effect.withSpan("BoatTemplateVm.find"),
     ),
     agentSource: list.pipe(
-      Effect.map(({ newest }) => agentSourceOf(newest)),
+      Effect.flatMap(({ newest }) => confirmedSource(newest)),
       Effect.mapError(fromBoat),
       Effect.withSpan("BoatTemplateVm.agentSource"),
     ),

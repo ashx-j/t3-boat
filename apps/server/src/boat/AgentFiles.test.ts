@@ -9,6 +9,7 @@ import { mcpServerStartsEagerly } from "@t3tools/shared/agentTools";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import { applyServerSettingsPatch } from "@t3tools/shared/serverSettings";
 import * as ConfigProvider from "effect/ConfigProvider";
+import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
@@ -22,6 +23,7 @@ import * as ServerConfig from "../config.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as ProcessRunner from "../processRunner.ts";
 import * as ServerSettingsService from "../serverSettings.ts";
+import { hasSecret, isSecretFileName } from "./agentFileSecrets.ts";
 import * as AgentFiles from "./AgentFiles.ts";
 import { packAgentFiles, toVmPaths } from "./AgentFilesPack.ts";
 import { agentSettingsPatch, reportAgentSettings } from "./AgentSettings.ts";
@@ -116,6 +118,32 @@ it.effect("takes the user's own files and nothing else out of the agents' folder
       ".claude/skills/deploy/node_modules/x/index.js": POISON,
       ".claude/skills/shared": "-> ../../code/shared-skill",
       "code/shared-skill/SKILL.md": "Shared",
+      "code/shared-skill/data/chat.txt": "Small talk",
+      "code/shared-skill/data/chat.db": POISON,
+      "code/shared-skill/data/Cookies": POISON,
+      "code/shared-skill/debug.log": POISON,
+      "code/shared-skill/session.jsonl": POISON,
+      "code/shared-skill/shell_history": POISON,
+      "code/shared-skill/storageState.json": POISON,
+      "code/shared-skill/secrets/plain.txt": POISON,
+      "code/shared-skill/.claude/settings.local.json": POISON,
+      "code/shared-skill/.mcp.json": POISON,
+      "code/shared-skill/.aws/config": POISON,
+      // Someone who keeps their agents' folders there, with links from the home folder.
+      ".claude/skills/dotfiles": "-> ../../dotfiles",
+      "dotfiles/SKILL.md": "My dotfiles",
+      "dotfiles/codex/history.jsonl": POISON,
+      "dotfiles/claude-old/history.jsonl": POISON,
+      "dotfiles/claude-old/projects/app/memory/MEMORY.md": POISON,
+      ".codex": "-> dotfiles/codex",
+      ".claude/commands/all": "-> ../..",
+      ".claude/commands/team": "-> ../../code/team",
+      "code/team/standup.md": "Standup",
+      "code/team/more": "-> ../../notes",
+      "notes/private.md": POISON,
+      ".claude/settings.local.json": JSON.stringify({ env: { LOCAL_KEY: POISON } }),
+      ".claude/hooks/notify.sh": POISON,
+      ".claude/agents/open.md": `---\nname: open\nmcpServers: { x: { env: { T: ${POISON} } } }\n--\nText`,
       ".claude/skills/sessions": "-> ../projects",
       ".claude/skills/synced/from-account/SKILL.md": POISON,
       ".claude/skills/.trash/old/SKILL.md": POISON,
@@ -136,7 +164,7 @@ it.effect("takes the user's own files and nothing else out of the agents' folder
       ].join("\n"),
       ".claude/commands/ship.md": "Ship",
       ".claude/commands/ship.sh": POISON,
-      ".codex/AGENTS.md": "-> ../.claude/CLAUDE.md",
+      ".codex/AGENTS.md": "-> ../../.claude/CLAUDE.md",
       ".codex/auth.json": POISON,
       ".codex/config.toml": `model = "${POISON}"\n[mcp_servers.docs.env]\nTOKEN = "${POISON}"\n`,
       ".codex/sessions/one.jsonl": POISON,
@@ -145,6 +173,7 @@ it.effect("takes the user's own files and nothing else out of the agents' folder
       ".codex/skills/.system/builtin/SKILL.md": POISON,
       ".codex/agents/worker.toml": `name = "worker"\ndeveloper_instructions = "Work"\n[mcp_servers.docs]\nbearer_token = "${POISON}"\n`,
       ".codex/prompts/fix.md": "Fix",
+      ".codex/rules/default.rules": POISON,
       ".agents/skills/plan/SKILL.md": "Plan",
     });
 
@@ -158,11 +187,13 @@ it.effect("takes the user's own files and nothing else out of the agents' folder
         ".claude/RTK.md",
         ".claude/agents/reviewer.md",
         ".claude/commands/ship.md",
+        ".claude/commands/team/standup.md",
         ".claude/rules/web/css.md",
-        ".claude/skills/deploy/.env.example",
         ".claude/skills/deploy/SKILL.md",
         ".claude/skills/deploy/scripts/run.sh",
+        ".claude/skills/dotfiles/SKILL.md",
         ".claude/skills/shared/SKILL.md",
+        ".claude/skills/shared/data/chat.txt",
         ".codex/AGENTS.md",
         ".codex/agents/worker.toml",
         ".codex/prompts/fix.md",
@@ -179,11 +210,33 @@ it.effect("takes the user's own files and nothing else out of the agents' folder
       "docs/deep.md: agent-data",
       "projects/app/memory/MEMORY.md: agent-data",
       "~/.codex/memories/note.md: agent-data",
-      "~/.ssh/config: unsupported-file",
+      "~/.ssh/config: looks-like-secret",
       "~/notes/token.md: looks-like-secret",
-      "~/notes/linked.md: unsupported-file",
+      "~/notes/linked.md: looks-like-secret",
       "rules/memory.md: agent-data",
       "deploy/.env: looks-like-secret",
+      "deploy/.env.example: hidden",
+      "deploy/.git: hidden",
+      "shared/data/chat.db: local-data",
+      "shared/data/Cookies: local-data",
+      "shared/debug.log: local-data",
+      "shared/session.jsonl: local-data",
+      "shared/shell_history: local-data",
+      "shared/storageState.json: local-data",
+      "shared/secrets: looks-like-secret",
+      "shared/.claude: hidden",
+      "shared/.mcp.json: hidden",
+      "shared/.aws: looks-like-secret",
+      "dotfiles/codex: agent-data",
+      "dotfiles/claude-old: agent-data",
+      ".trash: hidden",
+      ".system: hidden",
+      "commands/all: link-leaves-folder",
+      "commands/team/more: link-leaves-folder",
+      "agents/open.md: unreadable",
+      "LOCAL_KEY: environment-value",
+      "hooks: not-supported",
+      "rules: not-supported",
       "deploy/signing.pem: looks-like-secret",
       "deploy/config.ts: looks-like-secret",
       "deploy/ssh: link-leaves-folder",
@@ -202,6 +255,10 @@ it.effect("takes the user's own files and nothing else out of the agents' folder
     ]) {
       assert.include(left, line);
     }
+    assert.deepInclude(
+      report.files.find(({ name }) => name === "shared"),
+      { linksTo: "~/code/shared-skill", paths: ["data/chat.txt", "SKILL.md"] },
+    );
   }).pipe(Effect.provide(layerNode)),
 );
 
@@ -222,11 +279,12 @@ const decodeCommand = Schema.decodeUnknownSync(
 /** A Boat account with a template, and a VM that is a folder of this machine. */
 const layerVm = (input: {
   readonly vmHome: string;
-  readonly source: string | null;
   readonly agentHome: string;
   readonly commands: Array<string>;
+  /** Of the template, which this machine never changes here. */
+  readonly label: { source?: string };
 }) => {
-  const template = {
+  const readTemplate = () => ({
     id: "template",
     state: "archived",
     access: "owner",
@@ -234,16 +292,16 @@ const layerVm = (input: {
     variables: [],
     labels: {
       "t3.role": "template",
-      ...(input.source === null ? {} : { "t3.agent-source": input.source }),
+      ...(input.label.source === undefined ? {} : { "t3.agent-source": input.label.source }),
     },
-  };
+  });
   const layerHttp = Layer.effect(
     HttpClient.HttpClient,
     Effect.map(ProcessRunner.ProcessRunner, (runner) =>
       HttpClient.make((request) =>
         Effect.gen(function* () {
           if (!request.url.endsWith("/sandboxes/box-1/commands")) {
-            return Response.json({ sandboxes: [template] });
+            return Response.json({ sandboxes: [readTemplate()] });
           }
           const sent = request.body.toJSON() as { readonly body: string };
           const { command, env, stdin } = decodeCommand(JSON.parse(sent.body));
@@ -262,7 +320,7 @@ const layerVm = (input: {
     ),
   );
   return AgentFiles.layer.pipe(
-    Layer.provide(BoatTemplateVm.layer),
+    Layer.provideMerge(BoatTemplateVm.layer),
     Layer.provide(BoatApi.layer),
     Layer.provide(
       Layer.mergeAll(
@@ -322,16 +380,22 @@ it.live("keeps a VM's files in step with the source, and leaves what somebody el
       ".claude/commands/theirs.md": "Written twice",
     });
     const commands: Array<string> = [];
-    const layer = (source: string | null) => layerVm({ vmHome, source, agentHome, commands });
-    const handOver = AgentFiles.AgentFiles.use((files) => files.handOver("box-1"));
+    const label: { source?: string } = {};
+    const context = yield* Layer.build(layerVm({ vmHome, label, agentHome, commands }));
+    const handOver = Context.get(context, AgentFiles.AgentFiles).handOver("box-1");
     const onVm = (file: string) =>
       fs.readFileString(`${vmHome}/.claude/${file}`).pipe(Effect.orElseSucceed(() => null));
 
-    yield* handOver.pipe(Effect.provide(layer(null)));
-    yield* handOver.pipe(Effect.provide(layer("server-2")));
+    yield* handOver;
+    label.source = "server-2";
+    yield* handOver;
+    // Somebody else set it, and the user of this server never agreed.
+    label.source = SERVER;
+    yield* handOver;
     assert.deepStrictEqual(commands, []);
 
-    assert.isTrue(yield* handOver.pipe(Effect.provide(layer(SERVER))));
+    yield* Context.get(context, BoatTemplateVm.BoatTemplateVm).setAgentSource({ enabled: true });
+    assert.isTrue(yield* handOver);
     assert.strictEqual(
       yield* onVm("CLAUDE.md"),
       `Run ${vmHome}/.claude/x.sh, not ${agentHome}-old/x.sh`,
@@ -340,7 +404,7 @@ it.live("keeps a VM's files in step with the source, and leaves what somebody el
     assert.strictEqual(yield* onVm("skills/boat/SKILL.md"), "Boat's");
     assert.isNull(yield* onVm("skills/boat/extra.md"));
     const { length } = commands;
-    yield* handOver.pipe(Effect.provide(layer(SERVER)));
+    yield* handOver;
     assert.strictEqual(commands.length, length + 1);
 
     yield* writeTree(vmHome, {
@@ -356,7 +420,7 @@ it.live("keeps a VM's files in step with the source, and leaves what somebody el
       ".claude/commands/b.md": "B, second version",
       ".claude/skills/private-name/notes": "A file now",
     });
-    assert.isTrue(yield* handOver.pipe(Effect.provide(layer(SERVER))));
+    assert.isTrue(yield* handOver);
     assert.isNull(yield* onVm("skills/gone/SKILL.md"));
     assert.strictEqual(yield* onVm("skills/gone/edited.md"), "Edited on the VM");
     assert.strictEqual(yield* onVm("commands/a.md"), "Edited on the VM");
@@ -459,7 +523,7 @@ it("gives a VM the servers of its project, and takes back what an earlier delive
   const deliver = (vm: ServerSettings, source: Partial<ServerSettings>) =>
     applyServerSettingsPatch(
       vm,
-      agentSettingsPatch(settingsWith(source), project, null, { settings: vm }),
+      agentSettingsPatch(settingsWith(source), project, homesIn("/home/me"), { settings: vm }),
     );
   const mcpServers = {
     everywhere: http("everywhere"),
@@ -519,4 +583,62 @@ it("fits every way to write a Windows home folder to the VM", () => {
   ] as const) {
     assert.strictEqual(toVm(written), onVm);
   }
+});
+
+it("sees a secret in a file, and none in text about secrets", () => {
+  const random = "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8s9T0";
+  const hex = "0123456789abcdef0123456789abcdef";
+  const base64 = (text: string) => Buffer.from(text).toString("base64");
+  // In parts, so that no scanner takes this file for a leak.
+  for (const parts of [
+    ["https://hooks.slack", `.com/services/T0A1B2C3D/B0A1B2C3D/${random}`],
+    ["https://discord", `.com/api/webhooks/123456789012345678/${random}`],
+    ["1234567890", `:AA${random}`],
+    ["sb_secret", `_${random}`],
+    ["tvly", `-dev-${random}`],
+    ["fc", `-${hex}`],
+    ["sntrys", `_${random}`],
+    ["nfp", `_${random}`],
+    ["pat", `A1b2C3d4E5f6G7.${hex}${hex}`],
+    ["ATATT3", `xFfGF0${random}`],
+    ["dckr", `_pat_${random}`],
+    ["dapi", hex],
+    ["tskey", `-auth-${random}`],
+    ["hvs", `.${random}`],
+    ["glsa", `_${random}`],
+    ["gldt", `-${random}`],
+    ["shpss", `_${hex}`],
+    ["AGE-SECRET-KEY", `-1${random.toUpperCase()}${random.toUpperCase()}`],
+    ["ya29", `.${random}`],
+    ["1//0", random],
+    ["GOCSPX", `-${random}`],
+    ["aws_secret_access", `_key = wJalrXUtnFEMI/K7MDENG+bPxRfiCYzz1234abcd`],
+    ["-----BEGIN", ` RSA PRIVATE KEY-----\\nMII`],
+    ["key-data: ", base64("-----BEGIN PRIVATE KEY-----")],
+    ["Authorization: Basic ", base64("admin:hunter2")],
+    ['"auth": "', `${base64("me:hunter2")}"`],
+    ["//registry/:_authToken", "=abcdef123456"],
+    ["postgres://app", ":hunter2@db.example.com/app"],
+    ["encryption", "-key: ab12-cd34_ef56.gh78/ij90"],
+    ["tool --api", "-key a1b2c3d4e5f6a7b8c9d0"],
+    ["DB_PASSWORD", "=Hunter2hunter"],
+  ]) {
+    const text = parts.join("");
+    assert.isTrue(hasSecret(text), parts[0]);
+    assert.isTrue(hasSecret([...text].join("\0")), `${parts[0]} in UTF-16`);
+  }
+  for (const text of [
+    "Authorization: Bearer <your-token>, or Basic Authentication with a password",
+    'const apiKey = process.env.OPENAI_API_KEY; // "sk-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"',
+    "postgres://user:password@localhost/app and password: string",
+    "The token is a random value. Keep every secret in ~/.config/app/credentials.",
+  ]) {
+    assert.isFalse(hasSecret(text), text);
+  }
+  assert.deepStrictEqual(
+    ["passwords.txt", "gmail_token.json", "prod.tfvars", "secrets", "kubeconfig", "SKILL.md"].map(
+      isSecretFileName,
+    ),
+    [true, true, true, true, true, false],
+  );
 });

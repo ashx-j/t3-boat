@@ -25,11 +25,10 @@ import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import * as Digest from "effect/crypto/Digest";
 
-import * as ServerConfig from "../config.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import { resolveClaudeHomePath } from "../provider/Drivers/ClaudeHome.ts";
 import { resolveCodexHomeLayout } from "../provider/Drivers/CodexHomeLayout.ts";
-import { rawAsset } from "../rawAsset.ts";
+import { rawAsset, runsFromSource } from "../rawAsset.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { encodeAgentFiles, packAgentFiles, toVmPaths, type AgentHomes } from "./AgentFilesPack.ts";
 import { agentSettingsPatch, reportAgentSettings } from "./AgentSettings.ts";
@@ -88,7 +87,6 @@ const make = Effect.gen(function* () {
   const templates = yield* BoatTemplateVm.BoatTemplateVm;
   const settings = yield* ServerSettings.ServerSettingsService;
   const path = yield* Path.Path;
-  const { devUrl } = yield* ServerConfig.ServerConfig;
   const environmentId = yield* (yield* ServerEnvironment.ServerEnvironment).getEnvironmentId;
   const context = yield* Effect.context<FileSystem.FileSystem | Path.Path | Digest.Digest>();
   const locks = yield* KeyedLock.make<string>();
@@ -104,7 +102,7 @@ const make = Effect.gen(function* () {
     ),
   );
 
-  /** Null on a dev server, which must not take the files of the person who runs it. */
+  /** Null on a development server, which must not take anything of the person who runs it. */
   const findHomes = Effect.fn("AgentFiles.findHomes")(function* (
     current: ServerSettingsValue,
   ): Effect.fn.Return<AgentHomes | null, never, Path.Path> {
@@ -112,7 +110,7 @@ const make = Effect.gen(function* () {
       const home = path.resolve(homeOverride.value);
       return { home, claude: path.join(home, ".claude"), codex: path.join(home, ".codex") };
     }
-    if (devUrl !== undefined) return null;
+    if (runsFromSource) return null;
     const home = yield* HostProcess.HomeDirectory;
     const environment = yield* HostProcess.Environment;
     /** The user's first account of an agent, and a variable as that account sees it. */
@@ -157,8 +155,8 @@ const make = Effect.gen(function* () {
       });
     }
     const homes = yield* findHomes(current);
+    if (homes === null) return { files: [], leftBehind: [] };
     const fromSettings = reportAgentSettings(current);
-    if (homes === null) return fromSettings;
     const { report } = yield* packAgentFiles(homes).pipe(Effect.provide(context));
     return {
       files: [...report.files, ...fromSettings.files],
@@ -221,6 +219,7 @@ const make = Effect.gen(function* () {
       if (!(yield* isSource)) return null;
       const current = yield* readSettings;
       const homes = yield* findHomes(current);
+      if (homes === null) return null;
       return (vm) => agentSettingsPatch(current, projectId, homes, vm);
     }),
   });

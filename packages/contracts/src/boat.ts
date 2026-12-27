@@ -137,7 +137,7 @@ const KnownBoatTemplate = Schema.Union([
     outdated: Schema.Boolean,
     /**
      * The environment id of the server whose agent files every thread VM gets. Without it nothing is
-     * handed over.
+     * handed over. This server is named only if its own user agreed to it with the current Boat key.
      */
     agentSource: Schema.optionalKey(EnvironmentId),
   }),
@@ -541,8 +541,15 @@ export class BoatThreadVmError extends Schema.TaggedError<BoatThreadVmError>()(
  * any other. False ends that for whichever server it is. Boat keeps the answer on the template, so
  * this fails with `template-missing` before cloud threads are set up.
  */
+/**
+ * `true` lets this server hand over its user's files, MCP secrets included, to every cloud VM. Every
+ * agent there can read them. `false` ends it for whichever server is the source.
+ */
 export const BoatSetAgentSourceInput = Schema.Struct({ enabled: Schema.Boolean });
 export type BoatSetAgentSourceInput = typeof BoatSetAgentSourceInput.Type;
+
+/** How many files of a skill `BoatAgentFile` names. */
+export const BOAT_AGENT_FILE_MAX_PATHS = 50;
 
 const agentFileFields = {
   /** Whose file or setting it is. */
@@ -581,6 +588,13 @@ export const BoatAgentFile = Schema.Struct({
   /** 0 for what T3 Code sends as a setting. */
   files: NonNegativeInt,
   sizeBytes: NonNegativeInt,
+  /** Where a skill's folder leads that is a link, from the home folder with `~/` in front. */
+  linksTo: Schema.optionalKey(Schema.String),
+  /**
+   * At most `BOAT_AGENT_FILE_MAX_PATHS` of a skill's files, from its folder. Those that are no
+   * Markdown come first, the largest in front, because one that should stay is among them.
+   */
+  paths: Schema.optionalKey(Schema.Array(Schema.String)),
 });
 export type BoatAgentFile = typeof BoatAgentFile.Type;
 
@@ -597,10 +611,14 @@ export const BoatAgentFileLeft = Schema.Struct({
       "too-large",
       /** Not under the home folder, so it has no place on a VM. */
       "outside-home",
-      /** A link in a skill that leads out of the skills. */
+      /** A link that leads out of its folder, or to a folder that holds the whole home folder. */
       "link-leaves-folder",
       /** Among the files that the agent itself writes, such as sessions and memory. */
       "agent-data",
+      /** What a program wrote for itself, such as a database, a log, a history or cookies. */
+      "local-data",
+      /** Its name starts with a dot. Tools keep settings and sign-ins in such files and folders. */
+      "hidden",
       /** A file type that has no meaning in that folder. */
       "unsupported-file",
       /** A folder among the skills without a `SKILL.md`. */
@@ -622,7 +640,11 @@ export const BoatAgentFileLeft = Schema.Struct({
 });
 export type BoatAgentFileLeft = typeof BoatAgentFileLeft.Type;
 
-/** What this server would hand over now, whether or not it is the source. */
+/**
+ * What this server would hand over now, whether or not it is the source. `leftBehind` has what the user
+ * could expect on a VM. It does not list what an agent writes for itself in its own folder, such as
+ * sign-ins, sessions, history and memory.
+ */
 export const BoatAgentFiles = Schema.Struct({
   files: Schema.Array(BoatAgentFile),
   leftBehind: Schema.Array(BoatAgentFileLeft),

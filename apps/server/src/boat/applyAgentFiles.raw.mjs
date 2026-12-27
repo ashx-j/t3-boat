@@ -10,6 +10,7 @@ import * as NodeZlib from "node:zlib";
 const home = process.env.HOME;
 const folder = NodePath.join(home, ".t3", "boat");
 const manifestFile = NodePath.join(folder, "agent-files.json");
+const TEMPORARY_PREFIX = "agent-files-";
 
 const readFile = (file) => {
   try {
@@ -32,7 +33,7 @@ const sumOf = (content) => NodeCrypto.createHash("sha256").update(content).diges
 // By a rename, so that nobody ever reads half a file. An agent may be running.
 const write = (file, content, mode) => {
   NodeFS.mkdirSync(NodePath.dirname(file), { recursive: true });
-  const temporary = NodePath.join(folder, `agent-files-${NodeCrypto.randomUUID()}`);
+  const temporary = NodePath.join(folder, `${TEMPORARY_PREFIX}${NodeCrypto.randomUUID()}`);
   try {
     NodeFS.writeFileSync(temporary, content, { mode });
     NodeFS.renameSync(temporary, file);
@@ -129,6 +130,10 @@ const apply = ({ hash, files }) => {
 
 try {
   NodeFS.mkdirSync(folder, { recursive: true });
+  // Of a command that was killed. Only one runs at a time.
+  for (const name of NodeFS.readdirSync(folder)) {
+    if (name.startsWith(TEMPORARY_PREFIX)) NodeFS.rmSync(NodePath.join(folder, name));
+  }
   if (process.env.T3_AGENT_FILES === "apply") {
     apply(JSON.parse(NodeZlib.gunzipSync(Buffer.from(NodeFS.readFileSync(0, "utf8"), "base64"))));
   } else {
