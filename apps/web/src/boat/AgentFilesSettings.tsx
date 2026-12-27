@@ -31,6 +31,7 @@ import { type EnvironmentPresentation, useEnvironmentLabel } from "../state/envi
 import { useEnvironmentQuery } from "../state/query";
 import { useEnvironmentScope } from "../state/session";
 import { useAtomCommand } from "../state/use-atom-command";
+import { ToolCheckRow } from "./ToolCheck";
 
 const AGENT_NAMES: Readonly<Record<BoatAgentFile["agent"], string | null>> = {
   claude: "Claude",
@@ -172,6 +173,7 @@ export function AgentFilesSettings({
           <SettingsLoadingNotice />
         </div>
       )}
+      {isOn ? <ToolCheckRow environmentId={environmentId} /> : null}
     </SettingsSection>
   );
 }
