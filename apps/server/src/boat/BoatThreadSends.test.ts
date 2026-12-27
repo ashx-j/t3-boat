@@ -92,6 +92,7 @@ const layerLocalWork = Layer.effect(
 /** VMs that never take a message. A new `server` on the same disk is a restarted one. */
 const fakeVms = Effect.gen(function* () {
   const calls = yield* Queue.unbounded<"start" | "sign in">();
+  const lacksSettings: Array<EnvironmentId> = [];
   const server = (
     outcome: Outcome,
     {
@@ -108,6 +109,9 @@ const fakeVms = Effect.gen(function* () {
           report: Effect.never,
           handOver: () => Effect.never,
           settingsFor: () => settings,
+          missing: Stream.empty,
+          noteMissing: (environmentId, { settings }) =>
+            Effect.sync(() => void (settings && lacksSettings.push(environmentId))),
         }),
       ),
       Layer.provide(
@@ -124,7 +128,7 @@ const fakeVms = Effect.gen(function* () {
       ),
       Layer.provide(layerLocalWork),
     );
-  return { calls, server };
+  return { calls, lacksSettings, server };
 });
 
 const awaitSend = (phase: BoatThreadSend["state"]["phase"]) =>
@@ -283,7 +287,7 @@ it.effect("starts no other VM for a message that a VM may have, and reuses no id
 it.effect("goes on to the VM without the user's settings when they cannot be read", () =>
   Effect.gen(function* () {
     yield* saveNotes;
-    const { calls, server } = yield* fakeVms;
+    const { calls, lacksSettings, server } = yield* fakeVms;
     const unreadable = Effect.fail(
       new BoatThreadVmError({
         failure: { reason: "boat", problem: { reason: "key-unreadable" } },
@@ -294,5 +298,6 @@ it.effect("goes on to the VM without the user's settings when they cannot be rea
       Effect.provide(server(templateMissing, { ready: Effect.void, settings: unreadable })),
     );
     assert.deepStrictEqual(yield* Queue.clear(calls), ["start", "sign in"]);
+    assert.deepStrictEqual(lacksSettings, [ENVIRONMENT]);
   }).pipe(Effect.provide(layerServerDisk)),
 );

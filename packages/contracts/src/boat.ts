@@ -122,6 +122,18 @@ export const BoatSetUpTemplateInput = Schema.Struct({
 });
 export type BoatSetUpTemplateInput = typeof BoatSetUpTemplateInput.Type;
 
+export const BoatAgentSourceEnd = readUnknownAs(
+  Schema.Literals([
+    /** The agreement was for another Boat API key. */
+    "key-changed",
+    /** Another machine became the source or switched it off, or the template was made anew. */
+    "changed-elsewhere",
+    "unknown",
+  ]),
+  "unknown",
+);
+export type BoatAgentSourceEnd = typeof BoatAgentSourceEnd.Type;
+
 const KnownBoatTemplate = Schema.Union([
   /** No key is saved, or Boat has not been asked yet. */
   Schema.Struct({ status: Schema.Literals(["no-key", "checking", "missing"]) }),
@@ -141,6 +153,8 @@ const KnownBoatTemplate = Schema.Union([
      * handed over. This server is named only if its own user agreed to it with the current Boat key.
      */
     agentSource: Schema.optionalKey(EnvironmentId),
+    /** Why this server stopped being the source without its user saying so. Gone once they decide. */
+    agentSourceEnded: Schema.optionalKey(BoatAgentSourceEnd),
   }),
   Schema.Struct({
     status: Schema.Literal("failed"),
@@ -194,11 +208,6 @@ export const BoatThreadVm = Schema.Struct({
     ]),
     { phase: "booting" },
   ),
-  /**
-   * True when this server is the source of the agent files and could not give them to the VM. The
-   * thread works without them.
-   */
-  agentFilesMissing: Schema.optionalKey(Schema.Boolean),
 });
 export type BoatThreadVm = typeof BoatThreadVm.Type;
 
@@ -288,11 +297,6 @@ export const BoatThreadSend = Schema.Struct({
   group: Schema.NullOr(ThreadGroup).pipe(Schema.withDecodingDefault(Effect.succeed(null))),
   /** Null when the send did not ask for it. */
   localWork: Schema.NullOr(BoatLocalWork).pipe(Schema.withDecodingDefault(Effect.succeed(null))),
-  /**
-   * True when this server is the source of the agent files and the VM did not get its T3 settings, such
-   * as the MCP servers. The thread works without them. Known once the message leaves.
-   */
-  agentSettingsMissing: Schema.optionalKey(Schema.Boolean),
   state: readUnknownAs(
     Schema.Union([
       Schema.Struct({
@@ -313,6 +317,19 @@ export const BoatThreadSend = Schema.Struct({
 });
 export type BoatThreadSend = typeof BoatThreadSend.Type;
 
+/**
+ * A VM that this server, as the source, could not give everything. Its thread works without it, and
+ * the next wake through this server tries again.
+ */
+export const BoatAgentFilesMissing = Schema.Struct({
+  environmentId: EnvironmentId,
+  /** The instructions, skills and other files. */
+  files: Schema.Boolean,
+  /** T3 Code's settings, such as the MCP servers. */
+  settings: Schema.Boolean,
+});
+export type BoatAgentFilesMissing = typeof BoatAgentFilesMissing.Type;
+
 /** Sent whole at the start and after each change. */
 export const BoatCloudState = Schema.Struct({
   template: BoatTemplate,
@@ -323,6 +340,10 @@ export const BoatCloudState = Schema.Struct({
    * paired with it. One that disappears without having been `sent` was discarded.
    */
   sends: Schema.Array(BoatThreadSend).pipe(Schema.withDecodingDefault(Effect.succeed([]))),
+  /** What this server knows since it started. */
+  agentFilesMissing: Schema.Array(BoatAgentFilesMissing).pipe(
+    Schema.withDecodingDefault(Effect.succeed([])),
+  ),
 });
 export type BoatCloudState = typeof BoatCloudState.Type;
 

@@ -47,6 +47,7 @@ import { BOAT_LABEL, boatServerVersion, extraLabels } from "./boatLabels.ts";
 import * as BoatTemplateVm from "./BoatTemplateVm.ts";
 import { decodeThreadVmRecord, THREAD_VM_RECORD_FILE } from "./ThreadVmRecord.ts";
 import { encodeThreadVmRequest, THREAD_VM_REQUEST_VARIABLE } from "./ThreadVmRequest.ts";
+import { connect, handOverSettings } from "./VmClient.ts";
 
 /** Covers a VM whose T3 Code never comes up. The server on a VM moves it on while there is work. */
 const DEFAULT_AUTO_STOP = Duration.hours(1);
@@ -76,6 +77,9 @@ const ACCEPTS_COMMANDS: ReadonlySet<string> = new Set(["ready", "idle", "running
 
 /** A client redeems the link at once. Boat keeps what a command printed for a day. */
 const PAIRING_TTL = "1m";
+/** For a VM that woke and gets newer settings. */
+const SETTINGS_SESSION_MINUTES = 5;
+const SETTINGS_LIMIT = "2 minutes";
 const REVOKE_TIMEOUT = "20 seconds";
 
 const T3 = 'PATH="$HOME/.local/bin:$PATH" t3';
@@ -93,6 +97,7 @@ export const quote = (value: string) => `'${value.replaceAll("'", `'\\''`)}'`;
 
 /** A short sign-in of this server on a VM, as an ordinary client. */
 export interface BoatVmSession {
+  readonly sandboxId: string;
   readonly address: string;
   readonly token: Redacted.Redacted;
   /** The branch that was asked for, as the VM's checkout names it. Null when it has none such. */
@@ -619,17 +624,12 @@ const make = Effect.gen(function* () {
     }),
   );
 
-  const report = (
-    input: BoatStartThreadVmInput,
-    state: BoatThreadVm["state"],
-    agentFilesMissing = false,
-  ) =>
+  const report = (input: BoatStartThreadVmInput, state: BoatThreadVm["state"]) =>
     SubscriptionRef.update(vms, (current) =>
       new Map(current).set(input.environmentId, {
         environmentId: input.environmentId,
         projectId: input.projectId,
         state,
-        ...(agentFilesMissing ? { agentFilesMissing } : {}),
       }),
     );
 
@@ -645,11 +645,14 @@ const make = Effect.gen(function* () {
       const vm = yield* reach({ sandboxId, environmentId, existed, repairs: true });
       yield* report(input, { phase: "cloning" });
       // An agent reads its instructions when it starts, so they have to be there before a thread is.
-      const [, hasAgentFiles] = yield* Effect.all(
-        [awaitProject(vm, input.projectId), agentFiles.handOver(sandboxId)],
+      yield* Effect.all(
+        [
+          awaitProject(vm, input.projectId),
+          agentFiles.handOver({ sandboxId, environmentId, isNew: !existed }),
+        ],
         { concurrency: "unbounded" },
       );
-      yield* report(input, { phase: "ready" }, !hasAgentFiles);
+      yield* report(input, { phase: "ready" });
     },
     (effect, input) =>
       effect.pipe(
@@ -690,10 +693,89 @@ const make = Effect.gen(function* () {
     yield* locks.withLock(environmentId, prepare(input)).pipe(Effect.forkIn(scope));
   });
 
+  type ReachedVm = Effect.Success<ReturnType<typeof reach>>;
+  type SignInInput = Parameters<BoatThreadVms["Service"]["signIn"]>[0];
+  const issueSession = Effect.fn("BoatThreadVms.issueSession")(function* (
+    { sandboxId, address, earlier }: ReachedVm,
+    { branch, changesSettings = false, ttlMinutes }: Omit<SignInInput, "environmentId" | "repairs">,
+  ) {
+    if (earlier?.workspacePath == null) return yield* failed("vm-failed");
+    const enterProject = `cd ${quote(earlier.workspacePath)}`;
+    const { stdout, timedOut } = yield* run(
+      sandboxId,
+      [
+        enterProject,
+        findBranch(branch),
+        `${T3} auth session issue --scope orchestration:read --scope orchestration:operate${changesSettings ? CHANGE_SETTINGS : ""} --ttl ${ttlMinutes}m --label 'T3 Code send' --json`,
+      ].join(" && "),
+    ).pipe(Effect.mapError(fromBoat));
+    if (timedOut) return yield* failed("timed-out");
+    const lineEnd = stdout.indexOf("\n");
+    // The output holds the token, so nothing of it goes into the error.
+    const { sessionId, token } = yield* decodeSession(stdout.slice(lineEnd + 1)).pipe(
+      Effect.mapError(() => failed("vm-failed")),
+    );
+    return {
+      sandboxId,
+      sessionId,
+      address,
+      branch: stdout.slice(0, lineEnd).trim() || null,
+      token: Redacted.make(token),
+      run: (command: string) =>
+        run(sandboxId, `${enterProject} || exit\n${command}`, SESSION_COMMAND_TIMEOUT_SECONDS).pipe(
+          Effect.mapError(fromBoat),
+        ),
+    };
+  });
+
+  /** Waking stops when the caller leaves. This command does not, so its session is always revoked. */
+  const signInTo = (vm: ReachedVm, input: Omit<SignInInput, "environmentId" | "repairs">) =>
+    Effect.acquireRelease(issueSession(vm, input), ({ sandboxId, sessionId }) =>
+      run(sandboxId, `${T3} auth session revoke ${quote(sessionId)}`).pipe(
+        Effect.timeout(REVOKE_TIMEOUT),
+        Effect.ignore({ log: true }),
+      ),
+    );
+
+  /** Brings a VM that woke up to date, or takes back what it has when no server is the source. */
+  const refreshAgentFiles = Effect.fn("BoatThreadVms.refreshAgentFiles")(
+    function* (vm: ReachedVm) {
+      const { sandboxId, environmentId, earlier } = vm;
+      yield* agentFiles.handOver({ sandboxId, environmentId, isNew: false });
+      if (earlier?.workspacePath == null) return;
+      const settings = yield* agentFiles.settingsFor(earlier.projectId);
+      const hasSettings =
+        settings === null ||
+        (yield* Effect.gen(function* () {
+          // Most wakes end here, without a sign-in.
+          if (yield* settings.isOnVm(sandboxId)) return true;
+          const session = yield* signInTo(vm, {
+            ttlMinutes: SETTINGS_SESSION_MINUTES,
+            branch: null,
+            changesSettings: true,
+          });
+          return yield* handOverSettings(yield* connect(session), sandboxId, settings);
+        }).pipe(
+          Effect.scoped,
+          Effect.timeout(SETTINGS_LIMIT),
+          Effect.catchCause((cause) =>
+            Effect.logWarning("A cloud VM's settings are not up to date", {
+              sandboxId,
+              cause,
+            }).pipe(Effect.as(false)),
+          ),
+        ));
+      yield* agentFiles.noteMissing(environmentId, {
+        settings: !hasSettings && settings?.takesBack === false,
+      });
+    },
+    Effect.ignore({ log: true }),
+  );
+
   /** Runs `use` with the VM awake and nothing else working on it. */
   const withVm = <A, E>(
     environmentId: EnvironmentId,
-    use: (vm: Effect.Success<ReturnType<typeof reach>>) => Effect.Effect<A, E>,
+    use: (vm: ReachedVm) => Effect.Effect<A, E>,
     repairs = true,
   ) =>
     locks.withLock(
@@ -708,7 +790,7 @@ const make = Effect.gen(function* () {
           repairs,
         });
         if (powerOf(sandbox) !== "awake") {
-          yield* agentFiles.handOver(sandbox.id).pipe(Effect.forkIn(scope));
+          yield* refreshAgentFiles(reached).pipe(Effect.forkIn(scope));
         }
         return yield* use(reached);
       }),
@@ -762,52 +844,11 @@ const make = Effect.gen(function* () {
     }
   });
 
-  type SignInInput = Parameters<BoatThreadVms["Service"]["signIn"]>[0];
-  const issueSession = Effect.fn("BoatThreadVms.issueSession")(function* (
-    { sandboxId, address, earlier }: Effect.Success<ReturnType<typeof reach>>,
-    { branch, changesSettings = false, ttlMinutes }: SignInInput,
-  ) {
-    if (earlier?.workspacePath == null) return yield* failed("vm-failed");
-    const enterProject = `cd ${quote(earlier.workspacePath)}`;
-    const { stdout, timedOut } = yield* run(
-      sandboxId,
-      [
-        enterProject,
-        findBranch(branch),
-        `${T3} auth session issue --scope orchestration:read --scope orchestration:operate${changesSettings ? CHANGE_SETTINGS : ""} --ttl ${ttlMinutes}m --label 'T3 Code send' --json`,
-      ].join(" && "),
-    ).pipe(Effect.mapError(fromBoat));
-    if (timedOut) return yield* failed("timed-out");
-    const lineEnd = stdout.indexOf("\n");
-    // The output holds the token, so nothing of it goes into the error.
-    const { sessionId, token } = yield* decodeSession(stdout.slice(lineEnd + 1)).pipe(
-      Effect.mapError(() => failed("vm-failed")),
-    );
-    return {
-      sandboxId,
-      sessionId,
-      address,
-      branch: stdout.slice(0, lineEnd).trim() || null,
-      token: Redacted.make(token),
-      run: (command: string) =>
-        run(sandboxId, `${enterProject} || exit\n${command}`, SESSION_COMMAND_TIMEOUT_SECONDS).pipe(
-          Effect.mapError(fromBoat),
-        ),
-    };
-  });
-
   const signIn = Effect.fn("BoatThreadVms.signIn")(function* (input: SignInInput) {
     const scope = yield* Scope.Scope;
     return yield* withVm(
       input.environmentId,
-      // Waking stops when the caller leaves. This command does not, so its session is always revoked.
-      (vm) =>
-        Effect.acquireRelease(issueSession(vm, input), ({ sandboxId, sessionId }) =>
-          run(sandboxId, `${T3} auth session revoke ${quote(sessionId)}`).pipe(
-            Effect.timeout(REVOKE_TIMEOUT),
-            Effect.ignore({ log: true }),
-          ),
-        ).pipe(Effect.provideService(Scope.Scope, scope)),
+      (vm) => signInTo(vm, input).pipe(Effect.provideService(Scope.Scope, scope)),
       input.repairs,
     );
   });

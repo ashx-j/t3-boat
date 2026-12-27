@@ -1,6 +1,7 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
+import type { McpServerConfig } from "@t3tools/contracts/agentTools";
 import { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { DEFAULT_SERVER_SETTINGS, type ServerSettings } from "@t3tools/contracts/settings";
@@ -335,6 +336,11 @@ const settingsWith = (settings: Partial<ServerSettings>): ServerSettings => ({
   ...settings,
 });
 
+const httpServer = (name: string, enabled = true) => ({
+  enabled,
+  transport: { type: "http" as const, url: `https://${name}.example.com/mcp`, headers: [] },
+});
+
 const decodeCommand = Schema.decodeUnknownSync(
   Schema.Struct({
     command: Schema.String,
@@ -400,7 +406,6 @@ const layerVm = (input: {
             label: Effect.succeed,
           }),
         ),
-        ServerSettingsService.layerTest({ boat: { apiKey: "boat_key" } }),
         ServerConfig.layerTest(process.cwd(), { prefix: "t3-agent-files-" }),
         Layer.succeed(
           ServerEnvironment.ServerEnvironment,
@@ -419,6 +424,7 @@ const layerVm = (input: {
       ),
     ),
     Layer.provide(ProcessRunner.layer),
+    Layer.provideMerge(ServerSettingsService.layerTest({ boat: { apiKey: "boat_key" } })),
     Layer.provideMerge(layerNode),
   );
 };
@@ -449,20 +455,40 @@ it.live("keeps a VM's files in step with the source, and leaves what somebody el
     const commands: Array<string> = [];
     const templateLabels: Record<string, string> = { "t3.role": "template" };
     const context = yield* Layer.build(layerVm({ vmHome, templateLabels, agentHome, commands }));
-    const handOver = Context.get(context, AgentFiles.AgentFiles).handOver("box-1");
+    const agentFiles = Context.get(context, AgentFiles.AgentFiles);
+    const templates = Context.get(context, BoatTemplateVm.BoatTemplateVm);
+    const environmentId = EnvironmentId.make("cloud-1");
+    const handOver = agentFiles.handOver({ sandboxId: "box-1", environmentId, isNew: false });
+    /** As a wake does it with a session, and which servers the VM has after it. */
+    const vmServers: Record<string, McpServerConfig> = { "of-the-vm": httpServer("vm") };
+    const handOverSettings = Effect.gen(function* () {
+      const settings = yield* agentFiles.settingsFor(ProjectId.make("project-1"));
+      if (settings === null || (yield* settings.isOnVm("box-1"))) return "nothing to do";
+      const vm = { settings: settingsWith({ mcpServers: vmServers }) };
+      const { patch, finish } = yield* settings.begin("box-1", vm);
+      for (const [name, server] of Object.entries(patch.mcpServers ?? {})) {
+        if (server === null) delete vmServers[name];
+        else vmServers[name] = server;
+      }
+      yield* finish;
+      return Object.keys(vmServers).toSorted();
+    });
+    const { updateSettings } = Context.get(context, ServerSettingsService.ServerSettingsService);
     const onVm = (file: string) =>
       fs.readFileString(`${vmHome}/.claude/${file}`).pipe(Effect.orElseSucceed(() => null));
 
-    yield* handOver;
     templateLabels["t3.agent-source"] = "server-2";
     yield* handOver;
+    assert.strictEqual(yield* handOverSettings, "nothing to do");
+    assert.deepStrictEqual(commands, []);
     // Somebody else set it, and the user of this server never agreed.
     templateLabels["t3.agent-source"] = SERVER;
     yield* handOver;
-    assert.deepStrictEqual(commands, []);
+    assert.strictEqual(yield* handOverSettings, "nothing to do");
+    assert.isNull(yield* onVm("skills/private-name/SKILL.md"));
 
-    yield* Context.get(context, BoatTemplateVm.BoatTemplateVm).setAgentSource({ enabled: true });
-    assert.isTrue(yield* handOver);
+    yield* templates.setAgentSource({ enabled: true });
+    yield* handOver;
     assert.strictEqual(
       yield* onVm("CLAUDE.md"),
       `Run ${vmHome}/.claude/x.sh, not ${agentHome}-old/x.sh`,
@@ -487,7 +513,7 @@ it.live("keeps a VM's files in step with the source, and leaves what somebody el
       ".claude/commands/b.md": "B, second version",
       ".claude/skills/private-name/notes": "A file now",
     });
-    assert.isTrue(yield* handOver);
+    yield* handOver;
     assert.isNull(yield* onVm("skills/gone/SKILL.md"));
     assert.strictEqual(yield* onVm("skills/gone/edited.md"), "Edited on the VM");
     assert.strictEqual(yield* onVm("commands/a.md"), "Edited on the VM");
@@ -503,20 +529,42 @@ it.live("keeps a VM's files in step with the source, and leaves what somebody el
       yield* fs.rename(`${agentHome}/.claude/${name}`, `${agentHome}/${name.replace("/", "-")}`);
       yield* writeTree(agentHome, { [`.claude/${name}`]: "-> nowhere" });
     }
-    assert.isTrue(yield* handOver);
+    yield* handOver;
     assert.strictEqual(yield* onVm("skills/private-name/SKILL.md"), "One");
     assert.strictEqual(yield* onVm("commands/b.md"), "B, second version");
     for (const name of unread) yield* fs.remove(`${agentHome}/.claude/${name}`);
     yield* writeTree(vmHome, { ".claude/skills/private-name/__pycache__/x.pyc": "Made here" });
-    assert.isTrue(yield* handOver);
+    yield* handOver;
     assert.isNull(yield* onVm("skills/private-name/SKILL.md"));
     assert.isNull(yield* onVm("commands/b.md"));
     // It comes back in spite of what its last run left there.
     yield* writeTree(agentHome, { ".claude/skills/private-name/SKILL.md": "Back" });
-    assert.isTrue(yield* handOver);
+    yield* handOver;
     assert.strictEqual(yield* onVm("skills/private-name/SKILL.md"), "Back");
 
+    yield* updateSettings({
+      mcpServers: { tracker: httpServer("tracker"), "of-the-vm": httpServer("source") },
+    });
+    assert.deepStrictEqual(yield* handOverSettings, ["of-the-vm", "tracker"]);
+    assert.strictEqual(yield* handOverSettings, "nothing to do");
+    yield* updateSettings({ mcpServers: { tracker: null, notes: httpServer("notes") } });
+    assert.deepStrictEqual(yield* handOverSettings, ["notes", "of-the-vm"]);
+
+    yield* templates.setAgentSource({ enabled: false });
+    yield* handOver;
+    assert.deepStrictEqual(yield* handOverSettings, ["of-the-vm"]);
+    assert.deepStrictEqual(vmServers["of-the-vm"], httpServer("vm"));
+    assert.isNull(yield* onVm("CLAUDE.md"));
+    assert.isNull(yield* onVm("skills/private-name/SKILL.md"));
+    assert.strictEqual(yield* onVm("skills/boat/SKILL.md"), "Boat's");
+    assert.strictEqual(yield* onVm("skills/gone/edited.md"), "Edited on the VM");
+    const before = commands.length;
+    yield* handOver;
+    assert.strictEqual(yield* handOverSettings, "nothing to do");
+    assert.strictEqual(commands.length, before + 2);
+
     // Boat keeps commands and their output.
+    assert.notInclude(commands.join("\n"), "of-the-vm");
     assert.notInclude(commands.join("\n"), "private-name");
   }).pipe(Effect.scoped, Effect.provide(layerNode)),
 );
@@ -567,13 +615,19 @@ it("sends a VM the user's servers and models, and nothing about this machine", (
     },
   });
   const onVm = { driver, config: { binaryPath: "/home/user/.t3/boat/claude" } };
-  const patch = agentSettingsPatch(settings, project, homesIn("/home/me"), {
-    homeDirectory: "/home/user",
-    settings: settingsWith({
-      providerInstances: { [claude]: onVm },
-      projectSettingsOverrides: { [project]: { defaultProjectScripts: [] } },
-    }),
-  });
+  const patch = agentSettingsPatch(
+    settings,
+    project,
+    homesIn("/home/me"),
+    {
+      homeDirectory: "/home/user",
+      settings: settingsWith({
+        providerInstances: { [claude]: onVm },
+        projectSettingsOverrides: { [project]: { defaultProjectScripts: [] } },
+      }),
+    },
+    [],
+  );
 
   assert.notInclude(JSON.stringify(patch), POISON);
   assert.deepStrictEqual(Object.keys(patch.mcpServers ?? {}), ["tracker", "script"]);
@@ -598,10 +652,7 @@ it("sends a VM the user's servers and models, and nothing about this machine", (
 
 it("gives a VM the servers of its project, and takes back what an earlier delivery left", () => {
   const project = ProjectId.make("project-1");
-  const http = (name: string, enabled = true) => ({
-    enabled,
-    transport: { type: "http" as const, url: `https://${name}.example.com/mcp`, headers: [] },
-  });
+  const http = httpServer;
   const command = {
     enabled: true,
     transport: { type: "stdio" as const, command: "watch", args: [], env: [] },
@@ -609,7 +660,13 @@ it("gives a VM the servers of its project, and takes back what an earlier delive
   const deliver = (vm: ServerSettings, source: Partial<ServerSettings>) =>
     applyServerSettingsPatch(
       vm,
-      agentSettingsPatch(settingsWith(source), project, homesIn("/home/me"), { settings: vm }),
+      agentSettingsPatch(
+        settingsWith(source),
+        project,
+        homesIn("/home/me"),
+        { settings: vm },
+        Object.keys(vm.mcpServers),
+      ),
     );
   const mcpServers = {
     everywhere: http("everywhere"),

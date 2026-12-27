@@ -130,31 +130,29 @@ const customModels = (settings: ServerSettings, driver: string) => {
 
 /**
  * What a VM's server is told with `server.updateSettings`. Takes only the settings that are named
- * here: never a path, a variable, a key of an agent or anything about this machine.
+ * here: never a path, a variable, a key of an agent or anything about this machine. The default
+ * settings take back what an earlier hand-over brought.
  */
 export function agentSettingsPatch(
   settings: ServerSettings,
   projectId: ProjectId,
   homes: AgentHomes,
   vm: Pick<ServerConfig, "settings" | "homeDirectory">,
+  /** The VM's MCP servers that came from the source earlier. The others are somebody's on the VM. */
+  fromSource: ReadonlyArray<string>,
 ): ServerSettingsPatch {
   const fitText =
     vm.homeDirectory === undefined ? (text: string) => text : toVmPaths(homes, vm.homeDirectory);
   // A thread's VM has one project, so it gets the servers of this project as its own.
-  const mcpServers = serversOnVm(
-    resolveProjectSettings(settings, projectId).settings.mcpServers,
-    fitText,
+  const ownOnVm = Object.keys(vm.settings.mcpServers).filter((name) => !fromSource.includes(name));
+  const mcpServers = Struct.omit(
+    serversOnVm(resolveProjectSettings(settings, projectId).settings.mcpServers, fitText),
+    ownOnVm,
   );
-  // Nobody has worked on the VM before its thread is there, so what it has came from an earlier try.
-  const removedServers = Object.keys(vm.settings.mcpServers).filter(
-    (name) => !Object.hasOwn(mcpServers, name),
-  );
+  const removedServers = fromSource.filter((name) => !Object.hasOwn(mcpServers, name));
   const overrides = settings.projectSettingsOverrides[projectId] ?? {};
   const forProject = {
-    ...Struct.omit(vm.settings.projectSettingsOverrides[projectId] ?? {}, [
-      ...PLAIN_SETTINGS,
-      "mcpServers",
-    ]),
+    ...Struct.omit(vm.settings.projectSettingsOverrides[projectId] ?? {}, PLAIN_SETTINGS),
     ...Struct.pick(
       overrides,
       PLAIN_SETTINGS.filter((key) => overrides[key] !== undefined),
@@ -179,9 +177,12 @@ export function agentSettingsPatch(
       ...mcpServers,
       ...Object.fromEntries(removedServers.map((name) => [name, null])),
     },
-    eagerMcpServers: Object.keys(mcpServers).filter((name) =>
-      mcpServerStartsEagerly(settings, projectId, name),
-    ),
+    eagerMcpServers: [
+      ...vm.settings.eagerMcpServers.filter((name) => ownOnVm.includes(name)),
+      ...Object.keys(mcpServers).filter((name) =>
+        mcpServerStartsEagerly(settings, projectId, name),
+      ),
+    ],
     disabledAgentMcpServers: settings.disabledAgentMcpServers,
     // Both replace what the VM has, so they start from that.
     ...(changesModels ? { providerInstances } : {}),

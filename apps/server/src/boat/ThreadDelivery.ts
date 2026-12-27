@@ -1,18 +1,13 @@
-import * as NodeWS from "@effect/platform-node/NodeWS";
 import type { ProjectId } from "@t3tools/contracts/baseSchemas";
 import { ATTACHMENT_UPLOAD_URL_TTL_MS } from "@t3tools/contracts/assets";
-import { BoatThreadSendFailure, type BoatKeptLaunch } from "@t3tools/contracts/boat";
+import type { BoatKeptLaunch } from "@t3tools/contracts/boat";
 import { ChatAttachmentId, type ChatAttachment } from "@t3tools/contracts/chatAttachment";
-import {
-  ORCHESTRATION_PROTOCOL_QUERY_PARAM,
-  ORCHESTRATION_PROTOCOL_VERSION,
-} from "@t3tools/contracts/environment";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import {
   ORCHESTRATION_V2_WS_METHODS,
   type OrchestrationV2ThreadLaunchError,
 } from "@t3tools/contracts/orchestrationV2";
-import { WS_METHODS, WsRpcGroup } from "@t3tools/contracts/rpc";
+import { WS_METHODS } from "@t3tools/contracts/rpc";
 import type { ServerConfig } from "@t3tools/contracts/server";
 import { remapComposerContextAttachments } from "@t3tools/shared/composerContextReferences";
 import { findProviderModel, replaceHiddenModel } from "@t3tools/shared/listedModels";
@@ -21,60 +16,34 @@ import { resolveNewThreadModelSelection } from "@t3tools/shared/usageLimits";
 import * as Clock from "effect/Clock";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
-import * as Layer from "effect/Layer";
 import type * as PlatformError from "effect/PlatformError";
 import * as Predicate from "effect/Predicate";
-import * as Redacted from "effect/Redacted";
 import * as Schedule from "effect/Schedule";
-import * as Schema from "effect/Schema";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientRequest from "effect/http/HttpClientRequest";
-import * as RpcClient from "effect/rpc/RpcClient";
-import * as RpcSerialization from "effect/rpc/RpcSerialization";
-import * as Socket from "effect/socket/Socket";
 
 import { attachmentRelativePath } from "../attachmentStore.ts";
 import * as OrchestratorMcp from "../mcp/OrchestratorMcpService.ts";
-import type * as AgentFiles from "./AgentFiles.ts";
+import type { SettingsHandOver } from "./AgentFiles.ts";
 import type { BoatVmSession } from "./BoatThreadVms.ts";
 import { BASE_MISSING, COMMIT_MISSING, GITHUB_SILENT, takeLocalWork } from "./LocalWork.ts";
 import type { LocalWorkStart } from "./ThreadVmLocalWork.ts";
 import { uploadOf } from "./ThreadSendRecord.ts";
+import {
+  CALL_TIMEOUT,
+  connect,
+  handOverSettings,
+  noAnswer,
+  ThreadDeliveryError,
+  type VmClient,
+} from "./VmClient.ts";
 
-const CALL_TIMEOUT = "30 seconds";
 const LAUNCH_TIMEOUT = "2 minutes";
 /** A new VM reports an agent a moment before it has the whole list of its models. */
 const MODELS_LIMIT = Duration.seconds(20);
 const MAX_MESSAGE_CHARS = 500;
 
-/** Has no cause, because the errors of these calls can hold the sign-in or an upload address. */
-export class ThreadDeliveryError extends Schema.TaggedError<ThreadDeliveryError>()(
-  "ThreadDeliveryError",
-  {
-    failure: BoatThreadSendFailure,
-    /** For a `refused` that can end without the user, so the delivery tries again. */
-    canPass: Schema.optionalKey(Schema.Boolean),
-  },
-) {
-  override get message(): string {
-    return `The cloud VM did not take the message (${this.failure.reason}).`;
-  }
-}
-
-/** Says what broke and no more, because the error itself can hold the sign-in. */
-const noAnswer = Effect.fnUntraced(function* (error: unknown) {
-  const names: Array<string> = [];
-  let current = error;
-  while (Predicate.isObject(current) && names.length < 4) {
-    names.push(
-      Predicate.hasProperty(current, "_tag") ? String(current._tag) : current.constructor.name,
-    );
-    current = Predicate.hasProperty(current, "reason") ? current.reason : undefined;
-  }
-  yield* Effect.logWarning("A call to a cloud VM got no answer", { error: names.join(" > ") });
-  return yield* new ThreadDeliveryError({ failure: { reason: "no-answer" } });
-});
 const refused = (message: string, canPass = false) =>
   new ThreadDeliveryError({
     failure: { reason: "refused", message: message.slice(0, MAX_MESSAGE_CHARS) },
@@ -175,30 +144,6 @@ export const resolveOnVm = Effect.fn("ThreadDelivery.resolveOnVm")(function* (
   };
 });
 
-/** Connects once. A lost connection fails every call on it, and the caller starts over. */
-const layerVmProtocol = ({ address, token }: BoatVmSession) => {
-  const url = new URL("/ws", address);
-  url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
-  url.searchParams.set(ORCHESTRATION_PROTOCOL_QUERY_PARAM, String(ORCHESTRATION_PROTOCOL_VERSION));
-  return RpcClient.layerProtocolSocket({
-    retryPolicy: Schedule.recurs(0),
-    pingTimeout: "15 seconds",
-  }).pipe(
-    Layer.provide(
-      Socket.layerWebSocket(url.toString(), {
-        headers: { authorization: `Bearer ${Redacted.value(token)}` },
-      }).pipe(Layer.provide(NodeWS.layerWebSocketConstructor)),
-    ),
-    Layer.provide(RpcSerialization.layerJson),
-  );
-};
-
-const connect = Effect.fnUntraced(function* (session: BoatVmSession) {
-  const context = yield* Layer.build(layerVmProtocol(session));
-  return yield* RpcClient.make(WsRpcGroup).pipe(Effect.provide(context));
-});
-type VmClient = Effect.Success<ReturnType<typeof connect>>;
-
 const clientHasThread = (client: VmClient, threadId: BoatKeptLaunch["threadId"]) =>
   client[ORCHESTRATION_V2_WS_METHODS.getThreadTitles]({ threadIds: [threadId] }).pipe(
     Effect.timeout(CALL_TIMEOUT),
@@ -214,32 +159,6 @@ export const hasThread = Effect.fn("ThreadDelivery.hasThread")(
   Effect.scoped,
   Effect.catchDefect(noAnswer),
 );
-
-/** The change to a VM's settings, or null when this server has none to make. */
-type SettingsPatch = Effect.Success<ReturnType<AgentFiles.AgentFiles["Service"]["settingsFor"]>>;
-
-/** Gives the VM the user's settings, or returns false when it refuses them. */
-const handOverSettings = Effect.fn("ThreadDelivery.handOverSettings")(function* (
-  client: VmClient,
-  settingsPatch: NonNullable<SettingsPatch>,
-) {
-  const config = yield* client[WS_METHODS.serverGetConfig]({}).pipe(
-    Effect.timeout(CALL_TIMEOUT),
-    Effect.catch(noAnswer),
-  );
-  return yield* client[WS_METHODS.serverUpdateSettings]({ patch: settingsPatch(config) }).pipe(
-    Effect.timeout(CALL_TIMEOUT),
-    Effect.as(true),
-    Effect.catchTags({ RpcClientError: noAnswer, TimeoutError: noAnswer }),
-    Effect.catchIf(
-      (error) => error._tag !== "ThreadDeliveryError",
-      ({ _tag }) =>
-        Effect.logWarning("A cloud VM refused the user's settings", { error: _tag }).pipe(
-          Effect.as(false),
-        ),
-    ),
-  );
-});
 
 interface DeliveryFile {
   readonly attachment: ChatAttachment;
@@ -313,11 +232,11 @@ export const deliver = Effect.fn("ThreadDelivery.deliver")(
     readonly launch: BoatKeptLaunch;
     readonly driver: string | null;
     readonly files: ReadonlyArray<DeliveryFile>;
-    readonly settingsPatch: SettingsPatch;
+    readonly settings: SettingsHandOver | null;
     readonly localWork: DeliveryLocalWork;
     /** Runs just before the launch leaves, after which the VM may have it. */
     readonly beforeLaunch: (outcome: {
-      readonly settingsRefused: boolean;
+      readonly hasSettings: boolean;
     }) => Effect.Effect<void, ThreadDeliveryError>;
   }) {
     const { launch, localWork, projectId, session } = input;
@@ -332,8 +251,9 @@ export const deliver = Effect.fn("ThreadDelivery.deliver")(
         : notOnGitHub(asked);
     }
     // First, because the thread can need a model that only they name.
-    const settingsRefused =
-      input.settingsPatch !== null && !(yield* handOverSettings(client, input.settingsPatch));
+    const hasSettings =
+      input.settings === null ||
+      (yield* handOverSettings(client, session.sandboxId, input.settings));
     const readConfig = client[WS_METHODS.serverGetConfig]({}).pipe(
       Effect.timeout(CALL_TIMEOUT),
       Effect.catch(noAnswer),
@@ -374,7 +294,7 @@ export const deliver = Effect.fn("ThreadDelivery.deliver")(
     }
     const { context, ...message } = launch.initialMessage;
     const onVm = remapComposerContextAttachments(context, message.attachments, attachments);
-    yield* input.beforeLaunch({ settingsRefused });
+    yield* input.beforeLaunch({ hasSettings });
     yield* client[ORCHESTRATION_V2_WS_METHODS.launchThread]({
       ...launch,
       ...choice,

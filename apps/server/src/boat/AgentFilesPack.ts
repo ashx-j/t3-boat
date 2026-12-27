@@ -188,33 +188,36 @@ export function toVmPaths({ home, claude, codex }: AgentHomes, vmHome: string) {
   return (text: string) => text.replaceAll(paths, (from) => replacements.get(from) ?? from);
 }
 
-const KEEPS_NOTHING: AgentFilesPack["keeps"] = { paths: [], imports: false };
+export const KEEPS_NOTHING: AgentFilesPack["keeps"] = { paths: [], imports: false };
 
 const gzip = NodeUtil.promisify(NodeZlib.gzip);
+const gzipJson = (value: object) => gzip(JSON.stringify(value));
 
-const toJson = (
+const toInput = (
   { files, hash, keeps }: Pick<AgentFilesPack, "files" | "hash" | "keeps">,
   fitText: (text: string) => string,
-) =>
-  JSON.stringify({
-    hash,
-    keeps,
-    files: files.map(({ path, executable, content }) => {
-      const text = textOf(content);
-      return text === undefined
-        ? { path, executable, base64: Buffer.from(content).toString("base64") }
-        : { path, executable, text: fitText(text) };
-    }),
-  });
+) => ({
+  hash,
+  keeps,
+  files: files.map(({ path, executable, content }) => {
+    const text = textOf(content);
+    return text === undefined
+      ? { path, executable, base64: Buffer.from(content).toString("base64") }
+      : { path, executable, text: fitText(text) };
+  }),
+});
 
 /** The standard input of `applyAgentFiles.raw.mjs`. Compresses it outside of the event loop. */
-export const encodeAgentFiles = Effect.fn("AgentFiles.encode")(function* (
-  pack: Pick<AgentFilesPack, "files" | "hash" | "keeps">,
-  fitText: (text: string) => string = (text) => text,
-) {
-  const compressed = yield* Effect.promise(() => gzip(toJson(pack, fitText)));
+export const encodeScriptInput = Effect.fn("AgentFiles.encodeInput")(function* (input: object) {
+  const compressed = yield* Effect.promise(() => gzipJson(input));
   return compressed.toString("base64");
 });
+
+/** The same for its `apply`. */
+export const encodeAgentFiles = (
+  pack: Pick<AgentFilesPack, "files" | "hash" | "keeps">,
+  fitText: (text: string) => string = (text) => text,
+) => encodeScriptInput(toInput(pack, fitText));
 
 /**
  * Reads the user's own files out of the agents' folders. Takes only what is listed here by name, so

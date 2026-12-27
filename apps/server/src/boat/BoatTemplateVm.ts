@@ -3,6 +3,7 @@ import * as NodeUtil from "node:util";
 import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
   BoatThreadVmError,
+  type BoatAgentSourceEnd,
   type BoatSetAgentSourceInput,
   type BoatSetUpTemplateInput,
   type BoatTemplate,
@@ -88,16 +89,21 @@ const agentSourceOf = (template: BoatApi.BoatSandbox | undefined) => {
   return source ? EnvironmentId.make(source) : null;
 };
 
-const sourceIdOf = (template: BoatApi.BoatSandbox | undefined) =>
-  template?.labels[BOAT_LABEL.agentSourceId] ?? "";
+const sourceIdOf = (template: BoatApi.BoatSandbox) =>
+  template.labels[BOAT_LABEL.agentSourceId] ?? "";
 
 const sourceLabels = (source: EnvironmentId, id: string) => ({
   [BOAT_LABEL.agentSource]: source,
   [BOAT_LABEL.agentSourceId]: id,
 });
 
-const withSource = (agentSource: EnvironmentId | null) =>
-  agentSource === null ? {} : { agentSource };
+const withSource = (input: {
+  readonly source: EnvironmentId | null;
+  readonly ended?: BoatAgentSourceEnd | undefined;
+}) => ({
+  ...(input.source === null ? {} : { agentSource: input.source }),
+  ...(input.ended === undefined ? {} : { agentSourceEnded: input.ended }),
+});
 
 interface TemplateState {
   readonly template: BoatTemplate;
@@ -127,10 +133,10 @@ export class BoatTemplateVm extends Context.Service<
       BoatThreadVmError
     >;
     /**
-     * Asks Boat which server the agent files come from. Null for none, without a template, and for this
-     * server when its own user has not agreed to it.
+     * Asks Boat which server the agent files come from. Null for none, and for this server when its own
+     * user has not agreed to it. Undefined without a template, which says nothing about it.
      */
-    readonly agentSource: Effect.Effect<EnvironmentId | null, BoatThreadVmError>;
+    readonly agentSource: Effect.Effect<EnvironmentId | null | undefined, BoatThreadVmError>;
     /** Makes this server the source, or ends that for whichever server it is. */
     readonly setAgentSource: (
       input: BoatSetAgentSourceInput,
@@ -193,17 +199,17 @@ const make = Effect.gen(function* () {
     }),
   );
 
+  /** The source that counts, and why this server no longer is it. */
   const confirmedSource = Effect.fn("BoatTemplateVm.confirmedSource")(function* (
-    template: BoatApi.BoatSandbox | undefined,
+    template: BoatApi.BoatSandbox,
   ) {
     const source = agentSourceOf(template);
-    if (template === undefined) return null;
-    if (source === environmentId) {
-      return (yield* consent.has(yield* readKey, sourceIdOf(template))) ? source : null;
-    }
-    // Somebody ended it elsewhere, so that the label alone does not bring it back.
-    yield* consent.withdraw;
-    return source;
+    const isNamed = source === environmentId;
+    const { holds, ended } = yield* consent.check(
+      yield* readKey,
+      isNamed ? sourceIdOf(template) : null,
+    );
+    return { source: isNamed && !holds ? null : source, ended };
   });
 
   const describe = Effect.fn("BoatTemplateVm.describe")(function* (
@@ -357,12 +363,14 @@ const make = Effect.gen(function* () {
         Effect.map(({ newest }) => newest),
         Effect.orElseSucceed(() => undefined),
       );
-      const agentSource = yield* confirmedSource(newest);
+      const agentSource = newest === undefined ? { source: null } : yield* confirmedSource(newest);
       yield* boat.updateSandbox({
         sandboxId,
         labels: {
           ...finishedLabels,
-          ...(agentSource === null ? {} : sourceLabels(agentSource, sourceIdOf(newest))),
+          ...(newest === undefined || agentSource.source === null
+            ? {}
+            : sourceLabels(agentSource.source, sourceIdOf(newest))),
         },
       });
       return agentSource;
@@ -544,7 +552,11 @@ const make = Effect.gen(function* () {
       Effect.withSpan("BoatTemplateVm.find"),
     ),
     agentSource: list.pipe(
-      Effect.flatMap(({ newest }) => confirmedSource(newest)),
+      Effect.flatMap(({ newest }) =>
+        newest === undefined
+          ? Effect.undefined
+          : Effect.map(confirmedSource(newest), ({ source }) => source),
+      ),
       Effect.mapError(fromBoat),
       Effect.withSpan("BoatTemplateVm.agentSource"),
     ),

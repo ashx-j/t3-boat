@@ -1,7 +1,6 @@
 // Applies the user's agent files on a Boat VM. AgentFiles.ts runs this there through Boat's exec, so a
-// VM with an older T3 Code works too. T3_AGENT_FILES is `read`, which prints the home folder and the
-// hash of what is there, or `apply`, which takes the files from standard input. Boat keeps the output
-// for a day, so it never names a file.
+// VM with an older T3 Code works too. T3_AGENT_FILES names the action. Boat keeps the output for a day,
+// so it never names a file or a server. What has names comes from standard input.
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
@@ -10,6 +9,7 @@ import * as NodeZlib from "node:zlib";
 const home = process.env.HOME;
 const folder = NodePath.join(home, ".t3", "boat");
 const manifestFile = NodePath.join(folder, "agent-files.json");
+const settingsFile = NodePath.join(folder, "agent-settings.json");
 const TEMPORARY_PREFIX = "agent-files-";
 
 const readFile = (file) => {
@@ -150,6 +150,31 @@ const apply = ({ hash, files, keeps }) => {
   writeManifest({ hash, files: after });
 };
 
+/**
+ * Lists the MCP servers in T3 Code's settings here that the source brought. `sum` stands for the
+ * settings of the last hand-over that finished, and null for none.
+ */
+const keepSettings = ({ sum, onVm, servers }) => {
+  const saved = JSON.parse(readFile(settingsFile) ?? "null");
+  const save = (next) => write(settingsFile, JSON.stringify(next), 0o600);
+  // Asks whether these settings are there.
+  if (servers === undefined) return { isCurrent: (saved === null ? null : saved.sum) === sum };
+  // After a change.
+  if (onVm === undefined) {
+    if (sum === null) NodeFS.rmSync(settingsFile, { force: true });
+    else save({ sum, servers });
+    return {};
+  }
+  // Before a change. A new server with the name of one that somebody put here is not listed.
+  const known = saved?.servers ?? [];
+  const added = servers.filter((name) => !known.includes(name) && !onVm.includes(name));
+  save({ sum: "", servers: [...known, ...added] });
+  return { fromSource: onVm.map((name) => known.includes(name)) };
+};
+
+const readInput = () =>
+  JSON.parse(NodeZlib.gunzipSync(Buffer.from(NodeFS.readFileSync(0, "utf8"), "base64")));
+
 try {
   NodeFS.mkdirSync(folder, { recursive: true });
   // Of a command that was killed. Only one runs at a time.
@@ -157,9 +182,12 @@ try {
     if (name.startsWith(TEMPORARY_PREFIX)) NodeFS.rmSync(NodePath.join(folder, name));
   }
   if (process.env.T3_AGENT_FILES === "apply") {
-    apply(JSON.parse(NodeZlib.gunzipSync(Buffer.from(NodeFS.readFileSync(0, "utf8"), "base64"))));
+    apply(readInput());
+  } else if (process.env.T3_AGENT_FILES === "settings") {
+    console.log(JSON.stringify(keepSettings(readInput())));
   } else {
-    console.log(JSON.stringify({ home, hash: readManifest().hash }));
+    const { hash, files } = readManifest();
+    console.log(JSON.stringify({ home, hash, files: Object.keys(files).length }));
   }
 } catch (error) {
   console.error(`${error.syscall ?? error.name} ${error.code ?? ""}`);

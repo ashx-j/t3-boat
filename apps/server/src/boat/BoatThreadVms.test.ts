@@ -234,12 +234,13 @@ const fakeBoat = (options: {
         Layer.succeed(HttpClient.HttpClient, http),
         Layer.succeed(AgentFiles.AgentFiles, {
           report: Effect.never,
-          settingsFor: () => Effect.never,
-          handOver: (sandboxId) =>
+          settingsFor: () => Effect.succeed(null),
+          handOver: ({ sandboxId }) =>
             Effect.sync(() => {
               sandboxes.get(sandboxId)!.handOvers++;
-              return true;
             }),
+          missing: Stream.empty,
+          noteMissing: () => Effect.void,
         }),
         Layer.succeed(BoatTemplateVm.BoatTemplateVm, {
           changes: Stream.empty,

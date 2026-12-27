@@ -4500,10 +4500,16 @@ const layerWsRpc = (
           [WS_METHODS.serverCheckSecretSource]: (input) => secretCheck.check(input.source),
           [WS_METHODS.boatAccount]: (input) => boatAccount.read(input),
           [WS_METHODS.boatSubscribe]: () =>
-            Stream.zipLatestWith(
+            Stream.zipLatestAll(
               boatTemplateVm.changes,
               boatThreadSends.changes,
-              (template, threads) => ({ template, ...threads }),
+              agentFiles.missing,
+            ).pipe(
+              Stream.map(([template, threads, agentFilesMissing]) => ({
+                template,
+                ...threads,
+                agentFilesMissing,
+              })),
             ),
           [WS_METHODS.boatSetUpTemplate]: (input) => boatTemplateVm.setUp(input),
           [WS_METHODS.boatReadAgentFiles]: () => agentFiles.report,

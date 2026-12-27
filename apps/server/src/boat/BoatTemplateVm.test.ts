@@ -263,12 +263,16 @@ it.effect("is the source of the agent files only while its own user wants that",
     assert.isNull(yield* agentSource);
     yield* updateSettings({ boat: { apiKey: "boat_key" } });
     assert.isNull(yield* agentSource);
+    assert.include(yield* read, { agentSourceEnded: "key-changed" });
 
     // Another server became the source while this one was off, and somebody set the label back.
     yield* setAgentSource({ enabled: true });
     const { labels } = boat.sandboxes.get("current")!;
     boat.sandboxes.set("current", { labels: { ...labels, "t3.agent-source-id": "another" } });
     assert.isNull(yield* agentSource);
+    assert.include(yield* read, { agentSourceEnded: "changed-elsewhere" });
+    yield* setAgentSource({ enabled: false });
+    assert.notProperty(yield* read, "agentSourceEnded");
 
     const key = { provider: SecretProviderId.make("vault"), reference: "boat-key" };
     boat.secrets.set(key.reference, "boat_key");

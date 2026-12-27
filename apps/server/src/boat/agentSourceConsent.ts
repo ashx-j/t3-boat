@@ -1,4 +1,5 @@
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { BoatAgentSourceEnd } from "@t3tools/contracts/boat";
 import type { SettingsSecretValue } from "@t3tools/contracts/settingsSecretValue";
 import * as SecretResolver from "@t3tools/secret-provider-core/server/SecretResolver";
 import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
@@ -6,6 +7,7 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import * as Schema from "effect/Schema";
 import * as Digest from "effect/crypto/Digest";
 import * as Hex from "effect/encoding/Hex";
 
@@ -15,8 +17,17 @@ import { requireSettingsSecret } from "../secrets/settingsSecretValue.ts";
 /** In the server's state folder. */
 export const AGENT_SOURCE_CONSENT_FILE = "boat-agent-source";
 
-/** Differs for every server, Boat key and agreement. The template's label has the id of the last. */
-export const agentSourceConsent = Effect.fn("agentSourceConsent")(function* (
+const Consent = Schema.fromJsonString(
+  Schema.Union([
+    /** `id` is the one in the template's label. `sum` differs for every server, Boat key and id. */
+    Schema.Struct({ id: Schema.String, sum: Schema.String }),
+    Schema.Struct({ ended: Schema.Literals(["key-changed", "changed-elsewhere"]) }),
+  ]),
+);
+const decodeConsent = Schema.decodeUnknownEffect(Consent);
+const encodeConsent = Schema.encodeEffect(Consent);
+
+const sumOf = Effect.fn("agentSourceConsent.sum")(function* (
   environmentId: EnvironmentId,
   key: string,
   id: string,
@@ -24,6 +35,16 @@ export const agentSourceConsent = Effect.fn("agentSourceConsent")(function* (
   const digest = yield* Digest.Digest;
   const content = new TextEncoder().encode([environmentId, key, id].join("\n"));
   return Hex.encode(yield* digest.digest(Digest.sha256, content).pipe(Effect.orDie));
+});
+
+/** The content of the file for an agreement. */
+export const agentSourceConsent = Effect.fn("agentSourceConsent")(function* (
+  environmentId: EnvironmentId,
+  key: string,
+  id: string,
+) {
+  const sum = yield* sumOf(environmentId, key, id);
+  return yield* encodeConsent({ id, sum }).pipe(Effect.orDie);
 });
 
 /**
@@ -39,23 +60,40 @@ export const makeAgentSourceConsent = Effect.fn("makeAgentSourceConsent")(functi
   const resolver = yield* SecretResolver.SecretResolver;
   const context = yield* Effect.context<FileSystem.FileSystem | Path.Path | Digest.Digest>();
   const filePath = path.join(stateDir, AGENT_SOURCE_CONSENT_FILE);
-  const withdraw = fs.remove(filePath, { force: true }).pipe(Effect.orDie);
+  const write = (contents: string) =>
+    writeFileStringAtomically({ filePath, contents }).pipe(Effect.orDie);
   return {
-    has: Effect.fn("AgentSourceConsent.has")(function* (key: SettingsSecretValue, id: string) {
-      const saved = yield* fs.readFileString(filePath).pipe(Effect.orElseSucceed(() => null));
-      if (saved === null) return false;
+    /**
+     * Compares the agreement with the id in the template's label, or null for a label that does not
+     * name this server. An agreement that no longer holds ends for good.
+     */
+    check: Effect.fn("AgentSourceConsent.check")(function* (
+      key: SettingsSecretValue,
+      labelId: string | null,
+    ): Effect.fn.Return<
+      { readonly holds: boolean; readonly ended?: BoatAgentSourceEnd },
+      never,
+      FileSystem.FileSystem | Path.Path | Digest.Digest
+    > {
+      const saved = yield* fs.readFileString(filePath).pipe(
+        Effect.flatMap(decodeConsent),
+        Effect.orElseSucceed(() => null),
+      );
+      if (saved === null) return { holds: false };
+      if ("ended" in saved) return { holds: false, ended: saved.ended };
       const secret = yield* requireSettingsSecret(resolver, key).pipe(Effect.option);
       // Its store can be locked, which says nothing about the agreement.
-      if (Option.isNone(secret)) return false;
-      if (saved === (yield* agentSourceConsent(environmentId, secret.value, id))) return true;
-      yield* withdraw;
-      return false;
+      if (Option.isNone(secret)) return { holds: false };
+      const isSameKey = saved.sum === (yield* sumOf(environmentId, secret.value, saved.id));
+      if (isSameKey && saved.id === labelId) return { holds: true };
+      const ended = isSameKey ? "changed-elsewhere" : "key-changed";
+      yield* write(yield* encodeConsent({ ended }).pipe(Effect.orDie));
+      return { holds: false, ended };
     }, Effect.provide(context)),
     give: Effect.fn("AgentSourceConsent.give")(function* (key: SettingsSecretValue, id: string) {
       const secret = yield* requireSettingsSecret(resolver, key);
-      const contents = yield* agentSourceConsent(environmentId, secret, id);
-      yield* writeFileStringAtomically({ filePath, contents }).pipe(Effect.orDie);
+      yield* write(yield* agentSourceConsent(environmentId, secret, id));
     }, Effect.provide(context)),
-    withdraw,
+    withdraw: fs.remove(filePath, { force: true }).pipe(Effect.orDie),
   };
 });
