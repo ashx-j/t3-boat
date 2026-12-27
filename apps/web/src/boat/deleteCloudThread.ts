@@ -50,7 +50,7 @@ const REFUSED = {
 const canDelete = (hostId: EnvironmentId) =>
   appAtomRegistry.get(boatEnvironment.deleteThreadCopy.permissionAtom(hostId));
 
-/** The user's machines. A stock one counts while it is off, because its Boat account may be in use by then. */
+/** The user's machines. A stock one counts while it is off, because its Boat account can still have the VM. */
 const readMachines = () =>
   [...appAtomRegistry.get(environmentCatalog.catalogValueAtom).entries].flatMap(
     ([hostId, entry]) => {
