@@ -11,8 +11,9 @@ import { useEffect, useRef } from "react";
 import { connectAwakeThreadVm, openThreadVm } from "../boat/connectThreadVms";
 import { isReadableAtom, useThreadCopyNotice } from "../boat/threadCopyNotice";
 import { isCopyOnlyAtom } from "../boat/threadSends";
+import { subscribeComposerInput } from "../lib/composerInput";
 import { isPageInView, subscribePageInView } from "../lib/documentActivity";
-import { isElementOfAnyWindow, useOwnerWindow } from "../lib/ownerWindow";
+import { useOwnerWindow } from "../lib/ownerWindow";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import type { EnvironmentPresentation } from "../state/environments";
 import { machineSleep } from "../state/machineSleep";
@@ -78,23 +79,7 @@ export function useWakeForThread(threadKey: string, environment: EnvironmentPres
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the draft also changes without the user, so only the browser's input events tell that someone types
   useEffect(() => {
     if (environmentId === null || !wakesByTyping) return;
-    const onInput = ({ target, type }: Event) => {
-      // Files that land on the messages go into the composer.
-      const area =
-        type === "drop"
-          ? "[data-chat-workspace-drop-target], [data-chat-composer-form]"
-          : "[data-chat-composer-form]";
-      if (isElementOfAnyWindow(target) && target.closest(area)) {
-        void wake({ environmentId });
-      }
-    };
-    const view = ownerWindow.document;
-    const events = ["beforeinput", "paste", "drop", "change"] as const;
-    // Captures, because the composer stops the paste of a picture.
-    for (const event of events) view.addEventListener(event, onInput, true);
-    return () => {
-      for (const event of events) view.removeEventListener(event, onInput, true);
-    };
+    return subscribeComposerInput(ownerWindow.document, () => void wake({ environmentId }));
   }, [environmentId, ownerWindow, wakesByTyping]);
 }
 

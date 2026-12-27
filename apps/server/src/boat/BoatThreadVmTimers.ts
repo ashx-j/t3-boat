@@ -16,6 +16,8 @@ const LOOK_INTERVAL_MS = Duration.toMillis("5 minutes");
 /** While a VM stops, and after a failure, so that one does not cost the run. */
 const SOON_MS = Duration.toMillis("1 minute");
 const LATE_MS = Duration.toMillis("10 minutes");
+/** Boat allows 12 starts a minute for the account, and the user's own must not fail for timers. */
+const MAX_WAKES_PER_MINUTE = 6;
 
 interface Tries {
   readonly wakesAt: string;
@@ -36,6 +38,7 @@ export const makeSweep = Effect.gen(function* () {
   let lookAt = 0;
   const lookBy = (at: number) => void (lookAt = Math.min(lookAt, at));
   const tries = new Map<EnvironmentId, Tries>();
+  let wokenAt: ReadonlyArray<number> = [];
 
   const wake = Effect.fn("BoatThreadVmTimers.wake")(function* (
     environmentId: EnvironmentId,
@@ -71,6 +74,8 @@ export const makeSweep = Effect.gen(function* () {
     // The Cloud page says why Boat cannot be asked.
     if (Option.isNone(answer)) return lookBy(now + SOON_MS);
     const vms = answer.value;
+    const minuteAgo = now - Duration.toMillis("1 minute");
+    wokenAt = wokenAt.filter((at) => at > minuteAgo && at <= now);
     for (const { environmentId, power, wakesAt } of vms) {
       // Its label can hold a timer that is due before the next look.
       if (power === "stopping") lookBy(now + SOON_MS);
@@ -83,6 +88,11 @@ export const makeSweep = Effect.gen(function* () {
         lookBy(nextAt);
         continue;
       }
+      if (wokenAt.length >= MAX_WAKES_PER_MINUTE) {
+        lookBy(Math.min(...wokenAt) + Duration.toMillis("1 minute"));
+        continue;
+      }
+      wokenAt = [...wokenAt, now];
       const count = known?.count ?? 0;
       tries.set(environmentId, { wakesAt, count, againAt: null });
       yield* wake(environmentId, wakesAt, count).pipe(Effect.forkIn(scope));
