@@ -210,27 +210,13 @@ that never paired with the VM. design.md has the decisions under "Finished threa
     overwrite each other's lists of arrived and deleted threads.
   - When the machine drops out during the first read of a copy, the page keeps loading and gives no
     reason.
-  - 4.3 has its place under the last message, in `timelineFooter` of `ChatView.tsx`.
 
-- [ ] **4.3 The work that GitHub lacks.** design.md has the decisions under "Work that GitHub lacks".
+- [x] **4.3 The work that GitHub lacks.** design.md has the decisions under "Work that GitHub lacks".
   - [x] The server. `ThreadWorkPack.ts` packs it on the VM, `BoatThreadCopies.ts` brings it home, and
         `boat.createThreadBranch` makes the branch.
-  - [ ] The app, together with 4.2. Only with the capability `boatThreadWork`.
-    - `work` on each entry of `copies` has the numbers for a line like "3 commits and 4 changed files are
-      only in the cloud". It is null for a VM with an older T3 Code, so say nothing then.
-    - `state` is `none`, `saved`, `coming`, `too-large` or `unreadable`. With the last two only the VM
-      has the newest work, so offer to wake it. `savedAt` is not null when this server has an earlier
-      version, and the button works for that too.
-    - `leftOut` names what stays on the VM and why, also with `none`. For `other-worktrees` the paths are
-      folders on the VM.
-    - The button calls `boat.createThreadBranch` with a project of the same `repository` and shows the
-      `branch` of the answer. With `created` false it was there already. With `isNewest` false the VM
-      has or may have newer work.
-    - `BoatThreadBranchError` has a `failure.reason` for each refusal. `not-here-yet` and
-      `github-unreachable` are worth another try, and `checkout-behind` is after a `git fetch`.
-    - Show the repository next to the button, because the VM names it. Say that the branch comes from the
-      VM unchecked, because a checkout can run what is in it.
-    - The call waits up to 30 seconds for newer work.
+  - [x] The app. `threadWork.ts` in client-runtime decides what to say and to offer, and
+        `ThreadWorkLine.tsx` in `apps/web/src/boat/` is the line with its panel. `useThreadLifecycle.tsx`
+        puts it under the last message.
   - Not done: the unpacked bundle can take about 1 GB of the server's disk until the call ends.
   - Not done: with `core.hooksPath` inside the repository, a checkout of the branch runs the branch's hooks.
 

@@ -111,6 +111,17 @@ export function isOnGitHub(identity: RepositoryIdentity | null | undefined): boo
   return identity != null && /^(ssh\.)?github\.com\//.test(repositoryGroupingKeyOf(identity));
 }
 
+/** Whether the folder of a project is a checkout of `repository`, such as `me/app`. */
+export const isCheckoutOf = (
+  identity: RepositoryIdentity | null | undefined,
+  repository: string,
+): boolean =>
+  identity != null &&
+  isOnGitHub(identity) &&
+  repositoryGroupingKeyOf(identity)
+    .toLowerCase()
+    .endsWith(`github.com/${repository.toLowerCase()}`);
+
 export interface CloudHost extends ScopedProjectRef {
   readonly isPrimary: boolean;
   /** Null when it cannot start VMs, or its answer is still on the way. */

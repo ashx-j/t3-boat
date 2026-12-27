@@ -120,6 +120,9 @@ const threadCopies = createThreadCopyAtoms({
 /** When the user's machines last heard from Boat what this VM does. */
 export const copyAskedAtAtom = threadCopies.askedAtAtom;
 
+/** Which of the user's connected machines have a copy of this VM's thread. */
+export const threadKeptByAtom = threadCopies.keptByAtom;
+
 /** Read the catalog, a connection or a snapshot here wherever a thread that still starts has to show. */
 export const threadSends = createThreadSendAtoms({
   catalogValueAtom: environmentCatalog.catalogValueAtom,

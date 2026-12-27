@@ -10,6 +10,7 @@ import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell
 import { threadRuntimeCanArchive } from "@t3tools/client-runtime/state/models";
 import { hasUnseenCompletion } from "@t3tools/client-runtime/state/thread-status";
 import type { Dispatch } from "react";
+import { useThreadWorkLine } from "../../boat/ThreadWorkLine";
 import type { ComposerThreadTarget } from "../../composerDraftStore";
 import type { ComposerHandleRef } from "../../composerHandleContext";
 import {
@@ -721,6 +722,7 @@ export function useThreadLifecycle(input: ThreadLifecycleInput) {
     : null;
   const snoozedUntil = activeThreadShell?.snoozedUntil ?? null;
   const settledAt = activeThreadShell?.settledAt ?? null;
+  const threadWorkLine = useThreadWorkLine(activeThreadRef);
   const threadStatusLine = activeThreadSnoozed ? (
     limitRecoveryHoldsSnooze ? null : (
       <SnoozedThreadStatusLine
@@ -874,6 +876,14 @@ export function useThreadLifecycle(input: ThreadLifecycleInput) {
     sendStandaloneCommand,
     setBranchMismatchDismissTick,
     showBranchMismatchBanner,
-    threadStatusLine,
+    threadStatusLine:
+      threadStatusLine === null || threadWorkLine === null ? (
+        (threadStatusLine ?? threadWorkLine)
+      ) : (
+        <>
+          {threadWorkLine}
+          {threadStatusLine}
+        </>
+      ),
   };
 }

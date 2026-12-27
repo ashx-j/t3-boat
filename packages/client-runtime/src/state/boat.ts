@@ -142,6 +142,10 @@ export function createBoatEnvironmentAtoms<R, E>(
       label: "environment-data:boat:delete-thread-copy",
       tag: WS_METHODS.boatDeleteThreadCopy,
     }),
+    createThreadBranch: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:boat:create-thread-branch",
+      tag: WS_METHODS.boatCreateThreadBranch,
+    }),
     /** What GitHub lacks of a draft's base. Runs Git, so only for a draft that goes to Cloud, on each mount. */
     localWork: createEnvironmentRpcQueryAtomFamily(runtime, {
       label: "environment-data:boat:local-work",

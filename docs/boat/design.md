@@ -822,7 +822,8 @@ Decided:
 - Settling, snoozing or undoing it wakes no VM. The change waits on the client and shows at once, also when
   the client knows the thread only from its copy. The VM gets it at its next connection, unless the
   thread did something after the time of the copy. A thread with an open question wakes its VM for it,
-  because only the VM can close the question.
+  because only the VM can close the question. A snooze right after an unsettle wakes it too, because only
+  one change can wait.
 - The page of such a thread is the normal one with its composer. It says nothing about the copy unless
   the copy may be old or lacks something that the reader would look for. What only the VM has says so
   where it would be, with the way to wake the VM.
@@ -942,6 +943,15 @@ Proposed:
   commit, and GitHub also gives commits of anybody's fork, so it goes the same way as the bundle. T3
   measures from what the checkout knows of GitHub's own branches. A checkout that is too far behind for
   that must fetch first, and the answer says so.
+- The app says it in one line under the last message, and says nothing when GitHub has everything or
+  the VM's T3 Code is too old to tell. The line hides while the VM is connected, because the numbers are
+  from its last stop.
+- The button makes the branch in the project that the thread was sent from. With other checkouts of the
+  same repository on connected machines, the user can pick one. The panel shows the repository, because
+  the VM names it, and says that nobody checked the work.
+- When only the VM has the work, the line offers to wake it instead. A failed VM can lose work on a wake,
+  so there the notice above the message box offers the restart. When the VM is gone, the line says what
+  was only there.
 
 ## Not in the first version
 
