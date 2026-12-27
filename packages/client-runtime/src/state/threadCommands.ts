@@ -96,7 +96,7 @@ export type LoadEarlierThreadHistoryInput = {
   readonly runId?: RunId | null;
 };
 
-export function createThreadEnvironmentAtoms<R, E>(
+export function createThreadEnvironmentAtoms<R, E, WE = never>(
   runtime: Atom.AtomRuntime<
     | EnvironmentRegistry
     | EnvironmentThreads.EnvironmentThreads
@@ -111,6 +111,8 @@ export function createThreadEnvironmentAtoms<R, E>(
   ) => Atom.Atom<EnvironmentShellState["commandHistory"]>,
   /** The thread while its machine is away and must not wake for where the user lists the thread. */
   awayThreadAtom?: (thread: ScopedThreadRef) => Atom.Atom<AwayThread | null>,
+  /** Wakes a machine that sleeps. An archive and its undo wait for it with the row already changed. */
+  awaitMachine: (environmentId: EnvironmentId) => Effect.Effect<void, WE> = () => Effect.void,
 ) {
   const scheduler = createAtomCommandScheduler();
   type Target<Input> = { readonly environmentId: EnvironmentId; readonly input: Input };
@@ -378,11 +380,18 @@ export function createThreadEnvironmentAtoms<R, E>(
         }),
     }),
   };
+  const onceAwake = <W extends { readonly environmentId: EnvironmentId }, A, CE>(
+    command: AtomCommand<W, A, CE>,
+  ): AtomCommand<W, A, CE | WE> => ({
+    label: command.label,
+    run: (registry, target) =>
+      Effect.andThen(awaitMachine(target.environmentId), command.run(registry, target)),
+  });
   const commands = {
     ...sent,
     delete: rowAction(sent.delete),
-    archive: rowAction(sent.archive),
-    unarchive: rowAction(sent.unarchive),
+    archive: rowAction(onceAwake(sent.archive)),
+    unarchive: rowAction(onceAwake(sent.unarchive)),
     settle: rowAction(sent.settle),
     unsettle: rowAction(sent.unsettle),
     snooze: rowAction(sent.snooze),
@@ -517,6 +526,7 @@ export function createThreadEnvironmentAtoms<R, E>(
     markUnread: early(commands.markUnread, () => ThreadShellUpdates.markUnread),
     setGroup: early(commands.setGroup, ThreadShellUpdates.setGroup),
     archive: early(commands.archive, () => ThreadShellUpdates.archive),
+    unarchive: early(commands.unarchive, () => ThreadShellUpdates.unarchive),
     delete: early(commands.delete, ThreadShellUpdates.remove),
   };
 }
