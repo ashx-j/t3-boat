@@ -50,13 +50,13 @@ export function discardComposerDraft(target: ComposerThreadTarget): void {
   // compression under either would recreate the draft.
   cancelPreparingComposerImages(composerTargetKey(target));
   cancelPreparingComposerImages(key);
+  const heldVm = discardsSession && session ? holdDraftVm(session) : null;
   if (discardsSession) {
     store.clearDraftThread(target);
   } else {
     store.clearComposerContent(target);
   }
 
-  const heldVm = discardsSession && session ? holdDraftVm(session) : null;
   const releaseDiscardedDraft = () => {
     heldVm?.end();
     if (!draft) return;

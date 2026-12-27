@@ -5,13 +5,16 @@ import {
   type BoatProblem,
   type BoatThreadCopy,
   type BoatThreadLosses,
+  type BoatThreadSend,
   type BoatThreadWork,
 } from "@t3tools/contracts/boat";
+import type { OrchestrationV2ThreadShell } from "@t3tools/contracts/orchestrationV2";
 import * as Schema from "effect/Schema";
 import { mSource, msg, part, plural, type M } from "gt-i18n";
 
 import { thrownErrorMessage } from "../errors/index.ts";
 import { boatProblemText } from "../state/boat.ts";
+import { askedLongAgoAt, isNewerThanCopy } from "./threadCopies.ts";
 import { HOST_PROBLEMS } from "./threadVmSleep.ts";
 import { branchAmount, leftOutText, namedLeftOut, threadWorkAmount } from "./threadWork.ts";
 
@@ -28,27 +31,61 @@ export interface ThreadLosses {
 
 export const NO_LOSSES: ThreadLosses = { work: null, otherThreads: 0, isUncertain: false };
 
-/** For a VM that nobody can ask. `listedOthers` is how many other threads this client saw on it. */
-export function lossesOfCopy(copy: BoatThreadCopy | null, listedOthers: number): ThreadLosses {
-  if (copy === null) return { work: null, otherThreads: listedOthers, isUncertain: true };
+/** What this client knows of a VM besides its copy. */
+export interface SeenOfVm {
+  /** How many other threads this client saw on it. */
+  readonly otherThreads: number;
+  /** The thread as this client saw it on the VM. */
+  readonly row: OrchestrationV2ThreadShell | null;
+  readonly isAwake: boolean;
+  /** When the user's machines last heard from Boat what the VM does. */
+  readonly askedAt: string | null;
+}
+
+/** For a VM that nobody can ask. */
+export function lossesOfCopy(
+  copy: BoatThreadCopy | null,
+  { askedAt, isAwake, otherThreads, row }: SeenOfVm,
+  now: number,
+): ThreadLosses {
+  if (copy === null) return unknownLosses(otherThreads);
   const { disk, freshness, missing, work } = copy;
   if (disk !== "kept") {
     // The rest went with the VM. What came home goes now.
     return work === null || work.savedAt === null
       ? NO_LOSSES
-      : { ...NO_LOSSES, work: { ...work, leftOut: [] } };
+      : { ...NO_LOSSES, work: { ...work, state: "saved", leftOut: [] } };
   }
+  const mayHaveGoneOn =
+    freshness !== "current" ||
+    isAwake ||
+    askedAt === null ||
+    now >= askedLongAgoAt(askedAt) ||
+    (row !== null && isNewerThanCopy(row, copy));
   const hasOthers = missing.includes("other-threads");
   return {
     work,
-    otherThreads: listedOthers > 0 ? listedOthers : hasOthers ? null : 0,
-    isUncertain: freshness !== "current" || work === null || work.state === "unreadable",
+    otherThreads: otherThreads > 0 ? otherThreads : hasOthers ? null : 0,
+    isUncertain: mayHaveGoneOn || work === null || work.state === "unreadable",
   };
 }
 
+/** Whether a message is certain not to be on the VM, so that nothing of it can be there. */
+export function neverArrived({ state }: BoatThreadSend): boolean {
+  if (state.phase !== "failed") return state.phase === "waiting";
+  const { reason } = state.failure;
+  return reason === "refused" || reason === "model-unavailable" || reason === "agent-unavailable";
+}
+
+const unknownLosses = (otherThreads: number): ThreadLosses => ({
+  work: null,
+  otherThreads,
+  isUncertain: true,
+});
+
 /** What a VM that runs says itself. Null when it gave no answer. */
 export function lossesOfVm(answer: BoatThreadLosses | null, listedOthers: number): ThreadLosses {
-  if (answer === null) return lossesOfCopy(null, listedOthers);
+  if (answer === null) return unknownLosses(listedOthers);
   const { otherThreads, threadId, work } = answer;
   return {
     work,
@@ -94,18 +131,29 @@ export function workLossText({ work }: ThreadLosses, resolve: M = mSource): stri
   return branchAmount(work, resolve) ?? resolve(msg("Work that is not on GitHub"));
 }
 
-type Answer =
-  | { readonly _tag: "Success"; readonly value: BoatDeleteThreadResult }
+type Answer<A> =
+  | { readonly _tag: "Success"; readonly value: A }
   | { readonly _tag: "Failure"; readonly error: unknown };
 
-type VmDelete =
+/** Why one of the user's machines did not delete the VM. The error is null when it is not connected. */
+export interface VmDeleteProblem {
+  readonly hostId: EnvironmentId;
+  readonly error: unknown;
+}
+
+export type VmDelete =
   | {
       readonly _tag: "Deleted";
       readonly result: BoatDeleteThreadResult;
       /** The machines that dropped the thread with it. */
       readonly doneOn: ReadonlyArray<EnvironmentId>;
     }
-  | { readonly _tag: "Failed"; readonly error: unknown };
+  | {
+      readonly _tag: "Failed";
+      readonly problems: ReadonlyArray<VmDeleteProblem>;
+      /** Whether only the user can change that, so that they need a way to leave the VM behind. */
+      readonly isBlocked: boolean;
+    };
 
 const boatProblemOf = (error: unknown): BoatProblem | null =>
   isDeleteError(error) && error.failure.reason === "boat" ? error.failure.problem : null;
@@ -117,24 +165,42 @@ function liesWithHost(error: unknown): boolean {
 }
 
 /**
- * Asks one machine after the other until one has deleted the VM. A machine with another Boat account
- * says that there is no such VM, and a key deletes only what it made, so both leave it to the next.
+ * Deletes a VM through the machine whose Boat account has it. A machine forgets the thread also when it
+ * finds no VM, so with several of them each one first says whether it has the VM. If none does, it is
+ * gone, unless one could not be asked. `blocked` has those that cannot delete anything now.
  */
-export async function deleteThroughHosts(
-  hosts: ReadonlyArray<EnvironmentId>,
-  deleteOn: (hostId: EnvironmentId) => Promise<Answer>,
-): Promise<VmDelete | null> {
+export async function deleteThroughHosts(input: {
+  readonly hosts: ReadonlyArray<EnvironmentId>;
+  readonly blocked: ReadonlyArray<VmDeleteProblem>;
+  readonly findOn: (hostId: EnvironmentId) => Promise<Answer<boolean>>;
+  readonly deleteOn: (hostId: EnvironmentId) => Promise<Answer<BoatDeleteThreadResult>>;
+}): Promise<VmDelete> {
+  const { blocked, deleteOn, findOn } = input;
+  let { hosts } = input;
+  if (hosts.length + blocked.length > 1) {
+    const answers = await Promise.all(
+      hosts.map(async (hostId) => ({ hostId, answer: await findOn(hostId) })),
+    );
+    const owners = answers.flatMap(({ answer, hostId }) =>
+      answer._tag === "Success" && answer.value ? [hostId] : [],
+    );
+    const problems = [
+      ...blocked,
+      ...answers.flatMap(({ answer, hostId }) =>
+        answer._tag === "Failure" ? [{ hostId, error: answer.error }] : [],
+      ),
+    ];
+    if (owners.length > 0) hosts = owners;
+    else if (problems.length > 0) return failed(problems, blocked.length > 0);
+  }
   const doneOn: Array<EnvironmentId> = [];
+  const problems: Array<VmDeleteProblem> = [];
   let result: BoatDeleteThreadResult | null = null;
-  let failed: VmDelete | null = null;
-  let lacksKey: VmDelete | null = null;
   for (const hostId of hosts) {
     const answer = await deleteOn(hostId);
     if (answer._tag === "Failure") {
-      const next = { _tag: "Failed", error: answer.error } as const;
-      if (!liesWithHost(answer.error)) return next;
-      if (boatProblemOf(answer.error)?.reason === "key-missing") lacksKey ??= next;
-      else failed ??= next;
+      if (!liesWithHost(answer.error)) return failed([{ hostId, error: answer.error }]);
+      problems.push({ hostId, error: answer.error });
       continue;
     }
     doneOn.push(hostId);
@@ -143,15 +209,19 @@ export async function deleteThroughHosts(
       return { _tag: "Deleted", result, doneOn };
     }
   }
-  // The VM can be in the account of a machine that could not ask.
-  if (result !== null && (failed === null || result.vm === "kept")) {
-    return { _tag: "Deleted", result, doneOn };
-  }
-  return failed ?? lacksKey;
+  return result !== null && (problems.length === 0 || result.vm === "kept")
+    ? { _tag: "Deleted", result, doneOn }
+    : failed(problems);
 }
 
+const failed = (problems: ReadonlyArray<VmDeleteProblem>, isBlocked = false): VmDelete => ({
+  _tag: "Failed",
+  problems,
+  isBlocked: isBlocked || problems.every(({ error }) => needsOtherKey(error)),
+});
+
 /** Whether the user would first have to give a machine another key. */
-export function needsOtherKey(error: unknown): boolean {
+function needsOtherKey(error: unknown): boolean {
   const reason = boatProblemOf(error)?.reason;
   return (
     reason === "key-missing" ||
@@ -193,8 +263,29 @@ export function threadDeleteErrorText(error: unknown, resolve: M = mSource): str
   }
 }
 
+/** What each machine said. `nameOf` gives null when the user has only one. */
+export function vmDeleteProblemsText(
+  problems: ReadonlyArray<VmDeleteProblem>,
+  nameOf: (hostId: EnvironmentId) => string | null,
+  resolve: M = mSource,
+): string {
+  const texts = problems.map(({ error, hostId }) => {
+    const machine = nameOf(hostId);
+    if (error === null) {
+      return machine === null
+        ? resolve(msg("Connect to one of your machines first."))
+        : resolve(
+            msg`${{ machine }} is not connected, and the cloud machine can be in its Boat account.`,
+          );
+    }
+    const text = threadDeleteErrorText(error, resolve);
+    return machine === null ? text : `${machine}: ${text}`;
+  });
+  return texts.join(" ");
+}
+
 /** Why the VM is still in the user's Boat account. */
 export const keptVmText = ({ keptBecause }: BoatDeleteThreadResult, resolve: M = mSource): string =>
   keptBecause === "key-not-allowed"
-    ? resolve(msg("Another Boat API key made it, so T3 Code cannot delete it."))
+    ? resolve(msg("Another Boat API key made it, and only that key can delete it here."))
     : resolve(msg("T3 Code is not certain that it belongs to this thread."));

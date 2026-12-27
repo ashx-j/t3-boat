@@ -233,7 +233,10 @@ that never paired with the VM. design.md has the decisions under "Finished threa
     until the VM's next copy. Until then it refuses to delete the VM with another thread.
   - Not done: another client that has paired with the VM keeps the thread, read-only, until the user deletes it
     there too.
-  - Not done: a draft that goes with its project leaves its VM in the Boat account, where it sleeps.
+  - Not done: after "Delete without Boat", a machine that was off at the time still has the VM. When it is
+    back, it can wake the VM for a timer.
+  - [ ] Leftover VM project: "Remove project" of a project that only a VM still has deletes the VM's threads
+        and leaves the VM.
 
 - [ ] **4.5 Check on a real VM**, with a key that has `snapshot.read`.
   - A thread finishes, its VM sleeps, and the copy arrives without a wake.

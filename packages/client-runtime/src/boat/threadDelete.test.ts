@@ -6,6 +6,7 @@ import {
   type BoatThreadCopy,
   type BoatThreadWork,
 } from "@t3tools/contracts/boat";
+import * as Schema from "effect/Schema";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
@@ -14,6 +15,7 @@ import {
   lossesOfCopy,
   lossesOfVm,
   otherLossTexts,
+  type SeenOfVm,
 } from "./threadDelete.ts";
 
 const laptop = EnvironmentId.make("laptop");
@@ -25,41 +27,86 @@ const otherKey: BoatDeleteThreadResult = { vm: "kept", keptBecause: "key-not-all
 const boatSays = (reason: "key-missing" | "unreachable" | "payment-required") =>
   new BoatDeleteThreadError({ failure: { reason: "boat", problem: { reason } as BoatProblem } });
 
+const isDeleteError = Schema.is(BoatDeleteThreadError);
+const away = { hostId: EnvironmentId.make("away"), error: null };
+
 describe("deleting the VM of a cloud thread through the user's machines", () => {
   it.each([
-    { says: "the first one did it", answers: [deleted], asks: 1, result: deleted },
     {
-      says: "the first has another account",
-      answers: [notFound, deleted],
-      asks: 2,
+      says: "the second one has it",
+      finds: [false, true],
+      answers: { server: deleted },
       result: deleted,
     },
-    { says: "the first has another key", answers: [otherKey, deleted], asks: 2, result: deleted },
-    { says: "no key made it", answers: [otherKey, notFound], asks: 2, result: otherKey },
     {
-      says: "one has no key",
-      answers: [boatSays("key-missing"), notFound],
-      asks: 2,
+      says: "the first has another key",
+      finds: [true, true],
+      answers: { laptop: otherKey, server: deleted },
+      result: deleted,
+    },
+    {
+      says: "no key made it",
+      finds: [true, false],
+      answers: { laptop: otherKey },
+      result: otherKey,
+    },
+    {
+      says: "nobody has it any more",
+      finds: [false, false],
+      answers: { laptop: notFound, server: notFound },
       result: notFound,
     },
-    // The first one's account can still have it, so the thread has to stay.
-    { says: "one is offline", answers: [boatSays("unreachable"), notFound], asks: 2, result: null },
+    {
+      says: "one is away, and another one has it",
+      finds: [true],
+      blocked: [away],
+      answers: { laptop: deleted },
+      result: deleted,
+    },
+    // The account of the one that nobody can ask can still have it, so the thread has to stay.
+    { says: "one is away", finds: [false], blocked: [away], answers: {}, isBlocked: true },
+    {
+      says: "one has no key",
+      finds: [boatSays("key-missing"), false],
+      answers: {},
+      isBlocked: true,
+    },
+    {
+      says: "one is offline",
+      finds: [boatSays("unreachable"), false],
+      answers: {},
+      isBlocked: false,
+    },
     {
       says: "Boat refuses",
-      answers: [boatSays("payment-required"), deleted],
-      asks: 1,
-      result: null,
+      finds: [true, true],
+      answers: { laptop: boatSays("payment-required") },
+      isBlocked: false,
     },
-  ])("goes on until it is certain when $says", async ({ answers, asks, result }) => {
-    let asked = 0;
-    const deletion = await deleteThroughHosts([laptop, server], async () => {
-      const answer = answers[asked++]!;
-      return "vm" in answer
-        ? { _tag: "Success", value: answer }
-        : { _tag: "Failure", error: answer };
+  ])("asks only who can have it when $says", async ({ answers, blocked = [], finds, ...ends }) => {
+    const hosts = [laptop, server].slice(0, finds.length);
+    const asked: Array<EnvironmentId> = [];
+    const answerOf = <A>(answer: A | BoatDeleteThreadError) =>
+      isDeleteError(answer)
+        ? ({ _tag: "Failure", error: answer } as const)
+        : ({ _tag: "Success", value: answer } as const);
+    const deletion = await deleteThroughHosts({
+      hosts,
+      blocked,
+      findOn: async (hostId) => answerOf(finds[hosts.indexOf(hostId)]!),
+      deleteOn: async (hostId) => {
+        asked.push(hostId);
+        return answerOf(
+          new Map<string, BoatDeleteThreadResult | BoatDeleteThreadError>(
+            Object.entries(answers),
+          ).get(hostId)!,
+        );
+      },
     });
-    expect(asked).toBe(asks);
-    expect(deletion?._tag === "Deleted" ? deletion.result : null).toEqual(result);
+    expect(asked).toEqual(Object.keys(answers));
+    expect(deletion).toMatchObject(
+      deletion._tag === "Deleted" ? { result: ends.result } : { isBlocked: ends.isBlocked },
+    );
   });
 });
 
@@ -101,6 +148,14 @@ const copy: BoatThreadCopy = {
   work: clean,
 };
 
+const unseen: SeenOfVm = {
+  otherThreads: 0,
+  row: null,
+  isAwake: false,
+  askedAt: "2026-01-01T03:00:00.000Z",
+};
+const now = Date.parse("2026-01-01T03:05:00.000Z");
+
 describe("what goes with a cloud thread", () => {
   it.each([
     { given: "a finished thread with clean work", change: {}, asks: false },
@@ -114,8 +169,17 @@ describe("what goes with a cloud thread", () => {
       change: { disk: "expired", work: saved },
       asks: true,
     },
-  ] as const)("needs a question with $given: $asks", ({ asks, change }) => {
-    expect(hasLosses(lossesOfCopy({ ...copy, ...change }, 0))).toBe(asks);
+    { given: "a VM that runs", change: {}, seen: { isAwake: true }, asks: true },
+    { given: "a VM that nobody asked about", change: {}, seen: { askedAt: null }, asks: true },
+    {
+      given: "a VM that nobody asked about lately",
+      change: {},
+      seen: { askedAt: "2026-01-01T02:30:00.000Z" },
+      asks: true,
+    },
+  ] as const)("needs a question with $given: $asks", ({ asks, change, ...given }) => {
+    const seen = "seen" in given ? { ...unseen, ...given.seen } : unseen;
+    expect(hasLosses(lossesOfCopy({ ...copy, ...change }, seen, now))).toBe(asks);
   });
 
   it("names what no branch can save", () => {
@@ -124,8 +188,8 @@ describe("what goes with a cloud thread", () => {
       "2 stashes",
       "1 other thread",
     ]);
-    expect(otherLossTexts(lossesOfCopy({ ...copy, missing: ["other-threads"] }, 0))).toEqual([
-      "Other threads",
-    ]);
+    expect(
+      otherLossTexts(lossesOfCopy({ ...copy, missing: ["other-threads"] }, unseen, now)),
+    ).toEqual(["Other threads"]);
   });
 });

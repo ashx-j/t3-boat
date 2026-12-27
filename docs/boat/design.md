@@ -1002,7 +1002,10 @@ Decided:
   started stays too, and T3 says so.
 - Boat's delete comes first. If it fails, nothing has changed and the user can try again.
 - Before that the app says what exists only on the VM. For a VM that sleeps, the copy has it. One that
-  runs is asked. If neither can tell, the app says that.
+  runs is asked, for at most 10 seconds. If neither can tell, the app says that. The same when the VM can
+  have run since the copy, or can have the message although nobody confirmed it.
+- A thread counts as deleted without its VM only when no machine of the user can still have the VM in its
+  Boat account. One that is off or has no key can. The user can then delete the thread in T3 only.
 
 Proposed:
 
@@ -1033,9 +1036,11 @@ Proposed:
   takes, the user can delete the thread in T3 only.
 - The app always asks when something would be lost, also when the user turned the question off or
   deletes several threads at once. For work that is at home, the question offers the branch.
-- The app asks one of the user's machines after the other. One with another Boat account says that there is
-  no such VM, and one with another key may not delete it, so neither answer is the last word. A machine
-  that could not ask Boat is a reason to keep the thread.
+- With several machines the app first asks each one whether its Boat account has the VM, because a delete
+  makes the server forget the thread also when it finds no VM. Then it asks those that have it, one after
+  the other, because a key may only delete what it made.
+- "Try again" looks again for what would be lost, and asks again only when that has changed.
+- Threads of a VM that is gone go one by one, because the client can still show the others.
 - A running VM knows best which thread is its first. The app asks it only when the copy or the send names
   a thread that is not in the VM's list, because the answer needs Git and can take 15 seconds.
 - A draft starts its VM when the user begins to type, so dropping the draft deletes that VM, once the user can

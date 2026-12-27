@@ -109,20 +109,35 @@ function saveIds(key: string, ids: ReadonlyArray<ThreadId>) {
 
 const deletedThreadsAtom = Atom.make(readSavedIds(DELETED_KEY)).pipe(Atom.keepAlive);
 
-/** The threads that one of the user's machines deletes right now. They come back if it cannot. */
-const deletingThreadsAtom = Atom.make<ReadonlyArray<ScopedThreadRef>>([]).pipe(Atom.keepAlive);
-
-/** Hides a thread with its whole VM, or shows it again. */
-export function setDeleting(thread: ScopedThreadRef, isDeleting: boolean) {
-  const others = appAtomRegistry
-    .get(deletingThreadsAtom)
-    .filter(({ environmentId }) => environmentId !== thread.environmentId);
-  appAtomRegistry.set(deletingThreadsAtom, isDeleting ? [...others, thread] : others);
+interface DeletingThread extends ScopedThreadRef {
+  /** Whether everything else on the VM goes as well. */
+  readonly takesVm: boolean;
 }
 
-/** Whether one of the user's machines deletes this VM right now, with all its threads. */
-export const isVmDeleting = (vmId: EnvironmentId) =>
-  appAtomRegistry.get(deletingThreadsAtom).some(({ environmentId }) => environmentId === vmId);
+/** The threads that one of the user's machines deletes right now. They come back if it cannot. */
+const deletingThreadsAtom = Atom.make<ReadonlyArray<DeletingThread>>([]).pipe(Atom.keepAlive);
+
+/** Hides a thread, or its whole VM, while `run` deletes it. */
+export async function whileDeleting(thread: DeletingThread, run: () => Promise<void>) {
+  appAtomRegistry.set(deletingThreadsAtom, [...appAtomRegistry.get(deletingThreadsAtom), thread]);
+  try {
+    await run();
+  } finally {
+    appAtomRegistry.set(
+      deletingThreadsAtom,
+      appAtomRegistry.get(deletingThreadsAtom).filter((other) => other !== thread),
+    );
+  }
+}
+
+/** Whether one of the user's machines deletes this thread right now, or its VM with it. */
+export const isDeleting = (thread: ScopedThreadRef) =>
+  appAtomRegistry
+    .get(deletingThreadsAtom)
+    .some(
+      ({ environmentId, takesVm, threadId }) =>
+        environmentId === thread.environmentId && (takesVm || threadId === thread.threadId),
+    );
 
 const hiddenThreadsAtom = Atom.make((get) => {
   const deleting = get(deletingThreadsAtom);
@@ -136,7 +151,7 @@ export const isDeletedThread = (threadId: ThreadId) =>
 
 const listedCatalogAtom = Atom.make((get) => {
   const catalog = get(environmentCatalog.catalogValueAtom);
-  const deleting = get(deletingThreadsAtom);
+  const deleting = get(deletingThreadsAtom).filter(({ takesVm }) => takesVm);
   if (!deleting.some(({ environmentId }) => catalog.entries.has(environmentId))) return catalog;
   const entries = new Map(catalog.entries);
   for (const { environmentId } of deleting) entries.delete(environmentId);

@@ -38,9 +38,9 @@ import {
   vmDeleteRefusal,
 } from "../boat/deleteCloudThread";
 import {
+  isDeleting,
   isMachineGone,
   isOnThreadVm,
-  isVmDeleting,
   leaveThread,
   readUnsentSend,
 } from "../boat/threadSends";
@@ -610,9 +610,11 @@ export function useThreadActions() {
     const refusal = await vmDeleteRefusal();
     if (refusal !== null) return refusal;
     const asksAlways = confirmThreadDelete && isOne;
-    if (await confirmVmDelete(target, { asksAlways, title })) {
+    const confirmed = await confirmVmDelete(target, { asksAlways, title });
+    if (confirmed) {
       await leaveThread(target, () => {
-        void deleteWithVm(target, () => clearDeletedCloudThread(target));
+        const onDeleted = () => clearDeletedCloudThread(target);
+        void deleteWithVm(target, { ...confirmed, title, onDeleted });
         return leaveDeletedThread(target);
       });
     }
@@ -623,7 +625,7 @@ export function useThreadActions() {
     target: ScopedThreadRef,
     opts: { deletedThreadKeys?: ReadonlySet<string>; knownTitle?: string } = {},
   ) => {
-    if (isVmDeleting(target.environmentId)) return AsyncResult.success(undefined);
+    if (isDeleting(target)) return AsyncResult.success(undefined);
     if (await deletesVm(target)) {
       const title = readThreadShell(target)?.title ?? opts.knownTitle ?? null;
       return deleteThreadAndVm(target, title, opts.deletedThreadKeys === undefined);

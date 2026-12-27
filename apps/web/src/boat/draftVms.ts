@@ -1,10 +1,15 @@
 import { unusedVmId } from "@t3tools/client-runtime/boat/cloud-draft";
-import { canPassLater } from "@t3tools/client-runtime/boat/thread-delete";
+import {
+  canPassLater,
+  keptVmText,
+  threadDeleteErrorText,
+} from "@t3tools/client-runtime/boat/thread-delete";
 import { runAtomCommand, squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import * as Schema from "effect/Schema";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
+import { getMessages } from "gt-react";
 
 import { type DraftSessionState, useComposerDraftStore } from "../composerDraftStore";
 import { getLocalStorageItem, setLocalStorageItem } from "../hooks/useLocalStorage";
@@ -14,7 +19,7 @@ import { environmentPresentations } from "../state/presentation";
 import { serverEnvironment } from "../state/server";
 import { environmentSnapshotAtom } from "../state/shell";
 import { removeVmConnection, showKeptVm } from "./keptVm";
-import { threadSends } from "./threadSends";
+import { packingOfHostAtom, threadSends } from "./threadSends";
 
 const ENDING_KEY = "t3code:cloud-vms-ending:v1";
 const ENDED_KEY = "t3code:cloud-vms-ended:v1";
@@ -82,9 +87,10 @@ const canDelete = (get: <A>(atom: Atom.Atom<A>) => A, hostId: EnvironmentId) =>
   get(serverEnvironment.configValueAtom(hostId))?.environment.capabilities.boatThreadDelete ===
     true && get(boatEnvironment.deleteThread.permissionAtom(hostId));
 
-/** Deletes a VM that no message is for. False if its machine cannot do that. */
+/** Deletes a VM that no message is for, now or once its machine is there. False if that is too old. */
 export function endVm(entry: EndingVm): boolean {
-  if (!canDelete((atom) => appAtomRegistry.get(atom), entry.hostId)) return false;
+  const config = appAtomRegistry.get(serverEnvironment.configValueAtom(entry.hostId));
+  if (config !== null && config.environment.capabilities.boatThreadDelete !== true) return false;
   const { environmentId } = entry;
   const ended = readSaved(ENDED_KEY, VmIds).filter((id) => id !== environmentId);
   save(ENDED_KEY, [...ended.slice(1 - ENDED_LIMIT), environmentId], VmIds);
@@ -124,14 +130,18 @@ export function holdDraftVm(session: DraftSessionState) {
   };
 }
 
+const isOfDraft = (
+  { environmentId }: Pick<EndingVm, "environmentId">,
+  drafts: Readonly<Record<string, DraftSessionState>>,
+) => Object.values(drafts).some(({ cloud }) => cloud?.environmentId === environmentId);
+
 /** Whether a draft or a thread needs the VM after all, for example because another window sent it. */
-const isInUse = ({ environmentId }: EndingVm) =>
+const isInUse = ({ environmentId, hostId }: EndingVm) =>
+  appAtomRegistry.get(packingOfHostAtom(hostId)).includes(environmentId) ||
   appAtomRegistry.get(threadSends.sendsAtom).has(environmentId) ||
   appAtomRegistry.get(threadSends.copiesAtom).has(environmentId) ||
   (appAtomRegistry.get(environmentSnapshotAtom(environmentId))?.threads.length ?? 0) > 0 ||
-  Object.values(useComposerDraftStore.getState().draftThreadsByThreadKey).some(
-    ({ cloud }) => cloud?.environmentId === environmentId,
-  );
+  isOfDraft({ environmentId }, useComposerDraftStore.getState().draftThreadsByThreadKey);
 
 async function deleteVm(entry: EndingVm) {
   const { environmentId, hostId, threadId } = entry;
@@ -142,12 +152,14 @@ async function deleteVm(entry: EndingVm) {
     { environmentId: hostId, input: { environmentId, threadId } },
     { reportFailure: false, reportDefect: false },
   );
+  const error = result._tag === "Failure" ? squashAtomCommandFailure(result) : null;
   // The next connection to the machine or the next start of the app tries again.
-  if (result._tag === "Failure" && canPassLater(squashAtomCommandFailure(result))) return;
+  if (error !== null && canPassLater(error)) return;
   forgetEnding(environmentId);
-  if (result._tag === "Failure") return;
+  const m = await getMessages();
+  if (result._tag === "Failure") return showKeptVm("draft", threadDeleteErrorText(error, m));
   await removeVmConnection(environmentId);
-  if (result.value.vm === "kept") await showKeptVm(result.value);
+  if (result.value.vm === "kept") await showKeptVm("draft", keptVmText(result.value, m));
 }
 
 const readyVmsAtom = Atom.make((get) => {
@@ -177,15 +189,14 @@ export function startDeletingDraftVms(): () => void {
     },
     { immediate: true },
   );
-  // A draft leaves its VM when it goes to another machine or project, or starts from another branch.
+  // A draft leaves its VM when it goes away or to another machine or project, or starts from another branch.
   const stopFollowing = useComposerDraftStore.subscribe((state, previous) => {
     const drafts = state.draftThreadsByThreadKey;
     if (drafts === previous.draftThreadsByThreadKey) return;
     for (const [key, before] of Object.entries(previous.draftThreadsByThreadKey)) {
-      const draft = drafts[key];
-      if (draft === undefined || draft === before) continue;
+      if (drafts[key] === before) continue;
       const vm = vmOfDraft(before);
-      if (vm !== null && draft.cloud?.environmentId !== vm.environmentId) endVm(vm);
+      if (vm !== null && !isOfDraft(vm, drafts)) endVm(vm);
     }
   });
   return () => {

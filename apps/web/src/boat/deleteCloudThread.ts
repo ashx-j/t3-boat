@@ -5,8 +5,10 @@ import {
 } from "@t3tools/client-runtime/boat/thread-copies";
 import {
   deleteThroughHosts,
-  needsOtherKey,
+  hasLosses,
+  keptVmText,
   threadDeleteErrorText,
+  vmDeleteProblemsText,
 } from "@t3tools/client-runtime/boat/thread-delete";
 import { isThreadMachine } from "@t3tools/client-runtime/boat/thread-machines";
 import {
@@ -18,6 +20,7 @@ import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
+import * as Equal from "effect/Equal";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { getMessages, msg } from "gt-react";
 import { createElement } from "react";
@@ -29,14 +32,15 @@ import { appAtomRegistry } from "../rpc/atomRegistry";
 import { boatEnvironment } from "../state/boat";
 import { serverEnvironment } from "../state/server";
 import { removeVmConnection, showKeptVm } from "./keptVm";
-import { listedThreads, readHasLosses, ThreadLosses } from "./ThreadLosses";
+import { listedThreads, lookForLosses, ThreadLosses } from "./ThreadLosses";
 import {
   hideDeletedThread,
   isConnectedAtom,
   isMachineGone,
   isOnThreadVm,
-  setDeleting,
+  readUnsentSend,
   threadSends,
+  whileDeleting,
 } from "./threadSends";
 
 const QUIET = { reportFailure: false, reportDefect: false };
@@ -57,18 +61,23 @@ const deletesOf = (hostId: EnvironmentId, capability: DeleteCapability): CopyKee
     : "not-permitted";
 };
 
-/** The user's connected machines. */
-const readKeepers = (capability: DeleteCapability) =>
+const readMachines = () =>
   [...appAtomRegistry.get(environmentCatalog.catalogValueAtom).entries].flatMap(
     ([hostId, entry]) => {
+      if (isThreadMachine(entry)) return [];
       const connection = appAtomRegistry.get(environmentCatalog.stateAtom(hostId));
-      return entry.enabled &&
-        !isThreadMachine(entry) &&
+      const isConnected =
+        entry.enabled &&
         AsyncResult.isSuccess(connection) &&
-        connection.value.phase === "connected"
-        ? [{ hostId, deletes: deletesOf(hostId, capability) }]
-        : [];
+        connection.value.phase === "connected";
+      return [{ hostId, name: entry.target.label, isConnected }];
     },
+  );
+
+/** The user's connected machines. */
+const readKeepers = (capability: DeleteCapability) =>
+  readMachines().flatMap(({ hostId, isConnected }) =>
+    isConnected ? [{ hostId, deletes: deletesOf(hostId, capability) }] : [],
   );
 
 const copiesOf = ({ environmentId, threadId }: ScopedThreadRef, forgetsVm: boolean) => ({
@@ -88,11 +97,8 @@ const copiesOf = ({ environmentId, threadId }: ScopedThreadRef, forgetsVm: boole
   hideThread: () => hideDeletedThread(threadId),
 });
 
-const refusalError = async (why: keyof typeof REFUSED) =>
-  new Error((await getMessages())(REFUSED[why]));
-
 const refusal = async (why: keyof typeof REFUSED) =>
-  AsyncResult.failure(Cause.fail(await refusalError(why)));
+  AsyncResult.failure(Cause.fail(new Error((await getMessages())(REFUSED[why]))));
 
 /**
  * Deletes what the user's machines keep of a cloud thread, and lets none of them collect it again.
@@ -173,121 +179,231 @@ export async function vmDeleteRefusal() {
   return refusal(keepers.length === 0 ? "not-connected" : "not-permitted");
 }
 
-/**
- * Asks before a cloud thread and its VM go, and says what exists only there. Unless it `asksAlways`,
- * it asks only when there is something to lose.
- */
+/** What the user is about to lose, or already agreed to. */
+type Losses = ReturnType<ReturnType<typeof lookForLosses>["current"]>;
+
+interface VmDeleteQuestion {
+  /** Unless it asks always, it asks only when there is something to lose. */
+  readonly asksAlways: boolean;
+  readonly title: string | null;
+  /** What the user agreed to before. It asks again only when that changed. */
+  readonly agreedTo?: Losses;
+}
+
+/** Asks before a cloud thread and its VM go, and says what exists only there. False if the user cancels. */
 export async function confirmVmDelete(
   target: ScopedThreadRef,
-  { asksAlways, title }: { readonly asksAlways: boolean; readonly title: string | null },
-): Promise<boolean> {
-  if (!asksAlways && !(await readHasLosses(target))) return true;
-  const m = await getMessages();
-  const confirmed = await requestConfirmDialog(
-    [
-      title === null
-        ? m(msg('Delete thread "this thread"?'))
-        : m(msg`Delete thread "${{ title }}"?`),
-      isMachineGone(target.environmentId)
-        ? m(msg("This permanently clears conversation history for this thread."))
-        : m(msg("This permanently deletes the conversation and its cloud machine.")),
-    ].join("\n"),
-    { variant: "destructive", details: createElement(ThreadLosses, { threadRef: target }) },
-  );
-  return confirmed ?? false;
+  { agreedTo, asksAlways, title }: VmDeleteQuestion,
+): Promise<{ readonly losses: Losses } | false> {
+  const look = lookForLosses(target);
+  try {
+    if (!asksAlways) {
+      await look.done;
+      const losses = look.current();
+      const isKnown = losses !== null && (!hasLosses(losses) || Equal.equals(losses, agreedTo));
+      if (isKnown) return { losses };
+    }
+    const m = await getMessages();
+    const confirmed = await requestConfirmDialog(
+      [
+        title === null
+          ? m(msg('Delete thread "this thread"?'))
+          : m(msg`Delete thread "${{ title }}"?`),
+        isMachineGone(target.environmentId)
+          ? m(msg("This permanently clears conversation history for this thread."))
+          : m(msg("This permanently deletes the conversation and its cloud machine.")),
+      ].join("\n"),
+      {
+        variant: "destructive",
+        details: createElement(ThreadLosses, { threadRef: target }),
+        confirmsAfter: look.done,
+      },
+    );
+    return confirmed ? { losses: look.current() } : false;
+  } finally {
+    look.release();
+  }
 }
 
-/** The machine that started the VM comes first, because its key can delete it. */
+/** Those that can delete the VM, with the one first that started it, because its key can. */
 function vmHosts(environmentId: EnvironmentId) {
   const sender = appAtomRegistry.get(threadSends.hostAtom(environmentId));
-  return readKeepers("boatThreadDelete")
-    .flatMap(({ deletes, hostId }) => (deletes === "yes" ? [hostId] : []))
-    .sort((a, b) => Number(b === sender) - Number(a === sender));
+  const able = readKeepers("boatThreadDelete").flatMap(({ deletes, hostId }) =>
+    deletes === "yes" ? [hostId] : [],
+  );
+  return able.sort((a, b) => Number(b === sender) - Number(a === sender));
 }
 
-/** Resolves with what went wrong, or null. */
-async function deleteThroughBoat(target: ScopedThreadRef, hosts: ReadonlyArray<EnvironmentId>) {
-  const { environmentId, threadId } = target;
-  const deletion = await deleteThroughHosts(hosts, async (hostId) => {
-    const result = await runAtomCommand(
-      appAtomRegistry,
-      boatEnvironment.deleteThread,
-      { environmentId: hostId, input: { environmentId, threadId } },
-      QUIET,
-    );
-    return result._tag === "Success"
-      ? { _tag: "Success", value: result.value }
-      : { _tag: "Failure", error: squashAtomCommandFailure(result) };
+/** The user's other machines, whose Boat accounts can have the VM too. */
+async function blockedHosts(hosts: ReadonlyArray<EnvironmentId>) {
+  const m = await getMessages();
+  return readMachines().flatMap(({ hostId, isConnected }) => {
+    if (hosts.includes(hostId)) return [];
+    const deletes = isConnected ? deletesOf(hostId, "boatThreadDelete") : "yes";
+    return [{ hostId, error: deletes === "yes" ? null : new Error(m(REFUSED[deletes])) }];
   });
-  if (deletion === null) return refusalError("not-connected");
-  if (deletion._tag === "Failed") return deletion.error;
+}
+
+/** Whether the machine's Boat account has the VM, or it makes the VM right now. */
+async function findVm(hostId: EnvironmentId, vmId: EnvironmentId, startsOn: EnvironmentId | null) {
+  if (hostId === startsOn) return { _tag: "Success", value: true } as const;
+  const listed = await runAtomCommand(
+    appAtomRegistry,
+    boatEnvironment.readThreadVms,
+    { environmentId: hostId, input: {} },
+    QUIET,
+  );
+  return listed._tag === "Success"
+    ? ({
+        _tag: "Success",
+        value: listed.value.some(({ environmentId }) => environmentId === vmId),
+      } as const)
+    : ({ _tag: "Failure", error: squashAtomCommandFailure(listed) } as const);
+}
+
+interface DeleteFailure {
+  readonly text: string;
+  readonly isBlocked: boolean;
+}
+
+const withoutBoat = (text: string): DeleteFailure => ({ text, isBlocked: false });
+
+/** Resolves with what went wrong, or null. */
+async function deleteThroughBoat(
+  target: ScopedThreadRef,
+  title: string | null,
+  hosts: ReadonlyArray<EnvironmentId>,
+  startsOn: EnvironmentId | null,
+): Promise<DeleteFailure | null> {
+  const { environmentId, threadId } = target;
+  const m = await getMessages();
+  if (hosts.length === 0) return withoutBoat(m(REFUSED["not-connected"]));
+  const deletion = await deleteThroughHosts({
+    hosts,
+    blocked: await blockedHosts(hosts),
+    findOn: (hostId) => findVm(hostId, environmentId, startsOn),
+    deleteOn: async (hostId) => {
+      const result = await runAtomCommand(
+        appAtomRegistry,
+        boatEnvironment.deleteThread,
+        { environmentId: hostId, input: { environmentId, threadId } },
+        QUIET,
+      );
+      return result._tag === "Success"
+        ? { _tag: "Success", value: result.value }
+        : { _tag: "Failure", error: squashAtomCommandFailure(result) };
+    },
+  });
+  if (deletion._tag === "Failed") {
+    const machines = readMachines();
+    const nameOf = (hostId: EnvironmentId) =>
+      machines.length === 1 ? null : (machines.find((one) => one.hostId === hostId)?.name ?? null);
+    return {
+      text: vmDeleteProblemsText(deletion.problems, nameOf, m),
+      isBlocked: deletion.isBlocked,
+    };
+  }
   const copies = copiesOf(target, true);
   const keepers = copies.keepers.filter(({ hostId }) => !deletion.doneOn.includes(hostId));
   copies.hideThread();
   if (keepers.length > 0 && !(await deleteLeftCopies({ ...copies, keepers }))) {
     await warnOfLeftCopy();
   }
-  if (deletion.result.vm === "kept") await showKeptVm(deletion.result);
+  if (deletion.result.vm === "kept") await showKeptVm({ title }, keptVmText(deletion.result, m));
   return null;
 }
 
 /** Resolves with what went wrong, or null. */
-async function deleteInT3(target: ScopedThreadRef) {
-  const result = await deleteCopies(copiesOf(target, true));
+async function deleteInT3(
+  target: ScopedThreadRef,
+  forgetsVm: boolean,
+): Promise<DeleteFailure | null> {
+  const result = await deleteCopies(copiesOf(target, forgetsVm));
   if (result._tag === "Deleted") return null;
-  return result._tag === "Failed"
-    ? squashAtomCommandFailure(result.failure)
-    : refusalError(result.why);
+  const m = await getMessages();
+  return withoutBoat(
+    result._tag === "Failed"
+      ? threadDeleteErrorText(squashAtomCommandFailure(result.failure), m)
+      : m(REFUSED[result.why]),
+  );
+}
+
+interface VmDelete {
+  readonly title: string | null;
+  /** What the user agreed to lose. */
+  readonly losses: Losses;
+  /** Runs once the thread is gone for good. */
+  readonly onDeleted: () => void;
+  readonly keepsVm?: boolean;
 }
 
 /**
  * Deletes a cloud thread with its VM. The thread leaves every list at once, and comes back with the
- * reason when no machine could do it. `onDeleted` runs once it is gone for good.
+ * reason when no machine could do it.
  */
-export async function deleteWithVm(
-  target: ScopedThreadRef,
-  onDeleted: () => void,
-  { keepsVm = isMachineGone(target.environmentId) } = {},
-) {
+export async function deleteWithVm(target: ScopedThreadRef, input: VmDelete) {
+  const { environmentId } = target;
+  const isGone = isMachineGone(environmentId);
+  const { keepsVm = isGone, onDeleted, title } = input;
+  // Those of a VM that is gone can still be read here, so each of them goes on its own.
+  const takesVm = !isGone || isOnlyThread(target);
   // A hidden thread has no host any more.
-  const hosts = vmHosts(target.environmentId);
-  setDeleting(target, true);
-  try {
-    const error = await (keepsVm ? deleteInT3(target) : deleteThroughBoat(target, hosts));
-    if (error !== null) return void showDeleteFailure(target, onDeleted, error);
-    await removeVmConnection(target.environmentId);
+  const hosts = vmHosts(environmentId);
+  const startsOn = readUnsentSend(environmentId)?.hostId ?? null;
+  await whileDeleting({ ...target, takesVm }, async () => {
+    const failure = await (keepsVm
+      ? deleteInT3(target, takesVm)
+      : deleteThroughBoat(target, title, hosts, startsOn));
+    if (failure !== null) return showDeleteFailure(target, input, failure);
+    if (takesVm) await removeVmConnection(environmentId);
     onDeleted();
-  } finally {
-    setDeleting(target, false);
-  }
+  });
 }
 
-async function showDeleteFailure(target: ScopedThreadRef, onDeleted: () => void, error: unknown) {
+async function showDeleteFailure(
+  target: ScopedThreadRef,
+  input: VmDelete,
+  { isBlocked, text }: DeleteFailure,
+) {
+  const { losses, title } = input;
   const m = await getMessages();
-  const skipsBoat = needsOtherKey(error);
-  const reason = threadDeleteErrorText(error, m);
   const toastId = toastManager.add(
     stackedThreadToast({
       type: "error",
-      title: m(msg("Failed to delete thread")),
-      description: skipsBoat
-        ? `${reason} ${m(msg("Without Boat, its cloud machine stays in your account."))}`
-        : reason,
+      title:
+        title === null
+          ? m(msg("Failed to delete thread"))
+          : m(msg`Failed to delete "${{ title }}"`),
+      description: isBlocked
+        ? `${text} ${m(msg("Without Boat, its cloud machine stays in your account."))}`
+        : text,
       timeout: 0,
       actionProps: {
-        children: skipsBoat ? m(msg("Delete without Boat")) : m(msg("Try again")),
-        onClick: () => {
+        children: isBlocked ? m(msg("Delete without Boat")) : m(msg("Try again")),
+        onClick: async () => {
           toastManager.close(toastId);
-          void deleteWithVm(target, onDeleted, skipsBoat ? { keepsVm: true } : {});
+          // The VM can have run since the user agreed.
+          const confirmed = await confirmVmDelete(target, {
+            asksAlways: false,
+            title,
+            agreedTo: losses,
+          });
+          if (!confirmed) return;
+          await deleteWithVm(target, {
+            ...input,
+            ...confirmed,
+            ...(isBlocked ? { keepsVm: true } : {}),
+          });
         },
       },
     }),
   );
 }
 
+const isOnlyThread = ({ environmentId, threadId }: ScopedThreadRef) =>
+  listedThreads(environmentId).every(({ id }) => id === threadId);
+
 /** Forgets a VM that never comes back, unless this client still shows another thread of it. */
-export async function forgetThreadVm({ environmentId, threadId }: ScopedThreadRef) {
-  if (listedThreads(environmentId).every(({ id }) => id === threadId)) {
-    await removeVmConnection(environmentId);
-  }
+export async function forgetThreadVm(target: ScopedThreadRef) {
+  if (isOnlyThread(target)) await removeVmConnection(target.environmentId);
 }

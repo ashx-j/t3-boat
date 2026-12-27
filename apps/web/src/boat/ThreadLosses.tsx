@@ -1,8 +1,8 @@
 import { useAtomValue } from "@effect/atom-react";
 import {
-  hasLosses,
   lossesOfCopy,
   lossesOfVm,
+  neverArrived,
   NO_LOSSES,
   otherLossTexts,
   type ThreadLosses as Losses,
@@ -17,6 +17,7 @@ import { parseScopedThreadKey, scopedThreadKey } from "@t3tools/client-runtime/e
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { isListedThreadLineage } from "@t3tools/contracts/orchestrationV2";
+import * as Option from "effect/Option";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
 import { T, useGT, useMessages } from "gt-react";
@@ -25,19 +26,28 @@ import { Spinner } from "../components/ui/spinner";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { boatEnvironment } from "../state/boat";
 import { serverEnvironment } from "../state/server";
+import { environmentSnapshotAtom } from "../state/shell";
 import { sentThreads } from "../state/threads";
 import { waitForAtomValue } from "../state/waitForAtomValue";
 import { BranchButton, useBranch } from "./ThreadWorkLine";
-import { arrivedThreadsAtom, isConnectedAtom, isMachineGoneAtom, threadSends } from "./threadSends";
+import {
+  arrivedThreadsAtom,
+  copyAskedAtAtom,
+  isConnectedAtom,
+  isMachineGoneAtom,
+  threadSends,
+} from "./threadSends";
 
-/** Git on the VM can need 15 seconds for a large checkout. */
-const READ_TIMEOUT_MS = 20_000;
+const READ_TIMEOUT_MS = 10_000;
 
 /** The threads of a VM that the user has in a list, without subagents and side chats. */
 export const listedThreads = (environmentId: EnvironmentId) =>
   (appAtomRegistry.get(sentThreads.snapshotAtom(environmentId))?.threads ?? []).filter(
     ({ lineage }) => isListedThreadLineage(lineage),
   );
+
+/** Whether the VM took too long to look. Its answer still counts if it comes. */
+const gaveUpAtom = Atom.family((_threadKey: string) => Atom.make(false));
 
 /** What only the thread's VM has. Null while the VM still looks. */
 const lossesAtom = Atom.family((threadKey: string) => {
@@ -46,16 +56,27 @@ const lossesAtom = Atom.family((threadKey: string) => {
     if (ref === null) return NO_LOSSES;
     const { environmentId, threadId } = ref;
     const send = get(threadSends.sendAtom(environmentId))?.send;
-    if (
+    const isUnsent =
       send !== undefined &&
       send.state.phase !== "sent" &&
-      !get(arrivedThreadsAtom).includes(threadId)
-    ) {
-      return NO_LOSSES;
-    }
+      !get(arrivedThreadsAtom).includes(threadId);
+    const copy = get(threadSends.copyAtom(environmentId))?.copy ?? null;
+    if (isUnsent && copy === null && neverArrived(send)) return NO_LOSSES;
     const others = listedThreads(environmentId).filter(({ id }) => id !== threadId).length;
     if (!get(isConnectedAtom(environmentId))) {
-      return lossesOfCopy(get(threadSends.copyAtom(environmentId))?.copy ?? null, others);
+      const connection = AsyncResult.value(
+        get(threadSends.connectionStateAtom(environmentId)),
+      ).pipe(Option.getOrNull);
+      const power = connection?.sleep?.power;
+      const seen = {
+        otherThreads: others,
+        row:
+          get(environmentSnapshotAtom(environmentId))?.threads.find(({ id }) => id === threadId) ??
+          null,
+        isAwake: isUnsent || power === "awake" || power === "starting" || power === "waking",
+        askedAt: get(copyAskedAtAtom(environmentId)),
+      };
+      return lossesOfCopy(copy, seen, Date.now());
     }
     const config = get(serverEnvironment.configValueAtom(environmentId));
     if (config?.environment.capabilities.boatThreadDelete !== true) {
@@ -63,7 +84,9 @@ const lossesAtom = Atom.family((threadKey: string) => {
     }
     const answer = get(boatEnvironment.threadLosses({ environmentId, input: { threadId } }));
     return AsyncResult.isInitial(answer) || answer.waiting
-      ? null
+      ? get(gaveUpAtom(threadKey))
+        ? lossesOfVm(null, others)
+        : null
       : lossesOfVm(
           AsyncResult.getOrElse(answer, () => null),
           others,
@@ -71,22 +94,27 @@ const lossesAtom = Atom.family((threadKey: string) => {
   });
 });
 
-/** Whether the user has to hear of something before the thread goes. */
-export async function readHasLosses(threadRef: ScopedThreadRef) {
-  const atom = lossesAtom(scopedThreadKey(threadRef));
-  const release = appAtomRegistry.mount(atom);
-  try {
-    await waitForAtomValue({
-      registry: appAtomRegistry,
-      atom,
-      predicate: (losses) => losses !== null,
-      timeoutMs: READ_TIMEOUT_MS,
-    });
-    const losses = appAtomRegistry.get(atom);
-    return losses === null || hasLosses(losses);
-  } finally {
-    release();
-  }
+/** Looks for what goes with a thread. `current` changes while the look goes on, until its `release`. */
+export function lookForLosses(threadRef: ScopedThreadRef) {
+  const threadKey = scopedThreadKey(threadRef);
+  const atom = lossesAtom(threadKey);
+  const hasGivenUp = gaveUpAtom(threadKey);
+  const releases = [appAtomRegistry.mount(hasGivenUp), appAtomRegistry.mount(atom)];
+  const done = waitForAtomValue({
+    registry: appAtomRegistry,
+    atom,
+    predicate: (losses) => losses !== null,
+    timeoutMs: READ_TIMEOUT_MS,
+  }).then((isDone) => {
+    if (!isDone) appAtomRegistry.set(hasGivenUp, true);
+  });
+  return {
+    done,
+    current: () => appAtomRegistry.get(atom),
+    release: () => {
+      for (const release of releases) release();
+    },
+  };
 }
 
 /** What goes with a cloud thread and exists nowhere else, for the question before a delete. */
