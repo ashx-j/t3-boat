@@ -82,8 +82,9 @@ Proposed:
   messages and local work to another account.
 - A server announces the feature with a capability named `boat`. The Cloud page says so when a
   machine runs a T3 Code without it.
-- Agents see the two cloud tools only while a key is saved, because the tools' text goes into every
-  thread.
+- Agents see the tool that starts a cloud thread only while a key is saved, because its text goes into
+  every thread. The tool for the setup is always there. It says where the key goes, and it can set up
+  a linked machine.
 - An error from the Boat client carries Boat's code and drops the original failure, which holds the key
   in a header and a VM's variables in the body of the request.
 - The client sends a call again only if a second one does no more than the first, in at most 3 tries.
@@ -985,6 +986,8 @@ Proposed:
   devices do not know that, so the app says when a machine could not delete its copy.
 - With copies on several machines the newest counts. The page changes the machine it reads from only when
   that one is gone or has an older copy, because a change reloads it.
+- An archived thread keeps a row with its date in the client's list of the VM, from the copy. The lists
+  leave such rows out, and "Unarchive" shows it at once by taking the date away.
 - While a VM is away, the client itself remembers what the user has read there, because telling the VM
   would wake it. The VM learns it at the next connection.
 - A client says that a thread may have gone on when the machine's last answer from Boat is over 15
@@ -1029,6 +1032,8 @@ Proposed:
   can fail as well.
 - The server says which thread owns a VM, and the app asks it before the question. It is the thread of
   the copy, or else of the send, or else the oldest thread that the client saw there.
+- When a server still takes a thread for the owner that somebody deleted on the VM, the VM stays after the
+  user deletes the others, because a stopped VM costs nothing and Boat drops its disk after 14 days.
 - The thread leaves every list of this client as soon as the user confirms, because Boat's answer can
   take a minute. It comes back with the reason when no machine could delete the VM.
 - The app always asks when something would be lost, also when the user turned the question off or
