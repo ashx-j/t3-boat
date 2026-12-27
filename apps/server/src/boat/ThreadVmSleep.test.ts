@@ -64,6 +64,8 @@ const makeVm = Effect.gen(function* () {
       }),
     /** What the VM did, with the minute in which it did it. */
     log: [] as Array<string>,
+    /** What happened to the copy of the thread, and whether new work was held meanwhile. */
+    copies: [] as Array<string>,
     newWork,
     moveWallClock: (duration: Duration.Input) => {
       wallClockShift += Duration.toMillis(duration);
@@ -73,6 +75,13 @@ const makeVm = Effect.gen(function* () {
     Effect.map(Clock.currentTimeMillis, (now) => {
       vm.log.push(`${Math.floor(now / MINUTE)} ${text}`);
     });
+  let isLastCopy = false;
+  const noteCopy = (what: "write" | "went on") =>
+    Effect.sync(() => {
+      if (what === "went on" && !isLastCopy) return;
+      isLastCopy = what === "write";
+      vm.copies.push(`${what}, ${newWork.isOpen() ? "open" : "held"}`);
+    });
   const boat: Parameters<typeof ThreadVmSleep.sleepWhenDone>[0]["boat"] = {
     getSandbox: (id) =>
       Effect.sync(() => ({
@@ -81,6 +90,7 @@ const makeVm = Effect.gen(function* () {
         state: "idle",
         labels: vm.labels,
         url: null,
+        subdomain: null,
         archiveAfter: null,
         stoppedAt: null,
         dataExpiredAt: null,
@@ -109,6 +119,11 @@ const makeVm = Effect.gen(function* () {
         limits: vm.limits,
         readWork: Effect.sync(() => vm.work),
         isUserActive: Effect.sync(() => vm.isUserActive),
+        copy: {
+          write: noteCopy("write"),
+          check: Effect.void,
+          wentOn: noteCopy("went on"),
+        },
       }),
     ).pipe(
       Effect.provideService(ThreadVmNewWork, newWork),
@@ -249,6 +264,7 @@ describe("a thread VM's sleep", () => {
       };
       yield* vm.pass(12);
       assert.deepEqual([held, vm.newWork.isOpen(), vm.stops()], [[true], true, []]);
+      assert.deepEqual(vm.copies, ["write, held", "went on, held"]);
     }).pipe(Effect.provide(layerTest)),
   );
 

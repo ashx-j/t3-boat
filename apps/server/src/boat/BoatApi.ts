@@ -17,6 +17,7 @@ import * as Predicate from "effect/Predicate";
 import * as Redacted from "effect/Redacted";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
+import * as Stream from "effect/Stream";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientRequest from "effect/http/HttpClientRequest";
@@ -43,9 +44,12 @@ const BoatOperation = Schema.Literals([
   "forkSandbox",
   "resumeSandbox",
   "stopSandbox",
+  "getStop",
   "updateSandbox",
   "deleteSandbox",
   "runCommand",
+  "latestSnapshot",
+  "readSnapshotFile",
 ]);
 type BoatOperation = typeof BoatOperation.Type;
 
@@ -57,9 +61,12 @@ const OPERATION_ACTIONS: Readonly<Record<BoatOperation, ReadonlyArray<BoatKeyAct
   forkSandbox: ["sandbox.create", "sandbox.fork"],
   resumeSandbox: ["sandbox.resume"],
   stopSandbox: ["sandbox.stop"],
+  getStop: ["sandbox.read"],
   updateSandbox: ["sandbox.update"],
   deleteSandbox: ["sandbox.delete-own"],
   runCommand: ["exec"],
+  latestSnapshot: ["snapshot.read"],
+  readSnapshotFile: ["snapshot.read"],
 };
 
 const boatCode = Schema.NullOr(Schema.String);
@@ -135,7 +142,7 @@ export class BoatNotFoundError extends Schema.TaggedError<BoatNotFoundError>()(
   { operation: BoatOperation, code: boatCode },
 ) {
   override get message(): string {
-    return "This sandbox does not exist on Boat, or this account cannot see it.";
+    return "Boat does not have this, or this account cannot see it.";
   }
 }
 
@@ -253,18 +260,29 @@ const BoatSandbox = Schema.Struct({
   labels: Schema.Record(Schema.String, Schema.String).pipe(
     Schema.withDecodingDefault(Effect.succeed({})),
   ),
-  /** The public address of the sandbox, once it has a machine. */
+  /** The public address of the sandbox. Null while it is stopped. */
   url: nullable(Schema.String),
+  /** The name in that address, which a stopped sandbox keeps. */
+  subdomain: nullable(Schema.String),
   /** When Boat stops the sandbox by itself, as an ISO time. */
   archiveAfter: nullable(Schema.String),
   /** When it last stopped, by any cause. Null while it is not stopped. */
   stoppedAt: nullable(Schema.String),
   /** Set once Boat has deleted the disk of a stopped sandbox, which can then never start again. */
   dataExpiredAt: nullable(Schema.String),
+  /** The earliest time at which Boat deletes the disk of a stopped sandbox. Only `listSandboxes` asks. */
+  dataExpiresAt: Schema.optionalKey(Schema.NullOr(Schema.String)),
   /** Why the sandbox stopped or failed. */
   error: nullable(Schema.String),
   /** The last stop: `pending`, `failing`, `completed`, `superseded` by a resume, or `failed`. */
-  stop: nullable(Schema.Struct({ id: Schema.String, status: Schema.String })),
+  stop: nullable(
+    Schema.Struct({
+      id: Schema.String,
+      status: Schema.String,
+      /** Boat stopped it without saving what came after its last snapshot. */
+      forced: Schema.optionalKey(Schema.Boolean),
+    }),
+  ),
   /** What this account may do with it: `owner`, or less for a teammate's sandbox. */
   access: nullable(Schema.String),
   /** The name of the Boat environment that its variables and sign-ins come from. */
@@ -280,6 +298,18 @@ export type BoatSandbox = typeof BoatSandbox.Type;
 /** Boat tries a failing stop again for 5 minutes, and then it is `failed`. */
 export const isStopRunning = ({ status }: { readonly status: string }) =>
   status === "pending" || status === "failing";
+
+const BoatStop = Schema.Struct({
+  id: Schema.String,
+  status: Schema.String,
+  forced: Schema.optionalKey(Schema.Boolean),
+  /** By Boat's clock. The stop inside a sandbox has it only while the stop runs. */
+  requestedAt: nullable(Schema.String),
+});
+export type BoatStop = typeof BoatStop.Type;
+
+const BoatSnapshot = Schema.Struct({ id: Schema.String, createdAt: Schema.String });
+export type BoatSnapshot = typeof BoatSnapshot.Type;
 
 const SandboxAnswer = Schema.Struct({ sandbox: BoatSandbox });
 const CreatedAnswer = Schema.Struct({ sandbox: Schema.Struct({ id: Schema.String }) });
@@ -299,12 +329,17 @@ const CommandAnswer = Schema.Struct({
 });
 export type BoatCommandResult = typeof CommandAnswer.Type;
 
+const StopAnswer = Schema.Struct({ stop: BoatStop });
+const LatestSnapshotAnswer = Schema.Struct({ snapshot: Schema.NullOr(BoatSnapshot) });
+
 const decodeLimits = Schema.decodeUnknownEffect(BoatLimits);
 const decodeSandbox = Schema.decodeUnknownEffect(SandboxAnswer);
 const decodeCreated = Schema.decodeUnknownEffect(CreatedAnswer);
 const decodeForked = Schema.decodeUnknownEffect(ForkedAnswer);
 const decodeList = Schema.decodeUnknownEffect(ListAnswer);
 const decodeCommand = Schema.decodeUnknownEffect(CommandAnswer);
+const decodeStop = Schema.decodeUnknownEffect(StopAnswer);
+const decodeLatestSnapshot = Schema.decodeUnknownEffect(LatestSnapshotAnswer);
 
 export type BoatSandboxSize = "small" | "default" | "large" | "xlarge";
 
@@ -354,6 +389,11 @@ export class BoatApi extends Context.Service<
       /** Off for a VM that stops itself: a call that the stop cut off would run after the wake. */
       readonly retry?: boolean;
     }) => Effect.Effect<void, BoatApiError>;
+    /** One stop of the sandbox, also after it ended. */
+    readonly getStop: (input: {
+      readonly sandboxId: string;
+      readonly stopId: string;
+    }) => Effect.Effect<BoatStop, BoatApiError>;
     readonly updateSandbox: (input: {
       readonly sandboxId: string;
       readonly name?: string;
@@ -377,6 +417,21 @@ export class BoatApi extends Context.Service<
       /** At most 600; 30 by default. */
       readonly timeoutSeconds?: number;
     }) => Effect.Effect<BoatCommandResult, BoatApiError>;
+    /**
+     * The newest finished snapshot of the disk, or null. Boat takes one each minute and one at a
+     * stop. It can be older than the last stop, if Boat could not save that one.
+     */
+    readonly latestSnapshot: (
+      sandboxId: string,
+    ) => Effect.Effect<BoatSnapshot | null, BoatApiError>;
+    /**
+     * A file's bytes, without contacting the sandbox. `path` is relative to the home folder. The
+     * connection can end early without an error, so check the size.
+     */
+    readonly readSnapshotFile: (input: {
+      readonly snapshotId: string;
+      readonly path: string;
+    }) => Stream.Stream<Uint8Array, BoatApiError>;
   }
 >()("t3/boat/BoatApi") {}
 
@@ -487,21 +542,19 @@ export const make = Effect.fnUntraced(function* (
   const override = yield* Config.String("T3CODE_BOAT_API_URL").pipe(Config.option);
   const baseUrl = Option.getOrElse(override, () => DEFAULT_BASE_URL).replace(/\/+$/, "");
 
+  const noAnswer = (operation: BoatOperation) =>
+    new BoatUnavailableError({ operation, status: null, code: null, retryAfterSeconds: null });
+  const json = (response: HttpClientResponse.HttpClientResponse) =>
+    response.json.pipe(Effect.orElseSucceed(() => undefined));
+
   const attempt = Effect.fnUntraced(function* <A>(
     call: BoatCall<A>,
     request: HttpClientRequest.HttpClientRequest,
   ): Effect.fn.Return<A, CallFailure> {
     const unanswered = (): CallFailure => ({
-      error: new BoatUnavailableError({
-        operation: call.operation,
-        status: null,
-        code: null,
-        retryAfterSeconds: null,
-      }),
+      error: noAnswer(call.operation),
       retry: call.repeatable,
     });
-    const json = (response: HttpClientResponse.HttpClientResponse) =>
-      response.json.pipe(Effect.orElseSucceed(() => undefined));
     const { response, body } = yield* http.execute(request).pipe(
       Effect.flatMap((response) => Effect.map(json(response), (body) => ({ response, body }))),
       Effect.mapError(unanswered),
@@ -558,6 +611,37 @@ export const make = Effect.fnUntraced(function* (
     Effect.provideService(HttpClient.TracerDisabledWhen, () => true),
   );
 
+  /** Tries once, because only the caller knows what it did with the first bytes. */
+  const openSnapshotFile = Effect.fnUntraced(function* (snapshotId: string, path: string) {
+    const operation = "readSnapshotFile";
+    const unanswered = () => noAnswer(operation);
+    const request = HttpClientRequest.get(
+      `${baseUrl}/snapshots/${encodeURIComponent(snapshotId)}/files`,
+    ).pipe(
+      HttpClientRequest.setUrlParams([["path", path]]),
+      HttpClientRequest.bearerToken(yield* readKey({})),
+    );
+    const orUnanswered = Effect.timeoutOrElse({
+      duration: REQUEST_TIMEOUT,
+      orElse: () => Effect.fail(unanswered()),
+    });
+    const response = yield* HttpClient.withScope(http)
+      .execute(request)
+      .pipe(Effect.mapError(unanswered), orUnanswered);
+    if (response.status !== 200) {
+      const body = yield* json(response).pipe(orUnanswered);
+      const { headers, status } = response;
+      return yield* boatFailure(operation, status, body, headers["retry-after"], false).error;
+    }
+    return response.stream.pipe(
+      Stream.mapError(unanswered),
+      Stream.timeoutOrElse({
+        duration: REQUEST_TIMEOUT,
+        orElse: () => Stream.fail(unanswered()),
+      }),
+    );
+  });
+
   const sandboxPath = (sandboxId: string, rest = "") =>
     `/sandboxes/${encodeURIComponent(sandboxId)}${rest}`;
   const newSandboxBody = ({ env, labels, size, ttlSeconds }: NewBoatSandbox) => ({
@@ -602,7 +686,7 @@ export const make = Effect.fnUntraced(function* (
           path: "/sandboxes",
           query: [
             ["limit", LIST_PAGE_SIZE],
-            ["include", "variables"],
+            ["include", "variables,dataExpiresAt"],
             ...filter,
             ...(cursor === null ? [] : [["cursor", cursor] as const]),
           ],
@@ -662,6 +746,16 @@ export const make = Effect.fnUntraced(function* (
         repeatable: retry,
       });
     }),
+    getStop: Effect.fn("BoatApi.getStop")(function* ({ sandboxId, stopId }) {
+      const { stop } = yield* send({
+        operation: "getStop",
+        method: "GET",
+        path: sandboxPath(sandboxId, `/stops/${encodeURIComponent(stopId)}`),
+        decode: decodeStop,
+        repeatable: true,
+      });
+      return stop;
+    }),
     updateSandbox: Effect.fn("BoatApi.updateSandbox")(function* ({ sandboxId, ...changes }) {
       yield* send({
         operation: "updateSandbox",
@@ -694,6 +788,22 @@ export const make = Effect.fnUntraced(function* (
         timeout: Duration.seconds(timeoutSeconds + COMMAND_START_ALLOWANCE_SECONDS),
       });
     }),
+    latestSnapshot: Effect.fn("BoatApi.latestSnapshot")(function* (sandboxId) {
+      const { snapshot } = yield* send({
+        operation: "latestSnapshot",
+        method: "GET",
+        path: sandboxPath(sandboxId, "/snapshots/latest"),
+        decode: decodeLatestSnapshot,
+        repeatable: true,
+      });
+      return snapshot;
+    }),
+    readSnapshotFile: ({ snapshotId, path }) =>
+      Stream.unwrap(openSnapshotFile(snapshotId, path)).pipe(
+        Stream.provideService(FetchHttpClient.RequestInit, { redirect: "error" }),
+        Stream.provideService(HttpClient.TracerDisabledWhen, () => true),
+        Stream.withSpan("BoatApi.readSnapshotFile"),
+      ),
   });
 });
 

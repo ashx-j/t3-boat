@@ -113,6 +113,7 @@ import {
   BoatAccountStatus,
   BoatAgentFiles,
   BoatCloudState,
+  BoatDeleteThreadCopyInput,
   BoatDiscardSendInput,
   BoatDiscardSendResult,
   BoatLocalWork,
@@ -125,6 +126,8 @@ import {
   BoatSetAgentSourceInput,
   BoatSetUpTemplateInput,
   BoatStartThreadVmInput,
+  BoatThreadCopies,
+  BoatThreadCopyError,
   BoatThreadSendError,
   BoatThreadVmError,
   BoatWakeThreadVmInput,
@@ -718,6 +721,9 @@ export const WS_METHODS = {
   boatReadThreadVms: "boat.readThreadVms",
   boatWakeThreadVm: "boat.wakeThreadVm",
   boatReadLocalWork: "boat.readLocalWork",
+  boatSubscribeThreadCopies: "boat.subscribeThreadCopies",
+  boatReadThreadCopies: "boat.readThreadCopies",
+  boatDeleteThreadCopy: "boat.deleteThreadCopy",
   serverSearchAcpRegistry: "server.searchAcpRegistry",
   serverPrepareAcpRegistryAgent: "server.prepareAcpRegistryAgent",
   serverUninstallAcpRegistryManagedBinary: "server.uninstallAcpRegistryManagedBinary",
@@ -1339,6 +1345,28 @@ const WsBoatReadThreadVmsRpc = Rpc.make(WS_METHODS.boatReadThreadVms, {
 const WsBoatWakeThreadVmRpc = Rpc.make(WS_METHODS.boatWakeThreadVm, {
   payload: BoatWakeThreadVmInput,
   error: Schema.Union([BoatThreadVmError, EnvironmentAuthorizationError]),
+});
+
+// Apart from `boat.subscribe`, which changes with every step of a message.
+const WsBoatSubscribeThreadCopiesRpc = Rpc.make(WS_METHODS.boatSubscribeThreadCopies, {
+  payload: Schema.Struct({}),
+  success: BoatThreadCopies,
+  error: EnvironmentAuthorizationError,
+  stream: true,
+});
+
+// All copies. `boat.subscribeThreadCopies` has the newest ones and says when one changes.
+const WsBoatReadThreadCopiesRpc = Rpc.make(WS_METHODS.boatReadThreadCopies, {
+  payload: Schema.Struct({}),
+  success: BoatThreadCopies,
+  error: EnvironmentAuthorizationError,
+});
+
+// For a user who deletes the thread. This server then never collects the thread again. It leaves the
+// thread on the VM and the VM alone.
+const WsBoatDeleteThreadCopyRpc = Rpc.make(WS_METHODS.boatDeleteThreadCopy, {
+  payload: BoatDeleteThreadCopyInput,
+  error: Schema.Union([BoatThreadCopyError, EnvironmentAuthorizationError]),
 });
 
 const WsServerSearchAcpRegistryRpc = Rpc.make(WS_METHODS.serverSearchAcpRegistry, {
@@ -3008,6 +3036,9 @@ export const WsRpcGroup = RpcGroup.make(
   WsBoatReadThreadVmsRpc,
   WsBoatWakeThreadVmRpc,
   WsBoatReadLocalWorkRpc,
+  WsBoatSubscribeThreadCopiesRpc,
+  WsBoatReadThreadCopiesRpc,
+  WsBoatDeleteThreadCopyRpc,
   WsServerSearchAcpRegistryRpc,
   WsServerPrepareAcpRegistryAgentRpc,
   WsServerUninstallAcpRegistryManagedBinaryRpc,
