@@ -49,6 +49,7 @@ import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 
+import { isMachineResting } from "../connection/model.ts";
 import * as EnvironmentSupervisor from "../connection/supervisor.ts";
 import {
   currentSession,
@@ -383,6 +384,39 @@ const UNSENT_MESSAGE_WAIT = "15 seconds";
 // A live socket can still carry a command the host never answers; the heartbeat
 // alone would leave the send pending forever.
 const MESSAGE_DISPATCH_TIMEOUT = "60 seconds";
+// A machine that is about to sleep holds a command until the stop ends, at most 10 minutes.
+const SLEEPING_MACHINE_DISPATCH_TIMEOUT = "12 minutes";
+
+type Supervisor = EnvironmentSupervisor.EnvironmentSupervisor["Service"];
+
+/** Asks for the machine whenever it sleeps, until a wake fails. The user then has to try again. */
+const keepAsking = (supervisor: Supervisor) =>
+  SubscriptionRef.changes(supervisor.state).pipe(
+    Stream.filter(
+      ({ sleep }) =>
+        (sleep?.power === "asleep" || sleep?.power === "stopping") &&
+        sleep.problem === null &&
+        sleep.wakeRequestedAt === null,
+    ),
+    Stream.runForEach(() => supervisor.wake ?? Effect.void),
+    Effect.andThen(Effect.never),
+  );
+
+/** A wake takes longer than a reconnect, so it ends the wait only when it fails. */
+const unsentMessageLimit = (supervisor: Supervisor) =>
+  SubscriptionRef.changes(supervisor.state).pipe(
+    Stream.map(({ sleep }) =>
+      !isMachineResting(sleep) ? "wait" : sleep?.problem ? "failed" : "waking",
+    ),
+    Stream.changes,
+    Stream.switchMap((step) =>
+      step === "waking"
+        ? Stream.never
+        : Stream.fromEffect(step === "failed" ? Effect.void : Effect.sleep(UNSENT_MESSAGE_WAIT)),
+    ),
+    Stream.runHead,
+    Effect.as(Option.none<RpcSession>()),
+  );
 
 const nextSession = (
   supervisor: EnvironmentSupervisor.EnvironmentSupervisor["Service"],
@@ -397,17 +431,24 @@ const nextSession = (
       Stream.runHead,
     ),
     SubscriptionRef.changes(supervisor.state).pipe(
-      Stream.filter((state) => state.phase === "available" || state.phase === "blocked"),
+      Stream.filter(
+        ({ phase, sleep }) =>
+          phase === "available" || phase === "blocked" || sleep?.power === "gone",
+      ),
       Stream.runHead,
       Effect.as(Option.none()),
     ),
     (supervisor.closed ?? Effect.never).pipe(Effect.as(Option.none())),
+    keepAsking(supervisor),
   ]);
 
-const awaitSession = Effect.fn("EnvironmentCommands.awaitSession")(function* () {
+/** Waits for the machine before anything was sent to it, and wakes one that sleeps. */
+export const awaitSession = Effect.fn("EnvironmentCommands.awaitSession")(function* () {
   const supervisor = yield* EnvironmentSupervisor.EnvironmentSupervisor;
-  if (Option.isNone(yield* SubscriptionRef.get(supervisor.session)))
-    yield* nextSession(supervisor, Option.none()).pipe(Effect.timeoutOption(UNSENT_MESSAGE_WAIT));
+  if (Option.isNone(yield* SubscriptionRef.get(supervisor.session))) {
+    yield* supervisor.wake ?? Effect.void;
+    yield* Effect.raceFirst(nextSession(supervisor, Option.none()), unsentMessageLimit(supervisor));
+  }
   return yield* currentSession();
 });
 
@@ -434,9 +475,10 @@ const dispatchMessage = Effect.fn("EnvironmentCommands.dispatchMessage")(functio
   resend: boolean,
 ) {
   const supervisor = yield* EnvironmentSupervisor.EnvironmentSupervisor;
+  const { sleep } = yield* SubscriptionRef.get(supervisor.state);
   const attempt = dispatch(command).pipe(
     Effect.timeoutOrElse({
-      duration: MESSAGE_DISPATCH_TIMEOUT,
+      duration: sleep === undefined ? MESSAGE_DISPATCH_TIMEOUT : SLEEPING_MACHINE_DISPATCH_TIMEOUT,
       orElse: () =>
         Effect.fail(
           new EnvironmentRpcUnavailableError({
@@ -450,6 +492,17 @@ const dispatchMessage = Effect.fn("EnvironmentCommands.dispatchMessage")(functio
     }),
   );
   return yield* resend ? resendAfterSocketLoss(attempt) : attempt;
+});
+
+/** An answer waits for a machine that sleeps, like a message. Elsewhere a lost connection fails it. */
+const dispatchAnswer = Effect.fn("EnvironmentCommands.dispatchAnswer")(function* (
+  command: OrchestrationV2Command,
+) {
+  const supervisor = yield* EnvironmentSupervisor.EnvironmentSupervisor;
+  const { sleep } = yield* SubscriptionRef.get(supervisor.state);
+  if (sleep === undefined) return yield* dispatch(command);
+  yield* awaitSession();
+  return yield* resendAfterSocketLoss(dispatch(command));
 });
 
 const getProjection = (
@@ -1139,7 +1192,7 @@ export const interruptThreadTurn = Effect.fn("EnvironmentCommands.interruptThrea
 
 export const respondToThreadApproval = Effect.fn("EnvironmentCommands.respondToThreadApproval")(
   function* (input: RespondToThreadApprovalInput) {
-    return yield* dispatch({
+    return yield* dispatchAnswer({
       type: "runtime-request.respond",
       commandId: yield* allocateCommandId(input),
       threadId: input.threadId,
@@ -1152,7 +1205,7 @@ export const respondToThreadApproval = Effect.fn("EnvironmentCommands.respondToT
 
 export const respondToThreadUserInput = Effect.fn("EnvironmentCommands.respondToThreadUserInput")(
   function* (input: RespondToThreadUserInputInput) {
-    return yield* dispatch({
+    return yield* dispatchAnswer({
       type: "runtime-request.respond",
       commandId: yield* allocateCommandId(input),
       threadId: input.threadId,
@@ -1168,7 +1221,7 @@ export const respondToThreadUserInput = Effect.fn("EnvironmentCommands.respondTo
 
 export const dismissThreadUserInput = Effect.fn("EnvironmentCommands.dismissThreadUserInput")(
   function* (input: DismissThreadUserInputInput) {
-    return yield* dispatch({
+    return yield* dispatchAnswer({
       type: "thread.user-input.dismiss",
       commandId: yield* allocateCommandId(input),
       threadId: input.threadId,

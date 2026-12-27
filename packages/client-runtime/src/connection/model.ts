@@ -2,6 +2,7 @@ import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { ExecutionEnvironmentDescriptor } from "@t3tools/contracts/environment";
 import { RelayEnvironmentEndpointFailure } from "@t3tools/contracts/relay";
 import * as Schema from "effect/Schema";
+import type { M } from "gt-i18n";
 
 import { MarkedText } from "../errors/translatable.ts";
 
@@ -192,6 +193,20 @@ export type SupervisorConnectionPhase =
 
 export type ConnectionAttemptStage = "preparing" | "opening" | "synchronizing";
 
+/** What is known about a machine that can sleep, beside the connection to it. */
+export interface MachineSleep {
+  /** `unknown` until someone who can tell was asked. A `gone` machine never comes back. */
+  readonly power: "unknown" | "awake" | "stopping" | "asleep" | "waking" | "gone";
+  /** Why the last wake failed, or why nobody could be asked. */
+  readonly problem: ((resolve?: M) => string) | null;
+  /** When the user last did something that needs the machine. Null once a wake began. */
+  readonly wakeRequestedAt: number | null;
+}
+
+/** Whether the machine is known to be off. It gets no connection attempts then. */
+export const isMachineResting = (sleep: MachineSleep | undefined) =>
+  sleep !== undefined && sleep.power !== "awake" && sleep.power !== "unknown";
+
 export interface SupervisorConnectionState {
   readonly desired: boolean;
   readonly network: NetworkStatus;
@@ -208,6 +223,8 @@ export interface SupervisorConnectionState {
    * probe, so it had delivered every earlier update. Missing until the first.
    */
   readonly confirmedResumes?: number;
+  /** Only for a machine that can sleep. */
+  readonly sleep?: MachineSleep;
 }
 
 export const NO_REFUSED_ROUTES: ReadonlyArray<string> = Object.freeze([]);
