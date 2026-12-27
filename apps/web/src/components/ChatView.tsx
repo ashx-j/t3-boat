@@ -1875,9 +1875,11 @@ export default function ChatView(props: ChatViewProps) {
     stopRequested:
       steerInput.activeRunId != null && stopRequestedRunIds.includes(steerInput.activeRunId),
   });
+  // The user's machine only takes the message then. The agent starts later, on the thread's own page.
+  const isStartingRun = isSendBusy && !draftThread?.cloud;
   const isWorking = deriveTimelineWorking({
     phase,
-    isSendBusy,
+    isSendBusy: isStartingRun,
     isCompacting,
     runlessWorkStartedAt,
   });
@@ -1911,7 +1913,7 @@ export default function ChatView(props: ChatViewProps) {
   const providerStartingRun =
     activeActivityRun?.providerStartingLabelMsg !== undefined
       ? activeActivityRun
-      : isSendBusy &&
+      : isStartingRun &&
           dispatchedProviderEntry !== undefined &&
           dispatchedProviderStartup !== null &&
           (activeActivityRun === null || !ACTIVE_RUN_STATUSES.has(activeActivityRun.status))
@@ -2289,6 +2291,7 @@ export default function ChatView(props: ChatViewProps) {
     providers: providerStatuses,
     composerRef,
     onEnvironmentChange: onMachineChangeStable,
+    isSending: isSendBusy,
     sendRef: cloudSendRef,
   });
 
@@ -3713,6 +3716,7 @@ export default function ChatView(props: ChatViewProps) {
     scrollToEnd,
     setThreadError,
   });
+  const isBoundForCloud = cloudSend.standsIn || cloudDraft.handOver !== null;
   const cloudBlockReason = cloudDraft.sendBlockReason ?? cloudSend.sendBlockReason;
   const { onSend, captureDetachedSend } = useComposerSend({
     environmentId,
@@ -4307,7 +4311,8 @@ export default function ChatView(props: ChatViewProps) {
               activeThreadEnvironmentId={activeThread.environmentId}
               activeThreadId={activeThread.id}
               isServerThread={isServerThread}
-              activeThreadTitle={activeThread.title}
+              activeThreadTitle={cloudDraft.handOver?.title ?? activeThread.title}
+              nextVmId={cloudDraft.handOver?.environmentId}
               activeThreadLinkOrigin={
                 activeThreadShell?.linkOrigin == null
                   ? null
@@ -4917,14 +4922,14 @@ export default function ChatView(props: ChatViewProps) {
                   composerDraftTarget={composerDraftTarget}
                   activeProjectName={activeProject?.title}
                   activeProjectScripts={
-                    activeProject && !cloudSend.standsIn ? activeProjectScripts : undefined
+                    activeProject && !isBoundForCloud ? activeProjectScripts : undefined
                   }
                   preferredScriptId={
                     activeProject ? (lastInvokedScriptByProjectId[activeProject.id] ?? null) : null
                   }
                   keybindings={keybindings}
                   availableEditors={availableEditors}
-                  showOpenInPicker={showOpenInPicker && !cloudSend.standsIn}
+                  showOpenInPicker={showOpenInPicker && !isBoundForCloud}
                   openInShortcutEnabled={
                     !(
                       rightPanelOpen &&
