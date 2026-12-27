@@ -380,12 +380,17 @@ Proposed:
   hour that the VM asked for, from the moment of the wake. A deadline that has passed plays no part.
 - A wake that comes during a stop asks Boat at once. Boat gives the machine back in the middle of a
   stop if it can. If it refuses, the machine asks again until the stop is over, for up to 8 minutes.
+- Boat's state `error` means that it lost contact with a VM or could not start it. A resume then goes
+  back to the last snapshot and loses what was written since. Only a user who asks for it gets that
+  wake. No timer resumes such a VM, and opening its thread must not either.
 - Every server with the key looks for due timers once in 5 minutes with one list, and again at the
   exact time of the next one it saw. T3 skips a run at a fixed time that comes over 10 minutes late,
-  so a look must not be rarer. Boat ignores a second resume, so several machines do no harm.
-- A label can be old, because only a VM that stops itself writes a new one. The first wake for it
-  leads to such a stop. If the VM ends in another way each time, the wait before the next wake for
-  the same time doubles, or one old label would keep the VM up all day and use up Boat's starts.
+  so a look must not be rarer. For the same reason a server looks again after 1 minute when Boat or
+  the wake failed, or while a VM stops. Boat ignores a second resume, so several machines do no harm.
+- A label can be old, because only a VM that stops itself writes a new one. Boat says when a VM
+  stopped. If that is over 10 minutes after the timer was due, the VM was awake and handled it, and
+  nobody wakes it for that label. A VM that ends sooner keeps a label that counts. Then the wait
+  before the next wake for the same time doubles, and so it does for a VM that does not wake.
 - Before it sleeps, a waiting VM publishes what it waits for as labels in Boat, `t3.waiting-for` and
   `t3.wake-at`. A machine wakes it when a timer is due. A VM that something else stopped can carry
   the labels of an earlier sleep, so a wake that finds nothing due has to be harmless. Waking for a PR event comes later, because that machine has to poll GitHub.

@@ -181,16 +181,21 @@ export type BoatStartThreadVmInput = typeof BoatStartThreadVmInput.Type;
 export const BoatThreadVmPower = Schema.Struct({
   environmentId: EnvironmentId,
   /**
-   * `awake` also while it starts or wakes. `stopping` and `asleep` VMs do not answer. `asleep`
-   * covers one that failed, which a wake can repair. A `lost` VM can never start again.
+   * `awake` also while it starts or wakes. `stopping` and `asleep` VMs do not answer. Boat lost
+   * contact with a `failed` VM or could not start it. A wake can repair that and loses what was
+   * written since Boat's last snapshot, so only wake it when the user asks. A `lost` VM can never
+   * start again.
    */
-  power: Schema.Literals(["awake", "stopping", "asleep", "lost"]),
-  /** When its next timer is due, which wakes it. Null without one. */
+  power: Schema.Literals(["awake", "stopping", "asleep", "failed", "lost"]),
+  /** When the next timer of an `asleep` VM is due, which wakes it. Else null. */
   wakesAt: Schema.NullOr(IsoDateTime),
 });
 export type BoatThreadVmPower = typeof BoatThreadVmPower.Type;
 
-/** The answer can be a few seconds old. A VM that is not in it was deleted. */
+/**
+ * The answer can be a few seconds old. A VM that is not in it was deleted, or Boat has not made it
+ * yet: `boat.subscribe` has those that this server is starting.
+ */
 export const BoatReadThreadVmsResult = Schema.Array(BoatThreadVmPower);
 export type BoatReadThreadVmsResult = typeof BoatReadThreadVmsResult.Type;
 

@@ -155,8 +155,11 @@ the app says "asleep" in between.
 
 - [ ] **2.4 Asleep in the app.**
   - A cloud thread whose VM is stopped shows as asleep, not as reconnecting. `boat.readThreadVms`
-    needs no VM and has every VM on the account. A VM that is missing there was deleted. When the
-    call fails, Boat could not be asked, and the VM's state is unknown.
+    needs no VM and has every VM on the account. A VM that is missing there was deleted,
+    or Boat has not made it yet, and then `boat.subscribe` has it. When the call fails, Boat could
+    not be asked, and the VM's state is unknown.
+  - A wake of a `failed` VM can lose data, so only an explicit choice of the user may start it.
+    `boat.pairThreadVm` and `boat.startThreadVm` resume such a VM too.
   - `boat.wakeThreadVm` returns once T3 answers on the VM. That can take 25 seconds after a cold
     wake, and up to 8 minutes more when it comes during a stop that Boat does not take back. Calls
     for one VM join, and a wake goes on when the client leaves.

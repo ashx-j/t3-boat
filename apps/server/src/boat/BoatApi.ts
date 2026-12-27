@@ -257,6 +257,8 @@ const BoatSandbox = Schema.Struct({
   url: nullable(Schema.String),
   /** When Boat stops the sandbox by itself, as an ISO time. */
   archiveAfter: nullable(Schema.String),
+  /** When it last stopped, by any cause. Null while it is not stopped. */
+  stoppedAt: nullable(Schema.String),
   /** Set once Boat has deleted the disk of a stopped sandbox, which can then never start again. */
   dataExpiredAt: nullable(Schema.String),
   /** Why the sandbox stopped or failed. */

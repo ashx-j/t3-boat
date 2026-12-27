@@ -288,6 +288,7 @@ const makeFakeBoat = Effect.fn("devFakeBoat.make")(function* (options: {
       url: sandbox.port === null ? null : `http://127.0.0.1:${sandbox.port}`,
       createdAt: isoTime(sandbox.createdAt),
       archiveAfter: sandbox.archiveAfter === null ? null : isoTime(sandbox.archiveAfter),
+      stoppedAt: state === "archived" ? isoTime(sandbox.settlesAt) : null,
       dataExpiredAt: null,
       access: "owner",
       environment: ENVIRONMENT,
