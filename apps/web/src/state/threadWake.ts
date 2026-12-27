@@ -37,12 +37,15 @@ const canWake = (environmentId: EnvironmentId) =>
     ({ sleep }) => canSendToMachine(sleep),
   );
 
+/** Whether the machine takes changes, now or once it is awake. */
+export const takesChanges = (environmentId: EnvironmentId) =>
+  readEnvironmentScope(environmentId, AuthOrchestrationOperateScope) ||
+  (canWake(environmentId) &&
+    !readEnvironmentScopeDenied(environmentId, AuthOrchestrationOperateScope));
+
 /** Whether to offer the user a change of this thread, which wakes its machine. */
 export const readCanChangeThread = (thread: ScopedThreadRef) =>
-  !isThreadGone(thread) &&
-  (readEnvironmentScope(thread.environmentId, AuthOrchestrationOperateScope) ||
-    (canWake(thread.environmentId) &&
-      !readEnvironmentScopeDenied(thread.environmentId, AuthOrchestrationOperateScope)));
+  !isThreadGone(thread) && takesChanges(thread.environmentId);
 
 /** Whether to offer what the server has to know, such as Settle. A machine that sleeps knows it. */
 export const readSupportsThreadActions = (environmentId: EnvironmentId) =>
@@ -62,13 +65,21 @@ const canSortWhileAway = (target: CommandTarget, command: unknown): boolean => {
   );
 };
 
+/** These wake the machine themselves, with the thread already where the user put it. */
+const WAKES_ITSELF: ReadonlyArray<unknown> = [
+  threadEnvironment.archive,
+  threadEnvironment.unarchive,
+];
+
 /**
  * Wakes the machine of a thread before `command` goes to it. Null once it is ready, or the failure.
  * A change of where the thread is listed mostly waits instead.
  */
 export function wakeForCommand(target: CommandTarget, command: unknown) {
   const { environmentId } = target;
-  return !canWake(environmentId) || canSortWhileAway(target, command)
+  return !canWake(environmentId) ||
+    WAKES_ITSELF.includes(command) ||
+    canSortWhileAway(target, command)
     ? null
     : awaitSleepingMachine(environmentId);
 }
