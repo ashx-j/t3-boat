@@ -3,6 +3,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { BoatTemplate } from "@t3tools/contracts/boat";
+import { SecretProviderId } from "@t3tools/contracts/secretReference";
 import { ServerSettings as ServerSettingsSchema } from "@t3tools/contracts/settings";
 import * as SecretResolver from "@t3tools/secret-provider-core/server/SecretResolver";
 import * as ConfigProvider from "effect/ConfigProvider";
@@ -62,6 +63,8 @@ const withBoat = (
   runCommand: Effect.Effect<BoatApi.BoatCommandResult> = Effect.succeed(installed),
 ) => {
   const sandboxes = new Map(Object.entries(existing));
+  /** What each reference to a secret store leads to. */
+  const secrets = new Map<string, string>();
   let created = 0;
   const view = (id: string) => ({
     id,
@@ -110,7 +113,8 @@ const withBoat = (
       Layer.succeed(
         SecretResolver.SecretResolver,
         SecretResolver.SecretResolver.of({
-          read: (references) => Effect.succeed(references.map(() => undefined)),
+          read: (references) =>
+            Effect.succeed(references.map(({ reference }) => secrets.get(reference))),
           invalidate: () => Effect.void,
           label: Effect.succeed,
         }),
@@ -138,7 +142,7 @@ const withBoat = (
     Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "t3-boat-template-" })),
     Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
   );
-  return { sandboxes, layer };
+  return { sandboxes, secrets, layer };
 };
 
 /** The first state with this status that a new subscriber sees. */
@@ -226,7 +230,7 @@ it.effect("setting up again keeps the current template until a new one is ready"
     Effect.sync(() => results.shift()!),
   );
   return Effect.gen(function* () {
-    const { setAgentSource, setUp } = yield* BoatTemplateVm.BoatTemplateVm;
+    const { agentSource, setAgentSource, setUp } = yield* BoatTemplateVm.BoatTemplateVm;
     yield* setUp();
     yield* firstState("ready");
     yield* setAgentSource({ enabled: true });
@@ -238,10 +242,10 @@ it.effect("setting up again keeps the current template until a new one is ready"
     yield* setUp();
     yield* firstState("ready");
     assert.deepEqual([...boat.sandboxes.keys()], ["new-2"]);
-    assert.deepEqual(boat.sandboxes.get("new-2")?.labels, {
-      ...NEW_TEMPLATE,
-      "t3.agent-source": SERVER,
-    });
+    const { "t3.agent-source-id": agreement, ...labels } = boat.sandboxes.get("new-2")!.labels;
+    assert.deepEqual(labels, { ...NEW_TEMPLATE, "t3.agent-source": SERVER });
+    assert.isNotEmpty(agreement);
+    assert.strictEqual(yield* agentSource, SERVER);
   }).pipe(Effect.provide(boat.layer));
 });
 
@@ -258,6 +262,20 @@ it.effect("is the source of the agent files only while its own user wants that",
     yield* updateSettings({ boat: { apiKey: "boat_other" } });
     assert.isNull(yield* agentSource);
     yield* updateSettings({ boat: { apiKey: "boat_key" } });
+    assert.isNull(yield* agentSource);
+
+    // Another server became the source while this one was off, and somebody set the label back.
+    yield* setAgentSource({ enabled: true });
+    const { labels } = boat.sandboxes.get("current")!;
+    boat.sandboxes.set("current", { labels: { ...labels, "t3.agent-source-id": "another" } });
+    assert.isNull(yield* agentSource);
+
+    const key = { provider: SecretProviderId.make("vault"), reference: "boat-key" };
+    boat.secrets.set(key.reference, "boat_key");
+    yield* updateSettings({ boat: { apiKey: key } });
+    yield* setAgentSource({ enabled: true });
+    assert.strictEqual(yield* agentSource, SERVER);
+    boat.secrets.set(key.reference, "boat_other");
     assert.isNull(yield* agentSource);
   }).pipe(Effect.provide(boat.layer));
 });

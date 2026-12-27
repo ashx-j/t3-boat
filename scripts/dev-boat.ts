@@ -128,7 +128,11 @@ const prepareTemplate = Effect.fn("devBoat.prepareTemplate")(function* (input: {
     existing.sandboxes[0] ??
     (yield* call("POST", "/sandboxes", {
       name: "T3 Code template",
-      labels: { ...labels, [BOAT_LABEL.agentSource]: input.agentSource },
+      labels: {
+        ...labels,
+        [BOAT_LABEL.agentSource]: input.agentSource,
+        [BOAT_LABEL.agentSourceId]: input.agentSource,
+      },
       type: "small",
     }).pipe(Effect.flatMap(decodeSandbox))).sandbox;
   const home = path.join(input.homes, template.id);
@@ -203,7 +207,7 @@ const startDevBoat = Effect.fn("devBoat.start")(function* (input: {
     // As if the user had made this server the source, which needs more than the template's label.
     yield* fs.writeFileString(
       path.join(t3Home, "userdata", AGENT_SOURCE_CONSENT_FILE),
-      yield* agentSourceConsent(environmentId, KEY),
+      yield* agentSourceConsent(environmentId, KEY, environmentId),
     );
   }
   const agentHome = path.join(directory, "agent-home");

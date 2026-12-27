@@ -88,6 +88,14 @@ const agentSourceOf = (template: BoatApi.BoatSandbox | undefined) => {
   return source ? EnvironmentId.make(source) : null;
 };
 
+const sourceIdOf = (template: BoatApi.BoatSandbox | undefined) =>
+  template?.labels[BOAT_LABEL.agentSourceId] ?? "";
+
+const sourceLabels = (source: EnvironmentId, id: string) => ({
+  [BOAT_LABEL.agentSource]: source,
+  [BOAT_LABEL.agentSourceId]: id,
+});
+
 const withSource = (agentSource: EnvironmentId | null) =>
   agentSource === null ? {} : { agentSource };
 
@@ -190,7 +198,9 @@ const make = Effect.gen(function* () {
   ) {
     const source = agentSourceOf(template);
     if (template === undefined) return null;
-    if (source === environmentId) return (yield* consent.has(yield* readKey)) ? source : null;
+    if (source === environmentId) {
+      return (yield* consent.has(yield* readKey, sourceIdOf(template))) ? source : null;
+    }
     // Somebody ended it elsewhere, so that the label alone does not bring it back.
     yield* consent.withdraw;
     return source;
@@ -343,15 +353,16 @@ const make = Effect.gen(function* () {
       });
       // Somebody can have changed the source during the build. Without an answer there is none, because
       // an old one could be what the user has ended since.
-      const agentSource = yield* list.pipe(
-        Effect.flatMap(({ newest }) => confirmedSource(newest)),
-        Effect.orElseSucceed(() => null),
+      const newest = yield* list.pipe(
+        Effect.map(({ newest }) => newest),
+        Effect.orElseSucceed(() => undefined),
       );
+      const agentSource = yield* confirmedSource(newest);
       yield* boat.updateSandbox({
         sandboxId,
         labels: {
           ...finishedLabels,
-          ...(agentSource === null ? {} : { [BOAT_LABEL.agentSource]: agentSource }),
+          ...(agentSource === null ? {} : sourceLabels(agentSource, sourceIdOf(newest))),
         },
       });
       return agentSource;
@@ -454,18 +465,39 @@ const make = Effect.gen(function* () {
     if (finished.length === 0) {
       return yield* new BoatThreadVmError({ failure: { reason: "template-missing" } });
     }
+    const agreementId = yield* random.uuidV4();
     yield* Effect.forEach(
       finished,
-      ({ id, labels: { [BOAT_LABEL.agentSource]: _source, ...labels } }) =>
-        boat.updateSandbox({
+      ({ id, labels: before }) => {
+        const {
+          [BOAT_LABEL.agentSource]: _source,
+          [BOAT_LABEL.agentSourceId]: _sourceId,
+          ...labels
+        } = before;
+        return boat.updateSandbox({
           sandboxId: id,
-          labels: enabled ? { ...labels, [BOAT_LABEL.agentSource]: environmentId } : labels,
-        }),
+          labels: enabled ? { ...labels, ...sourceLabels(environmentId, agreementId) } : labels,
+        });
+      },
       { discard: true },
     ).pipe(
       Effect.mapError(fromBoat),
       // Last, because a label that does not name this server ends it.
-      Effect.andThen(enabled ? Effect.flatMap(readKey, consent.give) : Effect.void),
+      Effect.andThen(
+        enabled
+          ? Effect.flatMap(readKey, (key) => consent.give(key, agreementId)).pipe(
+              Effect.tapError((cause) =>
+                Effect.logWarning("Could not read the Boat key", { cause }),
+              ),
+              Effect.mapError(
+                () =>
+                  new BoatThreadVmError({
+                    failure: { reason: "boat", problem: { reason: "key-unreadable" } },
+                  }),
+              ),
+            )
+          : Effect.void,
+      ),
       Effect.ensuring(look),
     );
   });

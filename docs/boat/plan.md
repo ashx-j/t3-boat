@@ -215,8 +215,15 @@ design.md has the decisions under "Agent files and tools".
     the client knows it. Say before the first click what goes along, from `boat.readAgentFiles`, with
     the `paths` and `linksTo` of each skill, and that every agent on a VM can read it, MCP secrets
     included. The call needs the scopes to change settings and to manage providers.
+  - Mark a skill as incomplete when its `missing` is above 0, and list what is missing below it. Those
+    are the entries of `leftBehind` with the skill's name and `/` in front. Most are harmless, such as
+    `.env.example`, so it is a note and no warning.
   - Show what stays behind with a sentence for each reason. A reason, kind or agent from a newer
-    server arrives as `unknown` or `other`.
+    server arrives as `unknown` or `other`. `looks-like-secret` and `unreadable` go first, because
+    the user can do something about them. Put `hidden` and `agent-data` behind a count.
+  - Say when the agreement ended by itself. After a new Boat key the page shows no source, and the user
+    does not know why. The state could say that the label still names this machine.
+  - A button that reads the report again, for a user who just fixed a file.
   - "Set up cloud" offers to name this machine as the source.
   - A start with `agentFilesMissing` or a send with `agentSettingsMissing` says so in the thread.
   - Taking back. Today, switching the source off removes nothing from a VM, and a VM that exists never
@@ -241,7 +248,6 @@ design.md has the decisions under "Agent files and tools".
       `scripts/dev-boat.ts` makes. A release from before step 5.1 on the VM is the better test, because
       older VMs have to work too.
   - Set up the template and name the source with the button of step 5.2. The label alone does not do it.
-
   - Start a cloud thread. As soon as the project is ready, run this, again after 60 seconds, and again
     after a resume with `freshMachine`:
 

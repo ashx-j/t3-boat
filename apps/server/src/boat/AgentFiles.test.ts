@@ -23,7 +23,7 @@ import * as ServerConfig from "../config.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as ProcessRunner from "../processRunner.ts";
 import * as ServerSettingsService from "../serverSettings.ts";
-import { hasSecret, isSecretFileName } from "./agentFileSecrets.ts";
+import { hasSecret, isLocalData, isLocalDataName, isSecretFileName } from "./agentFileSecrets.ts";
 import * as AgentFiles from "./AgentFiles.ts";
 import { packAgentFiles, toVmPaths } from "./AgentFilesPack.ts";
 import { agentSettingsPatch, reportAgentSettings } from "./AgentSettings.ts";
@@ -116,6 +116,22 @@ it.effect("takes the user's own files and nothing else out of the agents' folder
       ".claude/skills/deploy/ssh": "-> ../../../.ssh",
       ".claude/skills/deploy/.git/config": POISON,
       ".claude/skills/deploy/node_modules/x/index.js": POISON,
+      // Links with a harmless name.
+      ".claude/skills/linked/SKILL.md": "Linked",
+      ".claude/skills/linked/mcp.json": "-> .mcp.json",
+      ".claude/skills/linked/.mcp.json": POISON,
+      ".claude/skills/linked/claude": "-> .claude",
+      ".claude/skills/linked/.claude/x.json": POISON,
+      ".claude/skills/linked/latest.txt": "-> session.jsonl",
+      ".claude/skills/linked/session.jsonl": POISON,
+      ".claude/skills/linked/trash": "-> ../.trash",
+      ".claude/skills/linked/dead.md": "-> nowhere.md",
+      ".claude/skills/linked/deep.txt": "-> .hidden/inside/deep.txt",
+      ".claude/skills/linked/.hidden/inside/deep.txt": POISON,
+      "code/team/private": "-> .private",
+      "code/team/.private/plan.md": POISON,
+      ".claude/skills/locked/SKILL.md": `${POISON} ${GITHUB_TOKEN}`,
+      ".claude/skills/locked/run.sh": POISON,
       ".claude/skills/shared": "-> ../../code/shared-skill",
       "code/shared-skill/SKILL.md": "Shared",
       "code/shared-skill/data/chat.txt": "Small talk",
@@ -133,6 +149,13 @@ it.effect("takes the user's own files and nothing else out of the agents' folder
       ".claude/skills/dotfiles": "-> ../../dotfiles",
       "dotfiles/SKILL.md": "My dotfiles",
       "dotfiles/codex/history.jsonl": POISON,
+      "dotfiles/claude/output-style.txt": "Not linked",
+      "dotfiles/claude/statusline.sh": POISON,
+      ".claude/statusline.sh": "-> ../dotfiles/claude/statusline.sh",
+      "dotfiles/claude/hooks/start.sh": POISON,
+      ".claude/hooks/start.sh": "-> ../../dotfiles/claude/hooks/start.sh",
+      "dotfiles/claude/todos/list.txt": POISON,
+      ".claude/todos": "-> ../dotfiles/claude/todos",
       "dotfiles/claude-old/history.jsonl": POISON,
       "dotfiles/claude-old/projects/app/memory/MEMORY.md": POISON,
       ".codex": "-> dotfiles/codex",
@@ -192,6 +215,8 @@ it.effect("takes the user's own files and nothing else out of the agents' folder
         ".claude/skills/deploy/SKILL.md",
         ".claude/skills/deploy/scripts/run.sh",
         ".claude/skills/dotfiles/SKILL.md",
+        ".claude/skills/dotfiles/claude/output-style.txt",
+        ".claude/skills/linked/SKILL.md",
         ".claude/skills/shared/SKILL.md",
         ".claude/skills/shared/data/chat.txt",
         ".codex/AGENTS.md",
@@ -216,7 +241,6 @@ it.effect("takes the user's own files and nothing else out of the agents' folder
       "rules/memory.md: agent-data",
       "deploy/.env: looks-like-secret",
       "deploy/.env.example: hidden",
-      "deploy/.git: hidden",
       "shared/data/chat.db: local-data",
       "shared/data/Cookies: local-data",
       "shared/debug.log: local-data",
@@ -227,6 +251,17 @@ it.effect("takes the user's own files and nothing else out of the agents' folder
       "shared/.claude: hidden",
       "shared/.mcp.json: hidden",
       "shared/.aws: looks-like-secret",
+      "linked/mcp.json: hidden",
+      "linked/claude: hidden",
+      "linked/latest.txt: local-data",
+      "linked/trash: hidden",
+      "linked/deep.txt: hidden",
+      "linked/dead.md: unreadable",
+      "commands/team/private: hidden",
+      "locked: looks-like-secret",
+      "dotfiles/claude/statusline.sh: agent-data",
+      "dotfiles/claude/hooks/start.sh: agent-data",
+      "dotfiles/claude/todos: agent-data",
       "dotfiles/codex: agent-data",
       "dotfiles/claude-old: agent-data",
       ".trash: hidden",
@@ -257,8 +292,31 @@ it.effect("takes the user's own files and nothing else out of the agents' folder
     }
     assert.deepInclude(
       report.files.find(({ name }) => name === "shared"),
-      { linksTo: "~/code/shared-skill", paths: ["data/chat.txt", "SKILL.md"] },
+      { linksTo: "~/code/shared-skill", paths: ["data/chat.txt", "SKILL.md"], missing: 10 },
     );
+    assert.notInclude(left.join("\n"), "deploy/.git:");
+  }).pipe(Effect.provide(layerNode)),
+);
+
+it.effect("leaves out a linked folder with too many files, and none of the user's own", () =>
+  Effect.gen(function* () {
+    const many = (folder: string) =>
+      Object.fromEntries(Array.from({ length: 301 }, (_, at) => [`${folder}/${at}.md`, "Text"]));
+    const home = yield* makeHome({
+      ...many(".claude/agents"),
+      ...many("code/checkout"),
+      ".claude/commands/checkout": "-> ../../code/checkout",
+      ".claude/commands/ship.md": "Ship",
+    });
+    const { files, report } = yield* packAgentFiles(homesIn(home));
+    assert.strictEqual(files.length, 302);
+    assert.include(
+      files.map(({ path }) => path),
+      ".claude/commands/ship.md",
+    );
+    assert.deepStrictEqual(report.leftBehind, [
+      { agent: "claude", kind: "command", name: "commands/checkout", reason: "too-large" },
+    ]);
   }).pipe(Effect.provide(layerNode)),
 );
 
@@ -281,8 +339,7 @@ const layerVm = (input: {
   readonly vmHome: string;
   readonly agentHome: string;
   readonly commands: Array<string>;
-  /** Of the template, which this machine never changes here. */
-  readonly label: { source?: string };
+  readonly templateLabels: Record<string, string>;
 }) => {
   const readTemplate = () => ({
     id: "template",
@@ -290,20 +347,21 @@ const layerVm = (input: {
     access: "owner",
     environment: "base",
     variables: [],
-    labels: {
-      "t3.role": "template",
-      ...(input.label.source === undefined ? {} : { "t3.agent-source": input.label.source }),
-    },
+    labels: input.templateLabels,
   });
   const layerHttp = Layer.effect(
     HttpClient.HttpClient,
     Effect.map(ProcessRunner.ProcessRunner, (runner) =>
       HttpClient.make((request) =>
         Effect.gen(function* () {
+          const sent = request.body.toJSON() as { readonly body: string };
+          if (request.method === "PATCH") {
+            Object.assign(input.templateLabels, JSON.parse(sent.body).labels);
+            return Response.json({ ok: true });
+          }
           if (!request.url.endsWith("/sandboxes/box-1/commands")) {
             return Response.json({ sandboxes: [readTemplate()] });
           }
-          const sent = request.body.toJSON() as { readonly body: string };
           const { command, env, stdin } = decodeCommand(JSON.parse(sent.body));
           const { stdout, stderr, code } = yield* runner
             .run({
@@ -380,17 +438,17 @@ it.live("keeps a VM's files in step with the source, and leaves what somebody el
       ".claude/commands/theirs.md": "Written twice",
     });
     const commands: Array<string> = [];
-    const label: { source?: string } = {};
-    const context = yield* Layer.build(layerVm({ vmHome, label, agentHome, commands }));
+    const templateLabels: Record<string, string> = { "t3.role": "template" };
+    const context = yield* Layer.build(layerVm({ vmHome, templateLabels, agentHome, commands }));
     const handOver = Context.get(context, AgentFiles.AgentFiles).handOver("box-1");
     const onVm = (file: string) =>
       fs.readFileString(`${vmHome}/.claude/${file}`).pipe(Effect.orElseSucceed(() => null));
 
     yield* handOver;
-    label.source = "server-2";
+    templateLabels["t3.agent-source"] = "server-2";
     yield* handOver;
     // Somebody else set it, and the user of this server never agreed.
-    label.source = SERVER;
+    templateLabels["t3.agent-source"] = SERVER;
     yield* handOver;
     assert.deepStrictEqual(commands, []);
 
@@ -429,6 +487,25 @@ it.live("keeps a VM's files in step with the source, and leaves what somebody el
     assert.strictEqual(yield* onVm("skills/private-name/notes"), "A file now");
     assert.isNull(yield* onVm("commands/deleted.md"));
     assert.strictEqual(yield* onVm("commands/theirs.md"), "Written twice");
+
+    // What cannot be read at home is not what the user removed.
+    const unread = ["skills/private-name", "commands"];
+    for (const name of unread) {
+      yield* fs.rename(`${agentHome}/.claude/${name}`, `${agentHome}/${name.replace("/", "-")}`);
+      yield* writeTree(agentHome, { [`.claude/${name}`]: "-> nowhere" });
+    }
+    assert.isTrue(yield* handOver);
+    assert.strictEqual(yield* onVm("skills/private-name/SKILL.md"), "One");
+    assert.strictEqual(yield* onVm("commands/b.md"), "B, second version");
+    for (const name of unread) yield* fs.remove(`${agentHome}/.claude/${name}`);
+    yield* writeTree(vmHome, { ".claude/skills/private-name/__pycache__/x.pyc": "Made here" });
+    assert.isTrue(yield* handOver);
+    assert.isNull(yield* onVm("skills/private-name/SKILL.md"));
+    assert.isNull(yield* onVm("commands/b.md"));
+    // It comes back in spite of what its last run left there.
+    yield* writeTree(agentHome, { ".claude/skills/private-name/SKILL.md": "Back" });
+    assert.isTrue(yield* handOver);
+    assert.strictEqual(yield* onVm("skills/private-name/SKILL.md"), "Back");
 
     // Boat keeps commands and their output.
     assert.notInclude(commands.join("\n"), "private-name");
@@ -622,6 +699,23 @@ it("sees a secret in a file, and none in text about secrets", () => {
     ["encryption", "-key: ab12-cd34_ef56.gh78/ij90"],
     ["tool --api", "-key a1b2c3d4e5f6a7b8c9d0"],
     ["DB_PASSWORD", "=Hunter2hunter"],
+    ["DB_PASS", "=Hunter2hunter"],
+    // Those tokens have no digit.
+    ["hf", "_aBcDeFgHiJkLmNoPqRsTuVwXyZaBcDeFgH"],
+    ["**API key:** ", random],
+    ["API key: `", `${random}\``],
+    ["**Password:** ", "Hunter2hunter"],
+    ["| API key | `", `${random}\` |`],
+    ["curl -u ", "admin:hunter2 https://example.com"],
+    ["xoxc", `-1234567890-${random}`],
+    ["xoxd", `-${random}`],
+    ["nvapi", `-${random}${random}`],
+    ["lsv2_pt", `_${hex}_0123456789`],
+    ["re", "_a1B2c3D4_e5F6g7H8i9J0k1L2m3N4o5"],
+    ["dp.pt", `.${random}`],
+    ["NRAK", "-A1B2C3D4E5F6G7H8I9J0K1L2M3N"],
+    ["pscale_tkn", `_${random}`],
+    ["figd", `_a1B2-c3D4_${random}`],
   ]) {
     const text = parts.join("");
     assert.isTrue(hasSecret(text), parts[0]);
@@ -632,13 +726,44 @@ it("sees a secret in a file, and none in text about secrets", () => {
     'const apiKey = process.env.OPENAI_API_KEY; // "sk-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"',
     "postgres://user:password@localhost/app and password: string",
     "The token is a random value. Keep every secret in ~/.config/app/credentials.",
+    "secretAccessKey: process.env.R2_SECRET_ACCESS_KEY",
+    "curl -u user:password https://example.com, or docker run -u 1000:1000",
   ]) {
     assert.isFalse(hasSecret(text), text);
   }
-  assert.deepStrictEqual(
-    ["passwords.txt", "gmail_token.json", "prod.tfvars", "secrets", "kubeconfig", "SKILL.md"].map(
-      isSecretFileName,
-    ),
-    [true, true, true, true, true, false],
-  );
+});
+
+it("knows a secret and a program's own data by the name of the file or its text", () => {
+  const holds = (name: string) => isSecretFileName(name) || isLocalDataName(name);
+  for (const name of [
+    "passwords.txt",
+    "gmail_token.json",
+    "prod.tfvars",
+    "secrets",
+    "kubeconfig",
+    "github-token.txt",
+    "prod-secrets.yaml",
+    "aws-credentials.csv",
+    "apiToken.txt",
+    "history.json",
+    "chat_history.txt",
+    "google_cookies.json",
+    "session-cookies.json",
+  ]) {
+    assert.isTrue(holds(name), name);
+  }
+  for (const name of ["SKILL.md", "storage-state.md", "token-counter.py", "tokenizer.json"]) {
+    assert.isFalse(holds(name), name);
+  }
+  const cookie = { domain: ".example.com", name: "sid", value: "x", httpOnly: true };
+  for (const text of [
+    "SQLite format 3\0",
+    "# Netscape HTTP Cookie File\n",
+    ".example.com\tTRUE\t/\tTRUE\t1800000000\tsid\tx",
+    JSON.stringify([cookie]),
+    JSON.stringify({ cookies: [cookie] }, null, 2),
+  ]) {
+    assert.isTrue(isLocalData(text), text);
+  }
+  assert.isFalse(isLocalData(`# Storage state\n\n${JSON.stringify([cookie])}`));
 });

@@ -51,6 +51,29 @@ const write = (file, content, mode) => {
 const readManifest = () => JSON.parse(readFile(manifestFile) ?? '{"hash":null,"files":{}}');
 const writeManifest = (manifest) => write(manifestFile, JSON.stringify(manifest), 0o600);
 
+/** Whether a skill, or a group of skills, is in this folder. What a deleted one left is neither. */
+const hasSkill = (directory, depth = 1) => {
+  let entries = [];
+  try {
+    entries = NodeFS.readdirSync(directory, { withFileTypes: true });
+  } catch {
+    // Nothing is there, or something that is no folder.
+  }
+  return (
+    entries.some(({ name }) => name.toLowerCase() === "skill.md") ||
+    (depth < 3 &&
+      entries.some(
+        (entry) => entry.isDirectory() && hasSkill(NodePath.join(directory, entry.name), depth + 1),
+      ))
+  );
+};
+
+/** For a file that the source does not have now, whether that is because it cannot read it. */
+const isKept = (name, { paths, imports }) =>
+  paths.some((path) => name === path || name.startsWith(`${path}/`)) ||
+  // Imports are next to an agent's own folders, or anywhere else in the home folder.
+  (imports && !/^\.(?:claude|codex|agents)\/[^/]+\//.test(name));
+
 const skillOf = (name) => /^\.[^/]+\/skills\/[^/]+\//.exec(name)?.[0];
 
 const removeEmptyFolders = (file) => {
@@ -65,7 +88,7 @@ const removeEmptyFolders = (file) => {
   }
 };
 
-const apply = ({ hash, files }) => {
+const apply = ({ hash, files, keeps }) => {
   const before = readManifest().files;
   const wanted = new Set(files.map((file) => file.path));
   const ownSkills = new Set(Object.keys(before).map(skillOf));
@@ -73,13 +96,12 @@ const apply = ({ hash, files }) => {
   const foreignSkills = new Set(
     files
       .map((file) => skillOf(file.path))
-      .filter(
-        (skill) => skill && !ownSkills.has(skill) && NodeFS.existsSync(NodePath.join(home, skill)),
-      ),
+      .filter((skill) => skill && !ownSkills.has(skill) && hasSkill(NodePath.join(home, skill))),
   );
   const during = { ...before };
-  const removed = Object.entries(before)
-    .filter(([name]) => !wanted.has(name))
+  const unwanted = Object.entries(before).filter(([name]) => !wanted.has(name));
+  const removed = unwanted
+    .filter(([name]) => !isKept(name, keeps))
     .map(([name, { sum, pending = [] }]) => [name, sum === null ? pending : [...pending, sum]]);
   for (const [name, pending] of removed) during[name] = { sum: null, pending };
   // Before every change, so that a command that dies halfway leaves no file without its owner.
@@ -94,7 +116,7 @@ const apply = ({ hash, files }) => {
     removeEmptyFolders(target);
   }
 
-  const after = {};
+  const after = Object.fromEntries(unwanted.filter(([name]) => isKept(name, keeps)));
   const writes = [];
   for (const { path: name, text, base64, executable } of files) {
     if (foreignSkills.has(skillOf(name))) continue;

@@ -618,6 +618,11 @@ export const BoatAgentFile = Schema.Struct({
    * Markdown come first, the largest in front, because one that should stay is among them.
    */
   paths: Schema.optionalKey(Schema.Array(Schema.String)),
+  /**
+   * How many files and folders of a skill stay behind, so above 0 it arrives incomplete.
+   * `leftBehind` has each of them with the skill's name and `/` in front.
+   */
+  missing: Schema.optionalKey(NonNegativeInt),
 });
 export type BoatAgentFile = typeof BoatAgentFile.Type;
 
@@ -644,7 +649,7 @@ export const BoatAgentFileLeft = Schema.Struct({
       "hidden",
       /** A file type that has no meaning in that folder. */
       "unsupported-file",
-      /** A folder among the skills without a `SKILL.md`. */
+      /** A folder among the skills without a `SKILL.md`. One that stays behind gives its own reason. */
       "not-a-skill",
       /** `node_modules` and the like, which are made for this machine. */
       "installed-packages",
