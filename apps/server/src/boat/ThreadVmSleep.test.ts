@@ -82,6 +82,7 @@ const makeVm = Effect.gen(function* () {
         labels: vm.labels,
         url: null,
         archiveAfter: null,
+        stoppedAt: null,
         dataExpiredAt: null,
         error: null,
         stop: vm.stop,

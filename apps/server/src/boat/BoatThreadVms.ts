@@ -22,6 +22,7 @@ import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
@@ -55,6 +56,8 @@ const PROJECT_LIMIT = "15 minutes";
 const STOP_LIMIT = "8 minutes";
 /** Clients of several devices ask about the same VMs. */
 const LIST_AGE = "3 seconds";
+/** A VM that still ran this long after a timer was due handled it, and keeps the label. */
+const LABEL_GRACE_MS = Duration.toMillis("10 minutes");
 /** A sleeping VM lets a request hang. */
 const PROBE_TIMEOUT = "5 seconds";
 const COMMAND_TIMEOUT_SECONDS = 30;
@@ -169,7 +172,16 @@ const isStopping = ({ state, stop }: BoatApi.BoatSandbox) =>
 function powerOf(sandbox: BoatApi.BoatSandbox): BoatThreadVmPower["power"] {
   if (isLost(sandbox)) return "lost";
   if (isStopping(sandbox)) return "stopping";
-  return sandbox.state === "archived" || sandbox.state === "error" ? "asleep" : "awake";
+  if (sandbox.state === "error") return "failed";
+  return sandbox.state === "archived" ? "asleep" : "awake";
+}
+
+function wakesAt({ labels, stoppedAt }: BoatApi.BoatSandbox): string | null {
+  const dueAt = Option.getOrNull(DateTime.make(labels[BOAT_LABEL.wakeAt] ?? ""));
+  if (dueAt === null) return null;
+  const isHandled =
+    stoppedAt !== null && dueAt.epochMilliseconds + LABEL_GRACE_MS < Date.parse(stoppedAt);
+  return isHandled ? null : DateTime.formatIso(dueAt);
 }
 
 /**
@@ -256,27 +268,25 @@ const make = Effect.gen(function* () {
   >();
 
   const [list, forgetList] = yield* Effect.cachedInvalidateWithTTL(
-    boat.listSandboxes({ [BOAT_LABEL.role]: "thread" }).pipe(
+    boat.listSandboxes({ ...labels, [BOAT_LABEL.role]: "thread" }).pipe(
       Effect.mapError(fromBoat),
       Effect.map((sandboxes) => {
         const powers = new Map<string, BoatThreadVmPower>();
         for (const sandbox of sandboxes) {
           const environmentId = sandbox.labels[BOAT_LABEL.environment]?.trim();
           if (!environmentId) continue;
+          const power = powerOf(sandbox);
           powers.set(environmentId, {
             environmentId: EnvironmentId.make(environmentId),
-            power: powerOf(sandbox),
-            wakesAt: Option.match(DateTime.make(sandbox.labels[BOAT_LABEL.wakeAt] ?? ""), {
-              onNone: () => null,
-              onSome: DateTime.formatIso,
-            }),
+            power,
+            wakesAt: power === "asleep" ? wakesAt(sandbox) : null,
           });
         }
         return [...powers.values()];
       }),
       Effect.withSpan("BoatThreadVms.list"),
     ),
-    LIST_AGE,
+    (exit) => (Exit.isSuccess(exit) ? LIST_AGE : 0),
   );
 
   const find = Effect.fn("BoatThreadVms.find")(function* (environmentId: EnvironmentId) {
@@ -391,7 +401,9 @@ const make = Effect.gen(function* () {
    * the call, which does not mean that the VM runs.
    */
   const resume = (sandboxId: string) =>
-    boat.resumeSandbox({ sandboxId }).pipe(unlessPassing, Effect.map(Option.isSome));
+    boat
+      .resumeSandbox({ sandboxId })
+      .pipe(Effect.tap(forgetList), unlessPassing, Effect.map(Option.isSome));
 
   /**
    * Ends a stop that is under way, and says when it resumed the VM for that. Boat gives the
@@ -411,26 +423,32 @@ const make = Effect.gen(function* () {
     Effect.timeoutOrElse({ duration: STOP_LIMIT, orElse: () => Effect.fail(failed("timed-out")) }),
   );
 
-  /** Resumes the VM if it is stopped and waits until it runs commands. */
+  /**
+   * Resumes the VM once if it is stopped, and waits until it runs commands. Undefined when a stop
+   * began since `endStop`.
+   */
   const awaitRunning = Effect.fn("BoatThreadVms.awaitRunning")(function* (
     sandboxId: string,
     existed: boolean,
     earlierResumeAt: number | undefined,
   ) {
     let resumedAt = earlierResumeAt;
+    let hasResumed = false;
     while (true) {
       const answer = yield* boat.getSandbox(sandboxId).pipe(unlessPassing);
       if (Option.isSome(answer)) {
         const { state, url } = answer.value;
         const address = url === null ? null : portAddress(url, DEFAULT_PORT);
         if (ACCEPTS_COMMANDS.has(state) && address !== null) return address;
+        if (isStopping(answer.value) && resumedAt === undefined) return undefined;
         const now = yield* Clock.currentTimeMillis;
         const isSettled = resumedAt === undefined || now - resumedAt >= RESUME_GRACE_MS;
         const isBroken = state === "error" && (!existed || (resumedAt !== undefined && isSettled));
         if (isLost(answer.value) || isBroken) return yield* failed("vm-failed");
         // It can still be stopped after a resume that came in the middle of the stop.
-        if ((state === "archived" || state === "error") && isSettled) {
-          if (yield* resume(sandboxId)) resumedAt = now;
+        if ((state === "archived" || state === "error") && isSettled && !hasResumed) {
+          hasResumed = yield* resume(sandboxId);
+          if (hasResumed) resumedAt = now;
         }
       }
       yield* Effect.sleep(POLL_INTERVAL);
@@ -467,15 +485,26 @@ const make = Effect.gen(function* () {
     readonly existed: boolean;
   }
 
-  /** Waits until T3 Code on the VM answers under its public address, and helps once if it does not. */
+  const hasStopped = (sandboxId: string) =>
+    boat.getSandbox(sandboxId).pipe(
+      unlessPassing,
+      Effect.map((answer) => Option.exists(answer, ({ state }) => !ACCEPTS_COMMANDS.has(state))),
+    );
+
+  /**
+   * Waits until T3 Code on the VM answers under its public address, and helps once if it does not.
+   * Undefined when the VM stopped in the meantime.
+   */
   const boot = Effect.fn("BoatThreadVms.boot")(
     function* (vm: VmToReach, resumedAt: number | undefined) {
       const { sandboxId, environmentId } = vm;
       const address = yield* awaitRunning(sandboxId, vm.existed, resumedAt);
+      if (address === undefined) return undefined;
       let earlier = vm.existed
         ? yield* readRecord(sandboxId, environmentId)
         : Option.some(undefined);
       while (Option.isNone(earlier)) {
+        if (yield* hasStopped(sandboxId)) return undefined;
         yield* Effect.sleep(POLL_INTERVAL);
         earlier = yield* readRecord(sandboxId, environmentId);
       }
@@ -483,6 +512,7 @@ const make = Effect.gen(function* () {
       let hosted = false;
       let started = false;
       while (!(yield* answersAs(address, environmentId))) {
+        if (yield* hasStopped(sandboxId)) return undefined;
         const silentFor = (yield* Clock.currentTimeMillis) - since;
         if (!hosted && silentFor >= HOST_GRACE_MS) {
           hosted = true;
@@ -505,8 +535,13 @@ const make = Effect.gen(function* () {
   /** Wakes the VM if it sleeps, and waits until T3 Code on it answers. */
   const reach = Effect.fn("BoatThreadVms.reach")(function* (vm: VmToReach) {
     const resumedAt = vm.existed ? yield* endStop(vm.sandboxId) : undefined;
-    return yield* boot(vm, resumedAt).pipe(Effect.ensuring(forgetList));
-  });
+    const booted = yield* boot(vm, resumedAt);
+    if (booted !== undefined) return booted;
+    // It stopped after the first look. With a time, an `error` since then counts as a failed wake
+    // and gets no resume, which would lose data.
+    const againAt = (yield* endStop(vm.sandboxId)) ?? (yield* Clock.currentTimeMillis);
+    return (yield* boot(vm, againAt)) ?? (yield* failed("vm-failed"));
+  }, Effect.ensuring(forgetList));
 
   /** Waits until the VM has cloned the project. */
   const awaitProject = Effect.fn("BoatThreadVms.awaitProject")(

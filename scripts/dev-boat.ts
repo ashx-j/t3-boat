@@ -103,13 +103,16 @@ const prepareTemplate = Effect.fn("devBoat.prepareTemplate")(function* (input: {
     yield* fs.writeFileString(path.join(home, file), contents, { mode });
   });
   const entry = path.resolve(import.meta.dirname, "../apps/server/src/bin.ts");
-  const service = `${FAKE_VM_SERVICE_ENV}T3_BOAT_IDLE_STOP_SECONDS=${input.idleSeconds}
-T3_BOAT_WAITING_STOP_SECONDS=${input.waitingSeconds}
-`;
   yield* write(".boat-fake/boot", fakeVmBoot(input.webUrl), 0o755);
   yield* write(".local/bin/t3", fakeVmCommands(node, entry)["fake-t3"], 0o755);
   yield* write(".ascii/host", FAKE_VM_HOST, 0o755);
-  yield* write(".t3/service.env", service, 0o600);
+  yield* write(
+    ".t3/service.env",
+    `${FAKE_VM_SERVICE_ENV}T3_BOAT_IDLE_STOP_SECONDS=${input.idleSeconds}
+T3_BOAT_WAITING_STOP_SECONDS=${input.waitingSeconds}
+`,
+    0o600,
+  );
   yield* write(".t3/userdata/settings.json", yield* encodeJson(REPLAY_ONLY_SETTINGS), 0o600);
   yield* call("PATCH", `/sandboxes/${template.id}`, { labels });
   yield* call("POST", `/sandboxes/${template.id}/stop`, { exact: true });

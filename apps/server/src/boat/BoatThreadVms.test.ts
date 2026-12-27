@@ -78,6 +78,9 @@ interface FakeVm {
   /** What the VM itself set. */
   labels?: Readonly<Record<string, string>>;
   isDeleted?: boolean;
+  stoppedAt?: string;
+  /** Boat takes a resume and never starts the VM. */
+  ignoresResume?: boolean;
   readonly commands: Array<string>;
 }
 
@@ -106,6 +109,7 @@ const fakeBoat = (options: {
     labels: { ...sandboxes.get(id)!.fork.labels, ...sandboxes.get(id)!.labels },
     url: `https://${id}.on.boat.dev`,
     archiveAfter: null,
+    stoppedAt: sandboxes.get(id)!.stoppedAt ?? null,
     dataExpiredAt: sandboxes.get(id)!.isDeleted ? "2026-01-01T00:00:00.000Z" : null,
     error: null,
     stop: null,
@@ -164,6 +168,7 @@ const fakeBoat = (options: {
           });
         }
         calls.resumes.push(input);
+        if (sandbox.ignoresResume) return;
         sandbox.state = "ready";
         startServer(input.sandboxId);
       }),
@@ -518,20 +523,37 @@ it.layer(layerProject)("BoatThreadVms", (it) => {
       assert.deepStrictEqual(yield* read, [
         { environmentId: vm("vm-1"), power: "awake", wakesAt: null },
       ]);
+
+      Object.assign(sandbox, { state: "archived", ignoresResume: true });
+      const stuck = yield* Effect.flip(within(4, wake({ environmentId: vm("vm-1") })));
+      assert.deepStrictEqual(stuck.failure, { reason: "timed-out" });
+      assert.strictEqual(calls.resumes.length, 2);
     }).pipe(Effect.provide(layer));
   });
 
-  it.effect("reads every VM from one list and wakes none", () => {
+  it.effect("reads this server's VMs from one list and wakes none", () => {
     const { sandboxes, calls, layer } = fakeBoat({ onServerStart: becomesReady });
     return Effect.gen(function* () {
       const { read, wake } = yield* BoatThreadVms.BoatThreadVms;
-      for (const name of ["vm-1", "vm-2", "vm-3"]) yield* startVm(name);
+      for (const name of ["vm-1", "vm-2", "vm-3", "vm-4", "vm-5", "vm-6"]) yield* startVm(name);
       Object.assign(sandboxes.get("box-1")!, {
         state: "archived",
         labels: { "t3.wake-at": "2026-03-01T08:00:00.000Z" },
+        stoppedAt: "2026-03-01T08:09:00.000Z",
       });
       Object.assign(sandboxes.get("box-2")!, { state: "archived", isDeleted: true });
       Object.assign(sandboxes.get("box-3")!, { labels: { "t3.wake-at": "soon" } });
+      Object.assign(sandboxes.get("box-4")!, {
+        state: "error",
+        labels: { "t3.wake-at": "2026-03-01T08:00:00.000Z" },
+      });
+      // It still ran when its timer was due, and the user stopped it later.
+      Object.assign(sandboxes.get("box-5")!, {
+        state: "archived",
+        labels: { "t3.wake-at": "2026-03-01T08:00:00.000Z" },
+        stoppedAt: "2026-03-01T08:11:00.000Z",
+      });
+      Object.assign(sandboxes.get("box-6")!, { labels: { t3boat: "other" } });
       yield* TestClock.adjust("1 minute");
       calls.lists = 0;
       const [vms] = yield* Effect.all([read, read], { concurrency: 2 });
@@ -539,6 +561,8 @@ it.layer(layerProject)("BoatThreadVms", (it) => {
         { environmentId: vm("vm-1"), power: "asleep", wakesAt: "2026-03-01T08:00:00.000Z" },
         { environmentId: vm("vm-2"), power: "lost", wakesAt: null },
         { environmentId: vm("vm-3"), power: "awake", wakesAt: null },
+        { environmentId: vm("vm-4"), power: "failed", wakesAt: null },
+        { environmentId: vm("vm-5"), power: "asleep", wakesAt: null },
       ]);
       assert.strictEqual(calls.lists, 1);
       assert.deepStrictEqual(calls.resumes, []);

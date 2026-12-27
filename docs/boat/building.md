@@ -132,6 +132,7 @@ takes the `Mobile Native Static Analysis` job. Rerun such a failure.
   one without it.
 - Start your dev server with `T3_BOAT_LABELS=t3boat=dev`, which puts that label on every sandbox it
   creates. It then ignores templates without the label, and an install without it ignores yours.
+  It wakes only VMs with the label, while an install with the same key also wakes yours.
 - A dev server's own version has no release. `T3_BOAT_SERVER_VERSION=0.1.18-boat.1.rc.1` names the
   one to put on the template, and the server then compares templates with that version.
 - Fork a template, never resume one. If a template has to boot for an update, T3 must not start
