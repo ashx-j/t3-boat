@@ -264,8 +264,8 @@ design.md has the decisions under "Agent files and tools".
       setup, and `setupCommands.ts` has the shell and the checksum. `SetupCommands.tsx` in
       `apps/web/src/boat/` has the field and shows a command that failed.
 
-- [ ] **5.5 The check.** A cheap agent thread on a fork walks every skill and MCP server and lists what
-      is missing.
+- [x] **5.5 The check.** `ToolCheck.tsx` in `apps/web/src/boat/` opens the draft, and `toolCheck.ts` in
+      client-runtime has the message.
 
 - [x] **5.6 Check on real VMs.** The results are in design.md.
   - [ ] The same with a release from before step 5.1 on the VM, because older VMs have to work too.
