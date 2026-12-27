@@ -460,6 +460,10 @@ Proposed:
   work along, and stays in Cloud when the user picks another project that can run there. On their own
   machine the answer would say nothing about a VM.
 - T3 never starts the check by itself, also not after a setup, because it uses the user's plan.
+- The message sends the agent to `t3_mcp_servers_read` for the MCP servers, which hides their secrets, and
+  away from configuration files. Asked to print only the names in such a file, Codex once printed all of
+  it, token included, and the output of a command stays in the thread. On a VM, the secret of a server
+  from home is only in T3's secret store.
 
 ## Sending a thread
 
