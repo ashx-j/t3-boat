@@ -785,6 +785,10 @@ Proposed:
   `/run/ascii-secrets/env.sh`, which a service does not get by itself. Boat writes new sign-ins at every
   wake, and each agent session so starts with the current ones. A server that read them once at its start
   would keep the old ones after a warm wake.
+- T3 on a VM writes titles and branch names with Claude. T3's own default is Codex, and with an expired
+  ChatGPT sign-in every thread would show an error for its branch name. Without a sign-in for Claude, T3
+  turns to Codex by itself. The user's own choice of this model does not travel, because nothing tells it
+  from the default.
 - A sleeping VM lets a request hang. So a client asks a machine with the key, and that machine asks Boat.
   One list of all thread VMs answers for every VM, and calls within 3 seconds share it. When Boat cannot
   be asked, the call fails, so nobody takes that for a sleeping VM. Any machine with the key wakes the VM

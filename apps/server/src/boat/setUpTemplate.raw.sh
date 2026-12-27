@@ -110,8 +110,11 @@ WRAPPER
   chmod 700 "$boat_dir/$agent"
 done
 
+# T3 writes titles and branch names with Codex unless told otherwise. It turns to another agent when Claude
+# has no sign-in, but not when Codex has one that expired.
 cat >"$state_dir/settings.json" <<SETTINGS
 {
+  "textGenerationModelSelection": $T3_TEXT_MODEL,
   "providerInstances": {
     "claudeAgent": { "driver": "claudeAgent", "config": { "binaryPath": "$boat_dir/claude" } },
     "codex": { "driver": "codex", "config": { "binaryPath": "$boat_dir/codex" } }

@@ -18,6 +18,7 @@ import {
   cliReleaseAssetUrl,
 } from "@t3tools/shared/cliRelease";
 import { compareSemverVersions } from "@t3tools/shared/semver";
+import { fallbackTextGenerationModelSelection } from "@t3tools/shared/serverSettings";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Digest from "effect/crypto/Digest";
@@ -63,6 +64,9 @@ const COMMANDS_TIMEOUT_SECONDS = 20 * 60;
 /** Boat itself retries a stop for 5 minutes when it cannot save the disk. */
 const STOP_TIMEOUT = "6 minutes";
 
+const TEXT_MODEL = JSON.stringify(
+  fallbackTextGenerationModelSelection({}, (_id, driver) => driver === "claudeAgent"),
+);
 const SETUP_SCRIPT = rawAsset("boat/setUpTemplate.raw.sh");
 const EXIT_NOT_RELEASED = 3;
 const CHECK_SCRIPT = rawAsset("boat/checkTemplate.raw.sh");
@@ -430,6 +434,7 @@ const make = Effect.gen(function* () {
         T3_CHECKSUMS_URL: cliReleaseAssetUrl(version, CLI_RELEASE_CHECKSUMS_FILE),
         T3_INSTALL_URL: cliInstallScriptUrl(version, "install.sh"),
         T3_RELEASES_URL: CLI_RELEASE_DEFAULT_BASE_URL,
+        T3_TEXT_MODEL: TEXT_MODEL,
       },
       timeoutSeconds: INSTALL_TIMEOUT_SECONDS,
     });

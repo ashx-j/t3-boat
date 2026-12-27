@@ -207,6 +207,7 @@ it.effect(
           boat.commandEnvs[0]?.["T3_RELEASES_URL"],
           "https://github.com/ashx-j/t3-boat/releases/download",
         );
+        assert.match(boat.commandEnvs[0]?.["T3_TEXT_MODEL"] ?? "", /"instanceId":"claudeAgent"/);
         yield* setUp();
         assert.deepEqual((yield* Effect.flip(find)).failure, { reason: "template-outdated" });
         assert.deepEqual(boat.sandboxes.get("new-1")?.labels, {
@@ -493,6 +494,7 @@ it.layer(NodeServices.layer)("setUpTemplate.raw.sh", (it) => {
       T3_CHECKSUMS_URL: "https://example.invalid/checksums",
       T3_INSTALL_URL: "https://example.invalid/install.sh",
       T3_RELEASES_URL: "https://example.invalid/releases",
+      T3_TEXT_MODEL: '{ "instanceId": "claudeAgent", "model": "claude-haiku-5-5" }',
     };
     const script = rawAsset("boat/setUpTemplate.raw.sh").replaceAll(
       "/run/ascii-secrets/env.sh",
@@ -548,6 +550,7 @@ it.layer(NodeServices.layer)("setUpTemplate.raw.sh", (it) => {
           settings.providerInstances.claudeAgent.config.binaryPath,
           `${home}/.t3/boat/claude`,
         );
+        assert.equal(settings.textGenerationModelSelection.instanceId, "claudeAgent");
         // A server does not start with a policy that it cannot read.
         const policy = yield* readManagedPolicyFile(`${home}/policy.json`);
         assert.deepStrictEqual(policy?.limits, { connect: false });
