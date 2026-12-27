@@ -31,6 +31,9 @@ const BIG_FILE_BYTES = 50 * 1024 * 1024;
 /** Git refuses to take more memory at once, such as for a tree that says it has 50 GB. */
 const GIT_ALLOC_LIMIT = "256m";
 
+/** Git then escapes every other name. T3 guesses the encoding of each, which takes minutes for millions. */
+const ASCII_NAMES = ["-c", "core.quotePath=true"];
+
 /** Keeps a command that adds commits from starting other work in the user's repository. */
 const QUIET_FETCH = [
   "-c",
@@ -90,6 +93,11 @@ const make = Effect.gen(function* () {
   });
 
   const lines = (output: string) => output.split("\n").filter((line) => line !== "");
+  const countLines = (output: string) => {
+    let count = 0;
+    for (let at = output.indexOf("\n"); at >= 0; at = output.indexOf("\n", at + 1)) count++;
+    return count;
+  };
 
   /**
    * The branch that an earlier call made of this commit, also with commits that the user added. One
@@ -99,12 +107,17 @@ const make = Effect.gen(function* () {
     cwd: string,
     head: string,
   ) {
-    const branches = yield* find(cwd, [
-      "for-each-ref",
-      "--format=%(objectname) %(refname:lstrip=2)",
-      `--contains=${head}`,
-      `refs/heads/${BRANCH_PREFIX}`,
-    ]);
+    const branches = yield* find(
+      cwd,
+      [
+        "for-each-ref",
+        "--format=%(objectname) %(refname:lstrip=2)",
+        `--contains=${head}`,
+        `refs/heads/${BRANCH_PREFIX}`,
+      ],
+      // A partial clone would get the commit, which nothing has checked yet.
+      { env: { GIT_NO_LAZY_FETCH: "1" } },
+    );
     for (const line of lines(branches ?? "")) {
       const at = line.indexOf(" ");
       const branch = line.slice(at + 1);
@@ -237,13 +250,15 @@ const make = Effect.gen(function* () {
       );
       // A folder that contains itself passes the limit for the output here. Git would keep every change
       // of it in memory before it writes the first one below.
-      for (const tree of [base, head]) {
-        yield* inStore(store, ["ls-tree", "-r", "-t", "-z", "--name-only", tree]);
-      }
+      const [before = 0, after = 0] = yield* Effect.forEach([base, head], (tree) =>
+        inStore(store, [...ASCII_NAMES, "ls-tree", "-r", "-t", "--name-only", tree]).pipe(
+          Effect.map(countLines),
+        ),
+      );
+      if (after - before > MAX_OBJECTS) return yield* refusal();
       // With the folders, because Git goes through empty ones as well.
-      const changes = CheckoutWork.splitPaths(
-        yield* inStore(store, ["diff-tree", "-r", "-t", "-z", "--raw", "--no-renames", base, head]),
-      ).filter((_, at) => at % 2 === 0);
+      const diff = [...ASCII_NAMES, "diff-tree", "-r", "-t", "--raw", "--no-renames", base, head];
+      const changes = lines(yield* inStore(store, diff));
       if (objects.length > MAX_OBJECTS || changes.length > MAX_OBJECTS) return yield* refusal();
       /** How many more files have this content. A file that moves adds none. */
       const added = new Map<string, number>();
@@ -251,9 +266,9 @@ const make = Effect.gen(function* () {
         if (!NO_FILE.has(mode)) added.set(oid, (added.get(oid) ?? 0) + by);
       };
       for (const change of changes) {
-        const [before = "", after = "", from = "", to = ""] = change.slice(1).split(" ");
-        count(before, from, -1);
-        count(after, to, 1);
+        const [oldMode = "", mode = "", from = "", to = ""] = change.slice(1).split(" ");
+        count(oldMode, from, -1);
+        count(mode, to, 1);
       }
       const own = new Set(objects);
       const oids = [...new Set([...objects, ...added.keys()])];

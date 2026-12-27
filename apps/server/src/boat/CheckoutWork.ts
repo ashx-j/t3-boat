@@ -150,8 +150,12 @@ export const make = Effect.gen(function* () {
   const read = (...input: Parameters<typeof execute>) =>
     execute(...input).pipe(Effect.map(({ stdout }) => stdout));
   /** The answer without its line end, or null when Git found nothing. */
-  const find = (cwd: string, args: ReadonlyArray<string>) =>
-    execute(cwd, args, { allowNonZeroExit: true }).pipe(
+  const find = (
+    cwd: string,
+    args: ReadonlyArray<string>,
+    options: Pick<GitVcsDriver.ExecuteGitInput, "env"> = {},
+  ) =>
+    execute(cwd, args, { ...options, allowNonZeroExit: true }).pipe(
       Effect.map(({ exitCode, stdout }) =>
         exitCode === 0 ? stdout.replace(/\r?\n$/, "") || null : null,
       ),

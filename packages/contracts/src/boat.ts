@@ -691,7 +691,7 @@ export const BoatThreadBranchFailure = readUnknownAs(
         "github-unreachable",
         /** The checkout is a partial clone, and Git needs a file that it lacks to read the work. */
         "partial-clone",
-        /** The VM's file is damaged or holds something that Git calls unsafe. */
+        /** The VM's file is damaged, too large or holds something that Git calls unsafe. */
         "not-accepted",
         /** Only a newer server knows this one. */
         "unknown",
@@ -731,7 +731,7 @@ export class BoatThreadBranchError extends Schema.TaggedError<BoatThreadBranchEr
       case "partial-clone":
         return "This checkout is a partial clone and lacks files that the work builds on.";
       case "not-accepted":
-        return "The file with this thread's work is damaged or not safe.";
+        return "The file with this thread's work is too large, damaged or not safe.";
       case "git-failed":
         return `Git could not make the branch: ${failure.message}`;
       case "unknown":
