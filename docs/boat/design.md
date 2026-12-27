@@ -1055,6 +1055,8 @@ Proposed:
   delete its copy. Deleting a thread that shares its VM with others leaves the VM in the client's list.
 - With copies on several machines the newest counts. The page stays with the machine it reads from as
   long as that one is connected and has no older copy than the others, because a change reloads it.
+- An archived thread keeps a row with its date in the client's list of the VM, from the copy. The lists
+  leave such rows out, and "Unarchive" shows it at once by taking the date away.
 - The time of Boat's last list changes at least every 5 minutes. The server sends it without the list, so that
   nothing in the sidebar renders again for it.
 - While a VM is away, the client itself remembers what the user has read there. The VM keeps the last
@@ -1108,6 +1110,8 @@ Proposed:
   message is sent, taken back or deleted. Until then it stays, because the new VM can fail as well.
 - The server says which thread owns a VM, and the app asks it before the question. It is the thread of the
   copy, or else of the send. If the server has neither, it is the oldest thread that the client saw there.
+- When a server still takes a thread for the owner that somebody deleted on the VM, the VM stays after the
+  user deletes the others, because a stopped VM costs nothing and Boat drops its disk after 14 days.
 - The thread leaves every list of this client as soon as the user confirms, because Boat's answer can take
   a minute. It comes back with the reason when no machine could delete the VM. Without a key that Boat
   takes, the user can delete the thread in T3 only.
