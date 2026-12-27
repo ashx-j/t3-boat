@@ -109,6 +109,7 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.boatStartThreadVm]: AuthOrchestrationOperateScope,
   // The answer is a pairing link with full access to the VM.
   [WS_METHODS.boatPairThreadVm]: AuthAccessWriteScope,
+  [WS_METHODS.boatWakeThreadVm]: AuthAccessWriteScope,
   // A guest link hands thread access to someone outside, like a pairing link.
   [WS_METHODS.guestShareCreate]: AuthAccessWriteScope,
   [WS_METHODS.peerLinksLink]: AuthAccessWriteScope,

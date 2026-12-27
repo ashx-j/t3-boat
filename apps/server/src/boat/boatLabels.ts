@@ -18,6 +18,10 @@ export const BOAT_LABEL = {
   repository: "t3.repository",
   /** On a thread VM: the branch it was started for. Missing for the default branch. */
   branch: "t3.branch",
+  /** On a thread VM that stopped itself: what it waits for, separated by commas. */
+  waitingFor: "t3.waiting-for",
+  /** On a thread VM that stopped itself: when its next timer is due, as an ISO time. */
+  wakeAt: "t3.wake-at",
 } as const;
 
 const LABEL_KEY = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,62}$/;

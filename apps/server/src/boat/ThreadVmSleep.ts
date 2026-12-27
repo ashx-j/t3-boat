@@ -20,6 +20,7 @@ import { readLoginShellVariables } from "../os-jank.ts";
 import * as ProcessRunner from "../processRunner.ts";
 import { forkParked } from "../serverActivation.ts";
 import * as BoatApi from "./BoatApi.ts";
+import { BOAT_LABEL } from "./boatLabels.ts";
 import * as ThreadVm from "./ThreadVm.ts";
 import { ThreadVmNewWork } from "./ThreadVmNewWork.ts";
 import { readThreadVmWork, type ThreadVmWork } from "./threadVmWork.ts";
@@ -38,10 +39,6 @@ type SleepLimits = Readonly<Record<keyof typeof LIMITS, number>>;
 const SANDBOX_ID_VARIABLE = "BOAT_ID";
 const VARIABLES_RETRY = { schedule: Schedule.exponential("2 seconds"), times: 6 };
 
-/** On a thread VM that stopped itself: what it waits for, separated by commas. */
-const WAITING_FOR_LABEL = "t3.waiting-for";
-/** On a thread VM that stopped itself: when its next timer is due, as an ISO time. */
-const WAKE_AT_LABEL = "t3.wake-at";
 const MAX_LABELS = 20;
 const MAX_LABEL_BYTES = 256;
 
@@ -88,7 +85,7 @@ export function withSleepLabels(
   labels: Readonly<Record<string, string>>,
   work: Pick<ThreadVmWork, "waitsFor" | "nextTimerAt">,
 ): Record<string, string> {
-  const { [WAITING_FOR_LABEL]: _waitingFor, [WAKE_AT_LABEL]: _wakeAt, ...others } = labels;
+  const { [BOAT_LABEL.waitingFor]: _waitingFor, [BOAT_LABEL.wakeAt]: _wakeAt, ...others } = labels;
   let waitingFor = "";
   for (const wait of work.waitsFor) {
     const longer = waitingFor === "" ? wait : `${waitingFor},${wait}`;
@@ -97,8 +94,8 @@ export function withSleepLabels(
   const own = [
     ...(work.nextTimerAt === null
       ? []
-      : [[WAKE_AT_LABEL, DateTime.formatIso(DateTime.makeUnsafe(work.nextTimerAt))] as const]),
-    ...(waitingFor === "" ? [] : [[WAITING_FOR_LABEL, waitingFor] as const]),
+      : [[BOAT_LABEL.wakeAt, DateTime.formatIso(DateTime.makeUnsafe(work.nextTimerAt))] as const]),
+    ...(waitingFor === "" ? [] : [[BOAT_LABEL.waitingFor, waitingFor] as const]),
   ];
   const room = Math.max(0, MAX_LABELS - Object.keys(others).length);
   return { ...others, ...Object.fromEntries(own.slice(0, room)) };
@@ -110,10 +107,6 @@ const hasSameLabels = (
 ) =>
   Object.keys(left).length === Object.keys(right).length &&
   Object.entries(left).every(([key, value]) => right[key] === value);
-
-/** Boat tries a failing stop again for 5 minutes, and then it is `failed`. */
-const isStopRunning = ({ status }: { readonly status: string }) =>
-  status === "pending" || status === "failing";
 
 const uptime = Effect.map(Clock.monotonicTimeNanos, (nanos) => Number(nanos / 1_000_000n));
 
@@ -235,7 +228,7 @@ export const sleepWhenDone = Effect.fn("ThreadVmSleep.sleepWhenDone")(function* 
     const { labels, stop } = yield* boat.getSandbox(sandboxId);
     const next = withSleepLabels(labels, work);
     if (!hasSameLabels(labels, next)) yield* boat.updateSandbox({ sandboxId, labels: next });
-    return stop != null && !isStopRunning(stop) ? stop.id : undefined;
+    return stop != null && !BoatApi.isStopRunning(stop) ? stop.id : undefined;
   });
 
   // A failure does not hold up the stop: Boat runs the pre-stop file next, and an exact stop saves
@@ -279,7 +272,7 @@ export const sleepWhenDone = Effect.fn("ThreadVmSleep.sleepWhenDone")(function* 
       const stop = answer.value.stop?.id === from.endedStopId ? null : answer.value.stop;
       if (stop?.status === "failed") return "failed";
       if (state === "archiving" || state === "archived") continue;
-      if (stop != null && isStopRunning(stop)) continue;
+      if (stop != null && BoatApi.isStopRunning(stop)) continue;
       return from.isAccepted || stop != null ? "woken" : "failed";
     }
     // Boat also freezes the VM for a save that then fails, so its answer counts before the clock.

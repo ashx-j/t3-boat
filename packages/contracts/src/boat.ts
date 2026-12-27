@@ -1,6 +1,6 @@
 import * as Schema from "effect/Schema";
 
-import { EnvironmentId, ProjectId, TrimmedNonEmptyString } from "./baseSchemas.ts";
+import { EnvironmentId, IsoDateTime, ProjectId, TrimmedNonEmptyString } from "./baseSchemas.ts";
 import { SecretReference } from "./secretReference.ts";
 
 /** What a Boat API key must be allowed to do for cloud threads. */
@@ -176,6 +176,31 @@ export const BoatStartThreadVmInput = Schema.Struct({
   ref: Schema.NullOr(TrimmedNonEmptyString),
 });
 export type BoatStartThreadVmInput = typeof BoatStartThreadVmInput.Type;
+
+/** A thread VM on the Boat account, whichever machine started it. Boat says this, not the VM. */
+export const BoatThreadVmPower = Schema.Struct({
+  environmentId: EnvironmentId,
+  /**
+   * `awake` also while it starts or wakes. `stopping` and `asleep` VMs do not answer. Boat lost
+   * contact with a `failed` VM or could not start it. A wake can repair that and loses what was
+   * written since Boat's last snapshot, so only wake it when the user asks. A `lost` VM can never
+   * start again.
+   */
+  power: Schema.Literals(["awake", "stopping", "asleep", "failed", "lost"]),
+  /** When the next timer of an `asleep` VM is due, which wakes it. Else null. */
+  wakesAt: Schema.NullOr(IsoDateTime),
+});
+export type BoatThreadVmPower = typeof BoatThreadVmPower.Type;
+
+/**
+ * The answer can be a few seconds old. A VM that is not in it was deleted, or Boat has not made it
+ * yet: `boat.subscribe` has those that this server is starting.
+ */
+export const BoatReadThreadVmsResult = Schema.Array(BoatThreadVmPower);
+export type BoatReadThreadVmsResult = typeof BoatReadThreadVmsResult.Type;
+
+export const BoatWakeThreadVmInput = Schema.Struct({ environmentId: EnvironmentId });
+export type BoatWakeThreadVmInput = typeof BoatWakeThreadVmInput.Type;
 
 export const BoatPairThreadVmInput = Schema.Struct({ environmentId: EnvironmentId });
 export type BoatPairThreadVmInput = typeof BoatPairThreadVmInput.Type;

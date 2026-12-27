@@ -126,19 +126,20 @@ the app says "asleep" in between.
 - [x] **2.2 The VM stops itself.** After 10 minutes of Idle, 1 hour of Waiting or 24 hours without
       output. Step 2.5 has the check on a real VM.
 
-- [ ] **2.3 Wake from the user's machine.**
-  - Read a VM's state from Boat without touching the VM. Wake it with a resume, then wait for T3.
-  - `t3.wake-at` on a stopped VM says when to wake it. Only a VM that stopped itself has current
-    labels. After a wake the VM stays up for its full idle time.
-  - A resume without `ttlSeconds` keeps the auto-stop of 1 hour that the VM asked for.
-  - A resume with `freshMachine` forces a cold wake, which saves the 10 minutes in a test.
-  - A wake within about 10 minutes keeps the process. A later one restarts the server, and then
-    a turn that was cut resumes by itself (`continueThreadsAfterServerUpdate`), a pending
-    question survives and its answer starts a new run, and a pending approval is lost.
-  - Decide what the user sees for a lost approval and record it.
+- [x] **2.3 Wake from the user's machine.** `boat.readThreadVms` says which VMs sleep and
+      `boat.wakeThreadVm` wakes one. A server with the key also wakes VMs whose timer is due.
+      `node scripts/dev-boat.ts <new folder> --idle-seconds 30` shows a VM that sleeps.
 
 - [ ] **2.4 Asleep in the app.**
-  - A cloud thread whose VM is stopped shows as asleep, not as reconnecting.
+  - A cloud thread whose VM is stopped shows as asleep, not as reconnecting. `boat.readThreadVms`
+    needs no VM and has every VM on the account. A VM that is missing there was deleted,
+    or Boat has not made it yet, and then `boat.subscribe` has it. When the call fails, Boat could
+    not be asked, and the VM's state is unknown.
+  - A wake of a `failed` VM can lose data, so only an explicit choice of the user may start it.
+    `boat.pairThreadVm` and `boat.startThreadVm` resume such a VM too.
+  - `boat.wakeThreadVm` returns once T3 answers on the VM. That can take 25 seconds after a cold
+    wake, and up to 8 minutes more when it comes during a stop that Boat does not take back. Calls
+    for one VM join, and a wake goes on when the client leaves.
   - While a VM stops, it holds a sent message without an answer. The client must keep the message
     and send it again with the same command id, as it does after a lost connection.
   - Opening the thread or sending wakes the VM through the user's server. The client then
@@ -152,6 +153,11 @@ the app says "asleep" in between.
       cold wake. Record a clip. Then show the maintainer.
   - Check that `/proc/sys/kernel/random/boot_id` differs after a cold wake. If it stays the same,
     the VM counts on from before the stop and stops again soon after the wake.
+  - Check `archiveAfter` after a wake. It has to be about 1 hour ahead.
+  - Wake a VM while it stops. See whether Boat takes the machine back or answers `409`, and whether
+    the VM then stays up.
+  - Let a VM sleep that has a scheduled task, and check that the task runs on time after the server
+    of the user's machine woke it. A resume with `freshMachine` forces the cold wake.
   - Check whether a T3 run counts as use for Boat after a stop that ended as `failed`. If not, Boat
     keeps trying to stop a VM that works again.
 
