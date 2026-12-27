@@ -169,19 +169,16 @@ design.md has the decisions under "Sending a thread".
   - [ ] A draft that is edited and sent right after a reload, before the machine's list is there,
         can lose the edit when the first version of the message arrives.
 
-- [ ] **3.3 Local work travels along.** Unpushed commits, uncommitted changes and untracked files.
+- [x] **3.3 Local work travels along.** Unpushed commits, uncommitted changes and untracked files.
       design.md has the decisions under "Local work".
   - [x] The server. `LocalWork.ts` reads and packs the checkout, `boat.readLocalWork` is the read for
         the composer, and `localWork` in `boat.sendThread` takes it along.
-  - [ ] The app. Show a switch for the uncommitted changes in the composer, on by default, with the
-        numbers from `boat.readLocalWork`. The contract says when to call it. Send `localWork` with
-        `ref: null`, only to a server with the capability `boatLocalWork`.
-  - [ ] The app offers to go without the uncommitted changes, or without local work, after
-        `local-work-too-large`. It shows `untrackedPaths` before the send and what `leftBehind`
-        names. If `checkout` is null, only commits can go. It turns the switch back to
-        `localWork` of the answer when a message is taken back.
-  - [ ] During a merge with conflicts, the files travel with their conflict markers and the VM does not
-        know about the merge. Decide whether to refuse such a send.
+  - [x] The app. The composer shows what goes along and what stays, and the uncommitted changes can be
+        switched off. After a refusal, one click sends with less. The thread's header keeps what came
+        along.
+  - [x] During a merge with conflicts, only the commits can go.
+  - [ ] A merge whose conflicts are all resolved but not committed still travels as plain changes, and
+        the VM does not know about it. Decide whether the composer has to say so.
 
 - [ ] **3.4 Check on real VMs.** Record a clip and write the timings into design.md. Then show the
       maintainer.

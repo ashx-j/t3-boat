@@ -424,6 +424,18 @@ Proposed:
   message starts from it, the send is refused, because T3 would start from the default branch.
 - A VM whose T3 is older than this feature takes unpushed commits, but not uncommitted changes. Such a
   send is refused, because the thread would start without them and nobody would notice.
+- During a merge or rebase with unresolved conflicts, only the commits can go. The files would arrive
+  with conflict markers, and Git on the VM would know nothing about the merge.
+- In the app, everything goes along unless the user switches the uncommitted changes off. Unpushed
+  commits have no switch, because the base would not exist on GitHub without them. The picker's option
+  to start from the remote is hidden for a cloud draft, because it would contradict this.
+- Leaving out all local work is only offered after the machine refused the message, and only if GitHub
+  has the base. The refusal names GitHub's branch, because the read before it can have failed as well.
+  The choice ends when the user picks another base, which GitHub may lack.
+- The composer's numbers are from the last time the user came to the window, the draft or the base.
+  What travels is what the checkout has when the machine takes the message.
+- With a machine that takes local work, a draft's VM always starts with the default branch, so the user
+  can change the base while it starts.
 - An agent's `t3_cloud_thread_start` takes local work only when it asks for it. An agent often runs in
   a checkout with half-finished work, and it can say which part it means. By default it takes the
   branch of its own thread.
