@@ -19,7 +19,10 @@ import * as WorktreeSetupTracker from "../project/WorktreeSetupTracker.ts";
 import { decodeThreadVmRecord, THREAD_VM_RECORD_FILE } from "./ThreadVmRecord.ts";
 
 export interface ThreadVmWork {
-  /** `waiting` runs nothing and starts again by itself or once the user answers. */
+  /**
+   * `waiting` runs nothing and starts again by itself or once the user answers. A VM with nothing but
+   * a scheduled task or a usage limit ahead is `idle`: only a `nextTimerAt` that is near keeps it up.
+   */
   readonly state: "working" | "waiting" | "idle";
   /**
    * `question`, `queued-message`, `timer`, `usage-limit`, `workflow` and
@@ -90,18 +93,22 @@ export function threadVmWork(input: {
     .filter(isPullRequestWatchTask)
     .map((task) => task.taskId.replace("pull-request-watch:", "pull-request:"));
   const { scheduledTask, usageLimit, workflow } = input.timers;
+  const hasCronJob = tasks.some(isClaudeCronJob);
   const waitsFor = [
     ...(asking.size > 0 ? ["question"] : []),
     // A free thread starts it within seconds, so one that stays is behind a usage limit or a mode.
     ...([...input.queuedThreadIds].some((id) => !blocked.has(id)) ? ["queued-message"] : []),
-    ...(scheduledTask !== null || tasks.some(isClaudeCronJob) ? ["timer"] : []),
+    ...(scheduledTask !== null || hasCronJob ? ["timer"] : []),
     ...(usageLimit !== null ? ["usage-limit"] : []),
     ...(input.workflows.waiting ? ["workflow"] : []),
     ...new Set(pullRequests),
   ];
+  const isIdle = waitsFor.every(
+    (wait) => wait === "usage-limit" || (wait === "timer" && !hasCronJob),
+  );
   const due = [scheduledTask, usageLimit, workflow].filter((at) => at !== null);
   return {
-    state: working ? "working" : waitsFor.length > 0 ? "waiting" : "idle",
+    state: working ? "working" : isIdle ? "idle" : "waiting",
     waitsFor,
     nextTimerAt: due.length === 0 ? null : Math.min(...due),
     outputAt: input.outputAt,
@@ -154,8 +161,13 @@ export const readThreadVmWork = Effect.fn("ThreadVmWork.read")(function* () {
     readonly output_at: string | null;
   }>`
     SELECT
-      (SELECT MIN(next_run_at) FROM scheduled_tasks
-        WHERE enabled = 1 AND next_run_at IS NOT NULL) AS task_due_at,
+      -- T3 refuses the runs of a task whose thread is archived or deleted, and leaves the task on.
+      (SELECT MIN(next_run_at) FROM scheduled_tasks AS task
+        WHERE enabled = 1 AND next_run_at IS NOT NULL AND NOT EXISTS (
+          SELECT 1 FROM orchestration_v2_projection_threads AS thread
+          WHERE thread.thread_id = task.thread_id
+            AND (thread.archived_at IS NOT NULL OR thread.deleted_at IS NOT NULL)
+        )) AS task_due_at,
       (SELECT MIN(due_at) FROM (
         SELECT deadline AS due_at FROM workflow_waits
           WHERE deadline IS NOT NULL AND signalled_at IS NULL

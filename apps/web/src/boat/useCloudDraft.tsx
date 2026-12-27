@@ -26,7 +26,7 @@ import * as Schema from "effect/Schema";
 import * as Atom from "effect/reactivity/Atom";
 import { CloudAlertIcon } from "lucide-react";
 import { msg, useMessages } from "gt-react";
-import { type RefObject, useEffect, useEffectEvent, useRef } from "react";
+import { type RefObject, useEffect, useEffectEvent, useRef, useState } from "react";
 
 import type { EnvironmentOption } from "../components/BranchToolbar.logic";
 import type { ComposerBannerStackItem } from "../components/chat/ComposerBannerStack";
@@ -44,6 +44,8 @@ import {
   useComposerDraftStore,
 } from "../composerDraftStore";
 import { useStableCallback } from "../hooks/useStableCallback";
+import { subscribeComposerInput } from "../lib/composerInput";
+import { useOwnerWindow } from "../lib/ownerWindow";
 import { randomUUID } from "../lib/utils";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { boatEnvironment } from "../state/boat";
@@ -154,11 +156,18 @@ export function useCloudDraft(input: {
   const start = useEffectEvent(() => {
     if (draftId !== null && draft !== null && cloud !== null) startVm(draftId, draft, cloud);
   });
+  // A draft can also hold text from another day, or a message that came back from a failed VM.
+  const [usedVm, setUsedVm] = useState<EnvironmentId | null>(null);
+  const cloudId = cloud?.environmentId ?? null;
+  const ownerWindow = useOwnerWindow();
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the draft also changes without the user, so only the browser's input events tell that someone writes it
+  useEffect(() => {
+    if (cloudId === null || usedVm === cloudId) return;
+    return subscribeComposerInput(ownerWindow.document, () => setUsedVm(cloudId));
+  }, [cloudId, ownerWindow, usedVm]);
   const vmToStart =
-    cloud !== null && hasContent && blockReason === null && hostConnected
-      ? cloud.environmentId
-      : null;
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- a draft gets text by typing, pasting, dictation and stashes, and its host can connect after that
+    cloudId === usedVm && hasContent && blockReason === null && hostConnected ? cloudId : null;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the text follows the input event, and the draft's host can connect after both
   useEffect(() => {
     if (vmToStart !== null && !startedVms.has(vmToStart)) start();
   }, [vmToStart]);
@@ -166,6 +175,9 @@ export function useCloudDraft(input: {
   const pickCloud = () => {
     if (draftId === null || draft === null || host === null || draft.cloud) return;
     putDraftInCloud(draftId, host, ownLocalWork(draftId, host));
+    setUsedVm(
+      useComposerDraftStore.getState().getDraftSession(draftId)?.cloud?.environmentId ?? null,
+    );
     const selected = composerRef.current?.getSendContext();
     if (selected?.multipleModelSelections) {
       const { environmentId, threadId } = draft;

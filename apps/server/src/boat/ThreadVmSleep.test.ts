@@ -3,6 +3,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { assert, describe, it } from "@effect/vitest";
 import * as Clock from "effect/Clock";
+import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
@@ -38,7 +39,7 @@ const layerTest = Layer.mergeAll(
   ServerConfig.layerTest(process.cwd(), { prefix: "thread-vm-sleep-" }),
 ).pipe(Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)));
 
-const refusal = (operation: "stopSandbox" | "updateSandbox") =>
+const refusal = (operation: "getSandbox" | "stopSandbox" | "updateSandbox") =>
   new BoatApi.BoatUnavailableError({ operation, status: 503, code: null, retryAfterSeconds: null });
 
 /** A VM on a fake Boat, whose stop is over within the first look at it unless `onStop` says so. */
@@ -56,6 +57,9 @@ const makeVm = Effect.gen(function* () {
     bootId: "boot-1",
     labels: { "t3.role": "thread" } as Readonly<Record<string, string>>,
     stop: null as BoatApi.BoatSandbox["stop"],
+    /** When Boat stops it by itself. */
+    archiveAfter: 0,
+    isBoatAway: false,
     onSync: () => {},
     onExtend: (): Effect.Effect<void, BoatApi.BoatApiError> => Effect.void,
     onStop: (): Effect.Effect<void, BoatApi.BoatApiError> =>
@@ -70,6 +74,11 @@ const makeVm = Effect.gen(function* () {
     moveWallClock: (duration: Duration.Input) => {
       wallClockShift += Duration.toMillis(duration);
     },
+    /** Boat froze it, and a resume made it run again. */
+    wakeAfter: (duration: Duration.Input) => {
+      vm.moveWallClock(duration);
+      vm.archiveAfter = clock.currentTimeMillisUnsafe() + wallClockShift + LIMITS.autoStop;
+    },
   };
   const note = (text: string) =>
     Effect.map(Clock.currentTimeMillis, (now) => {
@@ -82,27 +91,36 @@ const makeVm = Effect.gen(function* () {
       isLastCopy = what === "write";
       vm.copies.push(`${what}, ${newWork.isOpen() ? "open" : "held"}`);
     });
+  const sandbox = (id: string): BoatApi.BoatSandbox => ({
+    id,
+    name: null,
+    state: "idle",
+    labels: vm.labels,
+    url: null,
+    subdomain: null,
+    archiveAfter: DateTime.formatIso(DateTime.makeUnsafe(vm.archiveAfter)),
+    stoppedAt: null,
+    dataExpiredAt: null,
+    error: null,
+    stop: vm.stop,
+    access: null,
+    environment: null,
+    variables: null,
+  });
   const boat: Parameters<typeof ThreadVmSleep.sleepWhenDone>[0]["boat"] = {
     getSandbox: (id) =>
-      Effect.sync(() => ({
-        id,
-        name: null,
-        state: "idle",
-        labels: vm.labels,
-        url: null,
-        subdomain: null,
-        archiveAfter: null,
-        stoppedAt: null,
-        dataExpiredAt: null,
-        error: null,
-        stop: vm.stop,
-        access: null,
-        environment: null,
-        variables: null,
-      })),
+      Effect.suspend(() =>
+        vm.isBoatAway ? Effect.fail(refusal("getSandbox")) : Effect.succeed(sandbox(id)),
+      ),
     updateSandbox: ({ labels, ttlSeconds }) => {
       if (labels === undefined) {
-        return note(`extend ${ttlSeconds}`).pipe(Effect.andThen(vm.onExtend()));
+        return note(`extend ${ttlSeconds}`).pipe(
+          Effect.andThen(vm.onExtend()),
+          Effect.andThen(Clock.currentTimeMillis),
+          Effect.map((now) => {
+            vm.archiveAfter = Math.max(vm.archiveAfter, now + (ttlSeconds ?? 0) * 1000);
+          }),
+        );
       }
       vm.labels = labels;
       return note("labels");
@@ -337,11 +355,65 @@ describe("a thread VM's sleep", () => {
       yield* vm.pass(7);
       assert.equal(vm.stops().length, 1);
       // Boat's auto-stop froze it, and a user woke it 8 hours later.
-      vm.moveWallClock("8 hours");
+      vm.wakeAfter("8 hours");
       yield* vm.pass(9);
       assert.equal(vm.stops().length, 1);
       yield* vm.pass(2);
       assert.equal(vm.stops().length, 2);
+    }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect("counts a jump of the clock as a wake only when Boat has moved the auto-stop", () =>
+    Effect.gen(function* () {
+      const vm = yield* makeVm;
+      yield* vm.start;
+      // The machine was busy and T3 hung, and then its first question got no answer.
+      for (const minutes of [4, 4]) {
+        yield* vm.pass(minutes);
+        vm.moveWallClock("30 seconds");
+        vm.isBoatAway = true;
+        yield* vm.pass(1);
+        vm.isBoatAway = false;
+      }
+      assert.deepEqual(vm.stops(), []);
+      yield* vm.pass(1);
+      assert.equal(vm.stops().length, 1);
+
+      yield* vm.pass(8);
+      vm.wakeAfter("1 minute");
+      yield* vm.pass(9);
+      assert.equal(vm.stops().length, 1);
+      yield* vm.pass(2);
+      assert.equal(vm.stops().length, 2);
+
+      yield* vm.pass(8);
+      vm.wakeAfter("1 minute");
+      vm.isBoatAway = true;
+      yield* vm.pass(3);
+      vm.isBoatAway = false;
+      yield* vm.pass(8);
+      assert.equal(vm.stops().length, 2);
+    }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect("stays up for a near timer, and until what it starts can run", () =>
+    Effect.gen(function* () {
+      const vm = yield* makeVm;
+      vm.work = { ...IDLE, waitsFor: ["timer"], nextTimerAt: 16 * MINUTE };
+      yield* vm.start;
+      yield* vm.pass(11);
+      assert.deepEqual(vm.stops(), ["10 exact stop"]);
+      assert.equal(vm.labels["t3.wake-at"], "1970-01-01T00:16:00.000Z");
+
+      vm.work = { ...IDLE, waitsFor: ["usage-limit"], nextTimerAt: 24 * MINUTE };
+      yield* vm.pass(13);
+      assert.equal(vm.stops().length, 1);
+      // The limit is over, and its thread starts a few seconds later.
+      vm.work = IDLE;
+      yield* vm.pass(0.5);
+      assert.equal(vm.stops().length, 1);
+      yield* vm.pass(2);
+      assert.deepEqual(vm.stops().slice(1), ["25 exact stop"]);
     }).pipe(Effect.provide(layerTest)),
   );
 

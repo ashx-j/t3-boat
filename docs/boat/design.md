@@ -660,17 +660,55 @@ Proposed:
 
 A VM is in one of three states.
 
-| State   | Meaning                                                                                   | VM                            |
-| ------- | ----------------------------------------------------------------------------------------- | ----------------------------- |
-| Working | A thread on the VM shows as Working in T3.                                                | Stays awake, with no cap.     |
-| Waiting | Nothing runs, but a watched PR, a timer or a question for the user will restart a thread. | Stays awake for up to 1 hour. |
-| Idle    | Nothing is pending.                                                                       | Stops after 10 minutes.       |
+| State   | Meaning                                                                                        | VM                            |
+| ------- | ---------------------------------------------------------------------------------------------- | ----------------------------- |
+| Working | A thread on the VM shows as Working in T3.                                                     | Stays awake, with no cap.     |
+| Waiting | Nothing runs, but a watched PR, a near timer or a question for the user will restart a thread. | Stays awake for up to 1 hour. |
+| Idle    | Nothing is pending.                                                                            | Stops after 10 minutes.       |
 
 Decided:
 
 - An idle VM stops 10 minutes after its last run.
 - A waiting VM stays awake for up to 1 hour. An hour is longer than a slow CI run and costs
   $0.018 on a `small` VM.
+- A scheduled task or the end of a usage limit keeps a VM awake only when it is due within 15 minutes of
+  the last use. With an hour, a task of every hour would keep its VM on all month, which is 720 hours. Now
+  the VM sleeps between the runs, which is about 160 hours and 24 starts a day. The price is that one of
+  the user's machines must be on for each run. The VM publishes the time in any case. A wake for a run
+  that T3 skips as too late costs 10 minutes.
+
+Every path that starts a VM:
+
+| What happens                                                            | Starts                                                                                   |
+| ----------------------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
+| Typing, pasting or adding a file in a new cloud draft, or picking Cloud | 1 for each draft, also after a reload                                                    |
+| Send, "Try again" or `t3_cloud_thread_start`                            | 1 if none runs. Retries for 10 minutes use the same VM                                   |
+| An unfinished send after a restart of the server                        | 0 or 1, on the same VM                                                                   |
+| "Set up Cloud"                                                          | 1                                                                                        |
+| Opening a thread that has nothing saved to read                         | 1 for each time it is opened, and only while the page is visible                         |
+| Typing, sending, answering, archiving, renaming, pinning or "Wake"      | 1 if it sleeps. After a wake that failed, typing starts nothing, and the others still do |
+| Taking back a message that may have arrived                             | 1 if it sleeps                                                                           |
+| A due timer                                                             | 1 for all machines together, then with growing waits. 6 a minute                         |
+| A message or an answer whose connection was lost                        | 2 at most, then it waits for "Try again"                                                 |
+
+Reconnects, thread copies, status checks and deletes start nothing. Nothing caps how many threads an
+agent starts with `t3_cloud_thread_start`.
+
+Every rule that stops a VM:
+
+| Situation                                                                                                 | Stops after                                                                                                                       |
+| --------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
+| Nothing pending, or only a task or a usage limit that is not near                                         | 10 minutes                                                                                                                        |
+| A question, a watched PR, one of Claude's cron jobs, a workflow or a message that is blocked in the queue | 1 hour                                                                                                                            |
+| A task or a usage limit that is due within 15 minutes of the last use                                     | 1 minute after it, if nothing runs then and the 10 minutes are over. A task that repeats within 15 minutes never lets the VM stop |
+| Work without output                                                                                       | 24 hours                                                                                                                          |
+| Work with output                                                                                          | Never                                                                                                                             |
+| T3 on the VM is dead or cannot reach Boat                                                                 | Up to 1 hour, by Boat's auto-stop, which also cuts off a working agent                                                            |
+| A stop fails                                                                                              | Tried again after 1, 2, 4 and 8 minutes, then every 15. The auto-stop ends it within the hour                                     |
+| The first start fails                                                                                     | 1 hour by the auto-stop if T3 never comes up. 10 minutes if only the clone of the project fails                                   |
+| The setup of a template takes too long                                                                    | 45 minutes. A setup that fails deletes its VM                                                                                     |
+
+Open terminals, dev servers and an open app do not keep a VM awake.
 
 Proposed:
 
@@ -686,21 +724,30 @@ Proposed:
   limit. T3 cannot tell it from a slow install.
 - A timer that Claude set for its own turn counts as Working, as T3 shows it. It lives in Claude's
   process, so a cold wake would lose it. Claude's cron jobs count as Waiting, because one can stay
-  for days, and a cold wake loses them.
+  for days, and a cold wake loses them. That is also why they count however far away they are.
+- A task whose thread is archived or deleted neither keeps the VM awake nor wakes it. T3 refuses its runs
+  and leaves the task on, so its times would wake the VM for nothing.
 - A working VM with no output for 24 hours is stopped, so a hung command cannot keep it awake
   forever. Output is what T3 records for a thread. The live text of a long command is not recorded,
   so a command that only prints for 24 hours counts as silent.
 - Idle and Waiting share one clock, which starts at the last work, the last activity of a user or
-  the last wake. A user who answers in the last minute therefore gets the full time again, and so
+  the last wake. The 15 minutes of a near timer count from that moment too, so the answer does not change
+  while the VM waits. A VM stays up for 1 minute after a timer that it saw. The time of a usage limit is
+  gone once the limit ends, and its thread starts up to 5 seconds later. A stop in between would leave the
+  VM asleep without a time to wake. A user who answers in the last minute therefore gets the full time again, and so
   does a user whose visit woke the VM.
 - A user counts as active for about 2 minutes after typing, clicking or scrolling in an app that has
   a thread or a draft of this VM open. T3's clients already report that. Without it, a long message
   would be cut off in the middle. An app that is only open does not count, or a forgotten tab would
-  keep the VM awake. The mobile apps cannot tell the two apart, so there a thread that is open in the
+  keep the VM awake. An upload to the VM counts as use while it runs. The mobile apps cannot tell the two apart, so there a thread that is open in the
   foreground counts.
 - The clocks are kept in a file next to the id of the boot. A restart of the server continues them,
   and a cold wake starts them over. A server notices a warm wake because Boat says that the stop is
-  over, or because the wall clock jumped while it slept.
+  over, or because the wall clock jumped while it slept. A busy VM can also hang for that long, so after
+  a jump the server compares Boat's time for the auto-stop with the one that it set itself. Every resume
+  sets that time again, so another one means a wake, and the same one means a hang. If Boat gives no
+  answer for 2 minutes, the jump counts as a wake. Boat's `stop` field cannot tell, because it names only
+  stops that somebody asked for.
 - The VM stops itself through Boat's HTTP API with the key Boat puts on it. `boat stop self` does
   the same, but the command line cannot change labels, and one way to reach Boat is enough.
 - The server keeps Boat's auto-stop 1 hour ahead and moves it every 10 minutes, so 5 failed calls
@@ -733,7 +780,8 @@ Proposed:
 - A picture that a reload puts back into the composer uploads once the VM is awake, and does not wake it.
 - The app wakes a VM only for something the user did: opening a thread that it cannot show, typing
   in the composer, sending, answering, or the Wake button. An open tab, a reconnect or a timer would
-  start the VM again after every idle stop.
+  start the VM again after every idle stop. A new draft starts its VM for the same input, and not
+  because it holds text. An old draft would otherwise start one each time somebody looks at it.
 - A VM in `failed` wakes only from the Wake button, after the thread has said what that can lose. A
   message to it goes back to the composer.
 - A request that finds the VM already on still calls the wake, because Boat also counts a VM as on
@@ -746,7 +794,9 @@ Proposed:
   VM, and never while all VMs are connected. It does not try to connect to a VM that rests.
 - A stopping VM holds a message without an answer, so the app waits up to 12 minutes for it instead
   of 1. When the connection ends, the app wakes the VM and sends the message again with the same
-  command id. Answers and approvals do the same, but a cold wake ends an approval. A message that
+  command id. Answers and approvals do the same, but a cold wake ends an approval. The app does that
+  twice for each message. If the VM falls asleep again without an answer, the thread says so and the
+  message waits for "Try again", because a VM that never answers would cost start after start. A message that
   was never sent goes back to the composer when the wake fails. One that may have arrived waits for
   the user to try again. Its draft stays saved until the VM confirms, so a reload keeps the text.
 - A VM that no reachable machine finds in Boat's list counts as gone, until another of the user's
@@ -768,6 +818,8 @@ Proposed:
   exact time of the next one it saw. T3 skips a run at a fixed time that comes over 10 minutes late,
   so a look must not be rarer. For the same reason a server looks again after 1 minute when Boat or
   the wake failed, or while a VM stops. Boat ignores a second resume, so several machines do no harm.
+  A server wakes 6 VMs a minute at most. Boat allows 12 starts a minute for the account, and a user must
+  still be able to start a thread when many timers are due.
 - A label can be old, because only a VM that stops itself writes a new one. Boat says when a VM
   stopped. If that is over 10 minutes after the timer was due, the VM was awake and handled it, and
   nobody wakes it for that label. A VM that ends sooner keeps a label that counts. Then the wait
@@ -1348,7 +1400,7 @@ Measured on 2026-12-27 with Boat's snapshot calls:
 - A command takes up to 5 MB on standard input. Boat keeps that and the command's variables out of
   its command history. It keeps the output for 24 hours.
 - A resume without `ttlSeconds` keeps the stored length and sets the deadline to that long from the
-  resume.
+  resume. Checked on a real VM: `archiveAfter` is null while the VM sleeps and has the new time after.
 - If Boat cannot take the machine back during a stop, a resume gets `409` with the code
   `sandbox_stopping`.
 - A create, a fork and a resume each count as a start. A resume that takes back the kept machine does

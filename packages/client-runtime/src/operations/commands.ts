@@ -1,4 +1,4 @@
-import { msg } from "gt-i18n";
+import { mSource, msg, type M } from "gt-i18n";
 import { translatableMessage } from "../errors/translatable.ts";
 import { remapComposerContextAttachments } from "@t3tools/shared/composerContextReferences";
 import type { ThreadToolOverrides } from "@t3tools/contracts/agentTools";
@@ -51,7 +51,11 @@ import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 
 import { hasLostSignIn } from "../connection/errors.ts";
-import { isMachineResting, type SupervisorConnectionState } from "../connection/model.ts";
+import {
+  isMachineResting,
+  type MachineProblem,
+  type SupervisorConnectionState,
+} from "../connection/model.ts";
 import * as EnvironmentSupervisor from "../connection/supervisor.ts";
 import {
   currentSession,
@@ -394,16 +398,40 @@ const SLEEPING_MACHINE_DISPATCH_TIMEOUT = "12 minutes";
 
 type Supervisor = EnvironmentSupervisor.EnvironmentSupervisor["Service"];
 
-/** Asks for the machine whenever it sleeps, until a wake fails. Then the user has to try again. */
-const keepAsking = (supervisor: Supervisor) =>
+/** Each wake can cost a start, so a machine that never answers must not get one after the other. */
+const MAX_WAKES = 2;
+
+const sleptAgain: MachineProblem = (resolve: M = mSource) =>
+  resolve(msg("It fell asleep again before it could answer."));
+
+const needsWake = ({ sleep }: SupervisorConnectionState) =>
+  (sleep?.power === "asleep" || sleep?.power === "stopping") &&
+  sleep.wakeProblem === null &&
+  sleep.wakeRequest === null;
+
+/**
+ * Asks for the machine when it sleeps, until a wake fails or none of `wakes` is left. Then the user
+ * has to try again.
+ */
+const keepAsking = (supervisor: Supervisor, wakes: { left: number }) =>
   SubscriptionRef.changes(supervisor.state).pipe(
-    Stream.filter(
-      ({ sleep }) =>
-        (sleep?.power === "asleep" || sleep?.power === "stopping") &&
-        sleep.wakeProblem === null &&
-        sleep.wakeRequest === null,
+    Stream.filter(needsWake),
+    Stream.runForEach(() =>
+      Effect.gen(function* () {
+        // An earlier change can already have asked.
+        if (!needsWake(yield* SubscriptionRef.get(supervisor.state))) return;
+        if (wakes.left > 0) {
+          wakes.left -= 1;
+          yield* supervisor.wake?.() ?? Effect.void;
+          return;
+        }
+        yield* (
+          supervisor.updateSleep?.(
+            (current) => current && { ...current, wakeProblem: sleptAgain },
+          ) ?? Effect.void
+        );
+      }),
     ),
-    Stream.runForEach(() => supervisor.wake?.() ?? Effect.void),
     Effect.andThen(Effect.never),
   );
 
@@ -434,6 +462,7 @@ const awaitsNewSignIn = (state: SupervisorConnectionState) =>
 const nextSession = (
   supervisor: EnvironmentSupervisor.EnvironmentSupervisor["Service"],
   previous: Option.Option<RpcSession>,
+  wakes: { left: number },
 ) =>
   Effect.raceAllFirst([
     SubscriptionRef.changes(supervisor.session).pipe(
@@ -454,7 +483,7 @@ const nextSession = (
       Effect.as(Option.none()),
     ),
     (supervisor.closed ?? Effect.never).pipe(Effect.as(Option.none())),
-    keepAsking(supervisor),
+    keepAsking(supervisor, wakes),
   ]);
 
 /** Waits for the machine before anything was sent to it, and wakes one that sleeps. */
@@ -462,7 +491,10 @@ export const awaitSession = Effect.fn("EnvironmentCommands.awaitSession")(functi
   const supervisor = yield* EnvironmentSupervisor.EnvironmentSupervisor;
   if (Option.isNone(yield* SubscriptionRef.get(supervisor.session))) {
     yield* supervisor.wake?.() ?? Effect.void;
-    yield* Effect.raceFirst(nextSession(supervisor, Option.none()), unsentMessageLimit(supervisor));
+    yield* Effect.raceFirst(
+      nextSession(supervisor, Option.none(), { left: MAX_WAKES - 1 }),
+      unsentMessageLimit(supervisor),
+    );
   }
   return yield* currentSession();
 });
@@ -473,13 +505,14 @@ const resendAfterSocketLoss = Effect.fn("EnvironmentCommands.resendAfterSocketLo
   R,
 >(attempt: Effect.Effect<A, E, R>) {
   const supervisor = yield* EnvironmentSupervisor.EnvironmentSupervisor;
+  const wakes = { left: MAX_WAKES };
   for (let resends = 0; ; resends += 1) {
     const attemptSession = yield* SubscriptionRef.get(supervisor.session);
     const exit = yield* Effect.exit(attempt);
     if (Exit.isSuccess(exit)) return exit.value;
     if (!isLostTransportCause(exit.cause) || resends >= MAX_LOST_TRANSPORT_RESENDS)
       return yield* exit;
-    const replacement = yield* nextSession(supervisor, attemptSession);
+    const replacement = yield* nextSession(supervisor, attemptSession, wakes);
     if (Option.isNone(replacement)) return yield* exit;
   }
 });

@@ -14,6 +14,7 @@ import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 
+import * as AttachmentUpload from "../assets/AttachmentUpload.ts";
 import * as BackgroundPolicy from "../background/BackgroundPolicy.ts";
 import * as ServerConfig from "../config.ts";
 import { readLoginShellVariables } from "../os-jank.ts";
@@ -45,8 +46,14 @@ const MAX_LABEL_BYTES = 256;
 
 const CLOCKS_FILE = "boat-thread-vm-clocks.json";
 const MAX_LOOK_INTERVAL_MS = 30_000;
-/** A sleep that takes this much longer than asked means that Boat froze the VM meanwhile. */
+/** A sleep that takes this much longer than asked can mean that Boat froze the VM meanwhile. */
 const FROZEN_MS = 20_000;
+/** How long Boat gets to say whether that is so. */
+const MAX_UNKNOWN_JUMP_MS = 2 * 60_000;
+/** A timer due this soon after the last use keeps the VM up. A task of every hour must not. */
+const NEAR_TIMER_MS = 15 * 60_000;
+/** A usage limit no longer counts as a timer once it ends, and its thread starts seconds later. */
+const TIMER_START_MS = 60_000;
 /** Boat can take over 6 minutes: 1 for the pre-stop file and 5 in which it retries the save. */
 const MAX_STOP_MS = 10 * 60_000;
 const MAX_UNANSWERED_POLLS = 5;
@@ -178,6 +185,12 @@ export const sleepWhenDone = Effect.fn("ThreadVmSleep.sleepWhenDone")(function* 
   let extendAt = -Infinity;
   let stopAgainAt = -Infinity;
   let failedStops = 0;
+  /** When Boat stops the VM by itself, as it was after T3 last moved that. Null until Boat said so. */
+  let autoStopAt: number | null = null;
+  /** Set while Boat has not said yet whether a jump of the wall clock was a wake. */
+  let jumpedAt: number | null = null;
+  /** The next timer, and one that was due until its run had the time to start. */
+  let timerAt = -Infinity;
 
   const look = Effect.gen(function* () {
     const work = yield* options.readWork;
@@ -192,10 +205,12 @@ export const sleepWhenDone = Effect.fn("ThreadVmSleep.sleepWhenDone")(function* 
         ? now
         : Math.max(Math.min(now, last.usedAt), outputAt);
     if (usedAt !== last.usedAt || wokeAt !== last.wokeAt) yield* clocks.set({ wokeAt, usedAt });
+    if (now < timerAt || now >= timerAt + TIMER_START_MS) timerAt = work.nextTimerAt ?? -Infinity;
+    const waitsForTimer = timerAt <= now || timerAt < usedAt + NEAR_TIMER_MS;
     const stopAt =
       work.state === "working"
         ? Math.max(wokeAt, outputAt) + limits.silent
-        : usedAt + limits[work.state];
+        : Math.max(usedAt + limits[work.state], waitsForTimer ? timerAt + TIMER_START_MS : 0);
     return { work, isDue: now >= stopAt };
   });
 
@@ -207,6 +222,25 @@ export const sleepWhenDone = Effect.fn("ThreadVmSleep.sleepWhenDone")(function* 
     yield* Effect.logInfo("The cloud thread VM was woken");
   });
 
+  // Short, because a request that was open when the VM froze gets no answer.
+  const ask = boat.getSandbox(sandboxId).pipe(
+    Effect.timeoutOption("5 seconds"),
+    Effect.orElseSucceed(() => Option.none<BoatApi.BoatSandbox>()),
+  );
+  /** When Boat stops the VM by itself. Null without an answer, and while Boat has the VM as stopped. */
+  const readAutoStop = Effect.map(ask, (answer) => {
+    const at = Date.parse(Option.getOrUndefined(answer)?.archiveAfter ?? "");
+    return Number.isNaN(at) ? null : at;
+  });
+
+  /** A busy VM can hang for as long as a short stop. Only a wake moves the auto-stop without T3. */
+  const checkJump = Effect.gen(function* () {
+    const at = yield* readAutoStop;
+    if (at === null && (yield* uptime) - (jumpedAt ?? 0) < MAX_UNKNOWN_JUMP_MS) return;
+    jumpedAt = null;
+    if (at === null || autoStopAt === null || at !== autoStopAt) yield* woke;
+  });
+
   const extend = (now: number) =>
     boat
       .updateSandbox({
@@ -215,7 +249,11 @@ export const sleepWhenDone = Effect.fn("ThreadVmSleep.sleepWhenDone")(function* 
         extendOnly: true,
       })
       .pipe(
-        Effect.as(limits.autoStop / 6),
+        Effect.andThen(readAutoStop),
+        Effect.map((at) => {
+          autoStopAt = at;
+          return limits.autoStop / 6;
+        }),
         Effect.catch((cause) =>
           Effect.logWarning("Could not move Boat's auto-stop", { cause }).pipe(
             Effect.as(limits.autoStop / 12),
@@ -260,11 +298,7 @@ export const sleepWhenDone = Effect.fn("ThreadVmSleep.sleepWhenDone")(function* 
       const before = yield* Clock.currentTimeMillis;
       yield* Effect.sleep("2 seconds");
       yield* options.copy.check;
-      // Short, because a request that was open when the VM froze gets no answer.
-      const answer = yield* boat.getSandbox(sandboxId).pipe(
-        Effect.timeoutOption("5 seconds"),
-        Effect.orElseSucceed(() => Option.none<BoatApi.BoatSandbox>()),
-      );
+      const answer = yield* ask;
       if ((yield* Clock.currentTimeMillis) - before > 7000 + FROZEN_MS) wasFrozen = true;
       if (Option.isNone(answer)) {
         unanswered += 1;
@@ -312,6 +346,9 @@ export const sleepWhenDone = Effect.fn("ThreadVmSleep.sleepWhenDone")(function* 
   });
 
   const step = Effect.gen(function* () {
+    if (jumpedAt !== null) yield* checkJump;
+    // Neither a stop nor a move of the auto-stop, which would hide the wake.
+    if (jumpedAt !== null) return;
     // Outside of a stop the VM runs on. This is for a mark that failed after the last one.
     yield* options.copy.wentOn;
     const { work, isDue } = yield* look;
@@ -347,7 +384,8 @@ export const sleepWhenDone = Effect.fn("ThreadVmSleep.sleepWhenDone")(function* 
     );
     const before = yield* Clock.currentTimeMillis;
     yield* Effect.sleep(interval);
-    if ((yield* Clock.currentTimeMillis) - before > interval + FROZEN_MS) yield* woke;
+    if ((yield* Clock.currentTimeMillis) - before > interval + FROZEN_MS)
+      jumpedAt ??= yield* uptime;
   }
 });
 
@@ -408,7 +446,7 @@ export const layer = Layer.effectDiscard(
     const policy = yield* BackgroundPolicy.BackgroundPolicy;
     // Someone who types or scrolls while a thread or a draft of this VM is open. Every client
     // watches the checkout's Git status then, and a sidebar row does so without the remote, which
-    // reports no scope. An open app is not enough.
+    // reports no scope. An open app is not enough. Someone whose files are on their way counts too.
     const isUserActive = policy.snapshot.pipe(
       Effect.map(({ leases }) =>
         leases.some(
@@ -418,6 +456,7 @@ export const layer = Layer.effectDiscard(
             lease.scopes.some((scope) => scope.type === "vcs-status"),
         ),
       ),
+      Effect.zipWith(AttachmentUpload.isUploading, (isActive, isSending) => isActive || isSending),
     );
     yield* Effect.gen(function* () {
       yield* writePreStop().pipe(
