@@ -3413,7 +3413,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
           const picked = await settlePromise(() =>
             api.contextMenu.show(unsentMenu.items, position, source),
           );
-          if (picked._tag === "Success" && picked.value !== null) unsentMenu.run();
+          if (picked._tag === "Success" && picked.value !== null) void unsentMenu.run();
           return;
         }
         const threadWorkspacePath =

@@ -17,5 +17,5 @@ export function readUnsentThreadMenu({ environmentId, threadId }: ScopedThreadRe
       disabled: appAtomRegistry.get(isTakingBackAtom(environmentId)),
     },
   ];
-  return { items, run: () => takeBack(entry) };
+  return { items, run: async () => takeBack(entry) };
 }
