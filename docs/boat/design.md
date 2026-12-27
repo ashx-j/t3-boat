@@ -332,7 +332,8 @@ Decided:
   A secret for it belongs in an environment variable, and one for a remote server in a header.
 - What T3 brought goes away again. If no machine is the source, a wake takes back what a hand-over put
   on that VM, and a wake also brings the current T3 settings. A removed or replaced MCP secret so
-  leaves every VM the next time it wakes. A server that somebody added on the VM stays.
+  leaves every VM the next time it wakes. A VM that is awake keeps what it has until then, because nothing
+  runs on a timer for this. A server that somebody added on the VM stays.
 - What travels is a list of folders in the agents' homes and of keys. Whatever else is there stays
   behind, also a kind of file that a later version of an agent adds. A skill is a folder with anything
   in it, so everything in it goes except what looks private. That is a guess from names and text, and
@@ -782,8 +783,8 @@ Proposed:
   after 20 to 40 seconds. Boat promises neither, so T3 handles a cold wake every time.
 - Claude and Codex run on a VM through small wrappers in the template that load Boat's variables from
   `/run/ascii-secrets/env.sh`, which a service does not get by itself. Boat writes new sign-ins at every
-  wake, and each agent session so uses the current ones. A server that read them once at its start would
-  keep the old ones after a warm wake.
+  wake, and each agent session so starts with the current ones. A server that read them once at its start
+  would keep the old ones after a warm wake.
 - A sleeping VM lets a request hang. So a client asks a machine with the key, and that machine asks Boat.
   One list of all thread VMs answers for every VM, and calls within 3 seconds share it. When Boat cannot
   be asked, the call fails, so nobody takes that for a sleeping VM. Any machine with the key wakes the VM
@@ -840,7 +841,7 @@ Proposed:
   time of the next one it saw. T3 skips a run at a fixed time that comes over 10 minutes late. So a look
   must not be rarer, and a server looks again after 1 minute when Boat or the wake failed, or while a VM
   stops. Boat ignores a second resume, so several machines do no harm. A server wakes at most 6 VMs a
-  minute of the 12 starts that Boat allows, so that a user can still start a thread.
+  minute. The $20 plan allows 12 starts, so a user can still start a thread. A trial allows only 5.
 - A label can be old, because only a VM that stops itself writes a new one. So a wake that finds nothing
   due has to be harmless. If Boat says that a VM stopped over 10 minutes after the timer was due, the VM
   was awake and handled it, and nobody wakes it for that label. Otherwise the wait before the next wake
@@ -855,8 +856,9 @@ Proposed:
 - A caller retries when the server answers 503 or the command line reports no running server. A
   fork or a cold wake needs about 20 seconds before T3 answers.
 - A client can lose its pairing, because a stop that goes wrong loses what the VM wrote last. When the VM
-  refuses the sign-in, the client pairs again through the machine that started it, once, and the messages
-  that wait stay. After that only a wake by the user or another machine that connects tries again. A
+  refuses the sign-in, the client pairs again through any connected machine with the key, once, and the
+  messages that wait stay. Pairing wakes a VM, so the client does this only while the VM is on. After that
+  only a wake by the user or another machine that connects tries again. A
   session that someone revoked is not renewed.
 - The client reconnects as soon as it knows the VM is ready. Left alone, it waits longer between tries the
   longer a machine is away, up to 5 minutes.
@@ -965,12 +967,14 @@ Proposed:
   no table of ids, unlike what a socket sends, because 0.1 MB with such a table became 400 MB for a
   client. A copy that the server cannot show counts as unknown, and the older one stays.
 - If the server cannot read its own file of a copy, the row says so and the next look brings the file
-  again.
+  again, as long as Boat has the disk. Without the disk the server tries its own file again, because a
+  read can fail once.
 - A record that a newer version of T3 Code wrote stays as it is until the user deletes that thread.
 - A VM can also claim the id of any environment. A server collects nothing for its own id and nothing for
   an id that two VMs have. If it has a link to the id, the link goes first, unless Boat says that the VM
-  sleeps. The list has a copy, and the copy answers, only while the link reaches nobody and leads to the
-  address that Boat gives for that VM. The server asks again before each newer copy goes to an open page.
+  sleeps. The copy answers only while the link reaches nobody. A link that leads elsewhere than to the
+  address that Boat gives for that VM belongs to another machine. The copy then neither answers nor is in
+  the list. The server asks again before each newer copy goes to an open page.
 - While the VM is on and its link does not answer yet, the page stays on the copy. The server tries the
   link every 10 seconds, and the page goes on with the VM once it answers.
 - The server looks when Boat's list arrives, which is at its start and every 5 minutes, and at once when
@@ -1017,6 +1021,7 @@ Proposed:
 - The variable that proves the environment id of a VM decides here as well. T3 deletes the one sandbox
   that has it, the role of a thread and this environment's label. When a sandbox has only the variable,
   as a copy that the user makes by hand, or two have all of it, T3 is not sure.
+- The threads of a VM that is gone go one by one, because the client can still show the others.
 - A delete ends a start, a delivery, a wake or a download of the copy that is under way on that server.
   It waits for a fork that Boat is just making, and then deletes that VM. If Boat's answer to the fork
   gets lost, the server deletes the VM once Boat's list has it, for at least 30 days.
@@ -1076,8 +1081,8 @@ Proposed:
   does not know of repositories that the agent cloned elsewhere on the VM.
 - A file that stays is in the branch as GitHub has it, also when the agent had staged it.
 - The bundle may have 50 MB, like local work on its way out, and an uncommitted file 25 MB. Packing may
-  take 15 seconds. With 41,700 files and 2 changed ones it took 0.6. Beyond that the work stays on the VM,
-  and the summary says so. The conversation comes home in any case.
+  take 15 seconds. Beyond these limits the work stays on the VM, and the summary says so. With 41,700 files
+  and 2 changed ones it took 0.6 seconds. The conversation comes home in any case.
 - "None" and "could not be read" are different answers, because only the first one means that nothing is
   lost with the VM. A process that writes files during the stop can still add something after the read.
 - The user's server takes the bundle by itself, whatever its size, because it has the disk of a stopped
@@ -1145,7 +1150,7 @@ yes in a discussion first. That discussion is drafted and not posted.
   threads of Claude and Codex at the same time.
 - `freshMachine` on a resume forces a cold wake, so a test does not have to wait 10 minutes.
 - A delete needs the header `X-Ascii-Confirm-Delete` with the sandbox's id. Boat answers with an operation
-  in the state `pending`, and the VM leaves the list within 6 seconds.
+  in the state `pending`, and the VM left the list 1 to 6 seconds later.
 - A stop that a wake interrupts ends as `superseded`.
 - Boat's list has the names of a new sandbox's variables at once, also while it is provisioning, and `[]`
   for one without any. A fork whose call has no variables inherits all names of its source. Labels are
@@ -1164,8 +1169,11 @@ yes in a discussion first. That discussion is drafted and not posted.
   fork can pick a VM size, and a resume can change it.
 - Boat has no idle timer, no scheduled resume and no wake on request.
 - A fork of a running VM uses a background snapshot that can miss the last minute of writes.
-- Boat refreshes the Claude token before every VM start. A ChatGPT refresh token works once, so a copy of a
-  sign-in stops working once another copy renews it.
+- Boat renews a Claude login every few hours, and the old token then stops. It writes the new one into
+  Claude's login file on every running VM. Only a Claude that started with Boat's own `claude` command
+  follows that file, so the wrapper in the template starts that one.
+- Boat writes the ChatGPT sign-in anew at each start of a VM, so VMs do not log each other out. A sign-in
+  file that is only copied stops working once another copy renews it, because a refresh token works once.
 
 ### Not tested yet
 

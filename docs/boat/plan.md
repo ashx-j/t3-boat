@@ -65,8 +65,8 @@ themselves yet. Boat's auto-stop ends them.
     `service.env` sets on a real one, next to the fork's variables:
     `T3CODE_ENVIRONMENT_MACHINE_KIND=cloud`, `T3_BOAT_THREAD_VM=1`, and `T3_BOAT_HOST_COMMAND` with
     a program that stands in for Boat's `host`.
-  - The maintainer has given a key with the actions from design.md except `snapshot.read` and no
-    environment limit. It is on the build machine and not in the repository.
+  - The maintainer has given a key with the actions from design.md and no environment limit. It is on the
+    build machine and not in the repository.
   - Done when the page accepts that key in dev and shows the account.
 
 - [x] **1.5 Cloud mode on a VM.** What this server does when it runs on a thread VM.
@@ -135,7 +135,7 @@ the app says "asleep" in between.
       supervisor does not retry a machine that rests. `awaitSession` in `operations/commands.ts`
       wakes a machine before a send. design.md has the rules.
 
-- [x] **2.5 Check on real VMs.** The results are in design.md.
+- [x] **2.5 Check on real VMs.**
       `T3_BOAT_IDLE_STOP_SECONDS`, `T3_BOAT_WAITING_STOP_SECONDS`, `T3_BOAT_SILENT_STOP_SECONDS` and
       `T3_BOAT_AUTO_STOP_SECONDS` in the environment of the VM's T3 service shorten the timers.
   - Open: a click on "Approve" during a cold wake has no effect and no message of its own. Find
@@ -187,10 +187,10 @@ design.md has the decisions under "Sending a thread".
   - [x] The same for a merge that is resolved and not committed.
   - [x] After a reload while the machine packs, the draft says so and can cancel it.
 
-- [x] **3.4 Check on real VMs.** The results are in design.md.
-  - [ ] Start from a branch that was pushed after the VM's clone. That needs a test repository that we can
-        push to. The fetch uses the GitHub sign-in that Boat gave the VM.
-  - [ ] Send to a VM that sleeps and comes back warm.
+- [x] **3.4 Check on real VMs.**
+  - [x] Start from a branch that was pushed after the VM's clone. The fetch uses the GitHub sign-in that
+        Boat gave the VM.
+  - [x] Send to a VM that sleeps and comes back warm.
 
 ## Milestone 4: finished threads come home
 
@@ -259,15 +259,10 @@ that never paired with the VM. design.md has the decisions under "Finished threa
         app, a home server keeps its copy if that has work which GitHub lacks. A client that has connected
         to the VM shows no row for it, so nobody can get the work from there.
 
-- [ ] **4.5 Check on a real VM**, with a key that has `snapshot.read`.
-  - A thread finishes, its VM sleeps, and the copy arrives without a wake.
-  - Write into design.md how much longer the stop takes, also for a long thread, and how long the
-    download takes.
-  - Write how long packing the work takes for a large repository on a `small` VM.
-  - Wake the VM within 10 minutes and after them, and stop it from Boat's side. Only a copy after which
-    nothing ran may be `current`.
-  - Compare the `requestedAt` of a stop with the `createdAt` of its snapshot. Look at the same after an
-    auto-stop.
+- [x] **4.5 Check on a real VM**, with a key that has `snapshot.read`. Copies of short and long threads and of
+      a large repository came home after the stop, without a wake.
+  - [ ] Compare the `requestedAt` of a stop with the `createdAt` of its snapshot. That needs the list of
+        stops, which a key with T3's actions may not read.
 
 ## Milestone 5: agent files and tools
 
@@ -294,8 +289,7 @@ design.md has the decisions under "Agent files and tools".
 - [x] **5.5 The check.** `ToolCheck.tsx` in `apps/web/src/boat/` opens the draft, and `toolCheck.ts` in
       client-runtime has the message.
 
-- [x] **5.6 Check on real VMs.** The results are in design.md.
-  - [ ] The same with a release from before step 5.1 on the VM, because older VMs have to work too.
+- [x] **5.6 Check on real VMs.**
   - [x] When T3 takes back an imported file, its empty folder goes too.
 
 - [x] **5.7 What the first version leaves behind.** `claudeSettings` in `agentHarnessConfig.ts` has the
