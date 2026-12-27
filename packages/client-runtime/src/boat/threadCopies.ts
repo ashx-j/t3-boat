@@ -131,22 +131,16 @@ const millis = (at: DateTime.Utc | null | undefined) => (at ? DateTime.toEpochMi
 const utc = (at: string | null | undefined) =>
   at === undefined ? undefined : at === null ? null : DateTime.makeUnsafe(at);
 
-/**
- * What the copy knows of how the user sorted the thread. An absent field is unknown, so `row` keeps its
- * own. It also keeps what the user changed on this client since, which waits here for the VM.
- */
+/** What the copy knows of how the user sorted the thread. An absent field is unknown, so `row` keeps its own. */
 function sortedAs(row: OrchestrationV2ThreadShell, copy: BoatThreadCopy) {
   const { group } = copy;
-  const savedAt = Date.parse(copy.savedAt);
   const settledAt = utc(copy.settledAt);
   const snoozedUntil = utc(copy.snoozedUntil);
   const snoozedAt = utc(copy.snoozedAt);
   const pinnedAt = utc(copy.pinnedAt);
-  const isSettledSince = (millis(row.settledAt) ?? 0) > savedAt;
-  const isSnoozedSince = (millis(row.snoozedAt) ?? 0) > savedAt;
   return {
     ...(group === undefined ? {} : { group }),
-    ...(settledAt === undefined || isSettledSince
+    ...(settledAt === undefined
       ? {}
       : {
           settledAt,
@@ -157,14 +151,9 @@ function sortedAs(row: OrchestrationV2ThreadShell, copy: BoatThreadCopy) {
                 ? null
                 : row.settledOverride,
         }),
-    // Settling also unpins a thread and ends its snooze.
-    ...(pinnedAt === undefined || isSettledSince ? {} : { pinnedAt }),
-    ...(isSettledSince || isSnoozedSince
-      ? {}
-      : {
-          ...(snoozedUntil === undefined ? {} : { snoozedUntil }),
-          ...(snoozedAt === undefined ? {} : { snoozedAt }),
-        }),
+    ...(pinnedAt === undefined ? {} : { pinnedAt }),
+    ...(snoozedUntil === undefined ? {} : { snoozedUntil }),
+    ...(snoozedAt === undefined ? {} : { snoozedAt }),
   };
 }
 

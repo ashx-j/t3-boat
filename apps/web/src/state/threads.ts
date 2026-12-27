@@ -48,10 +48,18 @@ export const olderSettledThreads = createOlderSettledThreadAtoms(
   connectionAtomRuntime,
   environmentShell.stateAtom,
 );
+export const sentThreads = createSentThreadAtoms({
+  sends: threadSends,
+  snapshotAtom: threadFamilies.snapshotAtom,
+  shellStatusAtom: environmentShell.statusAtom,
+  threadFamilyAtom: threadFamilies.familyAtom,
+  arrivedAtom: arrivedThreadsAtom,
+});
 const threadCommands = createThreadEnvironmentAtoms(
   connectionAtomRuntime,
-  threadFamilies.snapshotAtom,
+  sentThreads.snapshotAtom,
   environmentShell.commandHistoryAtom,
+  sentThreads.awayThreadAtom,
 );
 const environmentThreads = createCopiedThreadAtoms({
   copyAtom: threadSends.copyAtom,
@@ -100,17 +108,10 @@ export const startComposerTurn: typeof threadEnvironment.startTurn = {
   },
 };
 
-export const sentThreads = createSentThreadAtoms({
-  sends: threadSends,
-  snapshotAtom: threadEnvironment.snapshotAtom,
-  shellStatusAtom: environmentShell.statusAtom,
-  threadFamilyAtom: threadFamilies.familyAtom,
-  arrivedAtom: arrivedThreadsAtom,
-});
 export const environmentThreadShells = createEnvironmentThreadShellAtoms({
   catalogValueAtom: threadSends.catalogValueAtom,
   connectionPhaseAtom: sentThreads.withoutStartingVms(environmentPresentations.connectionPhaseAtom),
-  snapshotAtom: sentThreads.snapshotAtom,
+  snapshotAtom: threadEnvironment.snapshotAtom,
   shellStateAtom: environmentShell.stateValueAtom,
   threadFamilyAtom: threadFamilies.familyAtom,
   hiddenThreadTagsAtom: serverEnvironment.hiddenThreadTagsAtom,

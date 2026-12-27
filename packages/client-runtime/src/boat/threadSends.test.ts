@@ -288,17 +288,6 @@ describe("a finished thread with a copy", () => {
     expect(threads()).toEqual([]);
   });
 
-  it("is where the user puts it while the VM sleeps", () => {
-    const { atoms, set, threads } = setUp();
-    const since = DateTime.makeUnsafe("2026-01-01T02:00:00.000Z");
-    const until = DateTime.makeUnsafe("2026-01-02T00:00:00.000Z");
-    set(atoms.copiesAtom, copiesOf({ settledAt: null, snoozedAt: null, snoozedUntil: null }));
-    set(atoms.listAtom, listOf({ ...row, settledOverride: "settled", settledAt: since }));
-    expect(threads()).toMatchObject([{ settledOverride: "settled", settledAt: since }]);
-    set(atoms.listAtom, listOf({ ...row, snoozedAt: since, snoozedUntil: until }));
-    expect(threads()).toMatchObject([{ settledAt: null, snoozedUntil: until }]);
-  });
-
   it("can be marked as read without the VM", () => {
     const { atoms, pair, set, threads } = setUp();
     set(atoms.copiesAtom, copiesOf());

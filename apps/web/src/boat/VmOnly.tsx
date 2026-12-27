@@ -22,7 +22,8 @@ const isOnlyOnVmAtom = Atom.family((environmentId: EnvironmentId | null) =>
       (sleep.power === "asleep" ||
         sleep.power === "stopping" ||
         sleep.power === "failed" ||
-        sleep.power === "gone")
+        sleep.power === "gone" ||
+        (sleep.power === "unknown" && (sleep.problem !== null || sleep.wakeProblem !== null)))
     );
   }),
 );

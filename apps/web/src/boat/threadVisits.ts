@@ -45,13 +45,23 @@ export function startThreadVmVisits(): () => void {
         if (lastVisitedAt === undefined) away.add(threadKey);
         else if (away.delete(threadKey)) {
           const local = localVisit(threadKey);
-          if (!local || Date.parse(local) <= Date.parse(lastVisitedAt ?? "1970-01-01")) continue;
-          void runAtomCommand(
-            appAtomRegistry,
-            threadEnvironment.visit,
-            { environmentId, input: { threadId: id, visitedAt: local } },
-            { reportFailure: false },
-          );
+          const known = lastVisitedAt === null ? 0 : Date.parse(lastVisitedAt);
+          if (!local || Date.parse(local) === known) continue;
+          if (isMarkedUnread(local, thread.latestRun?.completedAt ?? null)) {
+            void runAtomCommand(
+              appAtomRegistry,
+              threadEnvironment.markUnread,
+              { environmentId, input: { threadId: id } },
+              { reportFailure: false },
+            );
+          } else if (Date.parse(local) > known) {
+            void runAtomCommand(
+              appAtomRegistry,
+              threadEnvironment.visit,
+              { environmentId, input: { threadId: id, visitedAt: local } },
+              { reportFailure: false },
+            );
+          }
         }
       }
     },

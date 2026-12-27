@@ -86,6 +86,8 @@ export const watch = Effect.gen(function* () {
   const signedInAfter = new Map<EnvironmentId, SupervisorConnectionState["lastFailure"]>();
   /** Why each machine that is on stays out of reach until the user asks again. */
   const refusals = new Map<EnvironmentId, MachineProblem>();
+  /** Machines that get a new sign-in only once they are known to be on, because pairing wakes them. */
+  const signInOnceOn = new Set<EnvironmentId>();
   let visible = false;
   let readAt = Number.POSITIVE_INFINITY;
   let lastReadAt = Number.NEGATIVE_INFINITY;
@@ -114,6 +116,7 @@ export const watch = Effect.gen(function* () {
   const forgetSignIn = (environmentId: EnvironmentId) => {
     signedInAfter.delete(environmentId);
     refusals.delete(environmentId);
+    signInOnceOn.delete(environmentId);
   };
 
   const release = <A, E, R>(effect: Effect.Effect<A, E, R>, environmentId: EnvironmentId) =>
@@ -174,6 +177,7 @@ export const watch = Effect.gen(function* () {
     readAt = now + (problem === null ? FIRST_REPEAT_MS : REPEAT_MS);
     if (states.get(environmentId)?.phase === "connected") return;
     if (problem === null) wokeAt.set(environmentId, now);
+    else signInOnceOn.add(environmentId);
     yield* update(environmentId, () => ({
       power: problem === null ? "starting" : from === "failed" ? "failed" : "asleep",
       problem: null,
@@ -226,7 +230,9 @@ export const watch = Effect.gen(function* () {
         yield* Effect.forkScoped(wake(environmentId, power));
         continue;
       }
-      if (power !== undefined && power !== "awake") forgetSignIn(environmentId);
+      if (power === "awake") {
+        if (signInOnceOn.has(environmentId)) forgetSignIn(environmentId);
+      } else if (power !== undefined) signInOnceOn.add(environmentId);
       const refusal = power === "awake" ? refusals.get(environmentId) : undefined;
       if (refusal !== undefined) {
         yield* update(environmentId, (current) => ({
@@ -245,7 +251,12 @@ export const watch = Effect.gen(function* () {
             : (power ?? (current.power === "starting" && !connects ? "unknown" : current.power)),
         problem: answer.problem,
         // A wake that failed stays the news while the machine is off.
-        wakeProblem: power === "awake" || power === "gone" ? null : current.wakeProblem,
+        wakeProblem:
+          power === "awake" ||
+          power === "gone" ||
+          (power !== undefined && current.wakeProblem === refusals.get(environmentId))
+            ? null
+            : current.wakeProblem,
         wakeRequest: power === undefined && request !== null ? current.wakeRequest : null,
       }));
       // Without an answer the machine may still be up, so the user's request is worth one attempt.
@@ -276,6 +287,7 @@ export const watch = Effect.gen(function* () {
       if (
         hasLostSignIn(state) &&
         !refusals.has(environmentId) &&
+        !signInOnceOn.has(environmentId) &&
         signedInAfter.get(environmentId) !== state.lastFailure
       ) {
         waking.add(environmentId);
@@ -331,8 +343,16 @@ export const watch = Effect.gen(function* () {
     Stream.runForEach((canAsk) =>
       Effect.gen(function* () {
         if (canAsk && asked.size > 0) {
-          for (const environmentId of asked) recheck.add(environmentId);
+          for (const environmentId of asked) {
+            recheck.add(environmentId);
+            // It can get the sign-in that no machine could give before, if the other one is still on.
+            if (refusals.has(environmentId) && !signedInAfter.has(environmentId)) {
+              refusals.delete(environmentId);
+              signInOnceOn.add(environmentId);
+            }
+          }
           readAt = Math.min(readAt, (yield* Clock.currentTimeMillis) + SETTLE_MS);
+          repeatMs = FIRST_REPEAT_MS;
         }
         yield* Queue.offer(changed, undefined);
       }),

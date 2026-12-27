@@ -752,7 +752,8 @@ Proposed:
 - A client can lose its pairing, because a stop that goes wrong loses what the VM wrote last. When the VM
   refuses the sign-in, the client pairs again through the machine that started it, once, and the messages
   that wait stay. If that does not help, the next wake by the user tries again. A session that someone
-  revoked is not renewed.
+  revoked is not renewed. Pairing wakes a VM that is off and repairs a broken one, so the client pairs
+  only when Boat says that the VM is on. If no machine could pair, the client tries again once one connects.
 - The client reconnects as soon as it knows the VM is ready. Left alone, the app waits longer
   between tries the longer a machine is away, and it reconnected 4.5 minutes after a VM was ready.
 - A cloud machine gets a fixed display name, because its hostname changes on a cold wake.
@@ -818,7 +819,10 @@ Decided:
   the client's saved data and the copy counts. For the messages the thread's last event decides, and for
   the row the time of the copy. A client often saves only the last turns. When both know the same last
   event and the client lacks a part, the page shows the copy.
-- A settle or snooze that still waits for the VM beats a copy from before it.
+- Settling, snoozing or undoing it wakes no VM. The change waits on the client and shows at once, also when
+  the client knows the thread only from its copy. The VM gets it at its next connection, unless the
+  thread did something after the time of the copy. A thread with an open question wakes its VM for it,
+  because only the VM can close the question.
 - The page of such a thread is the normal one with its composer. It says nothing about the copy unless
   the copy may be old or lacks something that the reader would look for. What only the VM has says so
   where it would be, with the way to wake the VM.

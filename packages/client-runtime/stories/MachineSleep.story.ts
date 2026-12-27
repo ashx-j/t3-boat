@@ -248,6 +248,15 @@ function cloud(
         pairingWorks = next.pairingWorks ?? true;
         state.host(vm).setWebSocketTicketFault({ status: 401 });
       }),
+    restarts: Story.do("the VM restarts", (state) => dropSocketsSafe(state.host(vm))),
+    laptopIsOn: (isOn: boolean) =>
+      Story.do(`the laptop is ${isOn ? "on" : "off"}`, (state) => {
+        Object.assign(state.host(laptop).endpointBehavior(), {
+          httpSilent: !isOn,
+          socketSilent: !isOn,
+        });
+        return isOn ? Effect.void : dropSocketsSafe(state.host(laptop));
+      }),
     startsElsewhere: Story.do("another device starts the VM", () =>
       Effect.gen(function* () {
         power = "awake";
@@ -449,6 +458,39 @@ describe("A machine that can sleep", () => {
       Story.settle(),
       t.expectSleep({ power: "awake" }),
       t.expectCounts({ pairings: 2 }),
+    );
+  });
+
+  it.effect("never pairs with a machine that is off, because that would wake it", () => {
+    const t = cloud("refused-and-asleep");
+    return t.run(
+      ...t.ready,
+      t.losesSignIns({ pairingWorks: false }),
+      t.restarts,
+      Story.advance("2 minutes"),
+      t.expectCounts({ pairings: 1 }),
+      t.sleeps,
+      Story.advance("10 minutes"),
+      t.expectSleep({ power: "asleep" }),
+      t.expectCounts({ wakes: 0, pairings: 1 }),
+    );
+  });
+
+  it.effect("pairs once a machine with the key is back", () => {
+    const t = cloud("refused-without-key");
+    return t.run(
+      ...t.ready,
+      t.laptopIsOn(false),
+      Story.advance("20 seconds"),
+      t.losesSignIns(),
+      t.restarts,
+      Story.advance("2 minutes"),
+      t.expectCounts({ pairings: 0 }),
+      t.laptopIsOn(true),
+      // In small steps, because the client reads outside of the test clock what the laptop permits.
+      ...Array.from({ length: 40 }, () => Story.advance("3 seconds")),
+      t.expectSleep({ power: "awake" }),
+      t.expectCounts({ pairings: 1 }),
     );
   });
 

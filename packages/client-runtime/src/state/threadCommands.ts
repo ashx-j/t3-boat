@@ -4,6 +4,7 @@ import {
   type ThreadId,
   type EnvironmentId,
 } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import type { OrchestrationV2ShellSnapshot } from "@t3tools/contracts/orchestrationV2";
 import { WS_METHODS } from "@t3tools/contracts/rpc";
@@ -27,6 +28,7 @@ import {
   environmentConnectionAtom,
   provideAtomRuntime,
 } from "./runtime.ts";
+import type { AwayThread } from "./threadTriageOutbox.ts";
 import { waitForTitleRegenerationOutcome } from "./threadTitleRegeneration.ts";
 import {
   type InterruptThreadTurnInput,
@@ -107,6 +109,8 @@ export function createThreadEnvironmentAtoms<R, E>(
   commandHistoryAtom: (
     environmentId: EnvironmentId,
   ) => Atom.Atom<EnvironmentShellState["commandHistory"]>,
+  /** The thread while its machine is away and must not wake for where the user lists the thread. */
+  awayThreadAtom?: (thread: ScopedThreadRef) => Atom.Atom<AwayThread | null>,
 ) {
   const scheduler = createAtomCommandScheduler();
   type Target<Input> = { readonly environmentId: EnvironmentId; readonly input: Input };
@@ -387,7 +391,7 @@ export function createThreadEnvironmentAtoms<R, E>(
     unpin: rowAction(sent.unpin),
     setGroup: rowAction(sent.setGroup),
   };
-  const optimistic = createOptimisticThreadLifecycle(runtime, snapshotAtom);
+  const optimistic = createOptimisticThreadLifecycle(runtime, snapshotAtom, awayThreadAtom);
   /**
    * Shows `update` before the reply. A dropped connection interrupts the request, and callers say
    * nothing about an interrupt. Here the row goes back, so it fails with a reason.

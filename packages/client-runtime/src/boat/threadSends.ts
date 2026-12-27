@@ -4,6 +4,7 @@ import {
   type BoatThreadSendFailure,
   BoatThreadVmError,
 } from "@t3tools/contracts/boat";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import type {
   OrchestrationV2ShellSnapshot,
@@ -30,6 +31,7 @@ import { boatProblemText } from "../state/boat.ts";
 import { type EnvironmentCatalogState, enabledEnvironmentIds } from "../state/connections.ts";
 import { sameData } from "../state/sameData.ts";
 import type { EnvironmentShellState } from "../state/shell.ts";
+import { type AwayThread, canQueueTriages } from "../state/threadTriageOutbox.ts";
 import { NO_MODEL, standInShell } from "./standInShell.ts";
 import {
   type CloudThreadCopies,
@@ -239,7 +241,7 @@ export function createThreadSendAtoms<E>(input: {
       return AsyncResult.success({
         ...state,
         sleep:
-          sleep.power === "unknown" && copy !== undefined
+          sleep.power === "unknown" && sleep.wakeProblem === null && copy !== undefined
             ? { ...sleep, power: sleepOfCopy(copy) }
             : sleep,
       });
@@ -257,7 +259,7 @@ export function createThreadSendAtoms<E>(input: {
         get(input.snapshotAtom(hostId))?.projects.find(({ id }) => id === projectId) ??
         (copy === undefined || copy.archivedAt ? null : projectOfCopy(copy))
       );
-    }),
+    }).pipe(Atom.withEquality(sameData)),
   );
 
   /** The snapshot with the project of the VM, before the VM lists it. */
@@ -470,6 +472,27 @@ export function createSentThreadAtoms<E>(input: {
     }).pipe(Atom.withLabel(`boat-sent-threads:${environmentId}`)),
   );
 
+  /**
+   * A thread as its row shows it while its VM has no connection. Null for one that only its first
+   * message stands for.
+   */
+  const awayThreadAtom = ({ environmentId, threadId }: ScopedThreadRef) =>
+    Atom.make((get): AwayThread | null => {
+      if (!get(isAwayAtom(environmentId))) return null;
+      const thread = get(snapshotAtom(environmentId))?.threads.find(({ id }) => id === threadId);
+      if (thread === undefined) return null;
+      const own = get(input.snapshotAtom(environmentId))?.threads.find(({ id }) => id === threadId);
+      const copy = get(sends.copyAtom(environmentId))?.copy;
+      if (copy?.threadId === threadId && (own === undefined || !isNewerThanCopy(own, copy))) {
+        return { thread, knownAt: DateTime.makeUnsafe(copy.savedAt) };
+      }
+      return own === undefined ? null : { thread, knownAt: own.updatedAt };
+    });
+
+  /** Whether a change of where the thread is listed waits on this device, so that nothing wakes its VM. */
+  const canSortWhileAwayAtom = (thread: ScopedThreadRef) =>
+    Atom.map(awayThreadAtom(thread), (away) => away !== null && canQueueTriages(away));
+
   /** The last visits that the rows of VMs without a connection leave out. */
   const visitsAtom = Atom.make((get) =>
     [...get(sends.catalogValueAtom).entries.keys()].flatMap((environmentId) => {
@@ -516,6 +539,8 @@ export function createSentThreadAtoms<E>(input: {
     messageStartAtom,
     arrivedIdsAtom,
     snapshotAtom,
+    awayThreadAtom,
+    canSortWhileAwayAtom,
     visitsAtom,
     withoutStartingVms,
   };

@@ -97,9 +97,7 @@ const deletedThreadsAtom = Atom.make(readSavedIds(DELETED_KEY)).pipe(Atom.keepAl
 
 /** Whether this machine exists for one thread, so that its checkout belongs to nothing else. */
 export const isOnThreadVm = (environmentId: EnvironmentId) =>
-  isThreadMachine(
-    appAtomRegistry.get(environmentCatalog.catalogValueAtom).entries.get(environmentId),
-  );
+  isThreadMachine(appAtomRegistry.get(threadSends.catalogValueAtom).entries.get(environmentId));
 
 /** Whether this machine's list is up to date, so that a message missing there is gone. */
 export function listsSends(environmentId: EnvironmentId): boolean {
