@@ -238,7 +238,7 @@ export const sleepWhenDone = Effect.fn("ThreadVmSleep.sleepWhenDone")(function* 
     const at = yield* readAutoStop;
     if (at === null && (yield* uptime) - (jumpedAt ?? 0) < MAX_UNKNOWN_JUMP_MS) return;
     jumpedAt = null;
-    if (at === null || autoStopAt === null || at > autoStopAt) yield* woke;
+    if (at === null || autoStopAt === null || at !== autoStopAt) yield* woke;
   });
 
   const extend = (now: number) =>

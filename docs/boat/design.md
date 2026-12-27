@@ -696,17 +696,17 @@ agent starts with `t3_cloud_thread_start`.
 
 Every rule that stops a VM:
 
-| Situation                                                                                                 | Stops after                                                                                           |
-| --------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
-| Nothing pending, or only a task or a usage limit that is not near                                         | 10 minutes                                                                                            |
-| A question, a watched PR, one of Claude's cron jobs, a workflow or a message that is blocked in the queue | 1 hour                                                                                                |
-| A task or a usage limit that is due within 15 minutes of the last use                                     | 1 minute after it, if nothing runs then. A task that repeats within 15 minutes never lets the VM stop |
-| Work without output                                                                                       | 24 hours                                                                                              |
-| Work with output                                                                                          | Never                                                                                                 |
-| T3 on the VM is dead or cannot reach Boat                                                                 | Up to 1 hour, by Boat's auto-stop, which also cuts off a working agent                                |
-| A stop fails                                                                                              | Tried again after 1, 2, 4 and 8 minutes, then every 15. The auto-stop ends it within the hour         |
-| The first start fails                                                                                     | 1 hour by the auto-stop if T3 never comes up. 10 minutes if only the clone of the project fails       |
-| The setup of a template takes too long                                                                    | 45 minutes. A setup that fails deletes its VM                                                         |
+| Situation                                                                                                 | Stops after                                                                                                                       |
+| --------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
+| Nothing pending, or only a task or a usage limit that is not near                                         | 10 minutes                                                                                                                        |
+| A question, a watched PR, one of Claude's cron jobs, a workflow or a message that is blocked in the queue | 1 hour                                                                                                                            |
+| A task or a usage limit that is due within 15 minutes of the last use                                     | 1 minute after it, if nothing runs then and the 10 minutes are over. A task that repeats within 15 minutes never lets the VM stop |
+| Work without output                                                                                       | 24 hours                                                                                                                          |
+| Work with output                                                                                          | Never                                                                                                                             |
+| T3 on the VM is dead or cannot reach Boat                                                                 | Up to 1 hour, by Boat's auto-stop, which also cuts off a working agent                                                            |
+| A stop fails                                                                                              | Tried again after 1, 2, 4 and 8 minutes, then every 15. The auto-stop ends it within the hour                                     |
+| The first start fails                                                                                     | 1 hour by the auto-stop if T3 never comes up. 10 minutes if only the clone of the project fails                                   |
+| The setup of a template takes too long                                                                    | 45 minutes. A setup that fails deletes its VM                                                                                     |
 
 Open terminals, dev servers and an open app do not keep a VM awake.
 
@@ -745,7 +745,7 @@ Proposed:
   and a cold wake starts them over. A server notices a warm wake because Boat says that the stop is
   over, or because the wall clock jumped while it slept. A busy VM can also hang for that long, so after
   a jump the server compares Boat's time for the auto-stop with the one that it set itself. Every resume
-  sets that time again, so a later one means a wake, and the same one means a hang. If Boat gives no
+  sets that time again, so another one means a wake, and the same one means a hang. If Boat gives no
   answer for 2 minutes, the jump counts as a wake. Boat's `stop` field cannot tell, because it names only
   stops that somebody asked for.
 - The VM stops itself through Boat's HTTP API with the key Boat puts on it. `boat stop self` does
