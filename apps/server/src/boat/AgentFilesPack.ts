@@ -242,6 +242,21 @@ export const encodeAgentFiles = (
   fitText: (text: string) => string = (text) => text,
 ) => encodeScriptInput(toInput(pack, fitText));
 
+/** Whether nothing is there, as opposed to something that cannot be read, such as a dead link. */
+const isGone = Effect.fnUntraced(function* (
+  file: string,
+): Effect.fn.Return<boolean, never, FileSystem.FileSystem | Path.Path> {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const resolved = yield* Effect.result(fs.realPath(file));
+  if (Result.isSuccess(resolved)) return false;
+  if (resolved.failure.reason._tag !== "NotFound") return false;
+  if (yield* fs.readLink(file).pipe(Effect.isSuccess)) return false;
+  const parent = path.dirname(file);
+  if (parent === file || (yield* fs.realPath(parent).pipe(Effect.isSuccess))) return true;
+  return yield* isGone(parent);
+});
+
 /** Claude reads UTF-16 as well, which some Windows editors write. */
 const settingsText = (content: Uint8Array) => {
   const [first, second] = content;
@@ -258,13 +273,9 @@ export const readClaudeSettings = Effect.fn("AgentFiles.readClaudeSettings")(fun
   matchesNothingOnVm?: (rule: string) => boolean,
 ) {
   const fs = yield* FileSystem.FileSystem;
-  const content = yield* fs.readFile(file).pipe(Effect.result);
-  if (Result.isSuccess(content)) {
-    return claudeSettings(settingsText(content.success), matchesNothingOnVm) ?? null;
-  }
-  // The end of a dead link is not there either, and that is a file that the user has.
-  const isLink = yield* fs.readLink(file).pipe(Effect.isSuccess);
-  return content.failure.reason._tag === "NotFound" && !isLink ? undefined : null;
+  const content = yield* fs.readFile(file).pipe(Effect.option);
+  if (Option.isNone(content)) return (yield* isGone(file)) ? undefined : null;
+  return claudeSettings(settingsText(content.value), matchesNothingOnVm) ?? null;
 });
 
 /**
@@ -292,16 +303,6 @@ export const packAgentFiles = Effect.fn("AgentFiles.pack")(function* (
   };
 
   const realPath = (file: string) => fs.realPath(file).pipe(Effect.option);
-  /** Whether nothing is there, as opposed to something that cannot be read, such as a dead link. */
-  const isGone = Effect.fnUntraced(function* (file: string): Effect.fn.Return<boolean> {
-    const resolved = yield* Effect.result(fs.realPath(file));
-    if (Result.isSuccess(resolved)) return false;
-    if (resolved.failure.reason._tag !== "NotFound") return false;
-    if (yield* fs.readLink(file).pipe(Effect.isSuccess)) return false;
-    const parent = path.dirname(file);
-    if (parent === file || (yield* realPath(parent)).pipe(Option.isSome)) return true;
-    return yield* isGone(parent);
-  });
   const orItself = (file: string) => fs.realPath(file).pipe(Effect.orElseSucceed(() => file));
   const isWithin = (folder: string, file: string) => {
     const relative = path.relative(folder, file);
@@ -738,7 +739,7 @@ export const packAgentFiles = Effect.fn("AgentFiles.pack")(function* (
     file: string,
     text: string,
     hops: number,
-  ): Effect.fn.Return<void> {
+  ): Effect.fn.Return<void, never, FileSystem.FileSystem | Path.Path> {
     if (hops > MAX_IMPORT_HOPS) return;
     const real = yield* orItself(file);
     for (const written of importsIn(text)) {

@@ -9,6 +9,7 @@ import {
   type ServerSettings,
   type ServerSettingsPatch,
 } from "@t3tools/contracts/settings";
+import { makeProviderFailure } from "@t3tools/provider-core/server/failure";
 import * as SecretResolver from "@t3tools/secret-provider-core/server/SecretResolver";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { mcpServerStartsEagerly } from "@t3tools/shared/agentTools";
@@ -17,7 +18,6 @@ import { applyServerSettingsPatch } from "@t3tools/shared/serverSettings";
 import * as ConfigProvider from "effect/ConfigProvider";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
-import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
@@ -639,13 +639,19 @@ it.live("gives Claude on a VM the rules from home, and says so when it cannot", 
     assert.include(yield* fs.readFileString(`${vmHome}/.claude/settings.json`), "dark");
     yield* setAtHome("{");
     assert.deepStrictEqual(yield* wake, [rules, undefined]);
+    // As with the folder on a drive that is not there now.
+    yield* fs.remove(`${agentHome}/.claude`, { recursive: true });
+    yield* writeTree(agentHome, { ".claude": "-> nowhere" });
+    assert.deepStrictEqual(yield* wake, [rules, undefined]);
+    yield* fs.remove(`${agentHome}/.claude`);
     // An agent there can only do without them until the next wake.
     yield* setRules({ deny: [push, `Bash(x ${GITHUB_TOKEN})`] });
     assert.deepStrictEqual(yield* wake, [{ deny: [push], ask: [] }, "incomplete"]);
     yield* writeTree(vmHome, { ".t3/boat/claude-rules.json": '{"deny":[],"ask":[]}' });
     assert.deepStrictEqual(yield* wake, [{ deny: [push], ask: [] }, "incomplete"]);
     yield* writeTree(vmHome, { ".t3/boat/claude-rules.json": "{" });
-    assert.isTrue(Exit.isFailure(yield* Effect.exit(addRules({}))));
+    const cause = yield* Effect.flip(addRules({}));
+    assert.strictEqual(makeProviderFailure({ cause }).message, cause.message);
     yield* templates.setAgentSource({ enabled: false });
     assert.deepStrictEqual(yield* wake, [undefined, undefined]);
     assert.notInclude(commands.join("\n"), "git push");

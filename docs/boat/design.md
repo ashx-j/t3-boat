@@ -338,8 +338,13 @@ Decided:
   word if the user's organization has settings of its own. An organization that allows only its own rules
   switches the user's off in both cases, as it does at home. The rules are in the command line of Claude,
   which Boat's process records can have for up to 7 days.
-- Changed rules start Claude again at the next turn, like changed skills. The running process does not
-  take them.
+- Changed rules start Claude again at the next turn, like changed skills. If Claude still has background work
+  then, the message fails and asks the user to wait or to press Stop. The SDK's `applyFlagSettings` can
+  change the rules of a running process, but not in every case. With Claude 2.1.322 it never lifted a rule
+  that the process had started with. With `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC` set it changed nothing,
+  and the call still succeeded.
+- The review guide runs Claude with tools too, so it gets the `deny` rules as well. At home it gets no `ask`
+  rules either, because nobody can answer there.
 - The thread warns when the rules did not arrive, when the source cannot read its file and the VM has none
   from before, and when a rule stays behind. That one has something like a secret in it or a wrong type.
   The report names its place in the list and not its text.
