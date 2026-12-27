@@ -192,6 +192,7 @@ import {
   type SetStateAction,
   use,
   useEffect,
+  useImperativeHandle,
   useLayoutEffect,
   useRef,
   useState,
@@ -2278,6 +2279,7 @@ export default function ChatView(props: ChatViewProps) {
     projectGroupingSettings,
     sendInFlightRef,
   });
+  const cloudSendRef = useRef<(() => void) | null>(null);
   const cloudDraft = useCloudDraft({
     draftId,
     draft: draftThread,
@@ -2287,6 +2289,7 @@ export default function ChatView(props: ChatViewProps) {
     providers: providerStatuses,
     composerRef,
     onEnvironmentChange: onMachineChangeStable,
+    sendRef: cloudSendRef,
   });
 
   const { focusComposer: focusComposerStable, scheduleComposerFocus: scheduleComposerFocusStable } =
@@ -3805,6 +3808,9 @@ export default function ChatView(props: ChatViewProps) {
   };
   const onWorktreeSetupWorkLocallyStable = useStableCallback(onWorktreeSetupWorkLocally);
   const onComposerSendStable = useStableCallback(onSend);
+  useImperativeHandle(cloudSendRef, () => () => void onComposerSendStable(), [
+    onComposerSendStable,
+  ]);
   const sendPreviewAnnotation = (
     annotation: PreviewAnnotationPayload,
     image: ComposerImageAttachment | null,
