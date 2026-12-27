@@ -95,7 +95,10 @@ export function AgentFilesSettings({
   ) : agentSourceEnded !== undefined ? (
     <span className="text-warning-foreground">{agentSourceEndText(agentSourceEnded, m)}</span>
   ) : wasTurnedOff ? (
-    gt`Off. Cloud threads lose what they got the next time they wake.`
+    <>
+      {gt`Off. Cloud threads lose what they got the next time they wake.`}{" "}
+      {gt`Replace the secrets of your MCP servers if you no longer trust a cloud thread.`}
+    </>
   ) : null;
 
   return (

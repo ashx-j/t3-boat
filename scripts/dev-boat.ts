@@ -32,6 +32,7 @@ import {
   agentSourceConsent,
 } from "../apps/server/src/boat/agentSourceConsent.ts";
 import { BOAT_LABEL } from "../apps/server/src/boat/boatLabels.ts";
+import { TEMPLATE_VARIABLE } from "../apps/server/src/boat/BoatTemplateVm.ts";
 import { serveFakeBoat } from "./dev-fake-boat.ts";
 import { findFirstAvailableOffset } from "./dev-runner.ts";
 import {
@@ -133,6 +134,7 @@ const prepareTemplate = Effect.fn("devBoat.prepareTemplate")(function* (input: {
         [BOAT_LABEL.agentSourceId]: input.agentSource,
       },
       type: "small",
+      env: { [TEMPLATE_VARIABLE]: "1" },
     }).pipe(Effect.flatMap(decodeSandbox))).sandbox;
   const home = path.join(input.homes, template.id);
   const write = Effect.fnUntraced(function* (file: string, contents: string, mode: number) {

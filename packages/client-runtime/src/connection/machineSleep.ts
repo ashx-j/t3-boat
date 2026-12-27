@@ -53,7 +53,11 @@ export class SleepingMachines extends Context.Service<
       environmentIds: ReadonlyArray<EnvironmentId>,
     ) => Effect.Effect<ReadonlyMap<EnvironmentId, MachinePower>, MachineSleepError>;
     /** Returns once the machine can be reached. */
-    readonly wake: (environmentId: EnvironmentId) => Effect.Effect<void, MachineSleepError>;
+    readonly wake: (
+      environmentId: EnvironmentId,
+      /** Whether the user accepts that the machine can lose its latest work. */
+      evenFailed: boolean,
+    ) => Effect.Effect<void, MachineSleepError>;
     /** Gets this client a new sign-in for a machine that is on, and keeps its connection. */
     readonly signIn: (environmentId: EnvironmentId) => Effect.Effect<void, MachineSleepError>;
     /** Whether the user can see the app. Emits the current value first. */
@@ -165,9 +169,10 @@ export const watch = Effect.gen(function* () {
   const wake = Effect.fn("MachineSleep.wake")(function* (
     environmentId: EnvironmentId,
     from: Exclude<MachinePower, "gone">,
+    evenFailed: boolean,
   ) {
     const problem = yield* machines
-      .wake(environmentId)
+      .wake(environmentId, evenFailed)
       .pipe(
         Effect.as(null),
         Effect.catchTags({ MachineSleepError: ({ text }) => Effect.succeed(text) }),
@@ -227,7 +232,7 @@ export const watch = Effect.gen(function* () {
           wakeRequest: null,
         }));
         if (power === "awake") yield* registry.retryNow(environmentId);
-        yield* Effect.forkScoped(wake(environmentId, power));
+        yield* Effect.forkScoped(wake(environmentId, power, request.evenFailed));
         continue;
       }
       if (power === "awake") {

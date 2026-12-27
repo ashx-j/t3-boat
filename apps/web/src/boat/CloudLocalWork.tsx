@@ -10,6 +10,7 @@ import {
   uncommittedFiles,
   withoutChangesText,
 } from "@t3tools/client-runtime/boat/local-work";
+import { AuthFilesystemReadScope } from "@t3tools/contracts/auth";
 import { type BoatLocalWork, isLikelySecret } from "@t3tools/contracts/boat";
 import type { ScopedProjectRef } from "@t3tools/contracts/environment";
 import { msg, part, plural, useMessages } from "gt-react";
@@ -27,9 +28,10 @@ import { type DraftId, type DraftSessionState, useComposerDraftStore } from "../
 import { subscribeDocumentReturn } from "../lib/documentActivity";
 import { cn } from "../lib/utils";
 import { useProject } from "../state/entities";
-import { useEnvironmentConnectedWithConfig } from "../state/environments";
+import { useEnvironmentConnectedWithConfig, useEnvironmentLabel } from "../state/environments";
 import { useEnvironmentQuery, useEnvironmentQueryRefresh } from "../state/query";
 import { serverEnvironment } from "../state/server";
+import { useEnvironmentScopeDenied } from "../state/session";
 import { vcsEnvironment } from "../state/vcs";
 import { localWorkQuery, servesLocalWork } from "./localWork";
 import { chooseLocalWork } from "./localWorkChoice";
@@ -377,7 +379,9 @@ function LocalWorkControl({
   const hostId = cloud.host.environmentId;
   const isServed = useAtomValue(serverEnvironment.configValueAtom(hostId), servesLocalWork);
   const isConnected = useEnvironmentConnectedWithConfig(hostId);
-  const query = isServed ? localWorkQuery(cloud, baseRef) : null;
+  const isDenied = useEnvironmentScopeDenied(hostId, AuthFilesystemReadScope);
+  const machine = useEnvironmentLabel(hostId) ?? "";
+  const query = isServed && !isDenied ? localWorkQuery(cloud, baseRef) : null;
   const { data: work, dataUpdatedAt, error } = useEnvironmentQuery(query);
   const elsewhere = useChangesElsewhere(cloud.host, isServed ? baseRef : null);
   const { isPending, refresh } = useEnvironmentQueryRefresh(query);
@@ -392,9 +396,13 @@ function LocalWorkControl({
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the user changes files in other apps, and no event tells about it
   useEffect(() => subscribeDocumentReturn(readOnReturn), []);
 
-  const failure = isConnected ? error : null;
+  const failure = !isConnected
+    ? null
+    : isDenied
+      ? m(msg`This connection lacks permission to see files on ${{ machine }}.`)
+      : error;
   const found = failure === null ? work : null;
-  if (query === null || (found === null && failure === null && !isConnected)) return null;
+  if (!isServed || (found === null && failure === null && !isConnected)) return null;
   if (found !== null && !hasLocalWork(found) && elsewhere === null) return null;
   const choice = localWorkChoice(cloud, found);
   const summarize = () => {
@@ -469,9 +477,11 @@ function LocalWorkControl({
             {failure === null ? null : (
               <>
                 <p className="wrap-anywhere text-muted-foreground">{failure}</p>
-                <Button size="xs" variant="outline" onClick={readAgain}>
-                  {m(msg("Try again"))}
-                </Button>
+                {isDenied ? null : (
+                  <Button size="xs" variant="outline" onClick={readAgain}>
+                    {m(msg("Try again"))}
+                  </Button>
+                )}
               </>
             )}
           </div>

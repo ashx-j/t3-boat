@@ -1,4 +1,4 @@
-import { AuthSettingsWriteScope } from "@t3tools/contracts/auth";
+import { AuthOrchestrationOperateScope, AuthSettingsWriteScope } from "@t3tools/contracts/auth";
 import { isManagedSettingPath } from "@t3tools/contracts/managedPolicy";
 import { isAtomCommandInterrupted } from "@t3tools/client-runtime/state/runtime";
 import { useGT } from "gt-react";
@@ -9,7 +9,7 @@ import { useSearchableSetting } from "../components/settings/settingsSearch";
 import { Textarea } from "../components/ui/textarea";
 import type { EnvironmentPresentation } from "../state/environments";
 import { serverEnvironment } from "../state/server";
-import { useEnvironmentScope } from "../state/session";
+import { useEnvironmentScope, useEnvironmentScopeDenied } from "../state/session";
 import { useAtomCommand } from "../state/use-atom-command";
 import { makeLatestSave } from "./latestSave";
 
@@ -18,8 +18,13 @@ const EXAMPLE = `sudo apt-get update && sudo apt-get install -y ripgrep
 curl -LsSf https://astral.sh/uv/install.sh | sh`;
 
 /** The field with the commands, for its row and for the button that runs them. */
-export function useSetupCommands({ environmentId, serverConfig }: EnvironmentPresentation) {
+export function useSetupCommands({ environmentId, label, serverConfig }: EnvironmentPresentation) {
+  const gt = useGT();
   const canWrite = useEnvironmentScope(environmentId, AuthSettingsWriteScope);
+  // The commands run next to the user's sign-ins, so they need the right to run agents too.
+  const canOperate = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
+  const isWriteDenied = useEnvironmentScopeDenied(environmentId, AuthSettingsWriteScope);
+  const isOperateDenied = useEnvironmentScopeDenied(environmentId, AuthOrchestrationOperateScope);
   const updateSettings = useAtomCommand(serverEnvironment.updateSettings, {
     reportFailure: false,
   });
@@ -53,15 +58,20 @@ export function useSetupCommands({ environmentId, serverConfig }: EnvironmentPre
     setDraft,
     save,
     failed,
+    lacksPermission:
+      isWriteDenied || isOperateDenied
+        ? gt`This connection lacks permission to change this on ${{ machine: label }}.`
+        : null,
     editable:
       canWrite &&
+      canOperate &&
       !MANAGED_PATHS.some((path) => isManagedSettingPath(serverConfig?.managedPolicy, path)),
   };
 }
 
 /** The commands that install the user's tools each time that cloud threads are set up. */
 export function SetupCommandsRow({
-  commands: { editable, failed, save, setDraft, value },
+  commands: { editable, failed, lacksPermission, save, setDraft, value },
 }: {
   readonly commands: ReturnType<typeof useSetupCommands>;
 }) {
@@ -79,7 +89,9 @@ export function SetupCommandsRow({
           <span role="alert" className="text-destructive">
             {gt`Couldn’t save this change. Check your connection and try again.`}
           </span>
-        ) : null
+        ) : (
+          lacksPermission
+        )
       }
     >
       <div className="mt-3 pb-3.5">

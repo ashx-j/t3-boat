@@ -17,6 +17,7 @@ import {
   AuthOrchestrationOperateScope,
   AuthTerminalOperateScope,
   AuthProvidersManageScope,
+  AuthFilesystemReadScope,
   AuthSettingsWriteScope,
   EnvironmentAuthorizationError,
   type AuthAccessStreamEvent,
@@ -2327,6 +2328,7 @@ export const layerServerConfigWsRpc = (options: {
       const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
       const config = yield* ServerConfig.ServerConfig;
       const serverSettings = yield* ServerSettings.ServerSettingsService;
+      const boatTemplateVm = yield* BoatTemplateVm.BoatTemplateVm;
       const hostEnvironment = yield* HostProcess.Environment;
       const analytics = yield* AnalyticsService.AnalyticsService;
       // Relay tracing has additional OTel switches that the client cannot read.
@@ -2544,9 +2546,16 @@ export const layerServerConfigWsRpc = (options: {
                 )
               : undefined;
             const nextPatch = { ...patch, ...(deviceHosts ? { deviceHosts } : {}) };
-            const settings = yield* providerInstanceMutation === undefined
-              ? serverSettings.updateSettings(nextPatch)
-              : serverSettings.updateProviderInstance(providerInstanceMutation, nextPatch);
+            const save =
+              providerInstanceMutation === undefined
+                ? serverSettings.updateSettings(nextPatch)
+                : serverSettings.updateProviderInstance(providerInstanceMutation, nextPatch);
+            const settings = yield* patch.boat?.apiKey === ""
+              ? save.pipe(
+                  Effect.tap(() => boatTemplateVm.endAgentSource),
+                  Effect.uninterruptible,
+                )
+              : save;
             const redacted = ServerSettings.redactServerSettingsForClient(settings, settingsClient);
             return sparseResult === true &&
               settingsDefaultsDigest === SERVER_SETTINGS_DEFAULTS_DIGEST
@@ -4514,6 +4523,9 @@ const layerWsRpc = (
               Stream.map(([template, threads, agentFilesProblems]) => ({
                 template,
                 ...threads,
+                sends: currentSession.scopes.includes(AuthFilesystemReadScope)
+                  ? threads.sends
+                  : BoatThreadSends.withoutFileNames(threads.sends),
                 agentFilesProblems,
               })),
             ),

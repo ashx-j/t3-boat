@@ -140,6 +140,23 @@ const isPassing = (failure: BoatThreadSendFailure) =>
   (failure.reason === "boat" &&
     ["unreachable", "unexpected-answer", "limit-reached"].includes(failure.problem.reason));
 
+/** For a client that may read threads but not see files. */
+export const withoutFileNames = (sends: ReadonlyArray<BoatThreadSend>) =>
+  sends.map((send) => ({
+    ...send,
+    localWork: send.localWork && {
+      ...send.localWork,
+      checkout: null,
+      untrackedPaths: [],
+      leftBehind: {
+        ...send.localWork.leftBehind,
+        ignoredPaths: [],
+        lfsPaths: [],
+        submodulePaths: [],
+      },
+    },
+  }));
+
 function askedLocalWork({ localWork }: Payload) {
   if (localWork === undefined) return;
   const { branch: _branch, start: _start, ...asked } = localWork;
