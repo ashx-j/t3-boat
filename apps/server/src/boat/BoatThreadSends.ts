@@ -52,6 +52,7 @@ import {
 import * as ServerConfig from "../config.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import { forkParked } from "../serverActivation.ts";
+import * as AgentFiles from "./AgentFiles.ts";
 import * as BoatThreadVms from "./BoatThreadVms.ts";
 import * as ThreadDelivery from "./ThreadDelivery.ts";
 import {
@@ -193,6 +194,7 @@ function shown(
 
 const make = Effect.gen(function* () {
   const vms = yield* BoatThreadVms.BoatThreadVms;
+  const agentFiles = yield* AgentFiles.AgentFiles;
   const providers = yield* ProviderRegistry.ProviderRegistry;
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -275,6 +277,7 @@ const make = Effect.gen(function* () {
     { environmentId }: ThreadSendRecord,
     { ref, launch }: Payload,
     repairs: boolean,
+    changesSettings = false,
   ) => {
     const bytes = launch.initialMessage.attachments.reduce((sum, file) => sum + file.sizeBytes, 0);
     return vms.signIn({
@@ -282,6 +285,7 @@ const make = Effect.gen(function* () {
       repairs,
       ttlMinutes: SIGN_IN_MINUTES + Math.ceil(bytes / UPLOAD_BYTES_PER_MINUTE),
       branch: launch.workspaceStrategy.baseRef?.replace(/^origin\//, "") ?? ref,
+      changesSettings,
     });
   };
 
@@ -300,10 +304,12 @@ const make = Effect.gen(function* () {
     yield* put(threadId, (send) => ({ ...send, delivering: true }));
     // A repair can lose the thread's work, so only the user decides on one. A VM without a thread
     // has none.
-    const session = yield* signIn(record, payload, asked || !launched);
+    const settingsPatch = launched ? null : yield* agentFiles.settingsFor(projectId);
+    const session = yield* signIn(record, payload, asked || !launched, settingsPatch !== null);
     const folder = yield* folderOf(threadId);
     yield* ThreadDelivery.deliver({
       session,
+      settingsPatch,
       projectId,
       launch,
       driver,

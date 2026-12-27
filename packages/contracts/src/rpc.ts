@@ -111,6 +111,7 @@ import { ClientActivityReportInput } from "./background.ts";
 import {
   BoatAccountInput,
   BoatAccountStatus,
+  BoatAgentFiles,
   BoatCloudState,
   BoatDiscardSendInput,
   BoatDiscardSendResult,
@@ -119,6 +120,7 @@ import {
   BoatReadThreadVmsResult,
   BoatRetrySendInput,
   BoatSendThreadInput,
+  BoatSetAgentSourceInput,
   BoatSetUpTemplateInput,
   BoatStartThreadVmInput,
   BoatThreadSendError,
@@ -704,6 +706,8 @@ export const WS_METHODS = {
   boatAccount: "boat.account",
   boatSubscribe: "boat.subscribe",
   boatSetUpTemplate: "boat.setUpTemplate",
+  boatReadAgentFiles: "boat.readAgentFiles",
+  boatSetAgentSource: "boat.setAgentSource",
   boatStartThreadVm: "boat.startThreadVm",
   boatPairThreadVm: "boat.pairThreadVm",
   boatSendThread: "boat.sendThread",
@@ -1269,6 +1273,19 @@ const WsBoatSubscribeRpc = Rpc.make(WS_METHODS.boatSubscribe, {
 const WsBoatSetUpTemplateRpc = Rpc.make(WS_METHODS.boatSetUpTemplate, {
   payload: BoatSetUpTemplateInput,
   error: EnvironmentAuthorizationError,
+});
+
+// Reads the agents' folders of this machine, so only when somebody looks at the answer.
+const WsBoatReadAgentFilesRpc = Rpc.make(WS_METHODS.boatReadAgentFiles, {
+  payload: Schema.Struct({}),
+  success: BoatAgentFiles,
+  error: Schema.Union([BoatThreadVmError, EnvironmentAuthorizationError]),
+});
+
+// Returns once Boat has it. The template in `boat.subscribe` then names the source.
+const WsBoatSetAgentSourceRpc = Rpc.make(WS_METHODS.boatSetAgentSource, {
+  payload: BoatSetAgentSourceInput,
+  error: Schema.Union([BoatThreadVmError, EnvironmentAuthorizationError]),
 });
 
 const WsBoatStartThreadVmRpc = Rpc.make(WS_METHODS.boatStartThreadVm, {
@@ -2969,6 +2986,8 @@ export const WsRpcGroup = RpcGroup.make(
   WsBoatAccountRpc,
   WsBoatSubscribeRpc,
   WsBoatSetUpTemplateRpc,
+  WsBoatReadAgentFilesRpc,
+  WsBoatSetAgentSourceRpc,
   WsBoatStartThreadVmRpc,
   WsBoatPairThreadVmRpc,
   WsBoatSendThreadRpc,

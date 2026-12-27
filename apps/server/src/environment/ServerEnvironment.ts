@@ -261,6 +261,7 @@ export const make = Effect.gen(function* () {
       secretSourceCheck: true,
       boat: true,
       boatSends: true,
+      boatAgentFiles: true,
       projectWorktreeCleanup: true,
       settledWorktreeCleanup: true,
       worktreesDirectory: true,

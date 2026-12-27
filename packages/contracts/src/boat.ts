@@ -135,6 +135,11 @@ const KnownBoatTemplate = Schema.Union([
     version: Schema.String,
     /** Another version than this server's. No VM starts from it until it is set up again. */
     outdated: Schema.Boolean,
+    /**
+     * The environment id of the server whose agent files every thread VM gets. Without it nothing is
+     * handed over.
+     */
+    agentSource: Schema.optionalKey(EnvironmentId),
   }),
   Schema.Struct({
     status: Schema.Literal("failed"),
@@ -188,6 +193,11 @@ export const BoatThreadVm = Schema.Struct({
     ]),
     { phase: "booting" },
   ),
+  /**
+   * True when this server is the source of the agent files and could not give them to the VM. The
+   * thread works without them.
+   */
+  agentFilesMissing: Schema.optionalKey(Schema.Boolean),
 });
 export type BoatThreadVm = typeof BoatThreadVm.Type;
 
@@ -428,3 +438,96 @@ export class BoatThreadVmError extends Schema.TaggedError<BoatThreadVmError>()(
       : `The cloud thread's VM is not available (${this.failure.reason}).`;
   }
 }
+
+/**
+ * True makes this server the source of the agent files for every new or waking thread VM, in place of
+ * any other. False ends that for whichever server it is. Boat keeps the answer on the template, so
+ * this fails with `template-missing` before cloud threads are set up.
+ */
+export const BoatSetAgentSourceInput = Schema.Struct({ enabled: Schema.Boolean });
+export type BoatSetAgentSourceInput = typeof BoatSetAgentSourceInput.Type;
+
+const agentFileFields = {
+  /** Whose file or setting it is. */
+  agent: readUnknownAs(Schema.Literals(["claude", "codex", "t3", "unknown"]), "unknown"),
+  kind: readUnknownAs(
+    Schema.Literals([
+      "instructions",
+      "skill",
+      "subagent",
+      "command",
+      "output-style",
+      "workflow",
+      "permission",
+      "mcp-server",
+      "model",
+      "hook",
+      "status-line",
+      "notification",
+      "credential-helper",
+      "plugin",
+      "environment-variable",
+      "setting",
+      "other",
+    ]),
+    "other",
+  ),
+  /**
+   * The name of a skill, a server, a variable or a setting, never its value. Else the path in the
+   * agent's folder, or from the home folder with `~/` in front.
+   */
+  name: Schema.String,
+};
+
+export const BoatAgentFile = Schema.Struct({
+  ...agentFileFields,
+  /** 0 for what T3 Code sends as a setting. */
+  files: NonNegativeInt,
+  sizeBytes: NonNegativeInt,
+});
+export type BoatAgentFile = typeof BoatAgentFile.Type;
+
+export const BoatAgentFileLeft = Schema.Struct({
+  ...agentFileFields,
+  reason: readUnknownAs(
+    Schema.Literals([
+      /** Its name or its text looks like a password, a key or a token. */
+      "looks-like-secret",
+      /** The value of a variable never travels. It belongs in Boat's environment. */
+      "environment-value",
+      /** This version of T3 Code hands over nothing of this kind. */
+      "not-supported",
+      "too-large",
+      /** Not under the home folder, so it has no place on a VM. */
+      "outside-home",
+      /** A link in a skill that leads out of the skills. */
+      "link-leaves-folder",
+      /** Among the files that the agent itself writes, such as sessions and memory. */
+      "agent-data",
+      /** A file type that has no meaning in that folder. */
+      "unsupported-file",
+      /** A folder among the skills without a `SKILL.md`. */
+      "not-a-skill",
+      /** `node_modules` and the like, which are made for this machine. */
+      "installed-packages",
+      /** The agent's own account brings it to every machine. */
+      "from-account",
+      /** Its address is on this machine or in its network. */
+      "unreachable-from-cloud",
+      /** It is switched off here. */
+      "turned-off",
+      "unreadable",
+      /** Only a newer server knows this one. */
+      "unknown",
+    ]),
+    "unknown",
+  ),
+});
+export type BoatAgentFileLeft = typeof BoatAgentFileLeft.Type;
+
+/** What this server would hand over now, whether or not it is the source. */
+export const BoatAgentFiles = Schema.Struct({
+  files: Schema.Array(BoatAgentFile),
+  leftBehind: Schema.Array(BoatAgentFileLeft),
+});
+export type BoatAgentFiles = typeof BoatAgentFiles.Type;

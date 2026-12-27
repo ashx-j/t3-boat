@@ -35,6 +35,7 @@ import * as RpcSerialization from "effect/rpc/RpcSerialization";
 import * as Socket from "effect/socket/Socket";
 
 import * as OrchestratorMcp from "../mcp/OrchestratorMcpService.ts";
+import type * as AgentFiles from "./AgentFiles.ts";
 import type { BoatVmSession } from "./BoatThreadVms.ts";
 import { uploadOf } from "./ThreadSendRecord.ts";
 
@@ -204,6 +205,28 @@ export const hasThread = Effect.fn("ThreadDelivery.hasThread")(
   Effect.catchDefect(noAnswer),
 );
 
+/** The change to a VM's settings, or null when this server has none to make. */
+type SettingsPatch = Effect.Success<ReturnType<AgentFiles.AgentFiles["Service"]["settingsFor"]>>;
+
+/** Gives the VM the user's settings. The thread also starts when the VM refuses them. */
+const handOverSettings = Effect.fn("ThreadDelivery.handOverSettings")(function* (
+  client: VmClient,
+  settingsPatch: NonNullable<SettingsPatch>,
+) {
+  const config = yield* client[WS_METHODS.serverGetConfig]({}).pipe(
+    Effect.timeout(CALL_TIMEOUT),
+    Effect.catch(noAnswer),
+  );
+  yield* client[WS_METHODS.serverUpdateSettings]({ patch: settingsPatch(config) }).pipe(
+    Effect.timeout(CALL_TIMEOUT),
+    Effect.catchTags({ RpcClientError: noAnswer, TimeoutError: noAnswer }),
+    Effect.catchIf(
+      (error) => error._tag !== "ThreadDeliveryError",
+      ({ _tag }) => Effect.logWarning("A cloud VM refused the user's settings", { error: _tag }),
+    ),
+  );
+});
+
 interface DeliveryFile {
   readonly attachment: ChatAttachment;
   readonly read: Effect.Effect<Uint8Array, PlatformError.PlatformError>;
@@ -243,6 +266,7 @@ export const deliver = Effect.fn("ThreadDelivery.deliver")(
     readonly launch: BoatKeptLaunch;
     readonly driver: string | null;
     readonly files: ReadonlyArray<DeliveryFile>;
+    readonly settingsPatch: SettingsPatch;
     /** Runs just before the launch leaves, after which the VM may have it. */
     readonly beforeLaunch: Effect.Effect<void, ThreadDeliveryError>;
   }) {
@@ -257,6 +281,8 @@ export const deliver = Effect.fn("ThreadDelivery.deliver")(
           : `The branch ${workspaceStrategy.baseRef} is not on GitHub.`,
       );
     }
+    // First, because the thread can need a model that only they name.
+    if (input.settingsPatch !== null) yield* handOverSettings(client, input.settingsPatch);
     const readConfig = client[WS_METHODS.serverGetConfig]({}).pipe(
       Effect.timeout(CALL_TIMEOUT),
       Effect.catch(noAnswer),

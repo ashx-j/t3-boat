@@ -111,6 +111,7 @@ import * as SourceControlBuiltInDrivers from "./sourceControl/builtInDrivers.ts"
 import * as SourceControlSignIn from "./sourceControl/SourceControlSignIn.ts";
 import { sourceControlDefinitions } from "./sourceControl/sourceControlDefinitions.ts";
 import * as TextGeneration from "./textGeneration/TextGeneration.ts";
+import * as AgentFiles from "./boat/AgentFiles.ts";
 import * as BoatAccount from "./boat/BoatAccount.ts";
 import * as BoatApi from "./boat/BoatApi.ts";
 import * as BoatTemplateVm from "./boat/BoatTemplateVm.ts";
@@ -915,7 +916,10 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
   Layer.provideMerge(
     Layer.merge(
       SecretCheck.layer,
-      Layer.merge(BoatAccount.layer, BoatTemplateVm.layer).pipe(Layer.provideMerge(BoatApi.layer)),
+      Layer.merge(
+        BoatAccount.layer,
+        AgentFiles.layer.pipe(Layer.provideMerge(BoatTemplateVm.layer)),
+      ).pipe(Layer.provideMerge(BoatApi.layer)),
     ),
   ),
   Layer.provideMerge(SecretResolver.layer),

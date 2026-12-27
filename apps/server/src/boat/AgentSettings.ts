@@ -1,0 +1,216 @@
+import * as NodeNet from "node:net";
+
+import type { McpServerConfig, McpServerTransport } from "@t3tools/contracts/agentTools";
+import type { ProjectId } from "@t3tools/contracts/baseSchemas";
+import type { BoatAgentFile, BoatAgentFileLeft, BoatAgentFiles } from "@t3tools/contracts/boat";
+import type { ServerConfig } from "@t3tools/contracts/server";
+import type {
+  ProjectSettingsOverrides,
+  ServerSettings,
+  ServerSettingsPatch,
+} from "@t3tools/contracts/settings";
+import { CustomModelSetting } from "@t3tools/contracts/model";
+import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
+import * as Struct from "effect/Struct";
+
+import { toVmPaths, type AgentHomes } from "./AgentFilesPack.ts";
+
+/** The settings that travel as they are, for the machine and for the thread's project. */
+const PLAIN_SETTINGS = [
+  "disabledSkills",
+  "threadTitleInstructions",
+  "branchNamingMode",
+  "branchNamePrefix",
+  "branchNameInstructions",
+  "sourceControlWritingStyle",
+  "reviewGuideInstructions",
+] as const satisfies ReadonlyArray<keyof ServerSettings & keyof ProjectSettingsOverrides>;
+
+/** The agents that a thread VM signs in to. */
+const DRIVERS = ["claudeAgent", "codex"] as const;
+
+const isPrivateIpv4 = (host: string) =>
+  /^(?:0|10|127|169\.254|192\.168|172\.(?:1[6-9]|2\d|3[01])|100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7]))\./.test(
+    host,
+  );
+
+/** Whether only this machine or its network has this address. */
+function isLocalUrl(url: string) {
+  if (!URL.canParse(url)) return false;
+  const host = new URL(url).hostname.replace(/^\[|\]$/g, "").toLowerCase();
+  if (NodeNet.isIPv4(host)) return isPrivateIpv4(host);
+  if (NodeNet.isIPv6(host)) return /^(?:::1?$|::ffff:|f[cd]|fe[89ab])/.test(host);
+  return (
+    !host.includes(".") || /\.(?:localhost|local|lan|home|internal|home\.arpa|ts\.net)$/.test(host)
+  );
+}
+
+const leftReason = ({
+  enabled,
+  transport,
+}: McpServerConfig): BoatAgentFileLeft["reason"] | null => {
+  if (!enabled) return "turned-off";
+  return transport.type === "http" && isLocalUrl(transport.url) ? "unreachable-from-cloud" : null;
+};
+
+/** With its secrets as plain values, which the VM then keeps in its own secret store. */
+function transportOnVm(
+  transport: McpServerTransport,
+  fitText: (text: string) => string,
+): McpServerTransport {
+  // A VM takes a marked variable for one that it has already.
+  const plain = <A extends { readonly value: string; readonly valueRedacted?: boolean }>({
+    valueRedacted: _valueRedacted,
+    ...variable
+  }: A) => variable;
+  if (transport.type === "stdio") {
+    return {
+      ...transport,
+      command: fitText(transport.command),
+      args: transport.args.map(fitText),
+      env: transport.env.map(plain),
+    };
+  }
+  const { oauth, ...http } = transport;
+  if (oauth === undefined) return { ...http, headers: http.headers.map(plain) };
+  const { clientSecret, ...client } = oauth;
+  return {
+    ...http,
+    headers: http.headers.map(plain),
+    oauth: {
+      ...client,
+      ...(clientSecret === undefined
+        ? {}
+        : { clientSecret: { value: clientSecret.value, sensitive: clientSecret.sensitive } }),
+    },
+  };
+}
+
+const serversOnVm = (
+  servers: ServerSettings["mcpServers"],
+  fitText: (text: string) => string,
+): ServerSettings["mcpServers"] =>
+  Object.fromEntries(
+    Object.entries(servers)
+      .filter(([, server]) => leftReason(server) === null)
+      .map(([name, server]) => [
+        name,
+        { ...server, transport: transportOnVm(server.transport, fitText) },
+      ]),
+  );
+
+/** The project's own servers, without the entries that only switch one of the machine's. */
+const ownServers = (overrides: ProjectSettingsOverrides | undefined) =>
+  Object.fromEntries(
+    Object.entries(overrides?.mcpServers ?? {}).flatMap(([name, { enabled, transport }]) =>
+      transport === undefined ? [] : [[name, { enabled, transport }]],
+    ),
+  );
+
+const decodeWithModels = Schema.decodeUnknownOption(
+  Schema.Struct({ customModels: Schema.Array(CustomModelSetting) }),
+);
+const slugOf = (model: CustomModelSetting) =>
+  (typeof model === "string" ? model : model.slug).trim();
+
+const customModels = (settings: ServerSettings, driver: string) => {
+  const models = Object.values(settings.providerInstances).flatMap((instance) =>
+    instance.driver === driver
+      ? Option.match(decodeWithModels(instance.config), {
+          onNone: () => [],
+          onSome: ({ customModels }) => customModels,
+        })
+      : [],
+  );
+  return [...new Map(models.map((model) => [slugOf(model), model])).values()];
+};
+
+/**
+ * What a VM's server is told with `server.updateSettings`. Takes only the settings that are named
+ * here: never a path, a variable, a key of an agent or anything about this machine.
+ */
+export function agentSettingsPatch(
+  settings: ServerSettings,
+  projectId: ProjectId,
+  /** Null when the paths of this machine are not to be fitted to the VM. */
+  homes: AgentHomes | null,
+  vm: Pick<ServerConfig, "settings" | "homeDirectory">,
+): ServerSettingsPatch {
+  const fitText =
+    homes === null || vm.homeDirectory === undefined
+      ? (text: string) => text
+      : toVmPaths(homes, vm.homeDirectory);
+  const overrides = settings.projectSettingsOverrides[projectId];
+  const switches = Object.fromEntries(
+    Object.entries(overrides?.mcpServers ?? {}).flatMap(([name, { enabled, transport }]) =>
+      transport === undefined ? [[name, enabled] as const] : [],
+    ),
+  );
+  // Switched for the project here, so that the VM needs no entry for a server it does not have.
+  const servers = Object.fromEntries(
+    Object.entries(settings.mcpServers).map(([name, server]) => [
+      name,
+      { ...server, enabled: switches[name] ?? server.enabled },
+    ]),
+  );
+  const projectServers = serversOnVm(ownServers(overrides), fitText);
+  const forProject = {
+    ...(overrides === undefined
+      ? {}
+      : Struct.pick(
+          overrides,
+          PLAIN_SETTINGS.filter((key) => overrides[key] !== undefined),
+        )),
+    ...(Object.keys(projectServers).length === 0 ? {} : { mcpServers: projectServers }),
+  };
+
+  let hasNewModels = false;
+  const providerInstances = Object.fromEntries(
+    Object.entries(vm.settings.providerInstances).map(([id, instance]) => {
+      const driver = DRIVERS.find((driver) => driver === instance.driver);
+      const models = driver === undefined ? [] : customModels(settings, driver);
+      if (models.length === 0) return [id, instance];
+      hasNewModels = true;
+      return [id, { ...instance, config: { ...Object(instance.config), customModels: models } }];
+    }),
+  );
+  return {
+    ...Struct.pick(settings, PLAIN_SETTINGS),
+    mcpServers: serversOnVm(servers, fitText),
+    eagerMcpServers: settings.eagerMcpServers,
+    disabledAgentMcpServers: settings.disabledAgentMcpServers,
+    // Both replace what the VM has, so they start from that.
+    ...(hasNewModels ? { providerInstances } : {}),
+    ...(Object.keys(forProject).length === 0
+      ? {}
+      : {
+          projectSettingsOverrides: {
+            [projectId]: { ...vm.settings.projectSettingsOverrides[projectId], ...forProject },
+          },
+        }),
+  };
+}
+
+/** The settings by name, for the user. A project's own servers go only with its threads. */
+export function reportAgentSettings(settings: ServerSettings): BoatAgentFiles {
+  const files: Array<BoatAgentFile> = [];
+  const leftBehind: Array<BoatAgentFileLeft> = [];
+  const travels = (kind: BoatAgentFile["kind"], name: string) =>
+    void files.push({ agent: "t3", kind, name, files: 0, sizeBytes: 0 });
+  const projects = Object.values(settings.projectSettingsOverrides);
+  for (const servers of [settings.mcpServers, ...projects.map(ownServers)]) {
+    for (const [name, server] of Object.entries(servers)) {
+      const reason = leftReason(server);
+      if (reason === null) travels("mcp-server", name);
+      else leftBehind.push({ agent: "t3", kind: "mcp-server", name, reason });
+    }
+  }
+  for (const driver of DRIVERS) {
+    for (const model of customModels(settings, driver)) travels("model", slugOf(model));
+  }
+  for (const name of [...PLAIN_SETTINGS, "disabledAgentMcpServers"] as const) {
+    travels("setting", name);
+  }
+  return { files, leftBehind };
+}

@@ -21,6 +21,7 @@ import * as AssetSigner from "../assets/AssetSigner.ts";
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as BackgroundPolicy from "../background/BackgroundPolicy.ts";
 import * as HostPowerMonitor from "../background/HostPowerMonitor.ts";
+import * as AgentFiles from "../boat/AgentFiles.ts";
 import * as BoatApi from "../boat/BoatApi.ts";
 import * as BoatTemplateVm from "../boat/BoatTemplateVm.ts";
 import * as BoatThreadSends from "../boat/BoatThreadSends.ts";
@@ -317,6 +318,7 @@ const layerAdvertisedTools = McpHttpServer.layerTools.pipe(
   Layer.provide(
     BoatThreadSends.layer.pipe(
       Layer.provide(BoatThreadVms.layer),
+      Layer.provide(AgentFiles.layer),
       Layer.provideMerge(BoatTemplateVm.layer),
       Layer.provide(BoatApi.layer),
     ),

@@ -27,6 +27,7 @@ import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import { resolveAttachmentPath } from "../attachmentStore.ts";
 import * as ServerConfig from "../config.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
+import * as AgentFiles from "./AgentFiles.ts";
 import * as BoatThreadSends from "./BoatThreadSends.ts";
 import * as BoatThreadVms from "./BoatThreadVms.ts";
 
@@ -65,6 +66,13 @@ const fakeVms = Effect.gen(function* () {
   const calls = yield* Queue.unbounded<"start" | "sign in">();
   const server = (outcome: Outcome) =>
     BoatThreadSends.layer.pipe(
+      Layer.provide(
+        Layer.succeed(AgentFiles.AgentFiles, {
+          report: Effect.never,
+          handOver: () => Effect.never,
+          settingsFor: () => Effect.succeed(null),
+        }),
+      ),
       Layer.provide(
         Layer.succeed(BoatThreadVms.BoatThreadVms, {
           changes: Stream.make([]).pipe(Stream.concat(Stream.never)),

@@ -222,9 +222,10 @@ it.effect("setting up again keeps the current template until a new one is ready"
     Effect.sync(() => results.shift()!),
   );
   return Effect.gen(function* () {
-    const { setUp } = yield* BoatTemplateVm.BoatTemplateVm;
+    const { setAgentSource, setUp } = yield* BoatTemplateVm.BoatTemplateVm;
     yield* setUp();
     yield* firstState("ready");
+    yield* setAgentSource({ enabled: true });
     assert.deepEqual([...boat.sandboxes.keys()], ["current"]);
     yield* setUp({ again: true });
     yield* firstState("failed");
@@ -233,6 +234,10 @@ it.effect("setting up again keeps the current template until a new one is ready"
     yield* setUp();
     yield* firstState("ready");
     assert.deepEqual([...boat.sandboxes.keys()], ["new-2"]);
+    assert.deepEqual(boat.sandboxes.get("new-2")?.labels, {
+      ...NEW_TEMPLATE,
+      "t3.agent-source": SERVER,
+    });
   }).pipe(Effect.provide(boat.layer));
 });
 

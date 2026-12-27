@@ -1,7 +1,9 @@
 import * as NodeUtil from "node:util";
 
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
   BoatThreadVmError,
+  type BoatSetAgentSourceInput,
   type BoatSetUpTemplateInput,
   type BoatTemplate,
   type BoatThreadVmFailure,
@@ -77,6 +79,17 @@ const templateFailure = (error: TemplateBuildError | BoatApi.BoatApiError): Temp
     : { reason: error.reason };
 };
 
+const fromBoat = (error: BoatApi.BoatApiError) =>
+  new BoatThreadVmError({ failure: { reason: "boat", problem: BoatApi.boatProblem(error) } });
+
+const agentSourceOf = (template: BoatApi.BoatSandbox | undefined) => {
+  const source = template?.labels[BOAT_LABEL.agentSource]?.trim();
+  return source ? EnvironmentId.make(source) : null;
+};
+
+const withSource = (agentSource: EnvironmentId | null) =>
+  agentSource === null ? {} : { agentSource };
+
 interface TemplateState {
   readonly template: BoatTemplate;
   /** The key that `template` was read with. */
@@ -104,6 +117,12 @@ export class BoatTemplateVm extends Context.Service<
       },
       BoatThreadVmError
     >;
+    /** Asks Boat which server the agent files come from. Null for none, or without a template. */
+    readonly agentSource: Effect.Effect<EnvironmentId | null, BoatThreadVmError>;
+    /** Makes this server the source, or ends that for whichever server it is. */
+    readonly setAgentSource: (
+      input: BoatSetAgentSourceInput,
+    ) => Effect.Effect<void, BoatThreadVmError>;
   }
 >()("t3/boat/BoatTemplateVm") {}
 
@@ -163,7 +182,12 @@ const make = Effect.gen(function* () {
   const describe = (template: BoatApi.BoatSandbox | undefined): BoatTemplate => {
     if (template === undefined) return { status: "missing" };
     const templateVersion = template.labels[BOAT_LABEL.version] ?? "";
-    return { status: "ready", version: templateVersion, outdated: templateVersion !== version };
+    return {
+      status: "ready",
+      version: templateVersion,
+      outdated: templateVersion !== version,
+      ...withSource(agentSourceOf(template)),
+    };
   };
 
   const describeProblem = (error: BoatApi.BoatApiError): BoatTemplate =>
@@ -280,7 +304,7 @@ const make = Effect.gen(function* () {
     SubscriptionRef.update(state, (current) => ({ ...current, template }));
 
   const installAndSave = Effect.fn("BoatTemplateVm.installAndSave")(
-    function* (sandboxId: string) {
+    function* (sandboxId: string, replaced: BoatApi.BoatSandbox | undefined) {
       yield* waitForState(sandboxId, {
         reached: ["ready", "idle", "running"],
         over: ["error", "cancelled", "archiving", "archived"],
@@ -299,7 +323,19 @@ const make = Effect.gen(function* () {
         timeout: STOP_TIMEOUT,
         sentence: "Boat could not stop the VM.",
       });
-      yield* boat.updateSandbox({ sandboxId, labels: finishedLabels });
+      // Somebody can have changed the source during the build.
+      const agentSource = yield* list.pipe(
+        Effect.map(({ newest }) => agentSourceOf(newest)),
+        Effect.orElseSucceed(() => agentSourceOf(replaced)),
+      );
+      yield* boat.updateSandbox({
+        sandboxId,
+        labels: {
+          ...finishedLabels,
+          ...(agentSource === null ? {} : { [BOAT_LABEL.agentSource]: agentSource }),
+        },
+      });
+      return agentSource;
     },
     Effect.catchIf(
       (error) =>
@@ -324,7 +360,7 @@ const make = Effect.gen(function* () {
       labels: { ...finishedLabels, [BOAT_LABEL.building]: environmentId },
       idempotencyKey: yield* random.uuidV4(),
     });
-    yield* installAndSave(sandboxId);
+    const agentSource = yield* installAndSave(sandboxId, before.newest);
 
     // Only older ones, because two servers that finish together must not delete each other's. A
     // higher version is the template of a server that has updated already.
@@ -339,7 +375,12 @@ const make = Effect.gen(function* () {
         ({ labels }) => compareSemverVersions(labels[BOAT_LABEL.version] ?? "", version) <= 0,
       ),
     );
-    return { status: "ready", version, outdated: false } satisfies BoatTemplate;
+    return {
+      status: "ready",
+      version,
+      outdated: false,
+      ...withSource(agentSource),
+    } satisfies BoatTemplate;
   });
 
   const run = (again: boolean) =>
@@ -385,6 +426,25 @@ const make = Effect.gen(function* () {
     if (Result.isSuccess(found) && !isBuilding) yield* deleteAll(found.success.unfinished);
   }).pipe(Effect.withSpan("BoatTemplateVm.check"));
 
+  /** On every template, because each version of T3 Code forks its own. */
+  const setAgentSource = Effect.fn("BoatTemplateVm.setAgentSource")(function* ({
+    enabled,
+  }: BoatSetAgentSourceInput) {
+    const { finished } = yield* list.pipe(Effect.mapError(fromBoat));
+    if (finished.length === 0) {
+      return yield* new BoatThreadVmError({ failure: { reason: "template-missing" } });
+    }
+    yield* Effect.forEach(
+      finished,
+      ({ id, labels: { [BOAT_LABEL.agentSource]: _source, ...labels } }) =>
+        boat.updateSandbox({
+          sandboxId: id,
+          labels: enabled ? { ...labels, [BOAT_LABEL.agentSource]: environmentId } : labels,
+        }),
+      { discard: true },
+    ).pipe(Effect.mapError(fromBoat), Effect.ensuring(look));
+  });
+
   return BoatTemplateVm.of({
     changes: Stream.unwrap(
       Effect.gen(function* () {
@@ -426,6 +486,12 @@ const make = Effect.gen(function* () {
       Effect.mapError((failure) => new BoatThreadVmError({ failure })),
       Effect.withSpan("BoatTemplateVm.find"),
     ),
+    agentSource: list.pipe(
+      Effect.map(({ newest }) => agentSourceOf(newest)),
+      Effect.mapError(fromBoat),
+      Effect.withSpan("BoatTemplateVm.agentSource"),
+    ),
+    setAgentSource,
   });
 });
 

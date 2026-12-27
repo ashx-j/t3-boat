@@ -12,6 +12,8 @@ export const BOAT_LABEL = {
   version: "t3.version",
   /** On a template that is not finished: the environment id of the server that builds it. */
   building: "t3.building",
+  /** On a template: the environment id of the server whose agent files go to every thread VM. */
+  agentSource: "t3.agent-source",
   /** On a thread VM: the environment id its server answers under. */
   environment: "t3.environment",
   /** On a thread VM: `<owner>/<repository>`. */
