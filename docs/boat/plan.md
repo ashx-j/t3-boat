@@ -299,9 +299,10 @@ design.md has the decisions under "Agent files and tools".
   - [ ] The same with a release from before step 5.1 on the VM, because older VMs have to work too.
   - [x] When T3 takes back an imported file, its empty folder goes too.
 
-- [ ] **5.7 What the first version leaves behind.** Decide what is worth taking from Claude's
-      `settings.json`, starting with the permissions, and whether MCP servers from the agents' own
-      config become T3's.
+- [x] **5.7 What the first version leaves behind.** `claudeSettings` in `agentHarnessConfig.ts` has the
+      list of what travels from Claude's `settings.json`. MCP servers from the agents' own config stay,
+      and the report says how to add them to T3's list.
+  - [ ] Check on a real VM that a `deny` rule stops Claude in a thread with full access.
 
 ## Later milestones
 

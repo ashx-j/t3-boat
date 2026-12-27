@@ -11,6 +11,8 @@ const folder = NodePath.join(home, ".t3", "boat");
 const manifestFile = NodePath.join(folder, "agent-files.json");
 const settingsFile = NodePath.join(folder, "agent-settings.json");
 const TEMPORARY_PREFIX = "agent-files-";
+/** Holds permission rules, which the user must not miss without a word. */
+const CLAUDE_SETTINGS = ".claude/settings.json";
 
 const readFile = (file) => {
   try {
@@ -118,6 +120,7 @@ const apply = ({ hash, files, keeps }) => {
 
   const after = Object.fromEntries(unwanted.filter(([name]) => isKept(name, keeps)));
   const writes = [];
+  let hasOwnClaudeSettings = false;
   for (const { path: name, text, base64, executable } of files) {
     if (foreignSkills.has(skillOf(name))) continue;
     const content = text === undefined ? Buffer.from(base64, "base64") : Buffer.from(text);
@@ -125,7 +128,11 @@ const apply = ({ hash, files, keeps }) => {
     const known = before[name];
     const target = NodePath.join(home, name);
     const current = readTarget(target);
-    if (known === undefined && current !== null) continue;
+    const isForeign = known === undefined && current !== null;
+    if (name === CLAUDE_SETTINGS && (isForeign || current === undefined)) {
+      hasOwnClaudeSettings = !current || sumOf(current) !== sum;
+    }
+    if (isForeign) continue;
     if (current === undefined) {
       after[name] = known;
       continue;
@@ -147,7 +154,9 @@ const apply = ({ hash, files, keeps }) => {
 
   writeManifest({ hash: null, files: during });
   for (const run of writes) run();
-  writeManifest({ hash, files: after });
+  // Without the hash, the next hand-over looks again.
+  writeManifest({ hash: hasOwnClaudeSettings ? null : hash, files: after });
+  return { hasOwnClaudeSettings };
 };
 
 /**
@@ -193,7 +202,7 @@ try {
     if (name.startsWith(TEMPORARY_PREFIX)) NodeFS.rmSync(NodePath.join(folder, name));
   }
   if (process.env.T3_AGENT_FILES === "apply") {
-    apply(readInput());
+    console.log(JSON.stringify(apply(readInput())));
   } else if (process.env.T3_AGENT_FILES === "settings") {
     console.log(JSON.stringify(keepSettings(readInput())));
   } else {

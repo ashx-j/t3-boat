@@ -35,7 +35,7 @@ import { hasSecret, isLocalData, isLocalDataName, isSecretFileName } from "./age
 import * as AgentFiles from "./AgentFiles.ts";
 import { packAgentFiles, toVmPaths } from "./AgentFilesPack.ts";
 import { AGENT_SOURCE_CONSENT_FILE } from "./agentSourceConsent.ts";
-import { agentSettingsPatch, reportAgentSettings } from "./AgentSettings.ts";
+import { agentSettingsPatch, reportAgentSettings, withoutServersInT3 } from "./AgentSettings.ts";
 import * as BoatApi from "./BoatApi.ts";
 import * as BoatTemplateVm from "./BoatTemplateVm.ts";
 import type { VmClient } from "./VmClient.ts";
@@ -110,12 +110,20 @@ it.effect("takes the user's own files and nothing else out of the agents' folder
         statusLine: { type: "command", command: POISON },
         apiKeyHelper: POISON,
         enabledPlugins: { "tool@market": true },
-        permissions: { allow: [POISON] },
+        permissions: {
+          allow: [POISON],
+          deny: ["Read(~/.ssh/**)", `Bash(curl -H "X-Key: ${GITHUB_TOKEN}" *)`, 7, "mcp__crm"],
+          ask: POISON,
+        },
         model: POISON,
+        language: "german",
+        attribution: { commit: "", [POISON]: POISON },
+        autoMemoryEnabled: POISON,
       }),
       ".claude.json": JSON.stringify({
         oauthAccount: POISON,
         mcpServers: { tracker: { command: "x", env: { TOKEN: POISON } } },
+        projects: { [`/${POISON}`]: { mcpServers: { "of-a-project": { command: POISON } } } },
       }),
       ".claude/skills/deploy/SKILL.md": "---\nname: deploy\n---\nRun scripts/run.sh",
       ".claude/skills/deploy/scripts/run.sh": "#!/bin/sh\n",
@@ -229,6 +237,7 @@ it.effect("takes the user's own files and nothing else out of the agents' folder
         ".claude/commands/team/standup.md",
         ".claude/output-styles/short.md",
         ".claude/rules/web/css.md",
+        ".claude/settings.json",
         ".claude/skills/deploy/SKILL.md",
         ".claude/skills/deploy/scripts/run.sh",
         ".claude/skills/dotfiles/SKILL.md",
@@ -247,6 +256,16 @@ it.effect("takes the user's own files and nothing else out of the agents' folder
     const text = files.map(({ content }) => new TextDecoder().decode(content)).join("\n");
     assert.notInclude(text, POISON);
     assert.include(text, "tools:\n- Read\nmodel: haiku");
+    const settings = files.find(({ path }) => path === ".claude/settings.json");
+    assert.deepStrictEqual(JSON.parse(new TextDecoder().decode(settings?.content)), {
+      permissions: { deny: ["Read(~/.ssh/**)", "mcp__crm"] },
+      language: "german",
+      attribution: { commit: "" },
+    });
+    assert.deepStrictEqual(
+      report.files.filter(({ kind }) => kind === "setting").map(({ name }) => name),
+      ["permissions.deny", "language", "attribution"],
+    );
     assert.notInclude(JSON.stringify(report), POISON);
     const left = report.leftBehind.map(({ name, reason }) => `${name}: ${reason}`);
     for (const line of [
@@ -303,9 +322,15 @@ it.effect("takes the user's own files and nothing else out of the agents' folder
       "commands/ship.sh: unsupported-file",
       "API_KEY: environment-value",
       "PreToolUse: not-supported",
-      "permissions: not-supported",
-      "tracker: not-supported",
-      "docs: not-supported",
+      "permissions.allow: not-supported",
+      "permissions.deny[1]: looks-like-secret",
+      "permissions.deny[2]: invalid-value",
+      "permissions.ask: invalid-value",
+      "autoMemoryEnabled: invalid-value",
+      "model: not-supported",
+      "tracker: not-in-t3",
+      "of-a-project: not-in-t3",
+      "docs: not-in-t3",
     ]) {
       assert.include(left, line);
     }
@@ -554,6 +579,45 @@ it.live("keeps a VM's files in step with the source, and leaves what somebody el
 
     // Boat keeps commands and their output.
     assert.notInclude(commands.join("\n"), "private-name");
+  }).pipe(Effect.scoped, Effect.provide(layerNode)),
+);
+
+it.live("keeps the user's Claude rules on a VM, and says so when they do not count there", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const agentHome = yield* makeHome({});
+    const vmHome = yield* makeHome({ ".claude/settings.json": '{ "theme": "dark" }' });
+    const context = yield* Layer.build(
+      layerVm({ vmHome, agentHome, commands: [], templateLabels: { "t3.role": "template" } }),
+    );
+    const agentFiles = Context.get(context, AgentFiles.AgentFiles);
+    yield* Context.get(context, BoatTemplateVm.BoatTemplateVm).setAgentSource({ enabled: true });
+    const environmentId = EnvironmentId.make("cloud-1");
+    /** What the VM denies after a wake, and what the thread says about it. */
+    const wake = Effect.gen(function* () {
+      yield* agentFiles.handOver({ sandboxId: "box-1", environmentId, isNew: false });
+      const problems = Option.getOrThrow(yield* Stream.runHead(agentFiles.problems));
+      const text = yield* fs
+        .readFileString(`${vmHome}/.claude/settings.json`)
+        .pipe(Effect.orElseSucceed(() => "{}"));
+      return [JSON.parse(text).permissions?.deny, problems[0]?.files];
+    });
+    const setAtHome = (text: string) => writeTree(agentHome, { ".claude/settings.json": text });
+    const deny = (...rules: ReadonlyArray<string>) =>
+      setAtHome(JSON.stringify({ permissions: { deny: rules } }));
+
+    yield* deny(`Read(/${agentHome}/private/**)`);
+    assert.deepStrictEqual(yield* wake, [undefined, "own-claude-settings"]);
+    assert.deepStrictEqual(yield* wake, [undefined, "own-claude-settings"]);
+    yield* fs.remove(`${vmHome}/.claude/settings.json`);
+    assert.deepStrictEqual(yield* wake, [[`Read(/${vmHome}/private/**)`], undefined]);
+    yield* deny("Bash(git push *)");
+    assert.deepStrictEqual(yield* wake, [["Bash(git push *)"], undefined]);
+    // While it is broken at home, nobody knows that the rule should go.
+    yield* setAtHome("{");
+    assert.deepStrictEqual(yield* wake, [["Bash(git push *)"], undefined]);
+    yield* setAtHome("{}");
+    assert.deepStrictEqual(yield* wake, [undefined, undefined]);
   }).pipe(Effect.scoped, Effect.provide(layerNode)),
 );
 
@@ -842,6 +906,17 @@ it("gives a VM the servers of its project, and takes back what an earlier delive
   assert.deepStrictEqual(
     listed.leftBehind.map(({ name, reason }) => [name, reason]),
     [["replaced", "turned-off"]],
+  );
+
+  const own = [...Object.keys(mcpServers), "watcher", "only-in-claude"].map((name) => ({
+    agent: "claude" as const,
+    kind: "mcp-server" as const,
+    name,
+    reason: "not-in-t3" as const,
+  }));
+  assert.deepStrictEqual(
+    withoutServersInT3(own, settingsWith(source)).map(({ name }) => name),
+    ["only-in-claude"],
   );
 
   const second = deliver(first, { mcpServers: { "on-here": http("on-here") } });

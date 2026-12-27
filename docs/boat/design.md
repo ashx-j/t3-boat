@@ -326,8 +326,24 @@ Decided:
   in it, so in a skill everything goes except what looks private. That is a guess from names and text, and no
   promise. Holding back a harmless file is cheap, and a leaked secret is not.
 - An agent's own config file never travels. Neither do its sign-ins, history, sessions, memories and
-  the variables in its config. Hooks, status lines, credential helpers, plugins, permissions and MCP
-  servers from its config stay behind in this version.
+  the variables in its config.
+- From Claude's `settings.json` T3 writes a new file with the `deny` and `ask` rules and a few plain
+  settings, such as the language and the attribution of commits. Those two lists count in every
+  permission mode, and cloud threads run with full access. Without them, a rule such as "never push"
+  would be gone there and nobody would notice. The file is like the others, so a new rule reaches a VM
+  with its next wake, and Claude reads it again without a restart.
+- A rule with something like a secret or of a wrong type stays behind alone. The report names its place in
+  the list and not its text. If a VM has a `settings.json` that T3 did not write, T3 leaves it alone and
+  the thread says that the user's rules do not count there. Every wake looks again.
+- In a rule, the user's home folder becomes that of the VM. Any other absolute path of the user's machine
+  stays as it is and matches nothing there, which is fine for a folder that a VM does not have.
+- The rest stays out for good. `allow` rules do nothing with full access and can hold a command with a
+  password in it, like Codex's `rules`. Variables and credential helpers are secrets, and hooks, plugins,
+  status lines and the sandbox count on programs and paths of the user's machine. T3 sets what matters of
+  Codex's `config.toml` itself.
+- MCP servers that only an agent's own config names do not travel either. They would send tokens that the
+  user never gave to T3, and one that is in both lists would need a rule for which of them wins.
+  Settings → Tools can add them to T3's list, and the report points there.
 - What the user could expect on a VM and does not get is in a report with its reason, for the Cloud
   page. What an agent writes for itself in its own folder is not in it.
 - T3 keeps a list on the VM of what it wrote and changes nothing else. A file that the source no longer

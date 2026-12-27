@@ -56,6 +56,7 @@ import {
   modelsForVm,
   reportAgentSettings,
   serversForVm,
+  withoutServersInT3,
 } from "./AgentSettings.ts";
 import * as BoatApi from "./BoatApi.ts";
 import * as BoatTemplateVm from "./BoatTemplateVm.ts";
@@ -94,6 +95,9 @@ const decodeOnVm = Schema.decodeUnknownEffect(
       files: Schema.Number,
     }),
   ),
+);
+const decodeApplied = Schema.decodeUnknownEffect(
+  Schema.fromJsonString(Schema.Struct({ hasOwnClaudeSettings: Schema.Boolean })),
 );
 const decodeIsCurrent = Schema.decodeUnknownEffect(
   Schema.fromJsonString(Schema.Struct({ isCurrent: Schema.Boolean })),
@@ -309,7 +313,8 @@ const make = Effect.gen(function* () {
     { sandboxId, environmentId }: VmToChange,
     part: Part,
     limit: Duration.Input,
-    run: (from: "this" | "none") => Effect.Effect<void, E>,
+    /** Null if the VM is up to date. */
+    run: (from: "this" | "none") => Effect.Effect<BoatAgentFilesProblemKind | null, E>,
   ) =>
     locks.withLock(
       sandboxId,
@@ -322,21 +327,19 @@ const make = Effect.gen(function* () {
           return;
         }
         if (from === "other") return yield* noteProblem(environmentId, part, null);
-        const worked = yield* run(from).pipe(
+        const problem = yield* run(from).pipe(
           Effect.timeout(limit),
-          Effect.as(true),
           Effect.catchCause((cause) =>
             Effect.logWarning("A cloud VM does not have what its source has", {
               sandboxId,
               part,
               source: from,
               cause,
-            }).pipe(Effect.as(false)),
+            }).pipe(Effect.as(from === "this" ? ("missing" as const) : ("not-removed" as const))),
           ),
         );
-        if (worked && from === "none") clean.add(key);
-        const problem = from === "this" ? "missing" : "not-removed";
-        yield* noteProblem(environmentId, part, worked ? null : problem);
+        if (problem === null && from === "none") clean.add(key);
+        yield* noteProblem(environmentId, part, problem);
       }),
     );
 
@@ -353,7 +356,7 @@ const make = Effect.gen(function* () {
     const { report } = yield* packAgentFiles(homes).pipe(Effect.provide(context));
     return {
       files: [...report.files, ...fromSettings.files],
-      leftBehind: [...report.leftBehind, ...fromSettings.leftBehind],
+      leftBehind: [...withoutServersInT3(report.leftBehind, current), ...fromSettings.leftBehind],
     };
   }).pipe(Effect.withSpan("AgentFiles.report"));
 
@@ -383,18 +386,23 @@ const make = Effect.gen(function* () {
 
   const sync = Effect.fn("AgentFiles.sync")(function* (sandboxId: string, from: "this" | "none") {
     const homes = yield* findHomes(yield* readSettings);
-    if (homes === null) return;
+    if (homes === null) return null;
     const pack =
       from === "this"
         ? yield* packAgentFiles(homes).pipe(Effect.provide(context))
         : { files: [], hash: "", keeps: KEEPS_NOTHING };
     const onVm = yield* run(sandboxId, "read").pipe(Effect.flatMap(decodeOnVm));
-    if (from === "none" ? onVm.files === 0 : onVm.hash === pack.hash) return;
-    yield* run(sandboxId, "apply", yield* encodeAgentFiles(pack, toVmPaths(homes, onVm.home)));
+    if (from === "none" ? onVm.files === 0 : onVm.hash === pack.hash) return null;
+    const input = yield* encodeAgentFiles(pack, toVmPaths(homes, onVm.home));
+    const { hasOwnClaudeSettings } = yield* run(sandboxId, "apply", input).pipe(
+      Effect.flatMap(decodeApplied),
+    );
     yield* Effect.logInfo("A cloud VM has new agent files", {
       sandboxId,
       files: pack.files.length,
+      hasOwnClaudeSettings,
     });
+    return hasOwnClaudeSettings ? "own-claude-settings" : null;
   });
 
   const keepSettings = Effect.fn("AgentFiles.keepSettings")(function* (
@@ -479,7 +487,7 @@ const make = Effect.gen(function* () {
         clean.add(cleanKey(vm.environmentId, "settings"));
       }
       yield* change(vm, "files", FILES_LIMIT, (from) =>
-        from === "none" && isNew ? Effect.void : sync(vm.sandboxId, from),
+        from === "none" && isNew ? Effect.succeed(null) : sync(vm.sandboxId, from),
       );
     }),
     needsSettings: Effect.fn("AgentFiles.needsSettings")(function* (environmentId) {
@@ -489,7 +497,9 @@ const make = Effect.gen(function* () {
       return (yield* problemWhileUnclear(environmentId, "settings")) !== null;
     }),
     handOverSettings: Effect.fn("AgentFiles.handOverSettings")(function* (vm) {
-      yield* change(vm, "settings", SETTINGS_LIMIT, (from) => syncSettings(vm, from));
+      yield* change(vm, "settings", SETTINGS_LIMIT, (from) =>
+        syncSettings(vm, from).pipe(Effect.as(null)),
+      );
     }),
     problems: SubscriptionRef.changes(problems).pipe(Stream.map((all) => [...all.values()])),
     forget: Effect.fn("AgentFiles.forget")((environmentId) =>

@@ -201,6 +201,18 @@ export function agentSettingsPatch(
   };
 }
 
+/** An agent's own MCP server is not missing in the cloud if T3 Code has one of that name too. */
+export function withoutServersInT3(
+  leftBehind: ReadonlyArray<BoatAgentFileLeft>,
+  settings: ServerSettings,
+): ReadonlyArray<BoatAgentFileLeft> {
+  const projects = Object.values(settings.projectSettingsOverrides);
+  const inT3 = new Set(
+    [settings.mcpServers, ...projects.map(ownServers)].flatMap((servers) => Object.keys(servers)),
+  );
+  return leftBehind.filter(({ name, reason }) => reason !== "not-in-t3" || !inT3.has(name));
+}
+
 /** The settings by name, for the user. A project's own servers go only with its threads. */
 export function reportAgentSettings(settings: ServerSettings): BoatAgentFiles {
   const files: Array<BoatAgentFile> = [];

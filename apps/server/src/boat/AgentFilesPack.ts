@@ -18,6 +18,7 @@ import * as Hex from "effect/encoding/Hex";
 
 import { hasSecret, isLocalData, isLocalDataName, isSecretFileName } from "./agentFileSecrets.ts";
 import {
+  claudeSettings,
   claudeSubagent,
   codexSubagent,
   leftInClaudeSettings,
@@ -102,6 +103,8 @@ interface Unit {
   readonly name: string;
   readonly files: ReadonlyArray<AgentFile>;
   readonly details?: Pick<BoatAgentFile, "linksTo" | "missing" | "paths">;
+  /** What a settings file holds. The report lists these instead of the file. */
+  readonly settings?: ReadonlyArray<string>;
 }
 
 const checkName = (name: string): LeftReason | null => {
@@ -801,6 +804,24 @@ export const packAgentFiles = Effect.fn("AgentFiles.pack")(function* (homes: Age
     for (const { kind, name, reason } of left) leave(agent, kind, name, reason);
   });
 
+  const packClaudeSettings = Effect.fnUntraced(function* (name: string) {
+    const file = path.join(homes.claude, name);
+    if (yield* isGone(file)) return;
+    const onVm = `.claude/${name}`;
+    const text = yield* fs.readFileString(file).pipe(Effect.option);
+    const packed = Option.isNone(text) ? undefined : claudeSettings(text.value);
+    if (packed === undefined) return leaveAt(onVm, "claude", "setting", name, "unreadable");
+    for (const left of packed.left) leave("claude", left.kind, left.name, left.reason);
+    if (packed.names.length === 0) return;
+    units.push({
+      agent: "claude",
+      kind: "setting",
+      name,
+      files: [{ path: onVm, content: encoder.encode(packed.text), executable: false }],
+      settings: packed.names,
+    });
+  });
+
   /** Names a folder that never travels, if it is there. */
   const reportFolder = Effect.fnUntraced(function* (
     agent: "claude" | "codex",
@@ -833,9 +854,13 @@ export const packAgentFiles = Effect.fn("AgentFiles.pack")(function* (homes: Age
   yield* reportFolder("codex", "permission", "rules");
   yield* reportFolder("claude", "hook", "hooks");
 
-  for (const name of ["settings.json", "settings.local.json"]) {
-    yield* reportConfig("claude", path.join(homes.claude, name), leftInClaudeSettings);
-  }
+  yield* packClaudeSettings("settings.json");
+  // Claude reads this one only when it works in the home folder.
+  yield* reportConfig(
+    "claude",
+    path.join(homes.claude, "settings.local.json"),
+    leftInClaudeSettings,
+  );
   // Without its own variable, Claude keeps this file next to its folder.
   const isDefaultClaude = homes.claude === path.join(homes.home, ".claude");
   const claudeState = path.join(isDefaultClaude ? homes.home : homes.claude, ".claude.json");
@@ -873,14 +898,16 @@ export const packAgentFiles = Effect.fn("AgentFiles.pack")(function* (homes: Age
     hash: yield* hashOf(encoder.encode([FORMAT, ...sums, ...keptPaths, keepsImports].join("\n"))),
     keeps: { paths: keptPaths, imports: keepsImports },
     report: {
-      files: packed.map(({ agent, kind, name, files, details }) => ({
-        agent,
-        kind,
-        name,
-        files: files.length,
-        sizeBytes: sizeOf(files),
-        ...details,
-      })),
+      files: packed.flatMap(({ agent, kind, name, files, details, settings }) =>
+        (settings ?? [name]).map((name) => ({
+          agent,
+          kind,
+          name,
+          files: files.length,
+          sizeBytes: sizeOf(files),
+          ...details,
+        })),
+      ),
       leftBehind,
     },
   } satisfies AgentFilesPack;

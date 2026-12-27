@@ -10,7 +10,7 @@ import { mSource, msg, type M } from "gt-i18n";
 type Kind = BoatAgentFile["kind"];
 type Reason = BoatAgentFileLeft["reason"];
 
-/** The kinds that get a list, in the order of the page. The rest is T3 Code's own settings. */
+/** The kinds that get a list, in the order of the page. T3 Code's own settings get none. */
 const LISTED_KINDS = [
   "instructions",
   "skill",
@@ -20,12 +20,14 @@ const LISTED_KINDS = [
   "workflow",
   "mcp-server",
   "model",
+  "setting",
 ] as const satisfies ReadonlyArray<Kind>;
 export type ListedAgentFileKind = (typeof LISTED_KINDS)[number];
 
 /** What the user can change, so that the file goes along the next time. */
 const FIXABLE_REASONS = [
   "looks-like-secret",
+  "invalid-value",
   "unreadable",
 ] as const satisfies ReadonlyArray<Reason>;
 
@@ -67,6 +69,8 @@ function byReason(items: ReadonlyArray<BoatAgentFileLeft>): ReadonlyArray<AgentF
 
 const skillKey = (agent: string, name: string) => `${agent}/${name.split("/", 1)[0]}`;
 
+const isT3Setting = ({ agent, kind }: BoatAgentFile) => agent === "t3" && kind === "setting";
+
 /** The report of a machine, as its page shows it. */
 export function agentFilesOverview({ files, leftBehind }: BoatAgentFiles): AgentFilesOverview {
   const without = new Map<string, Array<BoatAgentFileLeft>>();
@@ -82,7 +86,7 @@ export function agentFilesOverview({ files, leftBehind }: BoatAgentFiles): Agent
   }
   const groups = LISTED_KINDS.flatMap((kind) => {
     const items = files
-      .filter((file) => file.kind === kind)
+      .filter((file) => file.kind === kind && !isT3Setting(file))
       .map((file) => ({ ...file, without: without.get(skillKey(file.agent, file.name)) ?? [] }));
     const incomplete = items.filter(({ missing = 0 }) => missing > 0).length;
     return items.length === 0 ? [] : [{ kind, items, incomplete }];
@@ -90,7 +94,7 @@ export function agentFilesOverview({ files, leftBehind }: BoatAgentFiles): Agent
   return {
     fixable: byReason(staying.filter(({ reason }) => isFixable(reason))),
     groups,
-    hasSettings: files.some(({ kind }) => !LISTED_KINDS.some((listed) => listed === kind)),
+    hasSettings: files.some(isT3Setting),
     staying: byReason(staying.filter(({ reason }) => !isFixable(reason))),
   };
 }
@@ -113,6 +117,8 @@ export function agentFileKindText(kind: ListedAgentFileKind, resolve: M = mSourc
       return resolve(msg("MCP servers"));
     case "model":
       return resolve(msg("Custom models"));
+    case "setting":
+      return resolve(msg("Claude settings"));
   }
 }
 
@@ -127,6 +133,10 @@ export function agentFileReasonTitle(reason: Reason, resolve: M = mSource): stri
       return resolve(msg("Environment variables"));
     case "not-supported":
       return resolve(msg("Not supported in Cloud yet"));
+    case "invalid-value":
+      return resolve(msg("Settings with a wrong value"));
+    case "not-in-t3":
+      return resolve(msg("MCP servers that only your agents know"));
     case "too-large":
       return resolve(msg("Too large"));
     case "outside-home":
@@ -175,6 +185,12 @@ export function agentFileReasonHelp(reason: Reason, resolve: M = mSource): strin
       return resolve(msg("Set the ones you need in your Boat environment."));
     case "not-supported":
       return resolve(msg("From the agents’ own settings, such as hooks and permissions."));
+    case "invalid-value":
+      return resolve(
+        msg("Correct them in the agent’s settings. Until then, they do not go along."),
+      );
+    case "not-in-t3":
+      return resolve(msg("Add them in Settings → Tools to use them in Cloud."));
     case "agent-data":
       return resolve(msg("Such as sessions and memory."));
     case "hidden":
@@ -216,13 +232,13 @@ export function agentFilesProblemText(
   /** The one that found the problem. */
   machine: string,
   resolve: M = mSource,
-): { readonly title: string; readonly description: string; readonly isLeftover: boolean } {
+): { readonly title: string; readonly description: string; readonly isWarning: boolean } {
   const isLeftover = files === "not-removed" || settings === "not-removed";
   const kind = isLeftover ? "not-removed" : "missing";
   const parts = files !== kind ? "settings" : settings !== kind ? "files" : "both";
   if (isLeftover) {
     return {
-      isLeftover,
+      isWarning: true,
       title: {
         both: resolve(
           msg("Your instructions, skills and MCP servers are still on this cloud machine"),
@@ -235,8 +251,22 @@ export function agentFilesProblemText(
       ),
     };
   }
+  // Before what did not arrive, because the user may count on a rule.
+  if (files === "own-claude-settings") {
+    return {
+      isWarning: true,
+      title: resolve(
+        msg("Your Claude settings and permission rules don’t apply on this cloud machine"),
+      ),
+      description: resolve(
+        msg(
+          "It has a ~/.claude/settings.json of its own. Delete that file there, and yours arrives the next time this thread wakes.",
+        ),
+      ),
+    };
+  }
   return {
-    isLeftover,
+    isWarning: false,
     title: {
       both: resolve(
         msg("Your latest instructions, skills and MCP servers did not reach this thread"),

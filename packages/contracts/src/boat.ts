@@ -367,10 +367,11 @@ export type BoatThreadSend = typeof BoatThreadSend.Type;
 
 /**
  * `missing` means that the source could not give the VM its latest version. `not-removed` means that
- * no server is the source any more, and what one brought is still there.
+ * no server is the source any more, and what one brought is still there. `own-claude-settings` means that
+ * the VM has a `settings.json` of its own, so that the user's permission rules do not count there.
  */
 export const BoatAgentFilesProblemKind = readUnknownAs(
-  Schema.Literals(["missing", "not-removed"]),
+  Schema.Literals(["missing", "not-removed", "own-claude-settings"]),
   "missing",
 );
 export type BoatAgentFilesProblemKind = typeof BoatAgentFilesProblemKind.Type;
@@ -1162,6 +1163,10 @@ export const BoatAgentFileLeft = Schema.Struct({
       "environment-value",
       /** This version of T3 Code hands over nothing of this kind. */
       "not-supported",
+      /** Its type is not the one that the agent takes. */
+      "invalid-value",
+      /** An MCP server that only an agent's own settings name. T3 Code hands over those of its list. */
+      "not-in-t3",
       "too-large",
       /** Not under the home folder, so it has no place on a VM. */
       "outside-home",
