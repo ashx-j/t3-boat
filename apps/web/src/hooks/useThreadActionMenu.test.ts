@@ -59,10 +59,12 @@ vi.mock("../state/session", () => ({
   readEnvironmentScopeDenied: (environmentId: string) => !state.granted.has(environmentId),
 }));
 vi.mock("../state/threadWake", () => ({
-  readCanChangeThread: (environmentId: string) => state.granted.has(environmentId),
+  readCanChangeThread: ({ environmentId }: { environmentId: string }) =>
+    state.granted.has(environmentId),
   readSupportsThreadActions: () => true,
   wakeForCommand: () => null,
-  isMachineGone: () => false,
+  isForGoneThread: () => false,
+  isThreadGone: () => false,
 }));
 vi.mock("../boat/cloudThreadMenu", () => ({ readCloudThreadMenu: () => null }));
 vi.mock("../state/entities", () => ({

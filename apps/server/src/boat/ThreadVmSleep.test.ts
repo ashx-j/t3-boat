@@ -100,6 +100,7 @@ const makeVm = Effect.gen(function* () {
     subdomain: null,
     archiveAfter: DateTime.formatIso(DateTime.makeUnsafe(vm.archiveAfter)),
     stoppedAt: null,
+    snapshotCompletedAt: null,
     dataExpiredAt: null,
     error: null,
     stop: vm.stop,

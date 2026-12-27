@@ -109,13 +109,19 @@ const make = Effect.gen(function* () {
     remove: Effect.fn("BoatThreadDeletes.remove")(function* (input) {
       const notSaved = (cause: unknown) =>
         Effect.fail(new BoatDeleteThreadError({ failure: { reason: "not-saved" }, cause }));
-      return yield* dropAll(input, vms.remove(input.environmentId)).pipe(
+      return yield* dropAll(input, vms.remove(input.environmentId, input)).pipe(
         Effect.catchTags({ BoatThreadSendError: notSaved, BoatThreadCopyError: notSaved }),
       );
     }),
     forget: Effect.fn("BoatThreadDeletes.forget")(function* ({ forgetsVm = false, ...input }) {
-      if (!forgetsVm) return yield* copies.remove(input);
       const { environmentId } = input;
+      if (!forgetsVm) {
+        // The VM has deleted the thread, so the message must not stand for it any more.
+        yield* sends
+          .end(input, Effect.void)
+          .pipe(Effect.mapError((cause) => new BoatThreadCopyError({ environmentId, cause })));
+        return yield* copies.remove(input);
+      }
       const forgetVm = Effect.as(vms.forget(environmentId), {
         vm: "kept" as const,
         keptBecause: null,

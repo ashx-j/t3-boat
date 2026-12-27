@@ -13,14 +13,18 @@ import { useNowAfter } from "../hooks/useDeadline";
 import { useClientSettings } from "../hooks/useSettings";
 import { environmentThreadStateAtom, openThreadCopyAtom } from "../state/threads";
 import { formatDayAwareTimestamp } from "../timestampFormat";
-import { awaitsCopiesAtom, copyAskedAtAtom, threadSends } from "./threadSends";
+import { awaitsCopiesAtom, copyAskedAtAtom, lostThreadsAtom, threadSends } from "./threadSends";
 
-/** Whether a thread has something to read without its VM. Null while that is not known yet. */
+/**
+ * Whether a thread has something to read without its VM, or is lost, so that a wake brings nothing.
+ * Null while that is not known yet.
+ */
 export const isReadableAtom = Atom.family((threadKey: string) => {
   const ref = parseScopedThreadKey(threadKey);
   return Atom.make((get): boolean | null => {
     if (ref === null) return false;
     const { environmentId, threadId } = ref;
+    if (get(lostThreadsAtom).includes(threadId)) return true;
     const result = get(environmentThreadStateAtom(environmentId, threadId));
     const state = AsyncResult.getOrElse(result, () => EMPTY_ENVIRONMENT_THREAD_STATE);
     if (Option.isSome(state.data)) return true;

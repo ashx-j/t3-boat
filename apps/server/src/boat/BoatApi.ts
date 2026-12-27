@@ -268,6 +268,8 @@ const BoatSandbox = Schema.Struct({
   archiveAfter: nullable(Schema.String),
   /** When it last stopped, by any cause. Null while it is not stopped. */
   stoppedAt: nullable(Schema.String),
+  /** When the newest snapshot was complete. A resume goes back to it. */
+  snapshotCompletedAt: nullable(Schema.String),
   /** Set once Boat has deleted the disk of a stopped sandbox, which can then never start again. */
   dataExpiredAt: nullable(Schema.String),
   /** The earliest time at which Boat deletes the disk of a stopped sandbox. Only `listSandboxes` asks. */
