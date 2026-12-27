@@ -332,6 +332,7 @@ const makeFakeBoat = Effect.fn("devFakeBoat.make")(function* (options: {
       createdAt: isoTime(sandbox.createdAt),
       archiveAfter: sandbox.archiveAfter === null ? null : isoTime(sandbox.archiveAfter),
       stoppedAt: state === "archived" ? isoTime(sandbox.settlesAt) : null,
+      snapshotCompletedAt: sandbox.snapshot && isoTime(sandbox.snapshot.createdAt),
       dataExpiredAt: null,
       access: "owner",
       environment: ENVIRONMENT,

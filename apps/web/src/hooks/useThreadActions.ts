@@ -29,7 +29,7 @@ import { type M, getMessages, useMessages, msg, part, plural } from "gt-react";
 import { useRouter } from "@tanstack/react-router";
 
 import { deleteCopiesAfterVm, deleteThreadCopies, forgetThreadVm } from "../boat/deleteCloudThread";
-import { isMachineGone, isOnThreadVm, readUnsentSend } from "../boat/threadSends";
+import { isOnThreadVm, isThreadGone, readUnsentSend } from "../boat/threadSends";
 import { getFallbackThreadIdAfterDelete, pinOrderKeyBetween } from "../components/Sidebar.logic";
 import { useComposerDraftStore } from "../composerDraftStore";
 import { environmentSession, readEnvironmentScope } from "../state/session";
@@ -79,7 +79,7 @@ import { useClientSettings } from "./useSettings";
 import * as ThreadUndo from "@t3tools/client-runtime/state/thread-undo";
 import { showThreadUndoNotice } from "./showThreadUndoNotice";
 import { useAtomCommand } from "../state/use-atom-command";
-import { threadTriagePermitted, useOrchestrationCommand } from "../state/use-orchestration-command";
+import { triageGranted, useOrchestrationCommand } from "../state/use-orchestration-command";
 import { useAtomQueryRunner } from "../state/use-atom-query-runner";
 
 export class ThreadArchiveBlockedError extends Schema.TaggedError<ThreadArchiveBlockedError>()(
@@ -354,7 +354,7 @@ export function canTurnThreadIntoProject(threadRef: ScopedThreadRef): boolean {
 }
 
 function threadOperationFailure(target: ScopedThreadRef, m: M) {
-  return readCanChangeThread(target.environmentId)
+  return readCanChangeThread(target)
     ? null
     : AsyncResult.failure(
         Cause.fail(
@@ -387,12 +387,12 @@ export function useThreadActions() {
   const settleThreadMutation = useOrchestrationCommand(
     threadEnvironment.settle,
     { reportFailure: false },
-    threadTriagePermitted,
+    triageGranted,
   );
   const unsettleThreadMutation = useOrchestrationCommand(
     threadEnvironment.unsettle,
     { reportFailure: false },
-    threadTriagePermitted,
+    triageGranted,
   );
   const pinThreadMutation = useOrchestrationCommand(threadEnvironment.pin, {
     reportFailure: false,
@@ -412,12 +412,12 @@ export function useThreadActions() {
   const snoozeThreadMutation = useOrchestrationCommand(
     threadEnvironment.snooze,
     { reportFailure: false },
-    threadTriagePermitted,
+    triageGranted,
   );
   const unsnoozeThreadMutation = useOrchestrationCommand(
     threadEnvironment.unsnooze,
     { reportFailure: false },
-    threadTriagePermitted,
+    triageGranted,
   );
   const markThreadUnread = useMarkThreadUnread();
   const createProjectFromThread = useAtomCommand(projectEnvironment.createFromThread, {
@@ -563,7 +563,7 @@ export function useThreadActions() {
     return archiveResult;
   };
 
-  /** Its VM is gone, so only the user's own machines still have the thread. */
+  /** Its VM is gone or has lost it, so only the user's own machines still have the thread. */
   const deleteGoneThread = async (target: ScopedThreadRef) => {
     const deleted = await deleteThreadCopies(target);
     if (deleted._tag === "Failure") return deleted;
@@ -584,7 +584,7 @@ export function useThreadActions() {
     target: ScopedThreadRef,
     opts: { deletedThreadKeys?: ReadonlySet<string> } = {},
   ) => {
-    if (isMachineGone(target.environmentId)) return deleteGoneThread(target);
+    if (isThreadGone(target)) return deleteGoneThread(target);
     const result = await deleteFromMachine(target, opts);
     if (result._tag === "Success" && isOnThreadVm(target.environmentId)) {
       await deleteCopiesAfterVm(target);
@@ -1311,9 +1311,7 @@ export function useThreadActions() {
   };
 
   const confirmAndDeleteThread = async (target: ScopedThreadRef, knownTitle?: string) => {
-    const permissionFailure = isMachineGone(target.environmentId)
-      ? null
-      : threadOperationFailure(target, m);
+    const permissionFailure = isThreadGone(target) ? null : threadOperationFailure(target, m);
     if (permissionFailure) return permissionFailure;
     const localApi = readLocalApi();
     const resolved = resolveThreadTarget(target);

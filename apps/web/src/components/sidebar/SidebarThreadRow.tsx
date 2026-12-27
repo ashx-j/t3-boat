@@ -77,7 +77,7 @@ import { msg, T, useGT, useMessages, Var, plural, part, n } from "gt-react";
 
 import type { MessageResolver } from "../../i18n/messages";
 
-import { isMachineGoneAtom } from "../../boat/threadSends";
+import { isThreadGoneAtom } from "../../boat/threadSends";
 import { useRightPanelStore } from "../../rightPanelStore";
 import { useOpenPrLink } from "../../lib/openPullRequestLink";
 import { useUiStateStore } from "../../uiStateStore";
@@ -1059,17 +1059,19 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
   } = props;
   const threadRef = scopeThreadRef(thread.environmentId, thread.id);
   const threadKey = scopedThreadKey(threadRef);
-  const canOperateThread = useCanOperateThreads(thread.environmentId);
-  const canTriageThread = !useEnvironmentScopeDenied(
+  const isThreadGone = useAtomValue(isThreadGoneAtom(threadKey));
+  const canOperateThread = useCanOperateThreads(thread.environmentId) && !isThreadGone;
+  const isTriageDenied = useEnvironmentScopeDenied(
     thread.environmentId,
     AuthOrchestrationOperateScope,
   );
-  const isMachineGone = useAtomValue(isMachineGoneAtom(thread.environmentId));
+  const canTriageThread = !isTriageDenied && !isThreadGone;
+  const settlementSupported = props.settlementSupported && !isThreadGone;
   const waitsForSync = useAtomValue(
     threadEnvironment.pendingSyncAtom(thread.environmentId),
     (threads) => threads.has(thread.id),
   );
-  const pendingSync = waitsForSync && !isMachineGone;
+  const pendingSync = waitsForSync && !isThreadGone;
   const { leaseLiveStatus: leased, rowRef: leaseRowRef } = useSidebarRowSubscriptionLease(
     props.isActive,
   );
@@ -1207,7 +1209,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
   };
   const handleKeyDown = (event: ReactKeyboardEvent) => {
     if (event.target !== event.currentTarget) return;
-    if (event.key === "F2" && !isRenaming && readCanChangeThread(threadRef.environmentId)) {
+    if (event.key === "F2" && !isRenaming && readCanChangeThread(threadRef)) {
       event.preventDefault();
       onStartRename(threadRef, thread.title);
       return;
@@ -1218,7 +1220,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
   };
   const handleDoubleClick = (event: ReactMouseEvent) => {
     if (
-      !readCanChangeThread(threadRef.environmentId) ||
+      !readCanChangeThread(threadRef) ||
       isRenaming ||
       event.metaKey ||
       event.ctrlKey ||
@@ -1303,7 +1305,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
   // Closing here, not just masking, keeps the menu from reopening when the button returns.
   if (snoozeMenuOpenRaw && !showSnoozeButton) setSnoozeMenuOpen(false);
   const snoozeMenuOpen = snoozeMenuOpenRaw && showSnoozeButton;
-  const hasStatusSlotControls = props.settlementSupported || showSnoozeButton || hasUnsentDraft;
+  const hasStatusSlotControls = settlementSupported || showSnoozeButton || hasUnsentDraft;
   const jumpHintLabel = snoozeMenuOpen ? null : props.jumpLabel;
   const handlePrClick = (event: ReactMouseEvent<HTMLElement>, targetUrl?: string) => {
     const url = targetUrl ?? pr?.url ?? currentLinkedPr?.url;
@@ -1927,7 +1929,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
     const hoverControlRenders =
       variantAction === "unsnooze"
         ? props.snoozeSupported
-        : props.settlementSupported || (variantAction !== "unsettle" && showSnoozeButton);
+        : settlementSupported || (variantAction !== "unsettle" && showSnoozeButton);
     return (
       <li
         data-thread-item={threadKey}
@@ -2160,7 +2162,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                         onDismissWoke={handleDismissWoke}
                       />
                     ) : null}
-                    {props.settlementSupported ? (
+                    {settlementSupported ? (
                       <SharedTooltipTrigger
                         side="right"
                         render={
@@ -2333,7 +2335,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                         onDismissWoke={handleDismissWoke}
                       />
                     ) : null}
-                    {props.settlementSupported ? (
+                    {settlementSupported ? (
                       <SharedTooltipTrigger
                         side="right"
                         render={

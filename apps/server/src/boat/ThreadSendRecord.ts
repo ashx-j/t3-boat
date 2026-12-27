@@ -33,6 +33,8 @@ export const ThreadSendRecord = Schema.Struct({
    * them once the message is sent, taken back or deleted.
    */
   replacedVms: Schema.optionalKey(Schema.Array(EnvironmentId)),
+  /** Of a discarded one: the branches that its VM can have as they were on this machine. */
+  leftBranches: Schema.optionalKey(Schema.Array(Schema.String)),
   state: Schema.Union([
     Schema.Struct({ phase: Schema.Literal("pending") }),
     Schema.Struct({ phase: Schema.Literal("failed"), failure: BoatThreadSendFailure }),
@@ -62,8 +64,8 @@ export const ThreadSendRecord = Schema.Struct({
         }),
       ),
       /**
-       * The thread's VM can still have the local work of a message that was taken back, and these
-       * branches as they were on this machine then.
+       * The VM can still have the local work of messages that were taken back, and these branches as
+       * they were on this machine then.
        */
       followsDiscarded: Schema.optionalKey(
         Schema.Struct({ branches: Schema.Array(Schema.String) }),

@@ -43,6 +43,7 @@ const makeWorld = Effect.gen(function* () {
   const notAsked = () => Effect.die("Only the work is asked for.");
   const layerCopies = Layer.succeed(BoatThreadCopies.BoatThreadCopies, {
     changes: Stream.never,
+    forcedStops: Stream.never,
     read: notAsked(),
     remove: notAsked,
     forget: notAsked,

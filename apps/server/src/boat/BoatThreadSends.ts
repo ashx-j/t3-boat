@@ -214,6 +214,7 @@ function listed(
     version: _version,
     fingerprint: _fingerprint,
     replacedVms: _replacedVms,
+    leftBranches: _leftBranches,
     payload: _payload,
     state,
     ...send
@@ -610,8 +611,12 @@ const make = Effect.gen(function* () {
     if (record?.state.phase !== "sent" && record?.state.phase !== "discarded") return;
     const age = (yield* Clock.currentTimeMillis) - record.state.at;
     const isDiscarded = record.state.phase === "discarded";
-    const blocksIds = record.state.phase === "sent" || record.state.mayHaveArrived;
-    if (age > (blocksIds ? REMEMBERED_FOR_MS : TAKE_BACK_FOR_MS)) return yield* remove(threadId);
+    // The user can send the message to the same VM much later.
+    const isNeeded =
+      record.state.phase === "sent" ||
+      record.state.mayHaveArrived ||
+      record.leftBranches !== undefined;
+    if (age > (isNeeded ? REMEMBERED_FOR_MS : TAKE_BACK_FOR_MS)) return yield* remove(threadId);
     if (isDiscarded && age > TAKE_BACK_FOR_MS && record.payload !== null) {
       yield* forgetMessage(record);
     }
@@ -734,8 +739,10 @@ const make = Effect.gen(function* () {
     const driver =
       (yield* providers.getProviders).find((provider) => provider.instanceId === instanceId)
         ?.driver ?? null;
-    const previous = yield* current(threadId);
-    const discarded = previous?.payload;
+    const isRepeat = (yield* current(threadId)) !== undefined;
+    const leftBranches = [...(yield* SubscriptionRef.get(sends)).values()].flatMap(({ record }) =>
+      record.environmentId === environmentId ? (record.leftBranches ?? []) : [],
+    );
     const record: ThreadSendRecord = {
       version: 1,
       fingerprint,
@@ -761,15 +768,8 @@ const make = Effect.gen(function* () {
           input.localWork && {
             localWork: { ...input.localWork, branch: packed.branch, start: packed.start },
           }),
-        ...(previous && {
-          followsDiscarded: {
-            branches: [
-              ...(discarded?.followsDiscarded?.branches ?? []),
-              ...(discarded?.localWork?.start && discarded.localWork.branch !== null
-                ? [discarded.localWork.branch]
-                : []),
-            ],
-          },
+        ...((isRepeat || leftBranches.length > 0) && {
+          followsDiscarded: { branches: [...new Set(leftBranches)] },
         }),
       },
     };
@@ -791,9 +791,9 @@ const make = Effect.gen(function* () {
     yield* locks.withLock(input.launch.threadId, accept(input)).pipe(Effect.uninterruptible);
   });
 
-  /** Runs `use` on the send of a VM that is not sent, with no other change to it. */
+  /** Runs `use` on the VM's send that is not sent, with no other change to it. */
   const withSend = Effect.fnUntraced(function* <A>(
-    environmentId: EnvironmentId,
+    { environmentId, threadId }: BoatDiscardSendInput,
     use: (record: ThreadSendRecord) => Effect.Effect<A, BoatThreadSendError>,
   ) {
     yield* Deferred.await(loaded);
@@ -801,7 +801,11 @@ const make = Effect.gen(function* () {
       Effect.map((all) => {
         const found = [...all.values()]
           .map(({ record }) => record)
-          .filter((record) => record.environmentId === environmentId);
+          .filter(
+            (record) =>
+              record.environmentId === environmentId &&
+              (threadId === undefined || record.threadId === threadId),
+          );
         // Another thread can have taken the VM of a discarded one.
         return Option.fromNullishOr(
           found.find(({ state }) => state.phase !== "discarded") ?? found[0],
@@ -810,9 +814,8 @@ const make = Effect.gen(function* () {
       Effect.flatMap(Effect.fromOption),
       Effect.mapError(() => failed("not-found")),
     );
-    const { threadId } = yield* find;
     return yield* locks.withLock(
-      threadId,
+      (yield* find).threadId,
       Effect.gen(function* () {
         const record = yield* find;
         if (record.state.phase === "sent") return yield* failed("sent");
@@ -825,7 +828,7 @@ const make = Effect.gen(function* () {
     input: BoatRetrySendInput,
     asked: boolean,
   ) {
-    yield* withSend(input.environmentId, (record) =>
+    yield* withSend(input, (record) =>
       Effect.gen(function* () {
         const { payload, state } = record;
         if (state.phase === "discarded") return yield* failed("discarded");
@@ -913,7 +916,7 @@ const make = Effect.gen(function* () {
 
   const discard = Effect.fn("BoatThreadSends.discard")(function* (input: BoatDiscardSendInput) {
     if (input.onlyPacking) return yield* stopPacking(input.environmentId);
-    return yield* withSend(input.environmentId, ({ threadId }) =>
+    return yield* withSend(input, ({ threadId }) =>
       Effect.gen(function* () {
         yield* FiberMap.remove(deliveries, threadId);
         const record = yield* current(threadId);
@@ -930,9 +933,15 @@ const make = Effect.gen(function* () {
           const launch = withNewUploads(payload.launch);
           const mayHaveArrived = arrived === null;
           const at = yield* Clock.currentTimeMillis;
+          const { branch = null, start = null } = payload.localWork ?? {};
+          const leftBranches = [
+            ...(payload.followsDiscarded?.branches ?? []),
+            ...(branch !== null && start !== null ? [branch] : []),
+          ];
           // Last, because the message must stay in the list until the user has all of it.
           const discarded = save({
             ...record,
+            ...(leftBranches.length > 0 && { leftBranches }),
             state: { phase: "discarded", at, mayHaveArrived },
             payload: { ...payload, launch },
           });

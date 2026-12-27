@@ -179,7 +179,7 @@ import { threadEnvironment } from "../state/threads";
 import { useOlderSettledShelf, useOlderSettledShelfGrowth } from "../state/olderSettledShelf";
 import { useThreadSearch } from "../state/queries";
 import { useCanOperateThreads } from "../state/machineSleep";
-import { isMachineGone, readCanChangeThread, readSupportsThreadActions } from "../state/threadWake";
+import { isThreadGone, readCanChangeThread, readSupportsThreadActions } from "../state/threadWake";
 import { threadTriagePermitted, useOrchestrationCommand } from "../state/use-orchestration-command";
 import { readEnvironmentScope, useEnvironmentsWithScope } from "../state/session";
 import { appAtomRegistry } from "../rpc/atomRegistry";
@@ -970,23 +970,21 @@ function useSidebarLookups(excludedEnvironmentIds: ReadonlySet<EnvironmentId>) {
 }
 
 function canOperateThreads(
-  threads: ReadonlyArray<Pick<SidebarThreadSummary, "environmentId">>,
+  threads: ReadonlyArray<Pick<SidebarThreadSummary, "environmentId" | "id">>,
   triage = false,
 ): boolean {
-  return threads.every((thread) =>
-    triage
-      ? threadTriagePermitted(thread.environmentId)
-      : readCanChangeThread(thread.environmentId),
+  return threads.every(({ environmentId, id }) =>
+    (triage ? threadTriagePermitted : readCanChangeThread)(scopeThreadRef(environmentId, id)),
   );
 }
 
-/** Without the threads whose VM is gone, which only the user's own machines have to delete. */
-const deletedOnServer = <T extends Pick<SidebarThreadSummary, "environmentId">>(
+/** Without the threads whose VM is gone or has lost them, which only the user's own machines have to delete. */
+const deletedOnServer = <T extends Pick<SidebarThreadSummary, "environmentId" | "id">>(
   threads: ReadonlyArray<T>,
-) => threads.filter(({ environmentId }) => !isMachineGone(environmentId));
+) => threads.filter(({ environmentId, id }) => !isThreadGone(scopeThreadRef(environmentId, id)));
 
 function checkThreadOperations(
-  threads: ReadonlyArray<Pick<SidebarThreadSummary, "environmentId">>,
+  threads: ReadonlyArray<Pick<SidebarThreadSummary, "environmentId" | "id">>,
   triage = false,
   m: M,
 ): boolean {
@@ -1832,7 +1830,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
 
   // The ref write stops the compiler memoizing this, and every row receives it.
   const startThreadRename = useStableCallback((threadRef: ScopedThreadRef, title: string) => {
-    if (!readCanChangeThread(threadRef.environmentId)) return;
+    if (!readCanChangeThread(threadRef)) return;
     setRenamingThreadRef(threadRef);
     setRenamingTitle(title);
     renamingOriginalTitleRef.current = title;
@@ -1841,7 +1839,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   const commitThreadRename = (threadRef: ScopedThreadRef, title: string) => {
     const originalTitle = renamingOriginalTitleRef.current;
     void (async () => {
-      if (!readCanChangeThread(threadRef.environmentId)) return;
+      if (!readCanChangeThread(threadRef)) return;
       const trimmed = title.trim();
       setRenamingThreadRef(null);
       if (trimmed.length === 0) {
@@ -3450,8 +3448,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
           api.contextMenu.show(
             buildSidebarThreadMenuItems(
               {
-                canOperate: readCanChangeThread(threadRef.environmentId),
-                canTriage: threadTriagePermitted(threadRef.environmentId),
+                canOperate: readCanChangeThread(threadRef),
+                canTriage: threadTriagePermitted(threadRef),
                 ...(readEnvironmentThreadGroupsEnabled(thread.environmentId)
                   ? { grouped: !!thread.group }
                   : {}),

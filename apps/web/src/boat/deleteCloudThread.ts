@@ -6,6 +6,7 @@ import {
 import { isThreadMachine } from "@t3tools/client-runtime/boat/thread-machines";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { BoatDeleteThreadCopyInput } from "@t3tools/contracts/boat";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { isListedThreadLineage } from "@t3tools/contracts/orchestrationV2";
 import * as Cause from "effect/Cause";
@@ -49,13 +50,16 @@ const readKeepers = () =>
     },
   );
 
-const copiesOf = ({ environmentId, threadId }: ScopedThreadRef) => ({
+const copiesOf = (
+  { environmentId, threadId }: ScopedThreadRef,
+  options: Pick<BoatDeleteThreadCopyInput, "keepsWork"> = {},
+) => ({
   keepers: readKeepers(),
   deleteCopy: async (hostId: EnvironmentId) => {
     const result = await runAtomCommand(
       appAtomRegistry,
       boatEnvironment.deleteThreadCopy,
-      { environmentId: hostId, input: { environmentId, threadId } },
+      { environmentId: hostId, input: { environmentId, threadId, ...options } },
       QUIET,
     );
     return result._tag === "Failure" ? result : null;
@@ -85,6 +89,25 @@ export async function deleteCopiesAfterVm(target: ScopedThreadRef) {
       title: m(msg("One of your machines may still have a copy of the thread")),
       description: m(msg("Other devices can show it again.")),
     }),
+  );
+}
+
+/**
+ * Deletes what the user's machines keep of a thread that somebody deleted on its VM while they were away.
+ * A copy with work that GitHub lacks stays, because nobody was asked about losing that.
+ */
+export function startForgettingDeletedThreads(): () => void {
+  const handled = new Set<string>();
+  return appAtomRegistry.subscribe(
+    sentThreads.deletedOnVmAtom,
+    (deleted) => {
+      for (const ref of deleted) {
+        if (handled.has(ref.threadId)) continue;
+        handled.add(ref.threadId);
+        void deleteLeftCopies(copiesOf(ref, { keepsWork: true }));
+      }
+    },
+    { immediate: true },
   );
 }
 
