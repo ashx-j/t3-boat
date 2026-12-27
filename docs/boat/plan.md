@@ -41,11 +41,12 @@ themselves yet. Boat's auto-stop ends them.
     with the fork's own build.
 
 - [ ] **1.3 The fork ships its own server.** `.github/workflows/boat-release.yml` builds and
-      publishes it, and building.md says how to cut a build. The server, the command line, the
-      service and the installers download only from this repository, and design.md has the version
-      rules. Left for a VM: install a build of `cloud-threads` on a new VM, check `t3 --version`,
-      run `t3 service install`, and check that it starts the installed version. With a second,
-      higher version published, check that the server updates itself to it.
+      publishes it, and building.md says how to cut a build. The server, the command line and
+      the service download only from this repository. The install scripts are upstream's and do so
+      only with the address that building.md names. design.md has the version rules. Left for a VM:
+      install a build of `cloud-threads` on a new VM, check `t3 --version`, run `t3 service install`,
+      and check that it starts the installed version. With a second, higher version published, check
+      that the server updates itself to it.
 
 - [x] **1.4 Boat client and key.**
   - `apps/server/src/boat/` gets an Effect service for Boat's API with the calls the design
@@ -330,6 +331,9 @@ Each gets its steps when its turn comes. This is what is known now.
   (`apps/server/src/provider/ModelManifest.ts`), the desktop update links, the install commands the
   web app shows (`apps/web/src/components/InstallT3Commands.tsx`) and the one in the SSH error
   (`packages/ssh/src/tunnel.ts`).
+- The README, `docs/user/install.md`, `npx t3 triage` and `sudo npx t3 browser setup` also install or
+  run the official build. The fallback `npx t3@<version>` in `versionSkew.ts` fails for a fork
+  version, because npm has none.
 - The mobile apps and the desktop app's SSH setup now look for releases in this repository. The
   mobile apps could offer a stock server a fork version, and SSH setup with a plain version finds no
   archive. Choose the repository by version before either ships.

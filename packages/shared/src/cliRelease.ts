@@ -42,7 +42,7 @@ export function cliArchiveFileName(version: string, platformKey: CliArchivePlatf
   return `t3-${version}-${platformKey}.${platformKey.startsWith("win32") ? "zip" : "tar.gz"}`;
 }
 
-const CLI_RELEASE_DEFAULT_BASE_URL = `https://github.com/${CLI_RELEASE_REPOSITORY}/releases/download`;
+export const CLI_RELEASE_DEFAULT_BASE_URL = `https://github.com/${CLI_RELEASE_REPOSITORY}/releases/download`;
 
 export function cliReleaseDownloadBaseUrl(
   version: string,
@@ -111,6 +111,13 @@ export function leavesFork(fromVersion: string, toVersion: string): boolean {
 /** The install script of release `version`, read from its tag. t3.codes serves upstream's. */
 export function cliInstallScriptUrl(version: string, script: "install.sh" | "install.ps1"): string {
   return `https://raw.githubusercontent.com/${CLI_RELEASE_REPOSITORY}/v${version}/scripts/${script}`;
+}
+
+/** Installs release `version`. The scripts are upstream's and download from there without the base URL. */
+export function cliInstallCommand(version: string, shell: "sh" | "powershell"): string {
+  return shell === "powershell"
+    ? `$env:${CLI_RELEASE_BASE_URL_ENV}="${CLI_RELEASE_DEFAULT_BASE_URL}"; $env:T3CODE_VERSION="${version}"; irm ${cliInstallScriptUrl(version, "install.ps1")} | iex`
+    : `curl -fsSL ${cliInstallScriptUrl(version, "install.sh")} | ${CLI_RELEASE_BASE_URL_ENV}=${CLI_RELEASE_DEFAULT_BASE_URL} T3CODE_VERSION=${version} sh`;
 }
 
 /** The desktop update track a build belongs to. Preview builds have no feed and read as Stable. */
