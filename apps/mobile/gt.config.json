@@ -9,7 +9,7 @@
     "!../../packages/{client-runtime,shared}/src/**/*.test.{ts,tsx}",
     "!**/*.test.{ts,tsx}",
     "!../mobile-nitro/src/**/*.test.{ts,tsx}",
-    "!../../packages/client-runtime/src/boat/**",
+    "!../../packages/client-runtime/src/boat/**/*.{ts,tsx}",
     "!../../packages/client-runtime/src/state/boat.ts",
     "!../../packages/client-runtime/src/connection/machineSleep.ts"
   ],

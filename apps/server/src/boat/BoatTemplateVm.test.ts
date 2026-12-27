@@ -76,6 +76,7 @@ const withBoat = (
   const sandboxes = new Map(Object.entries(existing));
   /** What each reference to a secret store leads to. */
   const secrets = new Map<string, string>();
+  const commandEnvs: Array<Readonly<Record<string, string>> | undefined> = [];
   let created = 0;
   const view = (id: string) => ({
     id,
@@ -106,6 +107,7 @@ const withBoat = (
       } else if (action === "commands" && body.env?.["T3_CHECK_SCRIPT"] !== undefined) {
         answer = { ...installed, stdout: `t3-check:${check()}\n` };
       } else if (action === "commands") {
+        commandEnvs.push(body.env);
         answer = yield* runCommand(body.stdin);
       } else if (request.method === "POST") {
         const newId = `new-${++created}`;
@@ -163,7 +165,7 @@ const withBoat = (
     Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "t3-boat-template-" })),
     Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
   );
-  return { sandboxes, secrets, layer };
+  return { sandboxes, commandEnvs, secrets, layer };
 };
 
 /** The first state with this status that a new subscriber sees. */
@@ -200,6 +202,10 @@ it.effect(
         const { setUp, find } = yield* BoatTemplateVm.BoatTemplateVm;
         yield* setUp();
         yield* Deferred.await(running);
+        assert.strictEqual(
+          boat.commandEnvs[0]?.["T3_RELEASES_URL"],
+          "https://github.com/ashx-j/t3-boat/releases/download",
+        );
         yield* setUp();
         assert.deepEqual((yield* Effect.flip(find)).failure, { reason: "template-outdated" });
         assert.deepEqual(boat.sandboxes.get("new-1")?.labels, {

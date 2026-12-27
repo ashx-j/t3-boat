@@ -44,15 +44,22 @@ conflicts in every language at the next sync.
 - Boat's texts on the web have catalogs of their own, `boat.<locale>.json`. `gt.boat.config.json` lists
   the files they come from, and `gt.config.json` leaves the same files out. A text in one of the
   `boat` folders lands there by itself. `vp run i18n:generate` in `apps/web` writes both. Add a new
-  file outside of those folders to both lists.
+  file outside of those folders to both lists, and to the list of `apps/mobile/gt.config.json` if it
+  is in `client-runtime`. When upstream adds a language, add it to `gt.boat.config.json` too.
+  `vp run i18n:check` fails while a list lacks an entry.
+- `gt` does not carry a translation from one catalog to the other, and the check does not notice. Copy
+  the translations over by key, in every language, in 2 cases. A Boat text moves to a file on the
+  other side. Or a file of upstream starts to use a text that so far only Boat had, because the
+  English placeholder in the shared catalog then replaces Boat's translation.
 - A text in one of upstream's files stays in the shared catalogs, after the text before it in the
   source. If it lands at the end of `en.json`, move its line up in every language. `gt` keeps the
   order it finds.
 - If a sync still conflicts in a catalog, take upstream's version, run `vp run i18n:generate` and
   translate the keys that it adds again from the version before the sync.
-- The mobile catalogs leave Boat's texts out. `vp run i18n:check` fails once a mobile app imports Boat
-  code. Then remove the Boat lines from `apps/mobile/gt.config.json` and the check in
-  `scripts/lib/boat-texts.ts`, regenerate and translate.
+- The mobile catalogs leave Boat's texts out. `vp run i18n:check` fails once a file of a mobile app
+  imports Boat code. Then remove all Boat lines from `apps/mobile/gt.config.json`, regenerate and
+  translate. The check sees only direct imports. If shared code that mobile shows starts to return a
+  Boat text, do the same without waiting for it.
 
 ## Which of upstream's rules apply
 
@@ -92,8 +99,9 @@ curl -fsSL "https://raw.githubusercontent.com/ashx-j/t3-boat/v$version/scripts/i
   T3CODE_VERSION="$version" sh
 ```
 
-`install.sh` and `install.ps1` are upstream's files, unchanged, so without `T3CODE_RELEASE_BASE_URL`
-they look for the version in upstream's releases and fail with a 404. Code that prints an install
+`install.sh` and `install.ps1` are upstream's files, unchanged, so they need both variables.
+Without `T3CODE_VERSION` and the address they install upstream's official build, also over a build of
+this fork. With only the version of a fork build they fail with a 404. Code that prints an install
 command takes it from `cliInstallCommand`. `t3 update`, the update of a running server and
 `t3 service install` don't use these scripts and know this fork's releases by themselves.
 

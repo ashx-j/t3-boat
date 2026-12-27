@@ -12,7 +12,7 @@ import * as Argument from "effect/cli/Argument";
 import * as Command from "effect/cli/Command";
 import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
-import { catalogsOf, mobileLacksBoatTexts } from "./lib/boat-texts.ts";
+import { catalogsOf, checkBoatTexts } from "./lib/boat-texts.ts";
 
 const APPS = ["apps/web", "apps/mobile", "apps/desktop"] as const;
 
@@ -60,7 +60,7 @@ export const checkCatalogs = Effect.fn("i18nCheck")(function* (apps: ReadonlyArr
     }
   });
   yield* Effect.forEach(catalogsOf(apps), check, { concurrency: "unbounded", discard: true });
-  if (apps.includes("apps/mobile") && (yield* mobileLacksBoatTexts(root))) failed = true;
+  if (!(yield* checkBoatTexts(root))) failed = true;
 
   if (failed) {
     if (drifted) {

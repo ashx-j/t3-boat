@@ -10,12 +10,13 @@ interface Catalog {
 // English is the source text, so it never loads a chunk.
 async function loadTranslations(locale: string): Promise<unknown> {
   if (locale === DEFAULT_LOCALE) return {};
-  const [boat, main]: [Catalog, Catalog] = await loadOptionalChunk(() =>
-    Promise.all([
-      import(`./translations/boat.${locale}.json`),
-      import(`./translations/${locale}.json`),
-    ]),
-  );
+  // One guard each, because it covers only the first failure of what it loads.
+  const [boat, main]: [Catalog, Catalog] = await Promise.all([
+    loadOptionalChunk(() => import(`./translations/boat.${locale}.json`)).catch(() => ({
+      default: {},
+    })),
+    loadOptionalChunk(() => import(`./translations/${locale}.json`)),
+  ]);
   return { ...boat.default, ...main.default };
 }
 
