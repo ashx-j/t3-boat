@@ -451,8 +451,18 @@ Proposed:
   see the exit code.
 - Environment variables go into Boat's environment, which puts them on every VM. T3 never copies
   a variable from the user's machine by itself, because it cannot tell which ones are secrets.
-- A check runs a cheap agent thread on the template, walks every skill and MCP server, and lists
-  what is missing.
+- The check of the tools is an ordinary cloud thread. A button on the Cloud page opens a draft with the
+  message in it, and an agent on a fresh VM tries what each skill, subagent and MCP server needs and names
+  the setup command for what is missing. T3 does not read the answer. The user sees the cost before it
+  starts, can check Claude and Codex each with its own files, and can go on asking in the thread.
+- That draft starts no VM before the user sends it, because its text is not theirs. It takes no local
+  work along, and stays in Cloud when the user picks another project that can run there. On their own
+  machine the answer would say nothing about a VM.
+- T3 never starts the check by itself, also not after a setup, because it uses the user's plan.
+- The message sends the agent to `t3_mcp_servers_read` for the MCP servers, which hides their secrets, and
+  away from configuration files. Asked to print only the names in such a file, Codex once printed all of
+  it, token included, and the output of a command stays in the thread. On a VM, the secret of a server
+  from home is only in T3's secret store.
 
 ## Sending a thread
 

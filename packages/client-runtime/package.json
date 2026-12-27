@@ -171,6 +171,7 @@
     "./boat/thread-machines": "./src/boat/threadMachines.ts",
     "./boat/thread-sends": "./src/boat/threadSends.ts",
     "./boat/thread-vm-sleep": "./src/boat/threadVmSleep.ts",
+    "./boat/tool-check": "./src/boat/toolCheck.ts",
     "./state/machine-sleep": "./src/state/machineSleep.ts",
     "./state/device": "./src/state/device.ts",
     "./state/deviceHubAccess": "./src/state/deviceHubAccess.ts",
