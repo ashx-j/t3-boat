@@ -100,8 +100,7 @@ const prepareTemplate = Effect.fn("devBoat.prepareTemplate")(function* (input: {
   readonly webUrl: string;
   readonly version: string;
   readonly agentSource: string;
-  readonly idleSeconds: number;
-  readonly waitingSeconds: number;
+  readonly serviceEnv: string;
 }) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -146,9 +145,7 @@ const prepareTemplate = Effect.fn("devBoat.prepareTemplate")(function* (input: {
   yield* write(".ascii/host", FAKE_VM_HOST, 0o755);
   yield* write(
     ".t3/service.env",
-    `${FAKE_VM_SERVICE_ENV}T3_BOAT_IDLE_STOP_SECONDS=${input.idleSeconds}
-T3_BOAT_WAITING_STOP_SECONDS=${input.waitingSeconds}
-`,
+    `${FAKE_VM_SERVICE_ENV}${input.serviceEnv}`,
     0o600,
   );
   yield* write(".t3/userdata/settings.json", yield* encodeJson(REPLAY_ONLY_SETTINGS), 0o600);
@@ -218,7 +215,11 @@ const startDevBoat = Effect.fn("devBoat.start")(function* (input: {
       yield* fs.writeFileString(target, contents, { mode: file.endsWith(".sh") ? 0o755 : 0o644 });
     }
   }
+  const serviceEnv = `T3_BOAT_IDLE_STOP_SECONDS=${input.idleSeconds}
+T3_BOAT_WAITING_STOP_SECONDS=${input.waitingSeconds}
+`;
   yield* serveFakeBoat({
+    service: { webUrl, serviceEnv, settings: yield* encodeJson(REPLAY_ONLY_SETTINGS) },
     stateDirectory: boatDirectory,
     port: input.port,
     startSeconds: input.startSeconds,
@@ -231,8 +232,7 @@ const startDevBoat = Effect.fn("devBoat.start")(function* (input: {
       webUrl,
       version: input.templateVersion,
       agentSource: (yield* fs.readFileString(environmentIdFile)).trim(),
-      idleSeconds: input.idleSeconds,
-      waitingSeconds: input.waitingSeconds,
+      serviceEnv,
     });
   }
 
@@ -321,7 +321,7 @@ const command = Command.make(
     ),
     withoutTemplate: Flag.Boolean("without-template").pipe(
       Flag.withDescription(
-        "Start without a template, to set one up in Settings > Cloud. Its VMs have no Replay provider.",
+        "Start without a template, to set one up in Settings > Cloud.",
       ),
       Flag.withDefault(false),
     ),

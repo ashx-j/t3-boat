@@ -1858,6 +1858,13 @@ const SETTINGS_SEARCH_ITEMS = [
     environmentOnly: true,
   },
   {
+    id: "cloud-setup-commands",
+    title: msg("Setup commands"),
+    to: "/settings/cloud",
+    searchTerms: [msg("cloud install tools packages template vm script")],
+    environmentOnly: true,
+  },
+  {
     id: "cloud-agent-files",
     title: msg("Instructions, skills and MCP servers"),
     to: "/settings/cloud",

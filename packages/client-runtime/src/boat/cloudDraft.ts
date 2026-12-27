@@ -67,18 +67,22 @@ export function isOnGitHub(identity: RepositoryIdentity | null | undefined): boo
 export interface CloudHost extends ScopedProjectRef {
   readonly isPrimary: boolean;
   /** Null when it cannot start VMs, or its answer is still on the way. */
-  readonly template: BoatTemplate["status"] | null;
-  readonly outdated: boolean;
+  readonly template: BoatTemplate | null;
 }
+
+/** Whether cloud threads are set up, also while a new setup is on its way to replace that one. */
+export const isCloudSetUp = (template: BoatTemplate | null) =>
+  template?.status === "ready" ||
+  (template?.status === "building" && template.replacesUsable === true);
 
 /** The machine that starts a draft's VM: one whose template is current, the draft's own first, then the primary. */
 export function selectCloudHost(
   hosts: ReadonlyArray<CloudHost>,
   draftEnvironmentId: EnvironmentId | null,
 ): CloudHost | null {
-  const able = hosts.filter((host) => host.template === "ready");
+  const able = hosts.filter((host) => isCloudSetUp(host.template));
   const rank = (host: CloudHost) =>
-    (host.outdated ? 4 : 0) +
+    (host.template?.status === "ready" && host.template.outdated ? 4 : 0) +
     (host.environmentId === draftEnvironmentId ? 0 : host.isPrimary ? 1 : 2);
   return [...able].sort((left, right) => rank(left) - rank(right))[0] ?? null;
 }
