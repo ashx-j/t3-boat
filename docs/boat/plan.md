@@ -138,7 +138,9 @@ the app says "asleep" in between.
 - [x] **2.5 Check on real VMs.** The ninth round in design.md has the results.
       `T3_BOAT_IDLE_STOP_SECONDS`, `T3_BOAT_WAITING_STOP_SECONDS`, `T3_BOAT_SILENT_STOP_SECONDS` and
       `T3_BOAT_AUTO_STOP_SECONDS` in the environment of the VM's T3 service shorten the timers.
-  - Not seen yet: whether a T3 run counts as use for Boat after a stop that ended as `failed`. If
+  - Open: a click on "Approve" during a cold wake has no effect and no message of its own. Find
+    out what the VM answers, and whether the user needs to be told more than the notice in the thread.
+  - Open: whether a T3 run counts as use for Boat after a stop that ended as `failed`. If
     not, Boat keeps trying to stop a VM that works again.
 
 ## Milestone 3: send and leave

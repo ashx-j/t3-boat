@@ -425,11 +425,11 @@ Proposed:
   dead.
 - Just before the stop, the server holds new commands from clients and looks once more. The hold
   lasts until Boat reports how the stop ended, at most 10 minutes. Boat allows 1 minute for the
-  pre-stop file and retries a failed save for 5. A command
-  that it holds is not confirmed, so the client sends it again after a cold wake. Work from a timer,
-  a watched PR or an agent's tool call is not held. If it starts in the last second, the stop
-  freezes it, and after a cold wake it is recovered as after a restart of the server. Boat has no
-  way to take back a stop from inside the VM.
+  pre-stop file and says that it retries a failed save for 5. Its storage failed once, and stops
+  then stayed open for more than 7 minutes. A command that it holds is not confirmed, so the client
+  sends it again after a cold wake. Work from a timer, a watched PR or an agent's tool call is not
+  held. If it starts in the last second, the stop freezes it, and after a cold wake it is recovered
+  as after a restart of the server. Boat has no way to take back a stop from inside the VM.
 - `~/.boat/pre-stop` only runs `sync`. A commit is in SQLite's log file by then, SQLite reads that
   log when it next opens the database, and an exact stop saves both files from the same moment. A
   checkpoint there would need a second program that writes to the database of a running server. The
@@ -457,9 +457,9 @@ Proposed:
   VM, and never while all VMs are connected. It does not try to connect to a VM that rests.
 - A stopping VM holds a message without an answer, so the app waits up to 12 minutes for it instead
   of 1. When the connection ends, the app wakes the VM and sends the message again with the same
-  command id. Answers and approvals do the same. A message that was never sent goes back to the
-  composer when the wake fails. One that may have arrived waits for the user to try again. Its draft
-  stays saved until the VM confirms, so a reload keeps the text.
+  command id. Answers and approvals do the same, but a cold wake ends an approval. A message that
+  was never sent goes back to the composer when the wake fails. One that may have arrived waits for
+  the user to try again. Its draft stays saved until the VM confirms, so a reload keeps the text.
 - A VM that no reachable machine finds in Boat's list counts as gone, until another of the user's
   machines connects and is asked too. This assumes that all of the user's machines use one Boat
   account.
@@ -748,12 +748,12 @@ An eighth round on 2026-12-27 ran the whole flow from the web app on Boat 3 time
   have them open and for new ones alike, so 2 programs see the same database.
 
 A ninth round on 2026-12-27 checked sleep and wake from the web app, with release
-`0.1.18-boat.1.rc.3`, Haiku and limits of 1 to 5 minutes instead of the real ones. It used about 35
-minutes of `small` VM time on 2 VMs.
+`0.1.18-boat.1.rc.3` on the VMs and Haiku. The VMs stopped after 1 minute of Idle and 2 of Waiting. It
+used about 35 minutes of `small` VM time on 2 VMs.
 
 | Step                                       | Time       |
 | ------------------------------------------ | ---------- |
-| Stop while Boat had no trouble             | 10 to 13 s |
+| Stop, without the slow ones below          | 10 to 13 s |
 | Warm wake by opening the thread, connected | 7 s        |
 | Cold wake by opening the thread, connected | 30 to 34 s |
 | Open the thread while the VM stops, usable | 5 s        |
@@ -762,17 +762,20 @@ minutes of `small` VM time on 2 VMs.
 - A warm wake kept the boot id and the T3 process. A cold wake 12 minutes after the stop had a new
   boot id, and T3 started by itself. The auto-stop was 1 hour ahead after both.
 - A question stayed open across a cold wake under "Cancelled because the server restarted before the
-  provider work completed." The answer started a run that knew the conversation.
+  provider work completed." An answer given after the wake started a run that knew the conversation.
 - A pending approval was gone after a cold wake, with the same notice. A click on "Approve" during the
-  wake did nothing and showed no error. "Try that command again." brought the approval back.
+  wake did nothing, and only that notice told the user. "Try that command again." brought the approval
+  back.
+- A message typed and sent during a warm wake arrived once.
 - A VM slept with a task scheduled for 02:03:00. The user's server woke it at 02:03:02, after 16
   minutes of sleep, and the task ran once.
-- A wake during a stop got the same machine back. Boat then reports the stop as `superseded`.
-- Boat's storage answered 503 for about 10 minutes. Stops stayed `pending` that long, and the VMs were
-  saved and stopped once it recovered. A later stop took 2 minutes for no visible reason. Nothing was
-  lost.
-- An agent's `t3_cloud_thread_start` kept quotes, backticks, backslashes, umlauts and line breaks.
-  Without a model it started the VM before it said that the project has no default one.
+- A wake during a stop got the same machine back, twice. Boat then reports the stop as `superseded`,
+  and T3 on the VM noticed the wake.
+- Boat's storage answered 503 for about 10 minutes. One stop was still `pending` after 7 minutes, when
+  a wake ended it, and the next one was done after 5.5. A later stop took 2 minutes for no visible
+  reason. Nothing was lost.
+- An agent's `t3_cloud_thread_start` kept quotes, backticks, backslashes, umlauts and line breaks. This
+  was the first version of the tool, which used `t3 thread start`.
 - After a warm wake the connection dropped once for 5 seconds.
 
 ### From Boat's docs, not tested
@@ -789,8 +792,8 @@ minutes of `small` VM time on 2 VMs.
   its command history. It keeps the output for 24 hours.
 - A resume without `ttlSeconds` keeps the stored length and sets the deadline to that long from the
   resume.
-- A resume during a stop takes the same machine back, and the stop ends as `superseded`. If Boat
-  cannot do that, it answers `409` with the code `sandbox_stopping`.
+- If Boat cannot take the machine back during a stop, a resume gets `409` with the code
+  `sandbox_stopping`.
 - A create, a fork and a resume each count as a start. A resume that takes back the kept machine does
   not. A trial has 75 starts a day.
 - An idempotency key counts for 24 hours. The same key with another request is refused.
@@ -838,10 +841,8 @@ Read on 2026-12-26 in T3 Code's main branch.
 
 ### Not tested yet
 
-- A VM that stops itself: which boot id and wall clock its server sees after each kind of wake, and
-  whether Boat reports the finished stop to it. This was only run against the fake Boat, which
-  cannot freeze a process.
-- Answering a question while the VM is asleep.
+- A stop that Boat cannot finish within 10 minutes. The VM's server then takes new work, and Boat may
+  still freeze it.
 - Why the T3 service restarted once right after a fork.
 - A wake within 10 minutes that lands on a different machine. Boat says it usually returns the
   same one, so T3 has to handle the cold case every time.
