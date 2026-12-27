@@ -238,8 +238,12 @@ that never paired with the VM. design.md has the decisions under "Finished threa
       `branch` of the answer. With `created` false it was there already. With `isNewest` false the VM
       has or may have newer work.
     - `BoatThreadBranchError` has a `failure.reason` for each refusal. `not-here-yet` and
-      `github-unreachable` are worth another try.
+      `github-unreachable` are worth another try, and `checkout-behind` is after a `git fetch`.
+    - Show the repository next to the button, because the VM names it. Say that the branch comes from the
+      VM unchecked, because a checkout can run what is in it.
     - The call waits up to 30 seconds for newer work.
+  - Not done: the unpacked bundle can take about 1 GB of the server's disk until the call ends.
+  - Not done: with `core.hooksPath` inside the repository, a checkout of the branch runs the branch's hooks.
 
 - [ ] **4.4 Threads and VMs go away.** Deleting a thread deletes its VM. The notes about deleted threads
       and other records that have expired go away. Work that the user adds to a deleted thread cannot

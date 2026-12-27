@@ -214,6 +214,12 @@ export class BoatThreadCopies extends Context.Service<
   }
 >()("t3/boat/BoatThreadCopies") {}
 
+/** A text of a VM's choice on one line, without characters that hide or reorder what follows. */
+const shown = (text: string, maxLength: number) =>
+  text
+    .replace(/[\p{Cc}\p{Zl}\p{Zp}\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069]+/gu, " ")
+    .slice(0, maxLength);
+
 const unlessLarge = <A>(value: A) =>
   JSON.stringify(value ?? null).length <= MAX_VALUE_LENGTH ? value : undefined;
 
@@ -512,10 +518,10 @@ const make = Effect.gen(function* () {
     // GitHub has all of it now, or the thread dropped it.
     const summary = {
       ...work,
-      branch: work.branch?.slice(0, MAX_TITLE_LENGTH) ?? null,
+      branch: work.branch && shown(work.branch, MAX_TITLE_LENGTH),
       leftOut: work.leftOut.slice(0, MAX_LEFT_OUT).map((entry) => ({
         ...entry,
-        paths: entry.paths.slice(0, NAMED_PATHS).map((name) => name.slice(0, MAX_PATH_CHARS)),
+        paths: entry.paths.slice(0, NAMED_PATHS).map((name) => shown(name, MAX_PATH_CHARS)),
       })),
     };
     if (work.state === "none") return { summary, wanted: null, held: null };
@@ -574,10 +580,10 @@ const make = Effect.gen(function* () {
     savedAt: DateTime.Utc,
   ) => ({
     threadId: thread.id,
-    title: thread.title.slice(0, MAX_TITLE_LENGTH),
+    title: shown(thread.title, MAX_TITLE_LENGTH),
     projectId: project.id,
-    projectTitle: project.title.slice(0, MAX_TITLE_LENGTH),
-    repository: repository.slice(0, MAX_TITLE_LENGTH),
+    projectTitle: shown(project.title, MAX_TITLE_LENGTH),
+    repository: shown(repository, MAX_TITLE_LENGTH),
     outcome: thread.outcome,
     needsAnswer: thread.needsAnswer,
     endedAt: thread.endedAt && DateTime.formatIso(DateTime.min(thread.endedAt, savedAt)),
@@ -1034,6 +1040,18 @@ const make = Effect.gen(function* () {
           ),
         ),
       ),
+    ),
+    forkParked,
+  );
+
+  // Nothing else asks before Boat's next list, and the Cloud page would go on about the old key.
+  yield* settings.streamChanges.pipe(
+    Stream.runForEach(() =>
+      Effect.gen(function* () {
+        if ((yield* SubscriptionRef.get(halt)) === null) return;
+        yield* readHalt;
+        if ((yield* SubscriptionRef.get(halt)) === null) yield* Effect.ignore(vms.read);
+      }),
     ),
     forkParked,
   );

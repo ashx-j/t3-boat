@@ -24,13 +24,12 @@ const MAX_BRANCHES_OF_A_NAME = 100;
 /** A small file can unpack into any size, or into a folder that contains itself many times. */
 const MAX_OBJECTS = 200_000;
 const MAX_UNPACKED_BYTES = 1024 * 1024 * 1024;
-/** The modes in Git's list of changes. */
-const DELETED = "000000";
-const SUBMODULE = "160000";
+/** In Git's list of changes: nothing, a folder and a submodule. */
+const NO_FILE = new Set(["000000", "040000", "160000"]);
 /** Git reads a file above this in pieces and not at once. */
 const BIG_FILE_BYTES = 50 * 1024 * 1024;
 /** Git refuses to take more memory at once, such as for a tree that says it has 50 GB. */
-const GIT_ALLOC_LIMIT = "512m";
+const GIT_ALLOC_LIMIT = "256m";
 
 /** Keeps a command that adds commits from starting other work in the user's repository. */
 const QUIET_FETCH = [
@@ -68,7 +67,8 @@ const failed = (reason: PlainReason, cause?: unknown) =>
   });
 
 const make = Effect.gen(function* () {
-  const { execute, find, makeStore, read, readWorktrees } = yield* CheckoutWork.make;
+  const { execute, find, makeStore, read, readGitHubBranches, readWorktrees } =
+    yield* CheckoutWork.make;
   const copies = yield* BoatThreadCopies.BoatThreadCopies;
   const projects = yield* ProjectService.ProjectService;
   const enrichment = yield* ProjectEnrichmentService.ProjectEnrichmentService;
@@ -90,10 +90,6 @@ const make = Effect.gen(function* () {
   });
 
   const lines = (output: string) => output.split("\n").filter((line) => line !== "");
-  const succeeds = (cwd: string, args: ReadonlyArray<string>) =>
-    execute(cwd, args, { allowNonZeroExit: true }).pipe(
-      Effect.map(({ exitCode }) => exitCode === 0),
-    );
 
   /**
    * The branch that an earlier call made of this commit, also with commits that the user added. One
@@ -119,21 +115,51 @@ const make = Effect.gen(function* () {
     return undefined;
   });
 
-  /** Gets the commits that the work builds on. They land in the checkout without a ref. */
+  const inStore = (store: string, args: ReadonlyArray<string>, stdin?: string | Uint8Array) =>
+    execute(store, [`--git-dir=${store}`, ...args], {
+      allowNonZeroExit: true,
+      raisesOomScore: true,
+      env: { GIT_ALLOC_LIMIT },
+      ...(stdin === undefined ? {} : { stdin }),
+    }).pipe(
+      // As when the answer is too long or takes too long.
+      Effect.mapError((cause) => failed("not-accepted", cause)),
+      Effect.filterOrFail(
+        ({ exitCode }) => exitCode === 0,
+        ({ stderr }) => failed("not-accepted", stderr.slice(0, 2000)),
+      ),
+      Effect.map(({ stdout }) => stdout),
+    );
+
+  /**
+   * Gets the commits that the work builds on and the checkout lacks. The VM names them, and GitHub
+   * also gives commits of anybody's fork, so they land in the store too. Returns what was missing.
+   */
   const fetchBases = Effect.fn("BoatThreadBranches.fetchBases")(function* (
     cwd: string,
+    store: string,
     remotes: ReadonlyArray<string>,
     bases: ReadonlyArray<string>,
   ) {
-    const has = (base: string) => succeeds(cwd, ["cat-file", "-e", `${base}^{commit}`]);
-    const missing = yield* Effect.filter(bases, (base) => Effect.map(has(base), (it) => !it));
-    if (missing.length === 0) return;
-    const env = { GIT_TERMINAL_PROMPT: "0" };
+    const types = yield* inStore(
+      store,
+      ["cat-file", "--batch-check=%(objectname) %(objecttype)"],
+      bases.join("\n"),
+    );
+    const missing = lines(types).flatMap((line) => {
+      const [oid = "", type] = line.split(" ");
+      return type === "commit" ? [] : [oid];
+    });
+    if (missing.length === 0) return missing;
+    const env = { GIT_TERMINAL_PROMPT: "0", GIT_OBJECT_DIRECTORY: `${store}/objects` };
     let answers = false;
     for (const remote of remotes) {
-      const args = [...QUIET_FETCH, remote, ...missing];
-      const { exitCode } = yield* execute(cwd, args, { env, allowNonZeroExit: true });
-      if (exitCode === 0) return;
+      const { exitCode } = yield* execute(cwd, [...QUIET_FETCH, remote, ...missing], {
+        env,
+        allowNonZeroExit: true,
+        raisesOomScore: true,
+      });
+      if (exitCode === 0) return missing;
       const asked = yield* execute(cwd, ["ls-remote", "--quiet", remote, "HEAD"], {
         env,
         allowNonZeroExit: true,
@@ -143,33 +169,19 @@ const make = Effect.gen(function* () {
     return yield* failed(answers ? "base-missing" : "github-unreachable");
   });
 
-  /** Unpacks the bundle next to the checkout and looks at what is in it. */
-  const inspect = Effect.fn("BoatThreadBranches.inspect")(function* (
+  const unpack = Effect.fn("BoatThreadBranches.unpack")(function* (
     cwd: string,
     store: string,
     { bundlePath }: BoatThreadCopies.HeldThreadWork,
-    { bases, head, packStart }: ThreadBundle,
+    { head, packStart }: ThreadBundle,
   ) {
-    const inStore = (args: ReadonlyArray<string>, stdin?: string | Uint8Array) =>
-      execute(store, [`--git-dir=${store}`, ...args], {
-        allowNonZeroExit: true,
-        env: { GIT_ALLOC_LIMIT },
-        ...(stdin === undefined ? {} : { stdin }),
-      }).pipe(
-        // As when the answer is too long or takes too long.
-        Effect.mapError((cause) => failed("not-accepted", cause)),
-        Effect.filterOrFail(
-          ({ exitCode }) => exitCode === 0,
-          ({ stderr }) => failed("not-accepted", stderr.slice(0, 2000)),
-        ),
-        Effect.map(({ stdout }) => stdout),
-      );
     const bundle = yield* fs
       .readFile(bundlePath)
       .pipe(Effect.mapError((cause) => failed("not-here-yet", cause)));
     // `--strict` is what a Git server does with a push: it refuses names like `.git/config`, links
     // that Git calls unsafe, and objects that name missing ones.
     yield* inStore(
+      store,
       [
         "-c",
         `core.bigFileThreshold=${BIG_FILE_BYTES}`,
@@ -189,52 +201,86 @@ const make = Effect.gen(function* () {
         ),
       ),
     );
-    if ((yield* inStore(["cat-file", "-t", head])).trim() !== "commit") {
+    if ((yield* inStore(store, ["cat-file", "-t", head])).trim() !== "commit") {
       return yield* failed("not-accepted");
     }
-    const objects = lines(
-      yield* inStore(["rev-list", "--objects", "--no-object-names", head, "--not", ...bases]),
-    );
-    if (objects.length > MAX_OBJECTS) return yield* failed("not-accepted");
-    const readSizes = Effect.fnUntraced(function* (oids: ReadonlyArray<string>) {
-      if (oids.length === 0) return [];
-      const output = yield* inStore(
-        ["cat-file", "--batch-check=%(objectname) %(objectsize)"],
-        `${oids.join("\n")}\n`,
+  });
+
+  /** Refuses what would add too much to the repository, or to the files at a checkout. */
+  const measure = Effect.fn("BoatThreadBranches.measure")(function* (
+    cwd: string,
+    store: string,
+    remotes: ReadonlyArray<string>,
+    { bases, head }: ThreadBundle,
+  ) {
+    const onGitHub = lines(yield* readGitHubBranches(cwd, remotes));
+    const unknown = ["rev-list", "--max-count=1", "--stdin"];
+    const isBehind = (yield* inStore(store, unknown, [...bases, ...onGitHub].join("\n"))) !== "";
+    const refusal = (cause?: unknown) =>
+      failed(isBehind ? "checkout-behind" : "not-accepted", cause);
+    yield* Effect.gen(function* () {
+      const found = lines(
+        yield* inStore(
+          store,
+          ["rev-list", "--objects", "--boundary", "--no-object-names", "--stdin"],
+          [head, ...onGitHub].join("\n"),
+        ),
       );
-      return lines(output).map((line) => {
+      const objects = found.filter((line) => !line.startsWith("-"));
+      if (objects.length === 0) return;
+      const shared = found.flatMap((line) => (line.startsWith("-") ? [line.slice(1)] : []));
+      // Without a common commit all of the files count, as in a shallow clone.
+      const [base = ""] = lines(
+        shared.length === 0
+          ? yield* inStore(store, ["hash-object", "-t", "tree", "--stdin"], "")
+          : yield* inStore(store, ["merge-base", "--independent", ...shared.slice(0, 100)]),
+      );
+      // A folder that contains itself passes the limit for the output here. Git would keep every change
+      // of it in memory before it writes the first one below.
+      for (const tree of [base, head]) {
+        yield* inStore(store, ["ls-tree", "-r", "-t", "-z", "--name-only", tree]);
+      }
+      // With the folders, because Git goes through empty ones as well.
+      const changes = CheckoutWork.splitPaths(
+        yield* inStore(store, ["diff-tree", "-r", "-t", "-z", "--raw", "--no-renames", base, head]),
+      ).filter((_, at) => at % 2 === 0);
+      if (objects.length > MAX_OBJECTS || changes.length > MAX_OBJECTS) return yield* refusal();
+      /** How many more files have this content. A file that moves adds none. */
+      const added = new Map<string, number>();
+      const count = (mode: string, oid: string, by: number) => {
+        if (!NO_FILE.has(mode)) added.set(oid, (added.get(oid) ?? 0) + by);
+      };
+      for (const change of changes) {
+        const [before = "", after = "", from = "", to = ""] = change.slice(1).split(" ");
+        count(before, from, -1);
+        count(after, to, 1);
+      }
+      const own = new Set(objects);
+      const oids = [...new Set([...objects, ...added.keys()])];
+      const sizes = lines(
+        yield* inStore(
+          store,
+          ["cat-file", "--batch-check=%(objectname) %(objectsize)"],
+          oids.join("\n"),
+        ),
+      );
+      let objectBytes = 0;
+      let fileBytes = 0;
+      for (const line of sizes) {
         const [oid = "", size] = line.split(" ");
-        return { oid, size: Number(size) };
-      });
-    });
-    // Git writes the paths of every file, so a folder that contains itself passes the limit for the
-    // output of a command.
-    const changes = CheckoutWork.splitPaths(
-      yield* inStore(["diff-tree", "-r", "-z", "--raw", "--no-renames", bases[0]!, head]),
-    ).filter((entry) => entry.startsWith(":"));
-    if (changes.length > MAX_OBJECTS) return yield* failed("not-accepted");
-    /** How many changed files have the same content. */
-    const uses = new Map<string, number>();
-    for (const change of changes) {
-      const [, mode, , oid = ""] = change.split(" ");
-      const isFile = mode !== DELETED && mode !== SUBMODULE;
-      if (isFile) uses.set(oid, (uses.get(oid) ?? 0) + 1);
-    }
-    const own = new Set(objects);
-    // A small file can name one that GitHub has thousands of times. One use of it can be a move.
-    const known = [...uses.keys()].filter((oid) => !own.has(oid));
-    const [ownSizes, knownSizes] = [yield* readSizes(objects), yield* readSizes(known)];
-    const total = (values: ReadonlyArray<number>) => values.reduce((sum, value) => sum + value, 0);
-    const objectBytes = total(ownSizes.map(({ size }) => size));
-    const fileBytes = total([
-      ...ownSizes.map(({ oid, size }) => size * (uses.get(oid) ?? 0)),
-      ...knownSizes.map(({ oid, size }) => size * ((uses.get(oid) ?? 1) - 1)),
-    ]);
-    // A size that is no number is over the limit too.
-    if (!(objectBytes <= MAX_UNPACKED_BYTES && fileBytes <= MAX_UNPACKED_BYTES)) {
-      return yield* failed("not-accepted");
-    }
-    yield* inStore(["update-ref", BUNDLE_REF, head]);
+        if (own.has(oid)) objectBytes += Number(size);
+        fileBytes += Number(size) * Math.max(0, added.get(oid) ?? 0);
+      }
+      // A size that is no number is over the limit too.
+      if (!(objectBytes <= MAX_UNPACKED_BYTES && fileBytes <= MAX_UNPACKED_BYTES)) {
+        return yield* refusal();
+      }
+    }).pipe(
+      Effect.catchIf(
+        ({ cause }) => cause !== undefined,
+        (cause) => Effect.fail(refusal(cause)),
+      ),
+    );
   });
 
   /** Never takes a name that is in use. */
@@ -300,10 +346,25 @@ const make = Effect.gen(function* () {
           if (existing !== undefined) {
             return { branch: existing, created: false, savedAt, isNewest };
           }
-          yield* fetchBases(cwd, remotes, bundle.bases);
           const store = yield* makeStore(cwd, work.folder);
-          yield* inspect(cwd, store, work, bundle);
-          yield* read(cwd, ["-c", "protocol.file.allow=always", ...QUIET_FETCH, store, BUNDLE_REF]);
+          const missing = yield* fetchBases(cwd, store, remotes, bundle.bases);
+          yield* unpack(cwd, store, work, bundle);
+          yield* measure(cwd, store, remotes, bundle);
+          yield* inStore(store, ["update-ref", BUNDLE_REF, bundle.head]);
+          // Git only says what its branches have, and would get these commits again.
+          const tips = bundle.bases.map((base) => `--negotiation-tip=${base}`);
+          yield* execute(
+            cwd,
+            [
+              "-c",
+              "protocol.file.allow=always",
+              ...QUIET_FETCH,
+              ...(missing.length === 0 ? tips : []),
+              store,
+              BUNDLE_REF,
+            ],
+            { raisesOomScore: true },
+          );
           const branch = yield* makeBranch(cwd, work.title, bundle.head);
           return { branch, created: true, savedAt, isNewest };
         }),

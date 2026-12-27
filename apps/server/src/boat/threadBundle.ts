@@ -4,11 +4,13 @@ import * as Stream from "effect/Stream";
 
 import { BUNDLE_REF } from "./ThreadVmLocalWork.ts";
 
-/** The commits that a bundle builds on come before its data, and there are only a few. */
+/** The commits that a bundle builds on come before its data. Each merge of GitHub's work adds one. */
+const MAX_BASES = 100;
 const MAX_HEADER_BYTES = 64 * 1024;
 const OID = "[a-f0-9]{40}(?:[a-f0-9]{24})?";
+/** Each part can match in one way only. Otherwise a few bad lines keep the server busy for days. */
 const HEADER = new RegExp(
-  `^# v(?:2 git bundle|3 git bundle\\n@object-format=(?:sha1|sha256))\\n((?:-${OID} ?[^\\n]*\\n)+)(${OID}) ${BUNDLE_REF.replaceAll(".", "\\.")}\\n\\n`,
+  `^# v(?:2 git bundle|3 git bundle\\n@object-format=(?:sha1|sha256))\\n((?:-${OID}(?: [^\\n]*)?\\n){1,${MAX_BASES}})(${OID}) ${BUNDLE_REF.replaceAll(".", "\\.")}\\n\\n`,
 );
 
 export interface ThreadBundle {

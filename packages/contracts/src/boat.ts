@@ -606,6 +606,11 @@ export const BoatThreadBranchFailure = readUnknownAs(
         "other-repository",
         /** The work builds on a commit that neither the checkout nor GitHub has any more. */
         "base-missing",
+        /**
+         * The checkout knows so little of GitHub's branches that T3 cannot tell the work from the rest.
+         * It works after a `git fetch` there.
+         */
+        "checkout-behind",
         /** The checkout lacks a commit, and GitHub did not answer or refused the sign-in. */
         "github-unreachable",
         /** The checkout is a partial clone, and Git needs a file that it lacks to read the work. */
@@ -643,6 +648,8 @@ export class BoatThreadBranchError extends Schema.TaggedError<BoatThreadBranchEr
         return "This project is not a checkout of the thread's repository.";
       case "base-missing":
         return "The work builds on a commit that GitHub no longer has.";
+      case "checkout-behind":
+        return "This checkout is too far behind GitHub. Fetch in it first, then try again.";
       case "github-unreachable":
         return "The checkout lacks a commit that the work builds on, and GitHub did not give it.";
       case "partial-clone":

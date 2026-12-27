@@ -173,6 +173,9 @@ it.effect("says why there is no branch, and refuses what a VM could use against 
     held.file = `${home}/damaged`;
     yield* fs.writeFile(held.file, whole.slice(0, -10));
     assert.strictEqual(yield* refusal, "not-accepted");
+    const manyBases = `-${"a".repeat(64)} \n`.repeat(100);
+    yield* fs.writeFileString(held.file, `# v2 git bundle\n${manyBases}no head\n\n`);
+    assert.strictEqual(yield* refusal, "not-accepted");
 
     const makeTree = Effect.fnUntraced(function* (entries: string) {
       yield* fs.writeFileString(`${home}/tree`, entries);
@@ -189,13 +192,21 @@ it.effect("says why there is no branch, and refuses what a VM could use against 
     const inside = yield* git(vm, "rev-parse", "HEAD^{tree}");
     yield* bundle(yield* makeTree(`040000 tree ${inside}\t.git\n`), BUNDLE_REF);
     assert.strictEqual(yield* refusal, "not-accepted");
-    // A few KB that would fill the disk at a checkout, with a file that the user has already.
+    // A few KB that would fill the disk at a checkout, with a file that GitHub has.
     const large = yield* git(vm, "rev-parse", "origin/main:large");
     const copies = Array.from({ length: 600 }, (_, at) => `100644 blob ${large}\t${at}\n`);
     yield* bundle(yield* makeTree(copies.join("")), BUNDLE_REF);
+    assert.strictEqual(yield* refusal, "checkout-behind");
+    assert.deepStrictEqual(yield* look(mine), before);
+    yield* git(mine, "fetch", "--quiet");
     assert.strictEqual(yield* refusal, "not-accepted");
-    // The commit that the work builds on has come, and nothing else.
-    const { refs, status } = yield* look(mine);
-    assert.deepStrictEqual({ refs, status }, { refs: before.refs, status: before.status });
+    // A million empty folders, which Git goes through in each later comparison.
+    let folders = yield* makeTree("");
+    for (let depth = 0; depth < 6; depth++) {
+      const entries = Array.from({ length: 10 }, (_, at) => `040000 tree ${folders}\t${at}\n`);
+      folders = yield* makeTree(entries.join(""));
+    }
+    yield* bundle(folders, BUNDLE_REF);
+    assert.strictEqual(yield* refusal, "not-accepted");
   }).pipe(Effect.provide(layerTest)),
 );

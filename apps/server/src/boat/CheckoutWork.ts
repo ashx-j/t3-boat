@@ -124,7 +124,10 @@ export const make = Effect.gen(function* () {
   const execute = (
     cwd: string,
     args: ReadonlyArray<string>,
-    options: Pick<GitVcsDriver.ExecuteGitInput, "env" | "stdin" | "allowNonZeroExit"> = {},
+    options: Pick<
+      GitVcsDriver.ExecuteGitInput,
+      "env" | "stdin" | "allowNonZeroExit" | "raisesOomScore"
+    > = {},
   ) =>
     driver
       .execute({
@@ -362,6 +365,14 @@ export const make = Effect.gen(function* () {
     return paths ?? [];
   });
 
+  /** What `cwd` knows of GitHub's branches, as lines for `--stdin` that leave out their commits. */
+  const readGitHubBranches = (cwd: string, remotes: ReadonlyArray<string>) =>
+    read(cwd, [
+      "for-each-ref",
+      "--format=^%(objectname)",
+      ...remotes.map((remote) => `refs/remotes/${remote}`),
+    ]);
+
   /** The commits from GitHub's branches up to `head` as a bundle. Returns its size. */
   const writeBundle = Effect.fn("CheckoutWork.writeBundle")(function* (input: {
     readonly store: string;
@@ -372,11 +383,7 @@ export const make = Effect.gen(function* () {
   }) {
     const { cwd, file, head, remotes, store } = input;
     yield* execute(store, [`--git-dir=${store}`, "update-ref", BUNDLE_REF, head]);
-    const onGitHub = yield* read(cwd, [
-      "for-each-ref",
-      "--format=^%(objectname)",
-      ...remotes.map((remote) => `refs/remotes/${remote}`),
-    ]);
+    const onGitHub = yield* readGitHubBranches(cwd, remotes);
     yield* execute(
       store,
       [
@@ -404,6 +411,7 @@ export const make = Effect.gen(function* () {
     read,
     readCommits,
     readFilters,
+    readGitHubBranches,
     readLfsPaths,
     readsFiles,
     readStatus,

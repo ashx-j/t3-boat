@@ -891,11 +891,13 @@ Proposed:
   T3 calls work the newest only when Boat answered during the call.
 - The bundle comes from a VM, so Git reads it next to the checkout first. T3 accepts one ref with a fixed
   name, checks the objects as strictly as a Git server checks a push, and refuses more than 1 GB or
-  200,000 objects after unpacking. Files that the user has already count too when the bundle uses them
-  many times. Only then do the commits go into the user's repository. T3 never checks
+  200,000 objects after unpacking. The same limits hold for the files that a checkout would add. Only
+  then do the commits go into the user's repository, so a refusal leaves nothing there. T3 never checks
   them out.
-- A checkout that lacks the commit below the work fetches that commit from GitHub, without a ref. If
-  GitHub does not have it either, there is no branch, and the answer says why.
+- A checkout that lacks the commit below the work gets it from GitHub, without a ref. The VM names that
+  commit, and GitHub also gives commits of anybody's fork, so it goes the same way as the bundle. T3
+  measures from what the checkout knows of GitHub's own branches. A checkout that is too far behind for
+  that must fetch first, and the answer says so.
 
 ## Not in the first version
 
