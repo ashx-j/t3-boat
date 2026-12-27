@@ -184,21 +184,10 @@ design.md has the decisions under "Sending a thread".
         send only once it is saved, so this needs a state for a send that is still packed, with a way
         to cancel it and an answer to a crash in it.
 
-- [ ] **3.4 Check on real VMs.** Record a clip and write the timings into design.md. Then show the
-      maintainer.
-  - Send with an attachment while the VM starts and close the app at once. The thread runs, and
-    `t3 auth session list` on the VM shows no session named "T3 Code send".
-  - Restart the user's server during the start. The message arrives once.
-  - Send to a VM that sleeps, with a `freshMachine` resume and without.
-  - Start from a named branch, and from one that was pushed after the VM's clone. The fetch uses the
-    GitHub sign-in that Boat gave the VM.
-  - Upload a file of close to 50 MB through Boat's address.
-  - Send with unpushed commits and uncommitted changes, also from a branch that was merged and deleted
-    on GitHub. GitHub has to give the VM that branch's last commit by its id.
-  - Send with a changed Git LFS file, and see whether the VM has `git lfs` and still checks out.
-  - `t3_cloud_thread_start` from an agent, with a message that holds quotes and line breaks.
-  - The exec that creates the session puts its output in Boat's command history. Check that only the
-    owner of the account can read it.
+- [x] **3.4 Check on real VMs.** The results are in design.md.
+  - [ ] Start from a branch that was pushed after the VM's clone. That needs a test repository that we can
+        push to. The fetch uses the GitHub sign-in that Boat gave the VM.
+  - [ ] Send to a VM that sleeps and comes back warm.
 
 ## Milestone 4: finished threads come home
 
@@ -277,36 +266,9 @@ design.md has the decisions under "Agent files and tools".
 - [ ] **5.5 The check.** A cheap agent thread on a fork walks every skill and MCP server and lists what
       is missing.
 
-- [ ] **5.6 Check on real VMs.** Needs a dev server with a Boat key, `T3_BOAT_LABELS=t3boat=dev`,
-      `T3_BOAT_SERVER_VERSION`, and `T3_BOAT_AGENT_HOME` set to a fixture home such as the one that
-      `scripts/dev-boat.ts` makes. A release from before step 5.1 on the VM is the better test, because
-      older VMs have to work too.
-  - Set up the template and name the source with the switch on the Cloud page. The label alone does not
-    do it.
-  - Start a cloud thread. As soon as the project is ready, run this, again after 60 seconds, and again
-    after a resume with `freshMachine`:
-
-    ```sh
-    api=https://boat.dev/api/v1
-    boat() { curl -fsS -H "Authorization: Bearer $BOAT_KEY" -H 'Content-Type: application/json' "$@"; }
-    look='stat -c "%d %i" ~; cat /proc/uptime; cd ~ && find .claude .codex .agents .t3/boat/agent-files.json -type f \( -name "*.md" -o -name agent-files.json \) -exec sha256sum {} + | sort -k 2'
-    jq -n --arg command "$look" '{command: $command, timeoutSeconds: 30}' |
-      boat "$api/sandboxes/$vm/commands" --data @- | jq -r .stdout
-    ```
-
-    The first run has to be within 15 seconds of the start, by the uptime. The first line differs
-    after the swap, and every sum has to stay the same. If the first line never differs, the check
-    proves nothing about the swap.
-
-  - Ask the agent in the thread for its global instructions and skills. Do it with Claude and with
-    Codex.
-  - Change a file in the fixture home while the VM sleeps and wake it. The file is new within seconds.
-  - Add an MCP server on the VM, replace the secret of one at home and remove another, then let the VM
-    sleep and wake it. The new secret is there, the removed server is gone and the added one stays.
-  - Turn the switch off, let the VM sleep and wake it. The files and the servers from home are gone, and
-    the added server stays.
-  - Look at the command history in Boat. It holds no name of a skill, no name of an MCP server and no
-    content.
+- [x] **5.6 Check on real VMs.** The results are in design.md.
+  - [ ] The same with a release from before step 5.1 on the VM, because older VMs have to work too.
+  - [ ] When T3 takes back an imported file, an empty folder stays.
 
 - [ ] **5.7 What the first version leaves behind.** Decide what is worth taking from Claude's
       `settings.json`, starting with the permissions, and whether MCP servers from the agents' own
