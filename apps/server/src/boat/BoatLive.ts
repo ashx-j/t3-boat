@@ -11,6 +11,7 @@ import * as BoatThreadCopies from "./BoatThreadCopies.ts";
 import * as BoatThreadCopyRelay from "./BoatThreadCopyRelay.ts";
 import * as BoatThreadDeletes from "./BoatThreadDeletes.ts";
 import * as BoatThreadSends from "./BoatThreadSends.ts";
+import * as BoatThreadVmLinks from "./BoatThreadVmLinks.ts";
 import * as BoatThreadVms from "./BoatThreadVms.ts";
 import * as BoatThreadVmTimers from "./BoatThreadVmTimers.ts";
 import * as BoatLocalWork from "./LocalWork.ts";
@@ -33,11 +34,13 @@ export const layerReactors = Layer.mergeAll(
 
 /**
  * VMs for cloud threads, their first messages and the copies of finished ones, asked for over
- * WebSocket and by agents from /mcp.
+ * WebSocket and by agents from /mcp. `BoatThreadCopyRelay` and `BoatThreadVmLinks` provide services
+ * that linked machines have too, so this layer has to be the one that their users get.
  */
 export const layer = Layer.mergeAll(
   BoatThreadDeletes.layer,
   BoatThreadCopyRelay.layer,
+  BoatThreadVmLinks.layer,
   BoatThreadBranches.layer,
   ThreadVmLosses.layer.pipe(Layer.provide(ProjectionStore.layer)),
 ).pipe(

@@ -49,8 +49,11 @@ Proposed:
   upstream's build, because then the user asked for it.
 - The fork's server does not offer npm lookups to clients. npm's `t3` package is upstream's, so its
   version and migration number say nothing about a fork build.
-- Release builds carry no T3 Connect or Clerk settings and report telemetry as `dev`, as upstream
-  intends for forks. T3 Connect plays no part here.
+- Release builds carry the public T3 Connect values from upstream's `.env.example`, so that a home
+  server keeps its link when it moves to the fork. They are for home servers only. A thread VM runs the
+  same build. The template therefore has a policy file that turns T3 Connect off for the server and the
+  command line, as an administrator's would. An agent with `sudo` can remove it. The builds report
+  telemetry as `dev`.
 - Semver puts `0.1.18-boat.1` below upstream's `0.1.18` and below `0.1.18-nightly.*`. Moving a
   machine from stock 0.1.18 to a fork build of 0.1.18 therefore needs `--allow-downgrade`. A new VM
   is not affected.
@@ -143,7 +146,8 @@ Proposed:
   thread. Boat lists the variables' names only. A template without the variable counts as outdated. The
   label `t3.role` has to be there as well, because a fork that the user makes of the template by hand
   inherits its variables and not its labels.
-- For the same reason, only a sandbox with `T3_BOAT_VM` counts as the VM of a thread.
+- For the same reason, a sandbox counts as the VM of a thread only when one of its variables names the
+  environment id in its label.
 - A fork names the template's Boat environment, so a new thread gets the variables and sign-ins that
   the user has in Boat now. A fork that names none gets the version the template was built with. When
   Boat no longer knows the name, the fork takes that version.
@@ -249,6 +253,32 @@ Proposed:
 Two other routes were rejected. Working through the user's own server over a peer link stops
 everything when that machine is off, and that relay only reads today. A credential planted in
 the fork request passes a secret through Boat and does not help a second device.
+
+## The official phone app
+
+The fork ships no phone app. Upstream's app works with a home server of the fork, and only the server
+can adapt to it.
+
+- The app shows the home machine and its threads. It has no list of cloud threads.
+- A link to a cloud thread opens read-only through the home machine, without waking the VM. The home
+  machine answers from its copy. For that, `peerLinks.names` gives every thread VM the name "Cloud". The
+  app opens such a link only when that list has the machine. A thread that runs and has no copy yet shows
+  only after "Connect to interact".
+- "Connect to interact" wakes the VM and pairs the phone with it. The home machine answers
+  `peerLinks.pairClient` with the pairing that `boat.pairThreadVm` gives, for the same permissions. The
+  VM then shows as "Cloud" with the cloud icon, and its thread can be answered. After the VM has slept,
+  the same link and button wake it again. The app cannot wake it from its own thread list. When the wake
+  fails, the app opens its form for adding a machine by hand, which does not help here.
+- Cloud threads send no notifications to the phone, because VMs do not use T3 Connect.
+- Deleting a cloud thread on the phone deletes it on the VM only. The VM stays in Boat until the thread
+  is deleted in the fork's app.
+- The app's Update button asks for upstream's version. The home machine refuses, and the app hides the
+  button for that version until the server restarts.
+
+The names list also feeds the app's `@` menu. Typing `@cl` there offers one "Cloud" machine per VM, which
+the server cannot prevent without losing the links. An agent that gets such a mention finds no link to
+that machine and cannot work there. The machine pickers, handoff and the agents' tools read
+`peerLinks.list`, which has no VMs. The names carry a mark, by which the fork's own app leaves them out.
 
 ## Getting code onto a VM
 
@@ -1005,8 +1035,8 @@ Proposed:
   for an id that two VMs claim. If it has a link to the id, the link goes first, unless Boat says that
   the VM sleeps. A copy answers only while the link reaches nobody and leads to the address that Boat
   gives for that VM. Otherwise the
-  list leaves the copy out too. The label with the environment id proves nothing here, because a VM can
-  change its own labels. A server cannot notice this for an environment that it has no link to. It asks
+  list leaves the copy out too. The label with the environment id proves nothing, because a VM can
+  change its own labels. So the list of VMs has only those whose variable holds the id. The server asks
   again before each newer copy goes to an open page.
 - While the VM is on and its link does not answer yet, the page stays on the copy. The server tries the
   link every 10 seconds, and the page goes on with the VM once it answers.

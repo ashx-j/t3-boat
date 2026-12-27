@@ -603,6 +603,24 @@ it.layer(layerProject)("BoatThreadVms", (it) => {
     }).pipe(Effect.provide(layer));
   });
 
+  it.effect("does not take a VM for the machine whose id it claims", () => {
+    const { sandboxes, layer } = fakeBoat({ onServerStart: becomesReady });
+    return Effect.gen(function* () {
+      const { onBoat, pair, read } = yield* BoatThreadVms.BoatThreadVms;
+      yield* startVm("vm-1");
+      const sandbox = sandboxes.get("box-1")!;
+      sandbox.labels = { "t3.environment": "laptop" };
+      yield* TestClock.adjust("1 minute");
+      assert.deepStrictEqual(yield* read, []);
+      const list = Option.flatten(Option.map(yield* Stream.runHead(onBoat), Option.fromNullishOr));
+      assert.deepStrictEqual([...Option.getOrThrow(list).environmentIds], []);
+      const before = sandbox.commands.length;
+      const refused = yield* Effect.flip(within(1, pair({ environmentId: vm("laptop") })));
+      assert.deepStrictEqual(refused.failure, { reason: "vm-failed" });
+      assert.strictEqual(sandbox.commands.length, before);
+    }).pipe(Effect.provide(layer));
+  });
+
   const startVm = Effect.fnUntraced(function* (name: string) {
     const { start } = yield* BoatThreadVms.BoatThreadVms;
     yield* start(input(name));
@@ -670,10 +688,13 @@ it.layer(layerProject)("BoatThreadVms", (it) => {
     return Effect.gen(function* () {
       yield* startVm("vm-1").pipe(Effect.provide(layer));
       const sandbox = sandboxes.get("box-1")!;
-      // A VM of another project, which took over the labels and the record of this one.
+      // It was made for another project, and took over the labels and the record of one for this project.
+      const env = Object.fromEntries(
+        Object.entries(sandbox.fork.env!).filter(([name]) => !name.startsWith("T3_BOAT_PROJECT_")),
+      );
       sandboxes.set("box-1", {
         ...sandbox,
-        fork: { ...sandbox.fork, env: { T3_BOAT_VM: "request", T3_BOAT_PROJECT_OTHER: "1" } },
+        fork: { ...sandbox.fork, env: { ...env, T3_BOAT_PROJECT_OTHER: "1" } },
       });
       yield* Effect.gen(function* () {
         const { ready, signIn } = yield* BoatThreadVms.BoatThreadVms;

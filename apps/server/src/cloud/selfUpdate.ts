@@ -246,11 +246,16 @@ export const make = Effect.fn("cloud.server_self_update.make")(function* () {
     if (!isExactServiceVersion(targetVersion)) {
       return yield* failWith(`'${targetVersion}' is not an exact t3 version.`);
     }
-    // A stock client asks every server for its own version.
+    // A stock client asks every server for its own version. Once refused, it stops offering it.
     if (leavesFork(packageJson.version, targetVersion)) {
-      return yield* failWith(
-        `This server runs t3@${packageJson.version} from ${CLI_RELEASE_REPOSITORY} and only updates to builds from there, not to t3@${targetVersion}.`,
+      const reason = `This server runs t3@${packageJson.version} from ${CLI_RELEASE_REPOSITORY} and only updates to builds from there, not to t3@${targetVersion}.`;
+      yield* SubscriptionRef.update(refusedUpdates, (refusals) =>
+        [
+          ...refusals.filter((refusal) => refusal.targetVersion !== targetVersion),
+          { targetVersion, reason },
+        ].slice(-MAX_REFUSED_UPDATES),
       );
+      return yield* failWith(reason);
     }
     // The pinned runtime lock serializes preparation. A click can wait for staging, but only
     // one request may hand off to the launcher.

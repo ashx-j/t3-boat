@@ -3,6 +3,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { BoatTemplate } from "@t3tools/contracts/boat/template";
+import { readManagedPolicyFile } from "@t3tools/shared/managedPolicyFile";
 import { SecretProviderId } from "@t3tools/contracts/secretReference";
 import { ServerSettings as ServerSettingsSchema } from "@t3tools/contracts/settings";
 import * as SecretResolver from "@t3tools/secret-provider-core/server/SecretResolver";
@@ -435,7 +436,7 @@ it.effect("a look deletes the VM of a build that a restart cut short, and starts
 });
 
 const STUBS = {
-  sudo: "exit 0",
+  sudo: `[ "$2" != tee ] || cat >"$HOME/policy.json"`,
   claude: "exit 0",
   codex: "exit 0",
   // Answers the check of the release, and downloads an installer that installs the `t3` below.
@@ -534,18 +535,23 @@ it.layer(NodeServices.layer)("setUpTemplate.raw.sh", (it) => {
     }).pipe(Effect.scoped),
   );
 
-  it.effect("leaves a service that waits for a thread and settings that T3 can read", () =>
-    Effect.gen(function* () {
-      const fs = yield* FileSystem.FileSystem;
-      const { home, stderr, exitCode } = yield* setUp();
-      assert.deepEqual({ exitCode, stderr }, { exitCode: 0, stderr: "" });
-      const settings = JSON.parse(yield* fs.readFileString(`${home}/.t3/userdata/settings.json`));
-      assert.isTrue(isServerSettings(settings));
-      assert.equal(
-        settings.providerInstances.claudeAgent.config.binaryPath,
-        `${home}/.t3/boat/claude`,
-      );
-    }),
+  it.effect(
+    "leaves a service that waits for a thread, and settings and a policy that T3 can read",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const { home, stderr, exitCode } = yield* setUp();
+        assert.deepEqual({ exitCode, stderr }, { exitCode: 0, stderr: "" });
+        const settings = JSON.parse(yield* fs.readFileString(`${home}/.t3/userdata/settings.json`));
+        assert.isTrue(isServerSettings(settings));
+        assert.equal(
+          settings.providerInstances.claudeAgent.config.binaryPath,
+          `${home}/.t3/boat/claude`,
+        );
+        // A server does not start with a policy that it cannot read.
+        const policy = yield* readManagedPolicyFile(`${home}/policy.json`);
+        assert.deepStrictEqual(policy?.limits, { connect: false });
+      }),
   );
 
   it.effect("the last look finds what setup commands broke", () =>
