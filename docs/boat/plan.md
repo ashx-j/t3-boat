@@ -220,7 +220,7 @@ that never paired with the VM. design.md has the decisions under "Finished threa
     again. The `reason` is `rejected`, because older apps cannot read an error with a new one.
   - "Continue in cloud" wakes the VM. It is not possible once `disk` is `expired` or `not-found`.
   - `problem` on the Cloud page names the action that the key lacks.
-  - Deleting such a thread calls `boat.deleteThreadCopy`.
+  - Deleting such a thread is step 4.4.
   - `boat.subscribeThreadCopies` has the newest 100 and `copyCount`. `boat.readThreadCopies` has all.
 
 - [ ] **4.3 The work that GitHub lacks.** design.md has the decisions under "Work that GitHub lacks".
@@ -245,11 +245,31 @@ that never paired with the VM. design.md has the decisions under "Finished threa
   - Not done: the unpacked bundle can take about 1 GB of the server's disk until the call ends.
   - Not done: with `core.hooksPath` inside the repository, a checkout of the branch runs the branch's hooks.
 
-- [ ] **4.4 Threads and VMs go away.** Deleting a thread deletes its VM. The notes about deleted threads
-      and other records that have expired go away. Work that the user adds to a deleted thread cannot
-      come home after 4.1, and that case is gone once its VM goes with it. Nothing else deletes a VM,
-      and never a copy, also a `current` one. Before the user deletes a thread, say what exists only on
-      its VM. The copy names that in `missing`, with other threads too, and in `work`.
+- [ ] **4.4 Threads and VMs go away.** design.md has the decisions under "Deleting a thread".
+  - [x] The server. `BoatThreadDeletes.ts` deletes the thread and `remove` in `BoatThreadVms.ts` its VM.
+        `ThreadVmLosses.ts` answers on a VM that runs.
+  - [ ] The app. Only with a server that has the capability `boatThreadDelete`.
+    - This is for the thread that the VM was made for, which is the one in `sends` or `copies` or in the
+      `threadId` of `boat.readThreadLosses`. Another thread on the VM gets an ordinary delete there.
+    - A VM that runs answers `boat.readThreadLosses` with `otherThreads` and `work`, within about 15
+      seconds. `threadId` null or `work` null means that T3 cannot tell. The VM needs the capability too.
+    - For a VM that sleeps, `missing` and `work` of the copy say it. They are the last state only with
+      `freshness` `current`. Without a copy T3 cannot tell.
+    - Ask one server for `boat.deleteThread`. Prefer the one that has the thread in `sends`, then one
+      whose `boat.readThreadVms` lists the VM, because a server with another Boat account answers
+      `not-found`. Then call `boat.deleteThreadCopy` on all others. It does nothing to the VM.
+    - It also works for a thread that is not sent yet, and ends its start.
+    - With `vm` `kept` the thread is gone from T3 and the VM is still in the Boat account. `keptBecause`
+      is `key-not-allowed` or `not-certain`. Link to https://boat.dev/dashboard?tab=sandboxes, because
+      Boat has no page for a single sandbox.
+    - After an error with the reason `boat` nothing has changed, and `problem` says why. When a missing or
+      refused key is the reason, offer to delete the thread in T3 only, with `boat.deleteThreadCopy` on
+      every server. `other-thread` means that the VM belongs to another thread. `not-saved` is worth
+      another try.
+    - The app drops its own saved sign-in for the VM.
+  - Not done: "Try again" on a new VM leaves the first, broken one in the Boat account.
+  - Not done: a VM whose message was taken back stays when the user drops the new draft for it too.
+    `boat.deleteThread` with the ids of the message that was taken back deletes it.
 
 - [ ] **4.5 Check on a real VM**, with a key that has `snapshot.read`.
   - A thread finishes, its VM sleeps, and the copy arrives without a wake.
