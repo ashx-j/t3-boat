@@ -9,6 +9,7 @@ import { enabledEnvironmentIds } from "@t3tools/client-runtime/state/connections
 import { type EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { BoatThreadCopies, BoatThreadSend } from "@t3tools/contracts/boat";
 import type { ServerConfig } from "@t3tools/contracts/server";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
@@ -188,6 +189,15 @@ export const awaitsSendAtom = Atom.family((vmId: EnvironmentId | null) =>
       );
     });
   }),
+);
+
+export const isConnectedAtom = Atom.family((environmentId: EnvironmentId) =>
+  Atom.make((get) =>
+    Option.exists(
+      AsyncResult.value(get(threadSends.connectionStateAtom(environmentId))),
+      ({ phase }) => phase === "connected",
+    ),
+  ),
 );
 
 /** Whether this client knows the VM's thread from a copy alone, so nothing about its checkout. */

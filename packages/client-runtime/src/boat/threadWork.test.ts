@@ -4,7 +4,7 @@ import { describe, expect, it } from "vite-plus/test";
 
 import type { EnvironmentProject } from "../state/shell.ts";
 import { projectOfCopy } from "./threadCopies.ts";
-import { threadWorkAction, threadWorkAmount, threadWorkTargets } from "./threadWork.ts";
+import { branchOfWork, shownWorkCopy, threadWorkAction, threadWorkTargets } from "./threadWork.ts";
 
 const laptop = EnvironmentId.make("laptop");
 const server = EnvironmentId.make("server");
@@ -47,7 +47,7 @@ describe("the work of a cloud thread that GitHub lacks", () => {
     {
       given: "only what stays there",
       change: { state: "none", savedAt: null, leftOut: [stash] },
-      action: "none",
+      action: "wake",
       gone: "lost",
     },
     { given: "all of it here", change: {}, action: "branch", gone: "branch" },
@@ -75,11 +75,40 @@ describe("the work of a cloud thread that GitHub lacks", () => {
     expect(threadWorkAction({ ...changed, disk: "expired" })).toBe(gone);
   });
 
-  it("says how much there is", () => {
-    expect(threadWorkAmount(work)).toBe("3 commits, 1 change");
-    expect(threadWorkAmount({ ...work, commits: 0, uncommittedFiles: 0, leftOut: [stash] })).toBe(
-      "2 stashes",
-    );
+  it("tells what another machine has when the page's own one has less", () => {
+    const less = { ...copy, disk: "expired", work: { ...work, savedAt: null } } as const;
+    const more = { ...copy, disk: "expired" } as const;
+    const input = { copy: less, isConnected: false, isOutdated: false };
+    expect(shownWorkCopy({ ...input, kept: [{ hostId: laptop, copy: less }] })).toBe(less);
+    expect(
+      shownWorkCopy({
+        ...input,
+        kept: [
+          { hostId: laptop, copy: less },
+          { hostId: server, copy: more },
+        ],
+      }),
+    ).toBe(more);
+
+    // What this client saw later is lost with the VM, and the copy is all there is.
+    expect(shownWorkCopy({ ...input, copy, isOutdated: true, kept: [] })).toBeNull();
+    expect(shownWorkCopy({ ...input, copy: more, isOutdated: true, kept: [] })).toBe(more);
+  });
+
+  it("names the branch until newer work arrives", () => {
+    const { savedAt, threadId } = copy;
+    const branch = {
+      threadId,
+      place: "App",
+      branch: "t3code/cloud/fix",
+      created: true,
+      savedAt,
+      isNewest: true,
+    };
+    const later = "2026-01-01T03:00:00.000Z";
+    expect(branchOfWork([branch], threadId, work)).toBe(branch);
+    expect(branchOfWork([{ ...branch, savedAt: later }], threadId, work)).not.toBeNull();
+    expect(branchOfWork([branch], threadId, { ...work, savedAt: later })).toBeNull();
   });
 
   it("goes to a checkout of its repository, first to the project it was sent from", () => {
@@ -91,11 +120,11 @@ describe("the work of a cloud thread that GitHub lacks", () => {
       ...projectOfCopy({ ...copy, projectId: ProjectId.make(id), repository }),
       environmentId,
     });
-    const older = { ...copy, copyId: "copy-1", projectId: ProjectId.make("project-there") };
+    const older = { ...copy, copyId: "copy-1" };
     const targets = threadWorkTargets(
       [
-        { hostId: server, copy: older },
-        { hostId: laptop, copy },
+        { hostId: server, copy },
+        { hostId: laptop, copy: older },
       ],
       [
         projectOn(server, "project-there"),
@@ -108,8 +137,8 @@ describe("the work of a cloud thread that GitHub lacks", () => {
     );
     expect(targets.map(({ hostId, project }) => [hostId, project.id])).toEqual([
       ["laptop", "project"],
-      ["laptop", "second-checkout"],
       ["server", "project-there"],
+      ["laptop", "second-checkout"],
     ]);
   });
 });

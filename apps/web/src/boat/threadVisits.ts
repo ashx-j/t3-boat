@@ -14,6 +14,14 @@ const localVisit = (threadKey: string) =>
 const isMarkedUnread = (visitedAt: string, endedAt: string | null) =>
   endedAt !== null && Date.parse(visitedAt) === Date.parse(endedAt) - 1;
 
+/** Keeps what a connected VM says of the last visit, for when the VM is away. */
+export function takeVmVisit(threadKey: string, visitedAt: string, endedAt: string | null) {
+  const { markThreadUnread, markThreadVisited } = useUiStateStore.getState();
+  // A visit only moves forward, so it would lose that the user marked the thread unread.
+  if (isMarkedUnread(visitedAt, endedAt)) markThreadUnread(threadKey, endedAt);
+  else markThreadVisited(threadKey, visitedAt);
+}
+
 /**
  * Lets this client say what the user has read while a VM is away. It starts from what the VM knew,
  * and tells the VM once that is back.
@@ -63,7 +71,7 @@ export function startThreadVmVisits(): () => void {
             );
           }
         } else if (lastVisitedAt !== null) {
-          useUiStateStore.getState().markThreadVisited(threadKey, lastVisitedAt);
+          takeVmVisit(threadKey, lastVisitedAt, thread.latestRun?.completedAt ?? null);
         }
       }
     },

@@ -59,7 +59,7 @@ function seenState(thread: OrchestrationV2ThreadShell, withOrder = true) {
   ]);
 }
 
-type TriageType = PendingThreadTriage["action"]["type"];
+export type TriageType = PendingThreadTriage["action"]["type"];
 
 /** What a change takes the place of. A settle replaces everything. */
 const replaces: Record<Exclude<TriageType, "settle">, ReadonlyArray<TriageType>> = {
@@ -67,6 +67,10 @@ const replaces: Record<Exclude<TriageType, "settle">, ReadonlyArray<TriageType>>
   unsnooze: ["snooze", "unsnooze"],
   unsettle: ["settle", "unsettle"],
 };
+
+/** Whether `next` can wait where `waiting` does. Otherwise the server has to get both, in order. */
+export const replacesTriage = (next: TriageType, waiting: TriageType) =>
+  next === "settle" || replaces[next].includes(waiting);
 
 const sameEntries = (a: PendingThreadTriages, b: PendingThreadTriages) =>
   a.length === b.length && a.every((entry, index) => entry.commandId === b[index]!.commandId);
@@ -192,6 +196,14 @@ export const makeThreadTriageOutbox = Effect.fn("ThreadTriageOutbox.make")(funct
         ),
       ),
     );
+  /** Sends the change that `next` cannot take the place of. A failure shows when `next` goes too. */
+  const sendBlocking = Effect.fnUntraced(function* (thread: ScopedThreadRef, next: TriageType) {
+    const waiting = yield* pendingFor(thread);
+    if (waiting !== undefined && !replacesTriage(next, waiting.action.type)) {
+      yield* Effect.ignore(input.send(waiting));
+    }
+    return waiting?.commandId;
+  });
   /** Never fails: a change that stays stored is judged again on the next synchronized shell. */
   const forget = (commandId: CommandId | undefined) =>
     commandId === undefined
@@ -356,9 +368,7 @@ export const makeThreadTriageOutbox = Effect.fn("ThreadTriageOutbox.make")(funct
         entry.environmentId === environmentId && entry.threadId === thread.id;
       const prior = current.find(sameThread)?.action.type;
       // One change per thread. A snooze cannot replace a settle, which online it keeps.
-      return prior !== undefined &&
-        action.type !== "settle" &&
-        !replaces[action.type].includes(prior)
+      return prior !== undefined && !replacesTriage(action.type, prior)
         ? current
         : [
             ...current.filter((entry) => !sameThread(entry)),
@@ -423,14 +433,10 @@ export const makeThreadTriageOutbox = Effect.fn("ThreadTriageOutbox.make")(funct
     // Read before sending: the change is judged against what the user saw when acting.
     const snapshot = Option.getOrNull((yield* shellState(thread.environmentId)).snapshot);
     const row = snapshot?.threads.find((candidate) => candidate.id === thread.threadId);
-    const prior = yield* pendingFor(thread);
-    // A snooze leaves a thread settled, so an unsettle that still waits goes first.
-    if (action.type === "snooze" && prior?.action.type === "unsettle") {
-      yield* Effect.ignore(input.send(prior));
-    }
+    const priorCommandId = yield* sendBlocking(thread, action.type);
     return yield* send.pipe(
       // The server now has a newer decision than the action queued before this send.
-      Effect.tap(() => forget(prior?.commandId)),
+      Effect.tap(() => forget(priorCommandId)),
       Effect.catchIf(
         (error): error is E & EnvironmentRpcUnavailableError => isUnavailable(error),
         (unavailable) =>
@@ -480,8 +486,8 @@ export const makeThreadTriageOutbox = Effect.fn("ThreadTriageOutbox.make")(funct
       cancels === "settle"
         ? away?.thread.settledOverride === "settled"
         : away?.thread.snoozedUntil != null;
+    const undo = cancels === "settle" ? "unsettle" : "unsnooze";
     if (away !== undefined && isApplied && !attempted) {
-      const undo = cancels === "settle" ? "unsettle" : "unsnooze";
       const kept = yield* keepOnDevice(
         thread.environmentId,
         away.thread,
@@ -491,7 +497,7 @@ export const makeThreadTriageOutbox = Effect.fn("ThreadTriageOutbox.make")(funct
       if (kept !== undefined) return kept;
     }
     if (cancelledOnDevice && !live) return CANCELLED_ON_DEVICE;
-    const priorCommandId = (yield* pendingFor(thread))?.commandId;
+    const priorCommandId = yield* sendBlocking(thread, undo);
     return yield* send.pipe(
       Effect.tap(() => forget(priorCommandId)),
       // Only a never-sent entry can be treated as cancelled when the send cannot reach the server.

@@ -1,16 +1,20 @@
-import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { type EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
+  BoatCreateThreadBranchResult,
   BoatThreadBranchError,
   type BoatThreadCopy,
   type BoatThreadWork,
 } from "@t3tools/contracts/boat";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import * as Schema from "effect/Schema";
+import * as Atom from "effect/reactivity/Atom";
 import { mSource, msg, part, plural, type M } from "gt-i18n";
 
+import { parseScopedThreadKey, scopedThreadKey } from "../environment/scoped.ts";
 import { thrownErrorMessage } from "../errors/index.ts";
 import type { EnvironmentProject } from "../state/shell.ts";
 import { isCheckoutOf } from "./cloudDraft.ts";
-import type { CloudThreadCopy } from "./threadCopies.ts";
+import type { CloudThreadCopy, OpenThreadCopy } from "./threadCopies.ts";
 
 type LeftOut = BoatThreadWork["leftOut"][number];
 
@@ -18,16 +22,103 @@ const isBranchError = Schema.is(BoatThreadBranchError);
 
 /**
  * What the user can do about work that GitHub lacks: get it as a branch, wake the only machine that
- * has it, or nothing, because it is lost or stays on the VM by its nature.
+ * has it, or nothing, because it is lost.
  */
-export type ThreadWorkAction = "branch" | "wake" | "lost" | "none";
+export type ThreadWorkAction = "branch" | "wake" | "lost";
 
 export function threadWorkAction({ disk, work }: BoatThreadCopy): ThreadWorkAction | null {
   if (work === null || (work.state === "none" && work.leftOut.length === 0)) return null;
-  if (work.state === "none") return disk === "kept" ? "none" : "lost";
+  if (work.state === "none") return disk === "kept" ? "wake" : "lost";
   if (work.savedAt !== null) return "branch";
   if (disk !== "kept") return "lost";
   return work.state === "saved" || work.state === "coming" ? "branch" : "wake";
+}
+
+/**
+ * The copy to tell of a thread's work with. A machine that has the work comes before the one that the
+ * page reads from. Null when there is nothing to tell, or the VM knows better.
+ */
+export function shownWorkCopy(input: {
+  readonly copy: BoatThreadCopy | null;
+  readonly kept: ReadonlyArray<CloudThreadCopy>;
+  readonly isConnected: boolean;
+  /** Whether this client saw the thread after the copy was made. */
+  readonly isOutdated: boolean;
+}): BoatThreadCopy | null {
+  const { copy, isConnected, isOutdated, kept } = input;
+  if (copy === null || isConnected || (isOutdated && copy.disk === "kept")) return null;
+  const holder = kept.find(
+    (entry) => entry.copy.copyId === copy.copyId && threadWorkAction(entry.copy) === "branch",
+  );
+  const shown = holder?.copy ?? copy;
+  return threadWorkAction(shown) === null ? null : shown;
+}
+
+/** Which copy to tell of a thread's work with, for a line under its last message. */
+export const createShownWorkAtom = (input: {
+  readonly copyAtom: (environmentId: EnvironmentId) => Atom.Atom<CloudThreadCopy | null>;
+  readonly keptByAtom: (environmentId: EnvironmentId) => Atom.Atom<ReadonlyArray<CloudThreadCopy>>;
+  readonly isConnectedAtom: (environmentId: EnvironmentId) => Atom.Atom<boolean>;
+  readonly openCopyAtom: (ref: ScopedThreadRef) => Atom.Atom<OpenThreadCopy | null>;
+}) => {
+  const shownAtom = Atom.family((threadKey: string) => {
+    const ref = parseScopedThreadKey(threadKey);
+    return Atom.make((get) => {
+      if (ref === null) return null;
+      const { environmentId, threadId } = ref;
+      const copy = get(input.copyAtom(environmentId))?.copy ?? null;
+      return shownWorkCopy({
+        copy: copy?.threadId === threadId ? copy : null,
+        kept: get(input.keptByAtom(environmentId)),
+        isConnected: get(input.isConnectedAtom(environmentId)),
+        isOutdated: get(input.openCopyAtom(ref))?.isOutdated === true,
+      });
+    });
+  });
+  return (ref: ScopedThreadRef) => shownAtom(scopedThreadKey(ref));
+};
+
+/** A branch that this client made of a thread's work. */
+export const ThreadBranch = Schema.Struct({
+  threadId: ThreadId,
+  /** The project and the machine that have it. */
+  place: Schema.String,
+  ...BoatCreateThreadBranchResult.fields,
+});
+export type ThreadBranch = typeof ThreadBranch.Type;
+
+/** The branch that has the work of a copy. Null when work arrived after it was made. */
+export function branchOfWork(
+  branches: ReadonlyArray<ThreadBranch>,
+  threadId: ThreadId,
+  { savedAt }: BoatThreadWork,
+): ThreadBranch | null {
+  const branch = branches.find((candidate) => candidate.threadId === threadId);
+  return branch !== undefined &&
+    (savedAt === null || Date.parse(branch.savedAt) >= Date.parse(savedAt))
+    ? branch
+    : null;
+}
+
+/** Why the work that came home may not be all of it. Null when it is, or nothing came home. */
+export function olderWorkText(
+  { disk, freshness, unknownBecause, work }: BoatThreadCopy,
+  time: string,
+  resolve: M = mSource,
+): string | null {
+  if (work === null || work.savedAt === null) return null;
+  const isTooLarge = work.state === "too-large";
+  // Boat answers nothing about a VM that is gone, which says nothing about its work.
+  const mayBeOlder =
+    work.state === "unreadable" ||
+    freshness === "older" ||
+    (freshness === "unknown" && unknownBecause !== "not-found");
+  if (!isTooLarge && !mayBeOlder) return null;
+  if (disk !== "kept")
+    return resolve(msg`This is from ${{ time }} and may not be the newest work.`);
+  return isTooLarge
+    ? resolve(msg`This is from ${{ time }}. Only the cloud machine has newer work.`)
+    : resolve(msg`This is from ${{ time }}. The cloud machine may have newer work.`);
 }
 
 /** A checkout in which one of the user's machines can make the branch. */
@@ -43,7 +134,7 @@ export function threadWorkTargets(
   shown: BoatThreadCopy,
 ): ReadonlyArray<ThreadWorkTarget> {
   const rank = ({ copy, project }: { readonly copy: BoatThreadCopy } & ThreadWorkTarget) =>
-    (copy.copyId === shown.copyId ? 0 : 2) + (project.id === copy.projectId ? 0 : 1);
+    (project.id === copy.projectId ? 0 : 2) + (copy.copyId === shown.copyId ? 0 : 1);
   return kept
     .filter(({ copy }) => copy.threadId === shown.threadId && threadWorkAction(copy) === "branch")
     .flatMap(({ copy, hostId }) =>
@@ -205,7 +296,7 @@ export function threadBranchErrorText(error: unknown, resolve: M = mSource): str
   const { failure } = error;
   switch (failure.reason) {
     case "no-work":
-      return resolve(msg("GitHub has all of this thread's work by now."));
+      return resolve(msg("There is nothing left to put on a branch."));
     case "only-on-vm":
       return resolve(msg("Only the cloud machine has this work. Wake it to get the work."));
     case "not-here-yet":

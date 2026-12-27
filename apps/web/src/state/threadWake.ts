@@ -34,33 +34,41 @@ export const readCanChangeThread = (environmentId: EnvironmentId) =>
 export const readSupportsThreadActions = (environmentId: EnvironmentId) =>
   readEnvironmentServerConfigLoaded(environmentId) || canWake(environmentId);
 
+const TRIAGES = ["settle", "unsettle", "snooze", "unsnooze"] as const;
+
 /** Whether settling, snoozing or undoing it waits on this device until the machine is on anyway. */
 const canSortWhileAway = (
   environmentId: EnvironmentId,
   { input }: { readonly input?: unknown },
-): boolean =>
-  typeof input === "object" &&
-  input !== null &&
-  "threadId" in input &&
-  isThreadId(input.threadId) &&
-  !(
-    "snoozedUntil" in input &&
-    appAtomRegistry.get(threadEnvironment.pendingUnsettleAtom(environmentId)).has(input.threadId)
-  ) &&
-  appAtomRegistry.get(
-    sentThreads.canSortWhileAwayAtom({ environmentId, threadId: input.threadId }),
+  command: unknown,
+): boolean => {
+  const triage = TRIAGES.find((type) => threadEnvironment[type] === command);
+  if (
+    triage === undefined ||
+    typeof input !== "object" ||
+    input === null ||
+    !("threadId" in input) ||
+    !isThreadId(input.threadId)
+  ) {
+    return false;
+  }
+  const thread = { environmentId, threadId: input.threadId };
+  return (
+    appAtomRegistry.get(threadEnvironment.canQueueTriageAtom(thread, triage)) &&
+    appAtomRegistry.get(sentThreads.canSortWhileAwayAtom(thread))
   );
+};
 
 /**
- * Wakes the machine of a thread before a command goes to it. Null once it is ready, or the failure.
- * `isTriage` says that the command only changes where the thread is listed.
+ * Wakes the machine of a thread before `command` goes to it. Null once it is ready, or the failure.
+ * A change of where the thread is listed mostly waits instead.
  */
 export function wakeForCommand(
   target: { readonly environmentId: EnvironmentId; readonly input?: unknown },
-  isTriage: boolean,
+  command: unknown,
 ) {
   const { environmentId } = target;
-  return !canWake(environmentId) || (isTriage && canSortWhileAway(environmentId, target))
+  return !canWake(environmentId) || canSortWhileAway(environmentId, target, command)
     ? null
     : awaitSleepingMachine(environmentId);
 }

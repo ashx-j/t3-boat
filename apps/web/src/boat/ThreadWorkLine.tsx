@@ -1,6 +1,10 @@
 import { useAtomValue } from "@effect/atom-react";
 import {
+  branchOfWork,
+  createShownWorkAtom,
   leftOutText,
+  olderWorkText,
+  ThreadBranch,
   threadBranchErrorText,
   threadWorkAction,
   type ThreadWorkAction,
@@ -8,16 +12,12 @@ import {
   type ThreadWorkTarget,
   threadWorkTargets,
 } from "@t3tools/client-runtime/boat/thread-work";
-import { parseScopedThreadKey, scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { runAtomCommand, squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
-import type {
-  BoatCreateThreadBranchResult,
-  BoatThreadCopy,
-  BoatThreadWork,
-} from "@t3tools/contracts/boat";
+import type { BoatThreadCopy, BoatThreadWork } from "@t3tools/contracts/boat";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import * as Schema from "effect/Schema";
 import * as Atom from "effect/reactivity/Atom";
-import { T, useGT, useMessages } from "gt-react";
+import { msg, T, useGT, useMessages } from "gt-react";
 import { CheckIcon, CopyIcon, GitBranchIcon } from "lucide-react";
 import { useRef, useState } from "react";
 
@@ -41,48 +41,63 @@ import { SharedTooltipTrigger } from "../components/ui/shared-tooltip";
 import { Spinner } from "../components/ui/spinner";
 import { useClientSettings } from "../hooks/useSettings";
 import { useCopyToClipboard } from "../hooks/useCopyToClipboard";
+import { getLocalStorageItem, setLocalStorageItem } from "../hooks/useLocalStorage";
+import { announce } from "../lib/announce";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { boatEnvironment } from "../state/boat";
 import { useProjects } from "../state/entities";
 import { environmentPresentations } from "../state/presentation";
 import { openThreadCopyAtom } from "../state/threads";
 import { formatDayAwareTimestamp } from "../timestampFormat";
-import { threadKeptByAtom, threadSends } from "./threadSends";
-
-/** What a branch was asked for, and what came of it. */
-type Branch =
-  | { readonly state: "idle" }
-  | { readonly state: "pending" }
-  | { readonly state: "done"; readonly result: BoatCreateThreadBranchResult }
-  | { readonly state: "failed"; readonly error: unknown };
+import { isConnectedAtom, threadKeptByAtom, threadSends } from "./threadSends";
 
 const NO_COPY_ATOM = Atom.make(null);
+const BRANCHES_KEY = "t3code:cloud-branches:v1";
+const BRANCHES_LIMIT = 200;
+const ThreadBranches = Schema.Array(ThreadBranch);
 
-/** The copy of a thread while it tells what the VM has that GitHub lacks, so not while the VM can. */
-const shownCopyAtom = Atom.family((threadKey: string) => {
-  const ref = parseScopedThreadKey(threadKey);
-  return Atom.make((get): BoatThreadCopy | null => {
-    if (ref === null) return null;
-    const copy = get(threadSends.copyAtom(ref.environmentId))?.copy;
-    if (copy?.threadId !== ref.threadId || threadWorkAction(copy) === null) return null;
-    if (get(environmentPresentations.connectionAtom(ref.environmentId))?.phase === "connected") {
-      return null;
-    }
-    return get(openThreadCopyAtom(ref))?.isOutdated === true ? null : copy;
-  });
+const shownWorkAtom = createShownWorkAtom({
+  copyAtom: threadSends.copyAtom,
+  keptByAtom: threadKeptByAtom,
+  isConnectedAtom,
+  openCopyAtom: openThreadCopyAtom,
 });
+
+function readBranches(): ReadonlyArray<ThreadBranch> {
+  try {
+    return getLocalStorageItem(BRANCHES_KEY, ThreadBranches) ?? [];
+  } catch {
+    return [];
+  }
+}
+
+const branchesAtom = Atom.make(readBranches()).pipe(Atom.keepAlive);
+
+function rememberBranch(branch: ThreadBranch) {
+  const others = appAtomRegistry
+    .get(branchesAtom)
+    .filter(({ threadId }) => threadId !== branch.threadId);
+  const next = [...others.slice(1 - BRANCHES_LIMIT), branch];
+  appAtomRegistry.set(branchesAtom, next);
+  try {
+    setLocalStorageItem(BRANCHES_KEY, next, ThreadBranches);
+  } catch {
+    // After a reload the line offers the branch again, and the machine gives the same one.
+  }
+}
+
+/** What came of the last press of the button. */
+type Attempt =
+  | { readonly state: "idle" }
+  | { readonly state: "pending" }
+  | { readonly state: "failed"; readonly error: unknown };
 
 /** One line about a cloud thread's work that GitHub lacks. Null when there is none. */
 export function useThreadWorkLine(ref: ScopedThreadRef | null) {
-  const copy = useAtomValue(ref === null ? NO_COPY_ATOM : shownCopyAtom(scopedThreadKey(ref)));
+  const copy = useAtomValue(ref === null ? NO_COPY_ATOM : shownWorkAtom(ref));
   const action = copy && threadWorkAction(copy);
   return copy === null || action === null || copy.work === null ? null : (
-    <ThreadWorkLine
-      key={`${copy.copyId}:${copy.work.savedAt}`}
-      copy={copy}
-      work={copy.work}
-      action={action}
-    />
+    <ThreadWorkLine key={copy.threadId} copy={copy} work={copy.work} action={action} />
   );
 }
 
@@ -95,118 +110,161 @@ function ThreadWorkLine(props: {
   const m = useMessages();
   const { action, copy, work } = props;
   const { environmentId } = copy;
-  const [branch, setBranch] = useState<Branch>({ state: "idle" });
+  const branch = useAtomValue(branchesAtom, (branches) =>
+    branchOfWork(branches, copy.threadId, work),
+  );
   const sleep = useAtomValue(
     environmentPresentations.connectionAtom(environmentId),
     (connection) => connection?.sleep,
   );
   // A machine that failed can lose work, which the banner above the composer says first.
   const canWake = action === "wake" && sleep?.power !== "failed" && !(sleep && isWaking(sleep));
+  const hasDetails = work.state === "none" && work.leftOut.some(({ paths }) => paths.length > 0);
   const amount = threadWorkAmount(work, m);
   const label =
     action === "lost"
       ? amount === null
         ? gt`The cloud machine may have had work that is not on GitHub`
         : gt`Was only on the cloud machine: ${{ amount }}`
-      : amount === null
-        ? gt`The cloud machine may have work that is not on GitHub`
-        : gt`Not on GitHub: ${{ amount }}`;
+      : branch !== null && work.state === "saved"
+        ? gt`In your branch ${{ branch: branch.branch }}`
+        : amount === null
+          ? gt`The cloud machine may have work that is not on GitHub`
+          : gt`Not on GitHub: ${{ amount }}`;
   return (
     <ThreadStatusLine
       icon={<GitBranchIcon />}
       label={label}
       action={
-        canWake ? (
-          <InlineButton onClick={() => void wake({ environmentId })}>
-            <T context="verb, starts a machine that sleeps">Wake</T>
-          </InlineButton>
-        ) : action === "branch" ? (
-          <Popover>
-            <PopoverTrigger render={<InlineButton />}>
-              {branch.state === "pending"
-                ? gt`Creating branch…`
-                : branch.state === "done"
-                  ? gt`Show branch`
-                  : gt`Create branch`}
-            </PopoverTrigger>
-            <PopoverPopup align="end" side="top" width="md" aria-label={gt`Work not on GitHub`}>
-              <BranchPopover copy={copy} work={work} branch={branch} onBranch={setBranch} />
-            </PopoverPopup>
-          </Popover>
-        ) : work.leftOut.some(({ paths }) => paths.length > 0) ? (
+        action === "branch" ? (
+          <BranchButton copy={copy} work={work} branch={branch} />
+        ) : hasDetails ? (
           <Popover>
             <PopoverTrigger render={<InlineButton />}>
               <T>Details</T>
             </PopoverTrigger>
             <PopoverPopup align="end" side="top" width="md" aria-label={gt`Work not on GitHub`}>
-              <LeftOut copy={copy} work={work} />
+              <div className="flex flex-col gap-3">
+                <LeftOut copy={copy} work={work} />
+                {canWake ? (
+                  <Button
+                    size="sm"
+                    className="self-end"
+                    onClick={() => void wake({ environmentId })}
+                  >
+                    <T context="verb, starts a machine that sleeps">Wake</T>
+                  </Button>
+                ) : null}
+              </div>
             </PopoverPopup>
           </Popover>
+        ) : canWake ? (
+          <InlineButton onClick={() => void wake({ environmentId })}>
+            <T context="verb, starts a machine that sleeps">Wake</T>
+          </InlineButton>
         ) : null
       }
     />
   );
 }
 
-function BranchPopover(props: {
+function BranchButton(props: {
   readonly copy: BoatThreadCopy;
   readonly work: BoatThreadWork;
-  readonly branch: Branch;
-  readonly onBranch: (branch: Branch) => void;
+  /** The one that has this work already. */
+  readonly branch: ThreadBranch | null;
 }) {
   const gt = useGT();
   const m = useMessages();
-  const { branch, copy, onBranch, work } = props;
-  const timestampFormat = useClientSettings((settings) => settings.timestampFormat);
-  const kept = useAtomValue(threadKeptByAtom(copy.environmentId));
-  const projects = useProjects();
-  const targets = threadWorkTargets(kept, projects, copy);
+  const { branch, copy, work } = props;
+  const [attempt, setAttempt] = useState<Attempt>({ state: "idle" });
   const [picked, setPicked] = useState<string | null>(null);
-  const target = targets.find((candidate) => keyOf(candidate) === picked) ?? targets[0];
 
-  const create = async ({ hostId, project }: ThreadWorkTarget) => {
-    onBranch({ state: "pending" });
+  const create = async ({ hostId, place, project }: PlacedTarget) => {
+    const { environmentId, threadId } = copy;
+    setAttempt({ state: "pending" });
     const result = await runAtomCommand(
       appAtomRegistry,
       boatEnvironment.createThreadBranch,
-      {
-        environmentId: hostId,
-        input: {
-          environmentId: copy.environmentId,
-          threadId: copy.threadId,
-          projectId: project.id,
-        },
-      },
+      { environmentId: hostId, input: { environmentId, threadId, projectId: project.id } },
       { reportFailure: false, reportDefect: false },
     );
-    onBranch(
-      result._tag === "Success"
-        ? { state: "done", result: result.value }
-        : { state: "failed", error: squashAtomCommandFailure(result) },
-    );
+    if (result._tag === "Success") {
+      rememberBranch({ ...result.value, threadId, place });
+      setAttempt({ state: "idle" });
+      announce(m(msg`Branch created: ${{ branch: result.value.branch }}`));
+    } else {
+      setAttempt({ state: "failed", error: squashAtomCommandFailure(result) });
+    }
   };
 
-  if (branch.state === "done") return <CreatedBranch result={branch.result} />;
-  const hasNewerOnVm = work.state === "too-large" || work.state === "unreadable";
   return (
-    <div className="flex flex-col gap-3 text-sm">
+    <Popover>
+      <PopoverTrigger render={<InlineButton />}>
+        {branch !== null
+          ? gt`Show branch`
+          : attempt.state === "pending"
+            ? gt`Creating branch…`
+            : gt`Create branch`}
+      </PopoverTrigger>
+      <PopoverPopup align="end" side="top" width="md" aria-label={gt`Work not on GitHub`}>
+        <div className="flex flex-col gap-3 text-sm">
+          {branch === null ? (
+            <NewBranch
+              copy={copy}
+              work={work}
+              attempt={attempt}
+              picked={picked}
+              onPick={setPicked}
+              onCreate={(target) => void create(target)}
+            />
+          ) : (
+            <>
+              <CreatedBranch branch={branch} copy={copy} />
+              <LeftOut copy={copy} work={work} />
+            </>
+          )}
+        </div>
+      </PopoverPopup>
+    </Popover>
+  );
+}
+
+function NewBranch(props: {
+  readonly copy: BoatThreadCopy;
+  readonly work: BoatThreadWork;
+  readonly attempt: Attempt;
+  readonly picked: string | null;
+  readonly onPick: (key: string) => void;
+  readonly onCreate: (target: PlacedTarget) => void;
+}) {
+  const m = useMessages();
+  const { attempt, copy, onCreate, onPick, picked, work } = props;
+  const timestampFormat = useClientSettings((settings) => settings.timestampFormat);
+  const targets = useTargets(copy);
+  const target = targets.find((candidate) => keyOf(candidate) === picked) ?? targets[0];
+  const isPending = attempt.state === "pending";
+  const older =
+    work.savedAt === null
+      ? null
+      : olderWorkText(
+          copy,
+          formatDayAwareTimestamp(work.savedAt, timestampFormat, undefined, undefined, m),
+          m,
+        );
+  return (
+    <>
       <div className="flex flex-col gap-1">
         <MiddleTruncate value={copy.repository} />
         <p className="text-muted-foreground text-xs">
           <T>T3 Code did not check this work. Look through it before you run it.</T>
         </p>
-        {hasNewerOnVm && work.savedAt !== null ? (
-          <p className="text-warning-foreground text-xs">
-            {gt`This is from ${{
-              time: formatDayAwareTimestamp(work.savedAt, timestampFormat, undefined, undefined, m),
-            }}. Only the cloud machine has newer work.`}
-          </p>
-        ) : null}
+        {older === null ? null : <p className="text-warning-foreground text-xs">{older}</p>}
       </div>
       <LeftOut copy={copy} work={work} />
-      {branch.state === "failed" ? (
+      {attempt.state === "failed" ? (
         <p role="alert" className="wrap-anywhere text-destructive-foreground text-xs">
-          {threadBranchErrorText(branch.error, m)}
+          {threadBranchErrorText(attempt.error, m)}
         </p>
       ) : null}
       {target === undefined ? (
@@ -214,46 +272,57 @@ function BranchPopover(props: {
           <T>None of your connected machines has this project</T>
         </p>
       ) : (
-        <div className="flex items-center justify-end gap-2">
+        <div className="flex items-center gap-2">
           {targets.length > 1 ? (
             <TargetSelect
               targets={targets}
               target={target}
-              isDisabled={branch.state === "pending"}
-              onPick={setPicked}
+              isDisabled={isPending}
+              onPick={onPick}
             />
-          ) : null}
-          <Button
-            size="sm"
-            disabled={branch.state === "pending"}
-            onClick={() => void create(target)}
-          >
-            {branch.state === "pending" ? <Spinner className="size-3.5" /> : null}
+          ) : (
+            <span className="min-w-0 flex-1 truncate text-muted-foreground text-xs">
+              {target.place}
+            </span>
+          )}
+          <Button size="sm" disabled={isPending} onClick={() => onCreate(target)}>
+            {isPending ? <Spinner className="size-3.5" /> : null}
             <T>Create branch</T>
           </Button>
         </div>
       )}
-    </div>
+    </>
   );
+}
+
+interface PlacedTarget extends ThreadWorkTarget {
+  /** The project and its machine, as the user knows them. */
+  readonly place: string;
+}
+
+function useTargets(copy: BoatThreadCopy): ReadonlyArray<PlacedTarget> {
+  const kept = useAtomValue(threadKeptByAtom(copy.environmentId));
+  const machines = useAtomValue(threadSends.catalogValueAtom, ({ entries }) => entries);
+  const projects = useProjects();
+  return threadWorkTargets(kept, projects, copy).map((target) => ({
+    ...target,
+    place: [target.project.title, machines.get(target.hostId)?.target.label]
+      .filter((part) => part !== undefined)
+      .join(" · "),
+  }));
 }
 
 const keyOf = ({ hostId, project }: ThreadWorkTarget) => `${hostId}:${project.id}`;
 
 /** In which of several checkouts the branch goes. */
 function TargetSelect(props: {
-  readonly targets: ReadonlyArray<ThreadWorkTarget>;
-  readonly target: ThreadWorkTarget;
+  readonly targets: ReadonlyArray<PlacedTarget>;
+  readonly target: PlacedTarget;
   readonly isDisabled: boolean;
   readonly onPick: (key: string) => void;
 }) {
   const gt = useGT();
-  const machines = useAtomValue(threadSends.catalogValueAtom, ({ entries }) => entries);
-  const items = props.targets.map((target) => ({
-    value: keyOf(target),
-    label: [target.project.title, machines.get(target.hostId)?.target.label]
-      .filter((part) => part !== undefined)
-      .join(" · "),
-  }));
+  const items = props.targets.map((target) => ({ value: keyOf(target), label: target.place }));
   return (
     <div className="min-w-0 flex-1">
       <Select
@@ -306,7 +375,8 @@ function LeftOut({ copy, work }: { readonly copy: BoatThreadCopy; readonly work:
   );
 }
 
-function CreatedBranch({ result }: { readonly result: BoatCreateThreadBranchResult }) {
+function CreatedBranch(props: { readonly branch: ThreadBranch; readonly copy: BoatThreadCopy }) {
+  const { branch, copy } = props;
   const gt = useGT();
   const m = useMessages();
   const ref = useRef<HTMLButtonElement>(null);
@@ -317,20 +387,22 @@ function CreatedBranch({ result }: { readonly result: BoatCreateThreadBranchResu
   return (
     <div className="flex flex-col gap-1 text-sm">
       <p className="font-medium text-muted-foreground text-xs">
-        {result.created ? <T>Branch created</T> : <T>You already have this branch</T>}
+        {branch.created ? <T>Branch created</T> : <T>You already have this branch</T>}
       </p>
       <div className="flex items-center gap-1.5">
         <span className="min-w-0 flex-1 select-text wrap-anywhere font-mono text-xs">
-          {result.branch}
+          {branch.branch}
         </span>
         <SharedTooltipTrigger
           render={
             <Button
               ref={ref}
+              // The button that had the focus is gone.
+              autoFocus
               size="icon-xs"
               variant="ghost-muted"
               aria-label={isCopied ? gt`Copied` : gt`Copy branch name`}
-              onClick={() => copyToClipboard(result.branch, undefined)}
+              onClick={() => copyToClipboard(branch.branch, undefined)}
             />
           }
           label={isCopied ? gt`Copied` : gt`Copy branch name`}
@@ -338,7 +410,8 @@ function CreatedBranch({ result }: { readonly result: BoatCreateThreadBranchResu
           {isCopied ? <CheckIcon className="text-success" /> : <CopyIcon />}
         </SharedTooltipTrigger>
       </div>
-      {result.isNewest ? null : (
+      <p className="truncate text-muted-foreground text-xs">{branch.place}</p>
+      {branch.isNewest || copy.disk !== "kept" ? null : (
         <p className="text-warning-foreground text-xs">
           <T>The cloud machine may have newer work.</T>
         </p>
