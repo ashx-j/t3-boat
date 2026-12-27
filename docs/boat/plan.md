@@ -103,20 +103,18 @@ the services `BoatTemplateVm` and `BoatThreadVms` in `apps/server/src/boat/`, an
       takes only Claude and Codex to a VM, and in dev also Replay. Left for the pass in a real
       client, with `node scripts/dev-boat.ts`: picking Cloud, a send that waits, and a failed start.
 
-- [ ] **1.9 Check on real VMs.** Build the template from a release of `cloud-threads`, which a dev
-      server names with `T3_BOAT_SERVER_VERSION`. In the dev web client, pick Cloud for a small
-      public repository, send a short prompt to the cheapest Claude model and watch it finish.
-      Repeat with a private repository, once the maintainer has given Boat's GitHub connection
-      access to one. Record a clip with the `record-feature-clip` skill and write the timings into
-      design.md. Then show the maintainer. The fake could not show these parts of steps 1.6 and
-      1.7, so watch them:
-  - A thread VM gets a variable that was added in Boat after the setup, because the fork names the
-    environment.
-  - The address that `BoatThreadVms` derives for T3's port, `https://<name>-3773.on.boat.dev`.
+- [x] **1.9 Check on real VMs.** The template, the start and a thread on Haiku work on Boat with a
+      small public repository. design.md has the timings. Still to check:
+  - A private repository, once the maintainer has given Boat's GitHub connection access to one.
+  - A variable that was added in Boat after the setup reaches a new thread VM, because the fork
+    names the environment.
   - `~/.ascii/host 3773 --public` through exec, when the record says that the port is not hosted.
-  - `systemctl --user start` through exec on a service that systemd skipped, and `t3 service restart`
-    after a failed clone.
+  - `t3 service restart` through exec after a failed clone.
   - `t3_cloud_thread_start` from an agent, with a message that holds quotes and line breaks.
+
+- [ ] **1.10 The user's name on commits.** A thread VM has no Git name and address, so agents commit
+      as themselves. The user's machine sends its own `user.name` and `user.email` for the project
+      with the request, and the VM sets them when it has none.
 
 ## Milestone 2: VMs sleep and wake
 

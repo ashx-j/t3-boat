@@ -671,6 +671,23 @@ A seventh round on 2026-12-26 set up a template from T3 Code's Cloud page on Boa
 - A fork without a request skipped the service with the result `exec-condition` and had no
   `environment-id`.
 
+An eighth round on 2026-12-27 ran the whole flow from the web app on Boat 3 times, with release
+`0.1.18-boat.1.rc.2`, a small public repository and Haiku. It used 14 minutes of `small` VM time.
+
+- "Set up again" on the Cloud page replaced the template in 47 seconds. The old one was deleted only
+  after the new one was ready.
+- The VM starts at the first letter of the message. With the send 6 seconds later, the message went
+  out 22 seconds after the send, and the agent had committed its change after 56.
+- The service had been skipped on each fork, and exec started it. T3 answered 5 seconds later, and
+  the clone was done after 10.
+- In the first run the message stayed in the composer. The app did not know yet what it may do on
+  the VM, and T3's composer then drops a send without a word. The fake answers too fast to show it.
+- A thread VM has no Git name and address, so the agent commits as itself.
+- Boat serves `/home` through a file system of its own while it restores a disk, and swaps in the
+  real one about 15 seconds after the start. T3 logs once that its ownership lock was replaced. That
+  is a false alarm. Boat keeps SQLite's database files on the first file system for programs that
+  have them open and for new ones alike, so 2 programs see the same database.
+
 ### From Boat's docs, not tested
 
 - A sandbox keeps the version of its Boat environment for life. A fork gets the version of its
