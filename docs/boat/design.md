@@ -420,7 +420,8 @@ Proposed:
   project stay behind, and the send names them. It also names the first untracked files, because an
   `.env.local` that Git does not ignore goes along.
 - The VM's branches outlive a message that was taken back. The next message to that VM first sets the
-  branches that the earlier one brought back to GitHub's version.
+  branches that the earlier one brought back to GitHub's version. If GitHub has no such branch and the
+  message starts from it, the send is refused, because T3 would start from the default branch.
 - A VM whose T3 is older than this feature takes unpushed commits, but not uncommitted changes. Such a
   send is refused, because the thread would start without them and nobody would notice.
 - An agent's `t3_cloud_thread_start` takes local work only when it asks for it. An agent often runs in

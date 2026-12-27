@@ -419,10 +419,13 @@ const make = Effect.gen(function* () {
         if (record?.payload == null || record.state.phase !== "pending") return;
         const result = yield* Effect.result(attempt(record, record.payload, asked));
         if (Result.isSuccess(result)) return;
-        const { failure } = result.failure;
+        const error = result.failure;
+        const { failure } = error;
+        const canPass =
+          isPassing(failure) || (error._tag === "ThreadDeliveryError" && error.canPass === true);
         const now = yield* Clock.currentTimeMillis;
         failedAt ??= now;
-        if (!isPassing(failure) || now - failedAt > KEEP_TRYING_FOR_MS) {
+        if (!canPass || now - failedAt > KEEP_TRYING_FOR_MS) {
           return yield* fail(threadId, failure);
         }
         yield* Effect.sleep(Duration.seconds(Math.min(2 ** tries, MAX_PAUSE_SECONDS)));
@@ -581,9 +584,13 @@ const make = Effect.gen(function* () {
     const { threadId } = input.launch;
     const { text } = input.launch.initialMessage;
     const attachments = input.launch.initialMessage.attachments.map(withStoredName);
+    const { workspaceStrategy } = input.launch;
+    // A user who takes the message back gets only the launch, which has to name the branch.
+    const baseRef = workspaceStrategy.baseRef ?? input.localBase ?? ref ?? undefined;
     const launch = {
       ...input.launch,
       modelSelection: input.launch.modelSelection ?? input.defaultModel ?? null,
+      workspaceStrategy: { ...workspaceStrategy, ...(baseRef !== undefined && { baseRef }) },
       initialMessage: { ...input.launch.initialMessage, attachments },
     };
     const files = yield* Effect.forEach(attachments, checkAttachment);
