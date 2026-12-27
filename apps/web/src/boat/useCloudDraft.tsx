@@ -26,6 +26,7 @@ import {
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
 import { readRefExists } from "@t3tools/client-runtime/state/vcs";
+import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { BoatThreadVmError, type BoatThreadVm } from "@t3tools/contracts/boat";
 import type { ScopedProjectRef } from "@t3tools/contracts/environment";
@@ -75,6 +76,7 @@ import {
 } from "../state/environments";
 import { environmentPresentations } from "../state/presentation";
 import { serverEnvironment } from "../state/server";
+import { useEnvironmentScope } from "../state/session";
 import { vcsEnvironment } from "../state/vcs";
 import { waitForAtomValue } from "../state/waitForAtomValue";
 import { pairWithThreadVm } from "./connectThreadVms";
@@ -417,7 +419,10 @@ export function useCloudDraft(input: {
       : environmentCatalog.sessionGenerationAtom(cloud.host.environmentId),
   );
   const progress = useAtomValue(vmId === null ? NO_PROGRESS_ATOM : progressAtom(vmId));
-  const machineConnected = useEnvironmentConnectedWithConfig(vmId);
+  const connected = useEnvironmentConnectedWithConfig(vmId);
+  // A send is dropped without a word until the VM has said what this client may do there.
+  const maySend = useEnvironmentScope(vmId, AuthOrchestrationOperateScope);
+  const machineConnected = connected && maySend;
   const known = useAtomValue(
     environmentCatalog.catalogValueAtom,
     ({ entries }) => vmId !== null && entries.has(vmId),
