@@ -113,6 +113,8 @@ import {
   BoatAccountStatus,
   BoatAgentFiles,
   BoatCloudState,
+  BoatCreateThreadBranchInput,
+  BoatCreateThreadBranchResult,
   BoatDeleteThreadCopyInput,
   BoatDiscardSendInput,
   BoatDiscardSendResult,
@@ -126,6 +128,7 @@ import {
   BoatSetAgentSourceInput,
   BoatSetUpTemplateInput,
   BoatStartThreadVmInput,
+  BoatThreadBranchError,
   BoatThreadCopies,
   BoatThreadCopiesUpdate,
   BoatThreadCopyError,
@@ -725,6 +728,7 @@ export const WS_METHODS = {
   boatSubscribeThreadCopies: "boat.subscribeThreadCopies",
   boatReadThreadCopies: "boat.readThreadCopies",
   boatDeleteThreadCopy: "boat.deleteThreadCopy",
+  boatCreateThreadBranch: "boat.createThreadBranch",
   serverSearchAcpRegistry: "server.searchAcpRegistry",
   serverPrepareAcpRegistryAgent: "server.prepareAcpRegistryAgent",
   serverUninstallAcpRegistryManagedBinary: "server.uninstallAcpRegistryManagedBinary",
@@ -1368,6 +1372,14 @@ const WsBoatReadThreadCopiesRpc = Rpc.make(WS_METHODS.boatReadThreadCopies, {
 const WsBoatDeleteThreadCopyRpc = Rpc.make(WS_METHODS.boatDeleteThreadCopy, {
   payload: BoatDeleteThreadCopyInput,
   error: Schema.Union([BoatThreadCopyError, EnvironmentAuthorizationError]),
+});
+
+// Makes a branch of what the thread's copy has and GitHub lacks. It changes no file, index or existing
+// branch, and it wakes nothing. The same work again gives the same branch.
+const WsBoatCreateThreadBranchRpc = Rpc.make(WS_METHODS.boatCreateThreadBranch, {
+  payload: BoatCreateThreadBranchInput,
+  success: BoatCreateThreadBranchResult,
+  error: Schema.Union([BoatThreadBranchError, EnvironmentAuthorizationError]),
 });
 
 const WsServerSearchAcpRegistryRpc = Rpc.make(WS_METHODS.serverSearchAcpRegistry, {
@@ -3040,6 +3052,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsBoatSubscribeThreadCopiesRpc,
   WsBoatReadThreadCopiesRpc,
   WsBoatDeleteThreadCopyRpc,
+  WsBoatCreateThreadBranchRpc,
   WsServerSearchAcpRegistryRpc,
   WsServerPrepareAcpRegistryAgentRpc,
   WsServerUninstallAcpRegistryManagedBinaryRpc,

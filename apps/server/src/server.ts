@@ -115,6 +115,7 @@ import * as AgentFiles from "./boat/AgentFiles.ts";
 import * as BoatAccount from "./boat/BoatAccount.ts";
 import * as BoatApi from "./boat/BoatApi.ts";
 import * as BoatTemplateVm from "./boat/BoatTemplateVm.ts";
+import * as BoatThreadBranches from "./boat/BoatThreadBranches.ts";
 import * as BoatThreadCopies from "./boat/BoatThreadCopies.ts";
 import * as BoatThreadCopyRelay from "./boat/BoatThreadCopyRelay.ts";
 import * as BoatThreadSends from "./boat/BoatThreadSends.ts";
@@ -1126,7 +1127,7 @@ const layerMakeRoutes = Layer.mergeAll(
   // VMs for cloud threads, their first messages and the copies of finished ones, asked for over
   // WebSocket and by agents from /mcp. The relay takes the place of the one for links below.
   Layer.provide(
-    Layer.merge(BoatThreadSends.layer, BoatThreadCopyRelay.layer).pipe(
+    Layer.mergeAll(BoatThreadSends.layer, BoatThreadCopyRelay.layer, BoatThreadBranches.layer).pipe(
       Layer.provideMerge(BoatThreadCopies.layer),
       Layer.provideMerge(Layer.merge(BoatThreadVms.layer, BoatLocalWork.layer)),
     ),
