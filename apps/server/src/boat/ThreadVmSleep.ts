@@ -46,8 +46,14 @@ const MAX_LABEL_BYTES = 256;
 
 const CLOCKS_FILE = "boat-thread-vm-clocks.json";
 const MAX_LOOK_INTERVAL_MS = 30_000;
-/** A sleep that takes this much longer than asked means that Boat froze the VM meanwhile. */
+/** A sleep that takes this much longer than asked can mean that Boat froze the VM meanwhile. */
 const FROZEN_MS = 20_000;
+/** How long Boat gets to say whether that is so. */
+const MAX_UNKNOWN_JUMP_MS = 2 * 60_000;
+/** A timer due this soon after the last use keeps the VM up. A task of every hour must not. */
+const NEAR_TIMER_MS = 15 * 60_000;
+/** A usage limit no longer counts as a timer once it ends, and its thread starts seconds later. */
+const TIMER_START_MS = 60_000;
 /** Boat can take over 6 minutes: 1 for the pre-stop file and 5 in which it retries the save. */
 const MAX_STOP_MS = 10 * 60_000;
 const MAX_UNANSWERED_POLLS = 5;
@@ -179,12 +185,12 @@ export const sleepWhenDone = Effect.fn("ThreadVmSleep.sleepWhenDone")(function* 
   let extendAt = -Infinity;
   let stopAgainAt = -Infinity;
   let failedStops = 0;
-  /** When Boat stops the VM by itself, by the wall clock. */
-  let autoStopAt = -Infinity;
-  /** The last stop that ended. Undefined until Boat was asked. */
-  let lastStopId: string | null | undefined;
-  /** The wall clock jumped, and Boat was not asked yet. */
-  let mayHaveStopped = false;
+  /** When Boat stops the VM by itself, as it was after T3 last moved that. Null until Boat said so. */
+  let autoStopAt: number | null = null;
+  /** Set while Boat has not said yet whether a jump of the wall clock was a wake. */
+  let jumpedAt: number | null = null;
+  /** The next timer, and one that was due until its run had the time to start. */
+  let timerAt = -Infinity;
 
   const look = Effect.gen(function* () {
     const work = yield* options.readWork;
@@ -199,12 +205,12 @@ export const sleepWhenDone = Effect.fn("ThreadVmSleep.sleepWhenDone")(function* 
         ? now
         : Math.max(Math.min(now, last.usedAt), outputAt);
     if (usedAt !== last.usedAt || wokeAt !== last.wokeAt) yield* clocks.set({ wokeAt, usedAt });
-    // A timer further away outlasts the hour of a waiting VM, which then stops all the same.
-    const isTimerNear = work.nextTimerAt !== null && work.nextTimerAt < usedAt + limits.waiting;
+    if (now < timerAt || now >= timerAt + TIMER_START_MS) timerAt = work.nextTimerAt ?? -Infinity;
+    const waitsForTimer = timerAt <= now || timerAt < usedAt + NEAR_TIMER_MS;
     const stopAt =
       work.state === "working"
         ? Math.max(wokeAt, outputAt) + limits.silent
-        : usedAt + (isTimerNear ? limits.waiting : limits[work.state]);
+        : Math.max(usedAt + limits[work.state], waitsForTimer ? timerAt + TIMER_START_MS : 0);
     return { work, isDue: now >= stopAt };
   });
 
@@ -221,22 +227,18 @@ export const sleepWhenDone = Effect.fn("ThreadVmSleep.sleepWhenDone")(function* 
     Effect.timeoutOption("5 seconds"),
     Effect.orElseSucceed(() => Option.none<BoatApi.BoatSandbox>()),
   );
-  const isStopping = ({ state, stop }: BoatApi.BoatSandbox) =>
-    state === "archiving" || state === "archived" || (stop !== null && BoatApi.isStopRunning(stop));
+  /** When Boat stops the VM by itself. Null without an answer, and while Boat has the VM as stopped. */
+  const readAutoStop = Effect.map(ask, (answer) => {
+    const at = Date.parse(Option.getOrUndefined(answer)?.archiveAfter ?? "");
+    return Number.isNaN(at) ? null : at;
+  });
 
-  /**
-   * Whether the VM was off when the wall clock jumped, because a busy VM can also hang. Boat names only
-   * the stops that someone asked for, so the deadline tells of its auto-stop. Null while Boat still
-   * stops the VM.
-   */
-  const wasStopped = Effect.gen(function* () {
-    const answer = yield* ask;
-    if (Option.isSome(answer) && isStopping(answer.value)) return null;
-    const lastId = lastStopId;
-    const stop = Option.getOrUndefined(answer)?.stop;
-    lastStopId = Option.isNone(answer) ? undefined : (stop?.id ?? null);
-    if ((yield* Clock.currentTimeMillis) >= autoStopAt || lastStopId === undefined) return true;
-    return lastStopId !== lastId && stop?.status !== "failed";
+  /** A busy VM can hang for as long as a short stop. Only a wake moves the auto-stop without T3. */
+  const checkJump = Effect.gen(function* () {
+    const at = yield* readAutoStop;
+    if (at === null && (yield* uptime) - (jumpedAt ?? 0) < MAX_UNKNOWN_JUMP_MS) return;
+    jumpedAt = null;
+    if (at === null || autoStopAt === null || at > autoStopAt) yield* woke;
   });
 
   const extend = (now: number) =>
@@ -247,9 +249,9 @@ export const sleepWhenDone = Effect.fn("ThreadVmSleep.sleepWhenDone")(function* 
         extendOnly: true,
       })
       .pipe(
-        Effect.andThen(Clock.currentTimeMillis),
+        Effect.andThen(readAutoStop),
         Effect.map((at) => {
-          autoStopAt = at + limits.autoStop;
+          autoStopAt = at;
           return limits.autoStop / 6;
         }),
         Effect.catch((cause) =>
@@ -303,13 +305,13 @@ export const sleepWhenDone = Effect.fn("ThreadVmSleep.sleepWhenDone")(function* 
         continue;
       }
       unanswered = 0;
+      const { state } = answer.value;
       const stop = answer.value.stop?.id === from.endedStopId ? null : answer.value.stop;
-      if (stop?.status !== "failed" && isStopping(answer.value)) continue;
-      lastStopId = answer.value.stop?.id ?? null;
       if (stop?.status === "failed") return "failed";
+      if (state === "archiving" || state === "archived") continue;
+      if (stop != null && BoatApi.isStopRunning(stop)) continue;
       return from.isAccepted || stop != null ? "woken" : "failed";
     }
-    lastStopId = undefined;
     // Boat also freezes the VM for a save that then fails, so its answer counts before the clock.
     return wasFrozen ? "woken" : "failed";
   });
@@ -344,18 +346,9 @@ export const sleepWhenDone = Effect.fn("ThreadVmSleep.sleepWhenDone")(function* 
   });
 
   const step = Effect.gen(function* () {
-    if (mayHaveStopped) {
-      const stopped = yield* wasStopped;
-      if (stopped === null) return;
-      mayHaveStopped = false;
-      if (stopped) yield* woke;
-    }
-    if (lastStopId === undefined) {
-      const answer = yield* ask;
-      if (Option.isSome(answer) && !isStopping(answer.value)) {
-        lastStopId = answer.value.stop?.id ?? null;
-      }
-    }
+    if (jumpedAt !== null) yield* checkJump;
+    // Neither a stop nor a move of the auto-stop, which would hide the wake.
+    if (jumpedAt !== null) return;
     // Outside of a stop the VM runs on. This is for a mark that failed after the last one.
     yield* options.copy.wentOn;
     const { work, isDue } = yield* look;
@@ -391,7 +384,8 @@ export const sleepWhenDone = Effect.fn("ThreadVmSleep.sleepWhenDone")(function* 
     );
     const before = yield* Clock.currentTimeMillis;
     yield* Effect.sleep(interval);
-    if ((yield* Clock.currentTimeMillis) - before > interval + FROZEN_MS) mayHaveStopped = true;
+    if ((yield* Clock.currentTimeMillis) - before > interval + FROZEN_MS)
+      jumpedAt ??= yield* uptime;
   }
 });
 
