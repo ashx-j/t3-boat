@@ -36,7 +36,7 @@ export function useCanOperateThreads(environmentId: EnvironmentId): boolean {
 }
 
 /** Connects to the machine, which wakes it, and waits for what it lets this client do. */
-export async function connectMachine(environmentId: EnvironmentId) {
+async function connectMachine(environmentId: EnvironmentId) {
   const result = await runAtomCommand(
     appAtomRegistry,
     machineSleep.awaitConnection,

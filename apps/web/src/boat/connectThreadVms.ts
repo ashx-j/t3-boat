@@ -1,14 +1,16 @@
-import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
+import { threadVmErrorText } from "@t3tools/client-runtime/boat/thread-sends";
+import type { MachineSleep } from "@t3tools/client-runtime/connection";
+import { runAtomCommand, squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import * as Atom from "effect/reactivity/Atom";
 
-import { useComposerDraftStore } from "../composerDraftStore";
 import { environmentCatalog } from "../connection/catalog";
 import { connectPairing } from "../connection/onboarding";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { isPageInView, subscribePageInView } from "../lib/documentActivity";
 import { boatEnvironment } from "../state/boat";
 import { environmentPresentations } from "../state/presentation";
+import { threadSends, UNKNOWN_SLEEP, unpairedSleepAtom } from "./threadSends";
 import { cloudStateAtom } from "./useCloudMachine";
 
 const REPEAT_MS = 60_000;
@@ -20,14 +22,14 @@ interface ThreadVmHost {
   readonly hostId: EnvironmentId;
 }
 
-/** Pairs this client with a VM through the machine that started it. The code never leaves this call. */
-export async function pairWithThreadVm({ environmentId, hostId }: ThreadVmHost) {
+async function pair({ environmentId, hostId }: ThreadVmHost) {
   const paired = await runAtomCommand(
     appAtomRegistry,
     boatEnvironment.pairThreadVm,
     { environmentId: hostId, input: { environmentId } },
     QUIET,
   );
+  // The code in `pairingUrl` never leaves this call.
   return paired._tag === "Failure"
     ? paired
     : runAtomCommand(
@@ -38,37 +40,108 @@ export async function pairWithThreadVm({ environmentId, hostId }: ThreadVmHost) 
       );
 }
 
-const unknownVmsAtom = Atom.make((get): ReadonlyArray<ThreadVmHost> => {
+const pairing = new Map<EnvironmentId, ReturnType<typeof pair>>();
+
+/** Pairs this client with a VM through the machine that started it, once at a time. */
+function pairWithThreadVm(vm: ThreadVmHost) {
+  const running = pairing.get(vm.environmentId);
+  if (running !== undefined) return running;
+  const next = pair(vm).finally(() => pairing.delete(vm.environmentId));
+  pairing.set(vm.environmentId, next);
+  return next;
+}
+
+const isPaired = (environmentId: EnvironmentId) =>
+  appAtomRegistry.get(environmentCatalog.catalogValueAtom).entries.has(environmentId);
+
+const unpairedVmsAtom = Atom.make((get): ReadonlyArray<ThreadVmHost> => {
   const { entries, isReady } = get(environmentCatalog.catalogValueAtom);
   if (!isReady) return [];
-  return [...get(environmentPresentations.presentationsAtom).keys()].flatMap((hostId) =>
-    (get(cloudStateAtom(hostId))?.threadVms ?? []).flatMap(({ environmentId, state }) =>
-      state.phase === "ready" && !entries.has(environmentId) ? [{ environmentId, hostId }] : [],
-    ),
+  const hosts = new Map<EnvironmentId, EnvironmentId>();
+  for (const hostId of get(environmentPresentations.presentationsAtom).keys()) {
+    const cloud = get(cloudStateAtom(hostId));
+    for (const { environmentId, state } of cloud?.threadVms ?? []) {
+      if (state.phase === "ready") hosts.set(environmentId, hostId);
+    }
+    for (const { environmentId, state } of cloud?.sends ?? []) {
+      if (state.phase === "sent") hosts.set(environmentId, hostId);
+    }
+  }
+  return [...hosts].flatMap(([environmentId, hostId]) =>
+    entries.has(environmentId) ? [] : [{ environmentId, hostId }],
   );
 });
 
-/** The VMs that run. Pairing wakes a sleeping one, and here no user asked for that. */
-async function onlyAwake(vms: ReadonlyArray<ThreadVmHost>) {
-  const readings = new Map(
-    await Promise.all(
-      [...new Set(vms.map(({ hostId }) => hostId))].map(async (environmentId) => {
-        const result = await runAtomCommand(
-          appAtomRegistry,
-          boatEnvironment.readThreadVms,
-          { environmentId, input: {} },
-          QUIET,
-        );
-        return [environmentId, result._tag === "Success" ? result.value : []] as const;
-      }),
-    ),
+const setSleep = (environmentId: EnvironmentId, change: Partial<MachineSleep>) =>
+  appAtomRegistry.set(unpairedSleepAtom(environmentId), { ...UNKNOWN_SLEEP, ...change });
+
+/** What Boat says about the VMs, without waking one. Leaves out what it cannot tell. */
+async function readPower(vms: ReadonlyArray<ThreadVmHost>) {
+  const power = new Map<EnvironmentId, MachineSleep["power"]>();
+  await Promise.all(
+    [...new Set(vms.map(({ hostId }) => hostId))].map(async (hostId) => {
+      const result = await runAtomCommand(
+        appAtomRegistry,
+        boatEnvironment.readThreadVms,
+        { environmentId: hostId, input: {} },
+        QUIET,
+      );
+      if (result._tag === "Failure") return;
+      for (const vm of result.value) {
+        power.set(vm.environmentId, vm.power === "lost" ? "gone" : vm.power);
+      }
+    }),
   );
-  return vms.filter(({ environmentId, hostId }) =>
-    readings.get(hostId)?.some((vm) => vm.environmentId === environmentId && vm.power === "awake"),
-  );
+  return power;
 }
 
-/** Connects to the VMs that an agent or another client started, so their threads show up here. */
+async function openVm(vm: ThreadVmHost, evenFailed: boolean) {
+  const { environmentId } = vm;
+  const known = appAtomRegistry.get(unpairedSleepAtom(environmentId)).power;
+  setSleep(environmentId, { power: known, wakeRequest: { at: Date.now(), evenFailed } });
+  const power = (await readPower([vm])).get(environmentId);
+  if (power === "gone" || (power === "failed" && !evenFailed)) {
+    setSleep(environmentId, { power });
+    return;
+  }
+  setSleep(environmentId, { power: power === "awake" ? power : "waking" });
+  const result = await pairWithThreadVm(vm);
+  if (result._tag === "Success") {
+    setSleep(environmentId, {});
+    return;
+  }
+  const error = squashAtomCommandFailure(result);
+  setSleep(environmentId, {
+    // The awake state would hide the problem.
+    power: power === undefined || power === "awake" ? "unknown" : power,
+    wakeProblem: (resolve) => threadVmErrorText(error, resolve),
+  });
+}
+
+const opening = new Set<EnvironmentId>();
+
+/**
+ * Pairs with the VM of a listed thread because the user asked for it, which wakes the VM. False
+ * when this client has already paired, so that the connection has to wake it.
+ */
+export async function openThreadVm(input: {
+  readonly environmentId: EnvironmentId;
+  readonly evenFailed?: boolean;
+}): Promise<boolean> {
+  const { environmentId, evenFailed = false } = input;
+  const entry = appAtomRegistry.get(threadSends.sendAtom(environmentId));
+  if (entry === null || isPaired(environmentId)) return false;
+  if (opening.has(environmentId)) return true;
+  opening.add(environmentId);
+  try {
+    await openVm({ environmentId, hostId: entry.hostId }, evenFailed);
+  } finally {
+    opening.delete(environmentId);
+  }
+  return true;
+}
+
+/** Connects to the VMs that run, so their threads are up to date here before the user opens one. */
 export function startThreadVmConnections(): () => void {
   let timer: number | undefined;
   let running = false;
@@ -77,15 +150,21 @@ export function startThreadVmConnections(): () => void {
     changed = running;
     if (running) return;
     window.clearTimeout(timer);
-    const drafts = Object.values(useComposerDraftStore.getState().draftThreadsByThreadKey);
-    const unknown = appAtomRegistry.get(unknownVmsAtom).filter(
-      // The draft's own page pairs with its VM and shows a failure.
-      ({ environmentId }) => !drafts.some(({ cloud }) => cloud?.environmentId === environmentId),
-    );
-    if (unknown.length === 0) return;
+    const unpaired = appAtomRegistry.get(unpairedVmsAtom);
+    if (unpaired.length === 0) return;
     running = true;
     try {
-      await Promise.all((await onlyAwake(unknown)).map(pairWithThreadVm));
+      // Pairing wakes a sleeping VM, and here no user asked for that.
+      const powers = await readPower(unpaired);
+      const awake = unpaired.filter(({ environmentId }) => {
+        const power = powers.get(environmentId);
+        if (power !== undefined && !opening.has(environmentId)) {
+          const sleep = appAtomRegistry.get(unpairedSleepAtom(environmentId));
+          if (sleep.power !== power) setSleep(environmentId, { power });
+        }
+        return power === "awake";
+      });
+      await Promise.all(awake.map(pairWithThreadVm));
     } finally {
       running = false;
       // The rest sleeps or could not be asked about. Nothing else tells when one runs again.
@@ -96,7 +175,7 @@ export function startThreadVmConnections(): () => void {
     if (isPageInView(window)) void pairUnknown();
   };
   const stopWatchingPage = subscribePageInView(repeat, window);
-  const unsubscribe = appAtomRegistry.subscribe(unknownVmsAtom, () => void pairUnknown(), {
+  const unsubscribe = appAtomRegistry.subscribe(unpairedVmsAtom, () => void pairUnknown(), {
     immediate: true,
   });
   return () => {

@@ -19,8 +19,6 @@ import { type DraftId, type DraftSessionState, useComposerDraftStore } from "../
 import { boatEnvironment } from "../state/boat";
 import { environmentPresentations } from "../state/presentation";
 
-const NO_CLOUD_ATOM = Atom.make<BoatCloudState | null>(null);
-
 /** What the machine reports about its template and VMs. Null when it cannot start VMs for this user. */
 export const cloudStateAtom = Atom.family((environmentId: EnvironmentId) =>
   Atom.make((get): BoatCloudState | null => {
@@ -38,9 +36,6 @@ export const cloudStateAtom = Atom.family((environmentId: EnvironmentId) =>
     );
   }),
 );
-
-export const cloudStateOf = (environmentId: EnvironmentId | null) =>
-  environmentId === null ? NO_CLOUD_ATOM : cloudStateAtom(environmentId);
 
 const templatesAtom = Atom.family((key: string) =>
   Atom.make((get) =>

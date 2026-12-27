@@ -4,6 +4,7 @@ import {
   type EnvironmentCatalogState,
   enabledEnvironmentIds,
 } from "@t3tools/client-runtime/state/connections";
+import { createSentThreadAtoms } from "@t3tools/client-runtime/boat/thread-sends";
 import { arrayElementsEqual } from "@t3tools/client-runtime/state/entities";
 import {
   createEnvironmentThreadDetailAtoms,
@@ -28,6 +29,7 @@ import * as Atom from "effect/reactivity/Atom";
 import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import * as Stream from "effect/Stream";
 
+import { arrivedThreadsAtom, threadSends } from "../boat/threadSends";
 import { environmentCatalog } from "../connection/catalog";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { isDesktopLocalConnectionTarget } from "../connection/desktopLocal";
@@ -86,10 +88,17 @@ export const startComposerTurn: typeof threadEnvironment.startTurn = {
   },
 };
 
-export const environmentThreadShells = createEnvironmentThreadShellAtoms({
-  catalogValueAtom: environmentCatalog.catalogValueAtom,
-  connectionPhaseAtom: environmentPresentations.connectionPhaseAtom,
+export const sentThreads = createSentThreadAtoms({
+  sends: threadSends,
   snapshotAtom: threadEnvironment.snapshotAtom,
+  shellStatusAtom: environmentShell.statusAtom,
+  threadFamilyAtom: threadFamilies.familyAtom,
+  arrivedAtom: arrivedThreadsAtom,
+});
+export const environmentThreadShells = createEnvironmentThreadShellAtoms({
+  catalogValueAtom: threadSends.catalogValueAtom,
+  connectionPhaseAtom: sentThreads.withoutStartingVms(environmentPresentations.connectionPhaseAtom),
+  snapshotAtom: sentThreads.snapshotAtom,
   shellStateAtom: environmentShell.stateValueAtom,
   threadFamilyAtom: threadFamilies.familyAtom,
   hiddenThreadTagsAtom: serverEnvironment.hiddenThreadTagsAtom,

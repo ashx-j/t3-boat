@@ -1,22 +1,32 @@
 import { useAtomValue } from "@effect/atom-react";
 import type { MachineSleep } from "@t3tools/client-runtime/connection";
+import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { T, useGT, useMessages } from "gt-react";
 import { CloudOffIcon, MoonIcon } from "lucide-react";
 import { useEffect, useRef } from "react";
 
+import { openThreadVm } from "../boat/connectThreadVms";
 import { isPageInView, subscribePageInView } from "../lib/documentActivity";
 import { isElementOfAnyWindow, useOwnerWindow } from "../lib/ownerWindow";
+import { appAtomRegistry } from "../rpc/atomRegistry";
 import type { EnvironmentPresentation } from "../state/environments";
 import { machineSleep } from "../state/machineSleep";
 import { environmentPresentations } from "../state/presentation";
-import { useAtomCommand } from "../state/use-atom-command";
 import type { ComposerBannerStackItem } from "./chat/ComposerBannerStack";
 import { Button } from "./ui/button";
 import { Spinner } from "./ui/spinner";
 
-const useWake = () =>
-  useAtomCommand(machineSleep.wake, { reportFailure: false, reportDefect: false });
+async function wake(input: {
+  readonly environmentId: EnvironmentId;
+  readonly evenFailed?: boolean;
+}) {
+  if (await openThreadVm(input)) return;
+  await runAtomCommand(appAtomRegistry, machineSleep.wake, input, {
+    reportFailure: false,
+    reportDefect: false,
+  });
+}
 
 /** Whether the user's last request is on its way to a machine that is off or still starts. */
 const isWaking = ({ power, wakeRequest }: MachineSleep) =>
@@ -24,7 +34,6 @@ const isWaking = ({ power, wakeRequest }: MachineSleep) =>
 
 /** Wakes the machine when the user first looks at its thread or types in the composer. */
 export function useWakeForThread(threadKey: string, environment: EnvironmentPresentation | null) {
-  const wake = useWake();
   const ownerWindow = useOwnerWindow();
   const openedKeyRef = useRef<string | null>(null);
   const environmentId = environment?.environmentId ?? null;
@@ -48,7 +57,7 @@ export function useWakeForThread(threadKey: string, environment: EnvironmentPres
     };
     open();
     return subscribePageInView(open, ownerWindow);
-  }, [canSleep, environmentId, ownerWindow, threadKey, wake]);
+  }, [canSleep, environmentId, ownerWindow, threadKey]);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the draft also changes without the user, so only the browser's input events tell that someone types
   useEffect(() => {
@@ -64,7 +73,7 @@ export function useWakeForThread(threadKey: string, environment: EnvironmentPres
     return () => {
       for (const event of events) view.removeEventListener(event, onInput);
     };
-  }, [environmentId, ownerWindow, wake, wakesByTyping]);
+  }, [environmentId, ownerWindow, wakesByTyping]);
 }
 
 /** What a thread says about its sleeping machine. Undefined when the connection says it all. */
@@ -73,7 +82,6 @@ export function useMachineSleepBanner(
 ): ComposerBannerStackItem | null | undefined {
   const gt = useGT();
   const messages = useMessages();
-  const wake = useWake();
   const sleep = environment?.connection.sleep;
   if (
     environment === null ||

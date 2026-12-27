@@ -652,11 +652,11 @@ const make = Effect.gen(function* () {
           yield* putBack(threadId, launch, discarded).pipe(
             Effect.mapError(() => failed("not-saved")),
           );
-          return { launch, mayHaveArrived };
+          return { launch, ref: payload.ref, mayHaveArrived };
         }
-        const { launch } = record.payload;
+        const { launch, ref } = record.payload;
         yield* putBack(threadId, launch).pipe(Effect.mapError(() => failed("not-saved")));
-        return { launch, mayHaveArrived: record.state.mayHaveArrived };
+        return { launch, ref, mayHaveArrived: record.state.mayHaveArrived };
       }).pipe(
         Effect.ensuring(
           current(threadId).pipe(

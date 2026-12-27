@@ -343,6 +343,8 @@ export type BoatKeptLaunch = typeof BoatKeptLaunch.Type;
 export const BoatDiscardSendResult = Schema.Struct({
   /** Its attachments are new uploads on this server, which last a day as any upload does. */
   launch: BoatKeptLaunch,
+  /** The branch of the VM's first start, which another send to that VM has to repeat. */
+  ref: BoatStartThreadVmInput.fields.ref,
   /**
    * The VM could not be asked, so the thread may still turn up there. `sendThread` then refuses the
    * thread's and the VM's ids, and the message needs new ones.
@@ -382,7 +384,25 @@ export class BoatThreadSendError extends Schema.TaggedError<BoatThreadSendError>
   },
 ) {
   override get message(): string {
-    return `The cloud thread's message was not accepted (${this.failure.reason}).`;
+    const { failure } = this;
+    switch (failure.reason) {
+      case "other-send":
+        return "Cloud already has another message for this thread.";
+      case "not-saved":
+        return "Your machine could not save the message.";
+      case "not-found":
+        return "Your machine no longer has this message.";
+      case "sent":
+        return "Cloud already has this message.";
+      case "may-be-sent":
+        return "Cloud may already have this message.";
+      case "discarded":
+        return "This message was taken back.";
+      case "attachment-unavailable":
+        return `${failure.name} cannot go to Cloud. Attach it again or remove it.`;
+      case "attachment-too-large":
+        return `${failure.name} is too large for Cloud. Remove it first.`;
+    }
   }
 }
 

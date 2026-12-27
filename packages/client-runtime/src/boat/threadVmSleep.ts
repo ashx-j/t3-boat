@@ -17,12 +17,11 @@ import {
   SleepingMachines,
 } from "../connection/machineSleep.ts";
 import * as EnvironmentRegistry from "../connection/registry.ts";
-import { thrownErrorMessage } from "../errors/index.ts";
 import { getInitialServerConfig, request } from "../rpc/client.ts";
 import * as EnvironmentSessions from "../state/environmentSessions.ts";
 import { runEnvironmentRpcCommand } from "../state/runtime.ts";
-import { cloudDraftFailureText } from "./cloudDraft.ts";
 import { isThreadMachine } from "./threadMachines.ts";
+import { threadVmErrorText } from "./threadSends.ts";
 
 /** How long a page that just opened gives the user's own machines to connect. */
 const HOSTS_TIMEOUT = "5 seconds";
@@ -49,10 +48,7 @@ const problemOf = (cause: Cause.Cause<unknown>) => {
     /** Whether another machine would get the same answer about the VM. */
     isFinal: failure !== null && (problem === null || !HOST_PROBLEMS.has(problem)),
     error: new MachineSleepError({
-      text: (resolve: M = mSource) =>
-        failure !== null
-          ? cloudDraftFailureText(failure, resolve)
-          : (thrownErrorMessage(error, resolve) ?? resolve(msg("Boat did not answer. Try again."))),
+      text: (resolve: M = mSource) => threadVmErrorText(error, resolve),
     }),
   };
 };

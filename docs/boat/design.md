@@ -203,8 +203,9 @@ Proposed:
 - Every client connected to the machine that started a VM pairs with it by itself once it is ready,
   also when an agent or another client started it. Pairing wakes a VM, so a client pairs only with
   one that is awake, or a new device would start every VM the user has. It asks once a minute while
-  the app is visible. A VM that sleeps when a client first sees it therefore has no thread there
-  until it wakes. Milestone 4 closes that gap with a copy on the user's machine.
+  the app is visible. A VM that sleeps when a client first sees it still has its thread there, from
+  the list of sends that the user's machine keeps. Opening that thread pairs and wakes the VM. After
+  30 days or 100 newer sends the thread shows only once the VM is awake.
 - An agent that starts a cloud thread gets the thread, never the pairing code. A pairing code
   gives its holder a terminal on the VM.
 - Only an agent with full access can start a cloud thread, also when an administrator allows less
@@ -354,22 +355,31 @@ Proposed:
   message. Its attachments come back as new uploads, because the first ones last only a day.
 - `boat.subscribe` sends everything at once. A reason or a state that only a newer server knows
   therefore reads as a general one, and does not take the whole list from an older app.
-- Until step 3.2 of the plan, the app itself waits for the VM and does not hand its message over. A
-  draft that was not delivered keeps its text.
-- Only the open draft sends. Leaving it cancels a waiting send and says so, because nothing outside
-  the draft's page can finish the send before the user's machine can do it.
-- A cloud draft stays on the user's machine until its VM is ready, so writing, attaching and picking
-  another machine work as before. It always starts in a new worktree. Its base is the branch the
-  user picked, or the repository's default branch.
-- The draft remembers the branch of its first start and repeats it. A branch that the user picks
-  later becomes the base on the same VM, because the VM has all of them. Only a branch that the VM
-  lacks gets a new VM.
-- A draft on a VM that fell asleep follows the same rules as a thread: opening it, typing in it and
-  sending it wake the VM, and leaving it open does not.
+- The app opens the thread's final address as soon as the user's machine has accepted the send. On
+  every client the thread comes from the list of sends until the VM's own list has it. The client
+  puts such a thread and its VM into the lists that all of the app reads, so no page has a second
+  way to show a thread.
+- A `sent` thread that the VM's live list lacks can be one that the list does not have yet, or one
+  that the user has archived, settled or deleted. The client asks the VM once and remembers the
+  answer, also after a reload. An unknown answer shows the thread.
+- Until the VM lists the thread, a second message stays in the composer and cannot be sent. The
+  machine keeps one message for each thread. A queue would be a second one next to the queue that
+  the VM has.
+- Taking a message back opens a new draft with a new thread id, on the same VM if that VM works and
+  cannot have the message. What the user typed meanwhile moves along. "Try again" takes a new VM only
+  when the old one is broken and cannot have the message.
+- The app sends to Cloud only through a machine that can keep the message. An older server gets the
+  hint to update instead of a second way to send.
+- A cloud draft stays on the user's machine, so writing, attaching and picking another machine work
+  as before. It always starts in a new worktree. Its base is the branch the user picked, or the
+  repository's default branch. A branch that the user picks after the VM started becomes the base
+  on the same VM.
+- The start while the user types is a head start and shows no failure. The send repeats the start and
+  says what went wrong.
 - A VM signs in to Claude and Codex only. Picking Cloud with another agent chosen switches the draft
   to the user's Claude or Codex model at once, where the user sees it, and the other agents cannot
-  be picked. If the VM lacks the exact model, the draft moves with the VM's default and a waiting
-  send is cancelled. A message never goes to a model that the user did not see.
+  be picked. If the VM lacks the exact model, the send fails and says so. A message never goes to a
+  model that the user did not see.
 - A message with a pasted key does not go to a VM. The key is saved on the machine it was pasted on.
 
 ## Sleep and wake

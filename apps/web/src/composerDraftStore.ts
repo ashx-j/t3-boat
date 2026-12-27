@@ -5405,7 +5405,11 @@ export function subscribeDraftThreadPromotion(input: {
     const owned: Array<readonly [DraftId, ScopedThreadRef]> = [];
     for (const [draftId, draftThread] of Object.entries(state.draftThreadsByThreadKey)) {
       const ref =
-        draftThread.promotedTo ?? scopeThreadRef(draftThread.environmentId, draftThread.threadId);
+        draftThread.promotedTo ??
+        scopeThreadRef(
+          draftThread.cloud?.environmentId ?? draftThread.environmentId,
+          draftThread.threadId,
+        );
       const threadKey = scopedThreadKey(ref);
       if (!threadKeys.has(threadKey)) continue;
       if (!draftThread.promotedTo) {

@@ -1,24 +1,45 @@
 import {
   BOAT_KEY_ACTIONS,
   BoatApiKey,
+  BoatThreadSendError,
   type BoatAccount,
   type BoatProblem,
+  type BoatSendThreadInput,
   type BoatTemplate,
 } from "@t3tools/contracts/boat";
 import { WS_METHODS } from "@t3tools/contracts/rpc";
 import type { SettingsSecretValue } from "@t3tools/contracts/settingsSecretValue";
+import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import type * as Atom from "effect/reactivity/Atom";
 import { mSource, msg, type M } from "gt-i18n";
 
 import type { EnvironmentRegistry } from "../connection/registry.ts";
+import { type Marked, withI18nMessage } from "../errors/translatable.ts";
+import { awaitSession, resendAfterSocketLoss } from "../operations/commands.ts";
 import type * as Persistence from "../platform/persistence.ts";
+import { requestGuarded } from "../rpc/client.ts";
 import { secretRequestReference, type SecretRequestSource } from "../secretRequest.ts";
 import {
   createEnvironmentRpcCommand,
   createEnvironmentRpcQueryAtomFamily,
   createEnvironmentRpcSubscriptionAtomFamily,
 } from "./runtime.ts";
+
+const isSendError = Schema.is(BoatThreadSendError);
+
+/** Another call with the same input gets the first one's result, so a lost answer needs no question. */
+const sendRequest = <A, E, R>(request: Effect.Effect<A, E, R>) =>
+  resendAfterSocketLoss(request).pipe(
+    Effect.mapError((error) =>
+      isSendError(error) ? withI18nMessage(error, threadSendErrorText(error)) : error,
+    ),
+  );
+
+export const sendCloudThread = (input: BoatSendThreadInput) =>
+  awaitSession().pipe(
+    Effect.andThen(sendRequest(requestGuarded(WS_METHODS.boatSendThread, input))),
+  );
 
 export const BOAT_API_KEYS_URL = "https://boat.dev/dashboard?tab=api-keys";
 export const BOAT_BILLING_URL = "https://boat.dev/dashboard?tab=billing";
@@ -61,14 +82,17 @@ export function createBoatEnvironmentAtoms<R, E>(
     sendThread: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:boat:send-thread",
       tag: WS_METHODS.boatSendThread,
+      execute: sendCloudThread,
     }),
     retrySend: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:boat:retry-send",
       tag: WS_METHODS.boatRetrySend,
+      execute: (input) => sendRequest(requestGuarded(WS_METHODS.boatRetrySend, input)),
     }),
     discardSend: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:boat:discard-send",
       tag: WS_METHODS.boatDiscardSend,
+      execute: (input) => sendRequest(requestGuarded(WS_METHODS.boatDiscardSend, input)),
     }),
     /** Which thread VMs sleep. A failure means that Boat could not be asked, not that they do. */
     readThreadVms: createEnvironmentRpcCommand(runtime, {
@@ -116,6 +140,28 @@ export function boatProblemText(problem: BoatProblem, resolve: M = mSource): str
       return resolve(msg("Boat did not answer. Try again."));
     case "unexpected-answer":
       return resolve(msg("Boat sent an answer that this version of T3 Code cannot read."));
+  }
+}
+
+/** The error's own sentence, marked for translation. */
+function threadSendErrorText({ failure }: BoatThreadSendError): Marked {
+  switch (failure.reason) {
+    case "other-send":
+      return msg("Cloud already has another message for this thread.");
+    case "not-saved":
+      return msg("Your machine could not save the message.");
+    case "not-found":
+      return msg("Your machine no longer has this message.");
+    case "sent":
+      return msg("Cloud already has this message.");
+    case "may-be-sent":
+      return msg("Cloud may already have this message.");
+    case "discarded":
+      return msg("This message was taken back.");
+    case "attachment-unavailable":
+      return msg`${{ name: failure.name }} cannot go to Cloud. Attach it again or remove it.`;
+    case "attachment-too-large":
+      return msg`${{ name: failure.name }} is too large for Cloud. Remove it first.`;
   }
 }
 
