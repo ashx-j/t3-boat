@@ -85,6 +85,7 @@ describe("the VM of a cloud draft", () => {
     };
     const state = {
       template: { status: "ready" as const, version: "1", outdated: false },
+      sends: [],
       threadVms: [refused],
     };
     expect(cloudDraftStep({ ...base, vm: threadVmOf(state, cloud, null) }).step).toBe("failed");

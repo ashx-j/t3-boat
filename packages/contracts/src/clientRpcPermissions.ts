@@ -107,6 +107,9 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   // Builds a VM on the account whose key only settings writers may change.
   [WS_METHODS.boatSetUpTemplate]: AuthSettingsWriteScope,
   [WS_METHODS.boatStartThreadVm]: AuthOrchestrationOperateScope,
+  [WS_METHODS.boatSendThread]: AuthOrchestrationOperateScope,
+  [WS_METHODS.boatRetrySend]: AuthOrchestrationOperateScope,
+  [WS_METHODS.boatDiscardSend]: AuthOrchestrationOperateScope,
   // The answer is a pairing link with full access to the VM.
   [WS_METHODS.boatPairThreadVm]: AuthAccessWriteScope,
   [WS_METHODS.boatWakeThreadVm]: AuthAccessWriteScope,

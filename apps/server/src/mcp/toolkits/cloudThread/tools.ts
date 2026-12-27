@@ -18,7 +18,7 @@ import * as Tool from "effect/ai/Tool";
 import * as Toolkit from "effect/ai/Toolkit";
 
 import * as BoatTemplateVm from "../../../boat/BoatTemplateVm.ts";
-import * as BoatThreadVms from "../../../boat/BoatThreadVms.ts";
+import * as BoatThreadSends from "../../../boat/BoatThreadSends.ts";
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 
@@ -39,9 +39,8 @@ const CloudThreadStartTool = Tool.make("t3_cloud_thread_start", {
   }),
   success: Schema.Struct({
     status: Schema.Literals(["started", "starting"]),
-    /** With `started`. */
-    threadId: Schema.optional(ThreadId),
-    link: Schema.optional(Schema.String),
+    threadId: ThreadId,
+    link: Schema.String,
     /** The VM's own environment. This server has no link to it. */
     environmentId: EnvironmentId,
     clientRequestId: Schema.String,
@@ -53,7 +52,7 @@ const CloudThreadStartTool = Tool.make("t3_cloud_thread_start", {
   dependencies: [
     McpInvocationContext.McpInvocationContext,
     ThreadManagementService.ThreadManagementService,
-    BoatThreadVms.BoatThreadVms,
+    BoatThreadSends.BoatThreadSends,
     Digest.Digest,
     SecureRandom.SecureRandom,
   ],

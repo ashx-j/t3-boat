@@ -134,6 +134,8 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   secretSourceCheck: Schema.optionalKey(Schema.Boolean),
   /** Can hold a Boat API key and start cloud threads. Serves the `boat.` methods. */
   boat: Schema.optionalKey(Schema.Boolean),
+  /** Serves `boat.sendThread`, `boat.retrySend` and `boat.discardSend`. */
+  boatSends: Schema.optionalKey(Schema.Boolean),
   projectWorktreeCleanup: Schema.optionalKey(Schema.Boolean),
   settledWorktreeCleanup: Schema.optionalKey(Schema.Boolean),
   worktreesDirectory: Schema.optionalKey(Schema.Boolean),

@@ -1,0 +1,59 @@
+import { AttachmentCreateUploadUrlInput } from "@t3tools/contracts/assets";
+import {
+  BoatKeptLaunch,
+  BoatStartThreadVmInput,
+  BoatThreadSend,
+  BoatThreadSendFailure,
+} from "@t3tools/contracts/boat";
+import type { ChatAttachment } from "@t3tools/contracts/chatAttachment";
+import * as Schema from "effect/Schema";
+
+const { state: _state, ...ListedFields } = BoatThreadSend.fields;
+
+/**
+ * `send.json` in a send's folder. Next to it, `attachments/<n>` has the bytes of the launch's
+ * attachment `n`.
+ */
+export const ThreadSendRecord = Schema.Struct({
+  version: Schema.Literal(1),
+  ...ListedFields,
+  /** A hash of the first call, which tells a repeated one from another message. */
+  fingerprint: Schema.String,
+  state: Schema.Union([
+    Schema.Struct({ phase: Schema.Literal("pending") }),
+    Schema.Struct({ phase: Schema.Literal("failed"), failure: BoatThreadSendFailure }),
+    Schema.Struct({ phase: Schema.Literal("sent"), at: Schema.Number }),
+    Schema.Struct({
+      phase: Schema.Literal("discarded"),
+      at: Schema.Number,
+      mayHaveArrived: Schema.Boolean,
+    }),
+  ]),
+  /** Null once the VM has the thread, and a day after a discard. */
+  payload: Schema.NullOr(
+    Schema.Struct({
+      ref: BoatStartThreadVmInput.fields.ref,
+      launch: BoatKeptLaunch,
+      /** The kind of agent behind the launch's model on this server, or null when it is unknown. */
+      driver: Schema.NullOr(Schema.String),
+      /** Whether the launch has left for the VM, which may have it since. */
+      launched: Schema.Boolean,
+    }),
+  ),
+});
+export type ThreadSendRecord = typeof ThreadSendRecord.Type;
+
+const RecordJson = Schema.fromJsonString(ThreadSendRecord);
+export const decodeThreadSendRecord = Schema.decodeUnknownEffect(RecordJson);
+export const encodeThreadSendRecord = Schema.encodeEffect(RecordJson);
+export const encodeKeptLaunch = Schema.encodeEffect(Schema.fromJsonString(BoatKeptLaunch));
+
+const decodeUpload = Schema.decodeUnknownOption(AttachmentCreateUploadUrlInput);
+/** What a VM needs to know before it takes the file, or none for a file that it does not take. */
+export const uploadOf = ({ type, name, mimeType, sizeBytes }: ChatAttachment) =>
+  decodeUpload({
+    type,
+    name,
+    mimeType: type === "image" ? mimeType.toLowerCase() : mimeType,
+    sizeBytes,
+  });

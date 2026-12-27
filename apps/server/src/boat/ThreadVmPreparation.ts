@@ -200,6 +200,28 @@ export const prepare = Effect.fn("ThreadVmPreparation.prepare")(function* (
     yield* fileSystem.rename(checkout, workspaceRoot);
   }, Effect.scoped);
 
+  /** Agents otherwise commit under a name of their own. The log gets no cause, to keep the address out. */
+  const setAuthor = Effect.forEach(
+    [
+      ["user.name", request.author?.name],
+      ["user.email", request.author?.email],
+    ] as const,
+    ([key, value]) =>
+      Effect.gen(function* () {
+        if (value === undefined) return;
+        const config = (args: ReadonlyArray<string>, allowNonZeroExit: boolean) =>
+          git.execute({
+            operation: "ThreadVmPreparation.setAuthor",
+            cwd: path.dirname(clonesPath),
+            args: ["config", ...args],
+            allowNonZeroExit,
+          });
+        const { stdout } = yield* config(["--get", key], true);
+        if (stdout.trim() === "") yield* config(["--global", key, value], false);
+      }),
+    { discard: true },
+  ).pipe(Effect.catch(() => Effect.logWarning("Could not set the user's name for Git on this VM")));
+
   const setUpProject = Effect.gen(function* () {
     yield* save({ phase: "cloning" });
     const workspaceRoot = path.join(
@@ -239,6 +261,7 @@ export const prepare = Effect.fn("ThreadVmPreparation.prepare")(function* (
     if ((yield* enrichment.readRepositoryIdentity(created.workspaceRoot)) === null) {
       return yield* new ThreadVmRepositoryUnknownError({ workspaceRoot: created.workspaceRoot });
     }
+    yield* setAuthor;
     yield* save({ phase: "ready", workspacePath: created.workspaceRoot });
     yield* Effect.logInfo("The cloud thread's project is ready");
   }).pipe(

@@ -1,13 +1,15 @@
-import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
-import type { BoatThreadVmFailure } from "@t3tools/contracts/boat";
+import { EnvironmentId, MessageId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { BoatThreadSendFailure } from "@t3tools/contracts/boat";
 import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
+import { truncate } from "@t3tools/shared/String";
 import { formatThreadLink } from "@t3tools/shared/threadLinks";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 
 import * as BoatTemplateVm from "../../../boat/BoatTemplateVm.ts";
-import * as BoatThreadVms from "../../../boat/BoatThreadVms.ts";
+import * as BoatThreadSends from "../../../boat/BoatThreadSends.ts";
+import { firstLineTitle } from "../../firstLineTitle.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import {
   assertFullAccess,
@@ -21,10 +23,16 @@ import { CloudThreadToolkit } from "./tools.ts";
 const RUNS_ON =
   "A new VM in the user's Boat account, not this machine. It has its own checkout from GitHub and its own T3 Code server.";
 
-function failureText(failure: BoatThreadVmFailure): string {
+function failureText(failure: BoatThreadSendFailure): string {
   switch (failure.reason) {
     case "project-failed":
+    case "refused":
       return failure.message;
+    case "model-unavailable":
+      return `The cloud VM does not offer the model ${failure.model}.`;
+    case "unknown":
+    case "no-answer":
+      return "The cloud VM stopped answering, so it may have the message. Another try does not send it twice.";
     case "project-not-found":
       return "The project was not found.";
     case "project-not-on-github":
@@ -52,7 +60,7 @@ function failureText(failure: BoatThreadVmFailure): string {
 const handlers = {
   t3_cloud_thread_start: McpToolAccess.writesOwnerWork("start a cloud thread", (input) =>
     Effect.gen(function* () {
-      const vms = yield* BoatThreadVms.BoatThreadVms;
+      const sends = yield* BoatThreadSends.BoatThreadSends;
       const caller = yield* readCaller();
       // The VM's server does not have this server's ceiling, so a caller at a lower one is refused.
       yield* assertFullAccess(
@@ -66,41 +74,80 @@ const handlers = {
         caller.scope.requestNamespace,
         [clientRequestId, projectId, input.branch ?? ""].join("\n"),
       );
-      const environmentId = EnvironmentId.make(launch.replace("mcp:launch:", "cloud-"));
-      const started = yield* vms
-        .startThread({
+      const id = launch.replace("mcp:launch:", "");
+      const environmentId = EnvironmentId.make(`cloud-${id}`);
+      const threadId = ThreadId.make(
+        id.replace(/^(.{8})(.{4})(.{4})(.{4})(.{12}).*$/, "$1-$2-$3-$4-$5"),
+      );
+      const title =
+        firstLineTitle(input.title) ??
+        (truncate(firstLineTitle(input.message) ?? "") || "New thread");
+      const retryHint = `Repeat the same call with clientRequestId "${clientRequestId}" to try again on the same VM. A call that changes anything needs a new one.`;
+      const failed = (message: string) =>
+        new OrchestratorMcpFailure({
+          code: "orchestration_error",
+          message: `${message} ${retryHint}`,
+        });
+      const ended = yield* sends
+        .deliver({
           environmentId,
           projectId,
           ref: input.branch ?? null,
-          message: input.message,
-          title: input.title,
-          modelSelection: input.modelSelection,
+          launch: {
+            commandId: launch,
+            creationSource: "mcp",
+            threadId,
+            title,
+            modelSelection: input.modelSelection ?? null,
+            runtimeMode: null,
+            interactionMode: "default",
+            workspaceStrategy: { type: "worktree" },
+            initialMessage: {
+              messageId: MessageId.make(`${launch}:message`),
+              text: input.message,
+              attachments: [],
+            },
+          },
         })
         .pipe(
           Effect.timeoutOption(MAX_WAIT_TIMEOUT_MS),
-          Effect.mapError(
-            (error) =>
-              new OrchestratorMcpFailure({
-                code: "orchestration_error",
-                message: `${error._tag === "BoatThreadVmError" ? failureText(error.failure) : error.message} Retry with clientRequestId "${clientRequestId}" to continue with the same VM. Another branch or project gets a new one.`,
-              }),
-          ),
+          Effect.mapError(({ failure, message }) => {
+            switch (failure.reason) {
+              case "other-send":
+                return new OrchestratorMcpFailure({
+                  code: "invalid_request",
+                  message:
+                    "This clientRequestId was already used for another message. Use a new one for a new thread.",
+                });
+              case "discarded":
+              case "may-be-sent":
+                return new OrchestratorMcpFailure({
+                  code: "invalid_request",
+                  message: "The user took this message back. Ask before you send it again.",
+                });
+              default:
+                return failed(message);
+            }
+          }),
         );
-      const result = { environmentId, clientRequestId, runsOn: RUNS_ON };
-      return Option.match(started, {
-        onNone: () => ({
-          ...result,
-          status: "starting" as const,
-          next: "The VM still starts, and the thread starts on it without you. Repeat this call with the same clientRequestId to get the thread.",
-        }),
-        onSome: ({ threadId }) => ({
-          ...result,
-          status: "started" as const,
-          threadId,
-          link: formatThreadLink({ environmentId, threadId }, input.title),
-          next: "Tell the user it runs in the cloud. The T3 tools here cannot read, message or stop it.",
-        }),
-      });
+      const failure = Option.getOrNull(ended);
+      if (failure !== null) return yield* failed(failureText(failure));
+      return {
+        environmentId,
+        clientRequestId,
+        threadId,
+        link: formatThreadLink({ environmentId, threadId }, title),
+        runsOn: RUNS_ON,
+        ...(Option.isNone(ended)
+          ? {
+              status: "starting" as const,
+              next: "The VM still starts, and the thread starts on it without you. Repeat this call with the same clientRequestId to see whether it did.",
+            }
+          : {
+              status: "started" as const,
+              next: "Tell the user it runs in the cloud. The T3 tools here cannot read, message or stop it.",
+            }),
+      };
     }),
   ),
   t3_cloud_set_up: McpToolAccess.either(
