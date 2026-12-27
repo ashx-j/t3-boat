@@ -124,9 +124,9 @@ const startDevBoat = Effect.fn("devBoat.start")(function* (input: {
   readonly port: number;
   readonly startSeconds: number;
   readonly templateVersion: string;
+  readonly withoutTemplate: boolean;
   readonly idleSeconds: number;
   readonly waitingSeconds: number;
-  readonly withoutTemplate: boolean;
 }) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
