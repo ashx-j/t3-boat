@@ -120,7 +120,7 @@ export function agentFileKindText(kind: ListedAgentFileKind, resolve: M = mSourc
 export function agentFileReasonTitle(reason: Reason, resolve: M = mSource): string {
   switch (reason) {
     case "looks-like-secret":
-      return resolve(msg("Looks like it holds a secret"));
+      return resolve(msg("Likely secrets"));
     case "unreadable":
       return resolve(msg("Could not be read"));
     case "environment-value":
@@ -216,9 +216,9 @@ export function agentFilesMissingText(
   resolve: M = mSource,
 ): string {
   if (files && settings) {
-    return resolve(msg("Your instructions, skills and MCP servers did not reach this thread"));
+    return resolve(msg("Your latest instructions, skills and MCP servers did not reach this thread"));
   }
   return files
-    ? resolve(msg("Your instructions and skills did not reach this thread"))
-    : resolve(msg("Your MCP servers did not reach this thread"));
+    ? resolve(msg("Your latest instructions and skills did not reach this thread"))
+    : resolve(msg("Your latest MCP servers did not reach this thread"));
 }
