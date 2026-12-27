@@ -14,6 +14,7 @@ import {
   createArchivedThreadSnapshotsAtomFamily,
   makeArchivedThreadsEnvironmentKey,
 } from "@t3tools/client-runtime/state/threads";
+import { parseScopedThreadKey, scopedThreadKey } from "@t3tools/client-runtime/environment";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedProjectRef, ScopedThreadRef } from "@t3tools/contracts/environment";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
@@ -22,6 +23,7 @@ import * as Atom from "effect/reactivity/Atom";
 import { threadSends } from "../boat/threadSends";
 import { orchestrationEnvironment } from "../state/orchestration";
 import { serverEnvironment } from "../state/server";
+import { useQuietThreadShell } from "../state/entities";
 import { environmentThreadShells, sentThreads } from "../state/threads";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 
@@ -96,8 +98,33 @@ export function readArchivedProjects(
   return snapshot ? snapshot.projects.map((project) => scopeProject(environmentId, project)) : [];
 }
 
-export function useArchivedThreadSnapshots(environmentIds: ReadonlyArray<EnvironmentId>): {
-  /** With those of the cloud threads that these environments started. `vm` is null for the others. */
+const NOT_ARCHIVED = Atom.make(false);
+const isArchivedOnVmAtom = Atom.family((key: string) => {
+  const ref = parseScopedThreadKey(key);
+  return ref === null
+    ? NOT_ARCHIVED
+    : Atom.make((get) => {
+        const { threads = [] } = get(sentThreads.snapshotAtom(ref.environmentId)) ?? {};
+        return threads.some(({ archivedAt, id }) => id === ref.threadId && archivedAt !== null);
+      });
+});
+
+/** The row of a thread for its own page. An archived cloud thread keeps a row, but has no page. */
+export function useOpenableThreadShell(ref: ScopedThreadRef | null) {
+  const shell = useQuietThreadShell(ref);
+  const isArchived = useAtomValue(
+    ref === null ? NOT_ARCHIVED : isArchivedOnVmAtom(scopedThreadKey(ref)),
+  );
+  // While the user's own change waits for an answer, only one of them says so.
+  return isArchived && shell?.archivedAt ? null : shell;
+}
+
+export function useArchivedThreadSnapshots(
+  environmentIds: ReadonlyArray<EnvironmentId>,
+  /** Adds the cloud threads that these environments started. */
+  { withCloud = false } = {},
+): {
+  /** `vm` is null for the environments themselves. */
   readonly snapshots: ReadonlyArray<ArchivedSnapshotEntry & { readonly vm: ArchivedVm | null }>;
   readonly error: string | null;
   readonly isLoading: boolean;
@@ -106,7 +133,9 @@ export function useArchivedThreadSnapshots(environmentIds: ReadonlyArray<Environ
   const vms = useAtomValue(vmsAtom);
   const shownIds = [
     ...environmentIds,
-    ...[...vms].flatMap(([vmId, { homeId }]) => (environmentIds.includes(homeId) ? [vmId] : [])),
+    ...[...vms].flatMap(([vmId, { homeId }]) =>
+      withCloud && environmentIds.includes(homeId) ? [vmId] : [],
+    ),
   ];
   const environmentKey = makeArchivedThreadsEnvironmentKey(shownIds);
   const result = useAtomValue(archivedSnapshotsAtom(environmentKey));

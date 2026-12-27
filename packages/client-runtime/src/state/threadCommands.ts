@@ -526,7 +526,7 @@ export function createThreadEnvironmentAtoms<R, E, WE = never>(
     markUnread: early(commands.markUnread, () => ThreadShellUpdates.markUnread),
     setGroup: early(commands.setGroup, ThreadShellUpdates.setGroup),
     archive: early(commands.archive, () => ThreadShellUpdates.archive),
-    unarchive: optimistic.wrap(commands.unarchive, () => ThreadShellUpdates.unarchive),
+    unarchive: early(commands.unarchive, () => ThreadShellUpdates.unarchive),
     delete: early(commands.delete, ThreadShellUpdates.remove),
   };
 }

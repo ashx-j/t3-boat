@@ -1080,9 +1080,8 @@ Proposed:
   message is sent, taken back or deleted. Until then it stays, because the new VM can fail as well.
 - The server says which thread owns a VM, and the app asks it before the question. It is the thread of the
   copy, or else of the send. If the server has neither, it is the oldest thread that the client saw there.
-- A server can still take a thread for the owner that somebody deleted on the VM, because it keeps that
-  one's work. The VM then stays after the user deletes the others, because deleting it too needs questions
-  about that work, and Boat stops it at no cost and drops its disk after 14 days.
+- When a server still takes a thread for the owner that somebody deleted on the VM, the VM stays after the
+  user deletes the others, because a stopped VM costs nothing and Boat drops its disk after 14 days.
 - The thread leaves every list of this client as soon as the user confirms, because Boat's answer can take
   a minute. It comes back with the reason when no machine could delete the VM. Without a key that Boat
   takes, the user can delete the thread in T3 only.

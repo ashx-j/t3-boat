@@ -94,7 +94,8 @@ const unknownLosses = (otherThreads: number): ThreadLosses => ({
 
 /**
  * What a VM that runs says itself. Null when it gave no answer. Of a thread that it lost, it only knows
- * the other threads, so `lost` has what this client knows from the copy.
+ * the other threads, so `lost` has what this client knows from the copy. The VM answers once, so
+ * `listedOthers` has those that started since.
  */
 export function lossesOfVm(
   answer: BoatThreadLosses | null,
@@ -102,8 +103,9 @@ export function lossesOfVm(
   lost: ThreadLosses | null = null,
 ): ThreadLosses {
   if (answer === null) return { ...(lost ?? unknownLosses(listedOthers)), isUncertain: true };
-  if (lost !== null) return { ...lost, otherThreads: answer.otherThreads };
-  const { otherThreads, threadId, work } = answer;
+  const otherThreads = Math.max(answer.otherThreads, listedOthers);
+  if (lost !== null) return { ...lost, otherThreads };
+  const { threadId, work } = answer;
   return {
     work,
     otherThreads,

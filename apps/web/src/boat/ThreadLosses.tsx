@@ -41,11 +41,17 @@ import {
 
 const READ_TIMEOUT_MS = 10_000;
 
+const listedThreadsAtom = Atom.family((environmentId: EnvironmentId) =>
+  Atom.make((get) =>
+    (get(sentThreads.snapshotAtom(environmentId))?.threads ?? []).filter(({ lineage }) =>
+      isListedThreadLineage(lineage),
+    ),
+  ),
+);
+
 /** The threads of a VM that the user has in a list, without subagents and side chats. */
 export const listedThreads = (environmentId: EnvironmentId) =>
-  (appAtomRegistry.get(sentThreads.snapshotAtom(environmentId))?.threads ?? []).filter(
-    ({ lineage }) => isListedThreadLineage(lineage),
-  );
+  appAtomRegistry.get(listedThreadsAtom(environmentId));
 
 /** Whether the VM took too long to look. Its answer still counts if it comes. */
 const gaveUpAtom = Atom.family((_threadKey: string) => Atom.make(false));
@@ -63,7 +69,7 @@ const lossesAtom = Atom.family((threadKey: string) => {
       !get(arrivedThreadsAtom).includes(threadId);
     const copy = get(threadSends.copyAtom(environmentId))?.copy ?? null;
     if (isUnsent && copy === null && neverArrived(send)) return NO_LOSSES;
-    const others = listedThreads(environmentId).filter(({ id }) => id !== threadId).length;
+    const others = get(listedThreadsAtom(environmentId)).filter(({ id }) => id !== threadId);
     const isLost = get(lostThreadsAtom).includes(threadId);
     const readCopy = () => {
       const connection = AsyncResult.value(
@@ -71,7 +77,7 @@ const lossesAtom = Atom.family((threadKey: string) => {
       ).pipe(Option.getOrNull);
       const power = connection?.sleep?.power;
       const seen = {
-        otherThreads: others,
+        otherThreads: others.length,
         row:
           get(environmentSnapshotAtom(environmentId))?.threads.find(({ id }) => id === threadId) ??
           null,
@@ -82,8 +88,10 @@ const lossesAtom = Atom.family((threadKey: string) => {
       return lossesOfCopy(copy, seen, Date.now());
     };
     if (!get(isConnectedAtom(environmentId))) return readCopy();
+    // The VM itself counts its archived ones. Their rows here can be from before a delete.
+    const listed = others.filter(({ archivedAt }) => archivedAt === null).length;
     const ofVm = (answer: Parameters<typeof lossesOfVm>[0]) =>
-      lossesOfVm(answer, others, isLost ? readCopy() : null);
+      lossesOfVm(answer, listed, isLost ? readCopy() : null);
     const config = get(serverEnvironment.configValueAtom(environmentId));
     if (config?.environment.capabilities.boatThreadDelete !== true) return ofVm(null);
     const answer = get(boatEnvironment.threadLosses({ environmentId, input: { threadId } }));

@@ -282,6 +282,9 @@ describe("what goes with a cloud thread", () => {
     const lost = lossesOfCopy(older, { ...unseen, isLost: true }, now);
     const answer = { threadId: ThreadId.make("archived"), otherThreads: 1, work: clean };
     expect(lossesOfVm(answer, 0, lost)).toMatchObject({ otherThreads: 1, work: { commits: 3 } });
+    // One started after the VM answered.
+    expect(lossesOfVm(answer, 2, lost)).toMatchObject({ otherThreads: 2 });
+    expect(lossesOfVm(answer, 2)).toMatchObject({ otherThreads: 2 });
     expect(lossesOfVm(null, 0, lost)).toMatchObject({ isUncertain: true, work: { commits: 3 } });
   });
 

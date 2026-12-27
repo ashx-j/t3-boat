@@ -208,6 +208,10 @@ that never paired with the VM. design.md has the decisions under "Finished threa
   - [x] Settings shows the archived threads of VMs that are away. `archivedThreads.ts` in client-runtime
         takes them from the copies. A VM's other threads are only there while it is connected.
   - Not done: a reload while the VM wakes for an archive or its undo can lose the change.
+  - Not done: a thread that was archived right before its VM stopped is in no list until the new copy is home.
+  - Not done: an archived thread that another device deleted on the VM is back in Settings once the VM sleeps.
+  - Not done: an archived thread is missing in Settings when it is in the VM's second project.
+  - Not done: "Unarchive" shows for a thread that the VM lost or that is restored already, and then fails.
   - With more than 100 copies the client reads the older ones once per session, so it misses what another
     client deletes among them, and a reload can show "Thread unavailable" for a moment.
   - The saved list of threads that arrived loses entries while a machine still connects, and 2 windows
@@ -238,6 +242,10 @@ that never paired with the VM. design.md has the decisions under "Finished threa
         client-runtime decides what would be lost and which machine to ask. In `apps/web/src/boat/`,
         `deleteCloudThread.ts` deletes, `ThreadLosses.tsx` is the question, and `draftVms.ts` ends the VMs
         that no message is for.
+  - Not done: when somebody deletes a VM's first thread outside the app, a server that keeps its copy still
+    takes it for the owner. If the user then deletes the others, the VM stays in the Boat account. That costs
+    nothing, because the VM is stopped and Boat drops its disk after 14 days. A rule that deletes the VM with
+    its last thread had to ask about work that the user does not see.
   - Not done: another client that has paired with the VM keeps the thread, read-only, until the user deletes it
     there too.
   - Not done: after "Delete without Boat", a machine that was off at the time still has the VM. When it is
