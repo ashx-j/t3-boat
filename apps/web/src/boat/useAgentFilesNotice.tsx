@@ -40,11 +40,11 @@ export function useAgentFilesNotice(
   const m = useMessages();
   const found = useAtomValue(problemAtom(environmentId));
   if (found === null) return [];
-  const { title, description, isLeftover } = agentFilesProblemText(found.problem, found.machine, m);
+  const { title, description, isWarning } = agentFilesProblemText(found.problem, found.machine, m);
   return [
     {
       id: "cloud-agent-files",
-      variant: isLeftover ? "warning" : "default",
+      variant: isWarning ? "warning" : "default",
       group: "environment",
       icon: <CloudIcon />,
       title,

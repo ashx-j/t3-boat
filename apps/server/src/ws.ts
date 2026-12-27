@@ -3593,6 +3593,7 @@ const layerWsRpc = (
         const boatAccount = yield* BoatAccount.BoatAccount;
         const boatTemplateVm = yield* BoatTemplateVm.BoatTemplateVm;
         const agentFiles = yield* AgentFiles.AgentFiles;
+        const projects = yield* ProjectService.ProjectService;
         const boatThreadVms = yield* BoatThreadVms.BoatThreadVms;
         const boatThreadSends = yield* BoatThreadSends.BoatThreadSends;
         const boatThreadCopies = yield* BoatThreadCopies.BoatThreadCopies;
@@ -4539,7 +4540,12 @@ const layerWsRpc = (
           [WS_METHODS.boatSetUpTemplate]: (input) => boatTemplateVm.setUp(input),
           [WS_METHODS.boatReadAgentFiles]: () =>
             // The page also shows the source, which another machine can have changed.
-            Effect.andThen(Effect.forkDetach(boatTemplateVm.read), agentFiles.report),
+            Effect.forkDetach(boatTemplateVm.read).pipe(
+              Effect.andThen(projects.listShells()),
+              Effect.map((shells) => shells.map(({ workspaceRoot }) => workspaceRoot)),
+              Effect.orElseSucceed((): ReadonlyArray<string> => []),
+              Effect.flatMap(agentFiles.report),
+            ),
           [WS_METHODS.boatSetAgentSource]: (input) => boatTemplateVm.setAgentSource(input),
           [WS_METHODS.boatStartThreadVm]: (input) => boatThreadVms.start(input),
           [WS_METHODS.boatPairThreadVm]: (input) => boatThreadVms.pair(input),

@@ -269,7 +269,7 @@ const fakeBoat = (options: {
         Layer.succeed(BoatApi.BoatApi, boat),
         Layer.succeed(HttpClient.HttpClient, http),
         Layer.succeed(AgentFiles.AgentFiles, {
-          report: Effect.never,
+          report: () => Effect.never,
           handOver: ({ sandboxId }) =>
             Effect.sync(() => {
               sandboxes.get(sandboxId)!.handOvers++;

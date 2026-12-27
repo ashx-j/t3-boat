@@ -11,6 +11,8 @@ const folder = NodePath.join(home, ".t3", "boat");
 const manifestFile = NodePath.join(folder, "agent-files.json");
 const settingsFile = NodePath.join(folder, "agent-settings.json");
 const TEMPORARY_PREFIX = "agent-files-";
+/** Of the user's Claude. T3 Code here reads them, see claudeRules.ts. */
+const rulesFile = NodePath.join(folder, "claude-rules.json");
 
 const readFile = (file) => {
   try {
@@ -86,6 +88,12 @@ const removeEmptyFolders = (file) => {
     }
     directory = NodePath.dirname(directory);
   }
+};
+
+/** Null takes them back, and without any the VM keeps those it has. */
+const applyRules = (rules) => {
+  if (rules === null) NodeFS.rmSync(rulesFile, { force: true });
+  else if (rules !== undefined) write(rulesFile, rules, 0o600);
 };
 
 const apply = ({ hash, files, keeps }) => {
@@ -193,12 +201,16 @@ try {
     if (name.startsWith(TEMPORARY_PREFIX)) NodeFS.rmSync(NodePath.join(folder, name));
   }
   if (process.env.T3_AGENT_FILES === "apply") {
-    apply(readInput());
+    const input = readInput();
+    applyRules(input.rules);
+    apply(input);
   } else if (process.env.T3_AGENT_FILES === "settings") {
     console.log(JSON.stringify(keepSettings(readInput())));
   } else {
     const { hash, files } = readManifest();
-    console.log(JSON.stringify({ home, hash, files: Object.keys(files).length }));
+    const rules = readFile(rulesFile);
+    const found = { home, hash, files: Object.keys(files).length, rules: rules && sumOf(rules) };
+    console.log(JSON.stringify(found));
   }
 } catch (error) {
   console.error(`${error.syscall ?? error.name} ${error.code ?? ""}`);

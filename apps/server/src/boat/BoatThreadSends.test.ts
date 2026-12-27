@@ -116,7 +116,7 @@ const fakeVms = Effect.gen(function* () {
     BoatThreadSends.layer.pipe(
       Layer.provide(
         Layer.succeed(AgentFiles.AgentFiles, {
-          report: Effect.never,
+          report: () => Effect.never,
           handOver: () => Effect.never,
           needsSettings: () => Effect.succeed(false),
           handOverSettings: () => Effect.never,
