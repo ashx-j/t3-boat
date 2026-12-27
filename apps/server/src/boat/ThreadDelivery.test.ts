@@ -25,10 +25,15 @@ const codex: ServerProvider = {
 
 const resolve = (
   model: string,
-  { instanceId = "codex", runtimeMode = "full-access" as RuntimeMode, driver = "codex" } = {},
+  {
+    instanceId = "codex",
+    runtimeMode = "full-access" as RuntimeMode,
+    driver = "codex",
+    onVm = codex,
+  } = {},
 ) =>
   resolveOnVm(
-    { providers: [codex], settings: DEFAULT_SERVER_SETTINGS },
+    { providers: [onVm], settings: DEFAULT_SERVER_SETTINGS },
     {
       projectId: ProjectId.make("project-1"),
       launch: {
@@ -51,10 +56,18 @@ it.effect("runs a thread on the VM only with the model and mode that the user ch
       Effect.flip(resolve("only-here")),
       Effect.flip(resolve("on-both", { instanceId: "claudeAgent", driver: "claudeAgent" })),
       Effect.flip(resolve("on-both", { runtimeMode: "auto" })),
+      Effect.flip(resolve("on-both", { onVm: { ...codex, status: "error", models: [] } })),
+      Effect.flip(resolve("on-both", { onVm: { ...codex, auth: { status: "unauthenticated" } } })),
     ]);
     assert.deepStrictEqual(
       failures.map(({ failure }) => failure.reason),
-      ["model-unavailable", "model-unavailable", "refused"],
+      [
+        "model-unavailable",
+        "model-unavailable",
+        "refused",
+        "agent-unavailable",
+        "agent-unavailable",
+      ],
     );
   }),
 );

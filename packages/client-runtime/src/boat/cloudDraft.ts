@@ -20,6 +20,9 @@ import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import * as Schema from "effect/Schema";
 
 import type { StartThreadTurnInput } from "../operations/commands.ts";
+import { sourceControlClients } from "../sourceControlClients.ts";
+import { normalizeThreadPullRequestKey } from "../threadPullRequests.ts";
+import { keepsChangesHere } from "./localWork.ts";
 
 /** What an unsent draft remembers about the VM it will run on. */
 export const CloudDraft = Schema.Struct({
@@ -31,7 +34,7 @@ export const CloudDraft = Schema.Struct({
   ref: Schema.optionalKey(Schema.NullOr(Schema.String)),
   /** What goes along of the base's local work. Absent for all of it. */
   localWork: Schema.optionalKey(Schema.Literals(["commits", "none"])),
-  /** The text and the ids of what was attached, from the last time the user pressed send. */
+  /** The text and the ids of what was attached, of the first version that the machine can have. */
   handedOver: Schema.optionalKey(Schema.mutable(Schema.Array(Schema.String))),
 });
 export type CloudDraft = typeof CloudDraft.Type;
@@ -170,6 +173,8 @@ export function cloudThreadSend(input: {
   readonly takesLocalWork: boolean;
   /** What the last read found. Null if there was none. */
   readonly work: BoatLocalWork | null;
+  /** The pull request that the draft was made for. */
+  readonly pullRequestUrl: string | null;
   readonly commandId: CommandId;
   readonly turn: CloudTurn;
 }): BoatSendThreadInput {
@@ -177,7 +182,11 @@ export function cloudThreadSend(input: {
   const choice = takesLocalWork ? localWorkChoice(cloud, work) : "none";
   // With `origin/` the machine finds no local work, and without it the local branch of that name.
   const baseRef = choice === "none" ? cloudRef(draft) : draft.branch;
-  const isHeldBack = choice === "all" && !!work?.conflictedFiles;
+  const isHeldBack = choice === "all" && work !== null && keepsChangesHere(work);
+  const pullRequest =
+    input.pullRequestUrl === null
+      ? undefined
+      : sourceControlClients.parseChangeRequestUrl(input.pullRequestUrl);
   const { messageId, text, context } = turn.message;
   const group = turn.bootstrap?.createThread?.group;
   // The machine only takes uploads, and one that takes sends always had them.
@@ -207,6 +216,14 @@ export function cloudThreadSend(input: {
       interactionMode: turn.interactionMode,
       workspaceStrategy: { type: "worktree", ...(baseRef === null ? {} : { baseRef }) },
       ...(group ? { group } : {}),
+      ...(pullRequest && input.pullRequestUrl
+        ? {
+            pullRequest: {
+              ...normalizeThreadPullRequestKey(pullRequest.link),
+              url: input.pullRequestUrl,
+            },
+          }
+        : {}),
       initialMessage: { messageId, text, attachments, ...(context ? { context } : {}) },
     },
   };

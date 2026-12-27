@@ -1614,6 +1614,7 @@ export function useComposerSend(input: ComposerSendInput) {
     const messageSent = new Promise<void>((resolve) => {
       markMessageSent = resolve;
     });
+    cloudSend?.prepare();
     clearComposerDraftContent(composerDraftTarget, { keepSavedUntil: messageSent });
     writeToEditor("");
 
@@ -1999,7 +2000,7 @@ export function useComposerSend(input: ComposerSendInput) {
       }
       if (!isAtomCommandInterrupted(failure)) {
         const error = squashAtomCommandFailure(failure);
-        if (cloudSend?.isRefusal(error) !== true) {
+        if (cloudSend?.isKnown(error) !== true) {
           setThreadError(
             threadIdForSend,
             thrownErrorMessage(error, m) ?? m(msg("Failed to send message.")),
