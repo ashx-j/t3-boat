@@ -200,7 +200,7 @@ async function putInDraft(
       : { environmentId: cloudDraftEnvironmentId(threadId, projectId), host };
     // The agent can be at work on one that may have the message.
     if (!entry.keepsVm && !mayHaveArrived && !isTaken)
-      endVm({ hostId, environmentId, threadId: entry.threadId });
+      endVm({ hostId, environmentId, threadId: entry.threadId, isTakenBack: true });
     store.setDraftThreadContext(draftId, {
       cloud: withLocalWork(cloud, askedLocalWork(localWork)),
     });
