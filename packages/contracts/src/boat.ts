@@ -375,6 +375,75 @@ export const BoatAgentFilesProblem = Schema.Struct({
 });
 export type BoatAgentFilesProblem = typeof BoatAgentFilesProblem.Type;
 
+/**
+ * What a cloud thread's checkout has and GitHub lacks: the commits of its branch, and its uncommitted
+ * and new files. Without what the user sent along with the thread. Ignored files never count.
+ */
+export const BoatThreadWork = Schema.Struct({
+  state: readUnknownAs(
+    Schema.Literals([
+      /** There is nothing to get. `leftOut` can still have entries. */
+      "none",
+      /** This server has it, and `boat.createThreadBranch` makes a branch of it. */
+      "saved",
+      /** The VM saved it, and this server could not get it yet. It tries again, also in that call. */
+      "coming",
+      /** Only the VM has it. */
+      "too-large",
+      /** The VM could not read its checkout, so there may be something. */
+      "unreadable",
+    ]),
+    "unreadable",
+  ),
+  /**
+   * When the VM saved the work that this server has. Null when it has none. In a state other than
+   * `saved` it is an earlier version, of which `boat.createThreadBranch` makes a branch as well.
+   */
+  savedAt: Schema.NullOr(IsoDateTime),
+  /** The VM's branch, or null when none was checked out. */
+  branch: Schema.NullOr(Schema.String),
+  commits: NonNegativeInt,
+  /** Changed and new files that no commit has. They arrive as one more commit. */
+  uncommittedFiles: NonNegativeInt,
+  /** All of it, commits included. */
+  changedFiles: NonNegativeInt,
+  additions: NonNegativeInt,
+  deletions: NonNegativeInt,
+  /** What only the VM has. */
+  leftOut: Schema.Array(
+    Schema.Struct({
+      reason: readUnknownAs(
+        Schema.Literals([
+          "too-large",
+          /** Files with a merge conflict that is not resolved. */
+          "conflict",
+          "submodule",
+          /** A repository inside the checkout that is no submodule. */
+          "nested-repository",
+          /** The contents of files in Git LFS, or uncommitted changes to such files. */
+          "lfs",
+          /** Uncommitted changes to files that another Git filter converts, as with git-crypt. */
+          "filter",
+          /** Versions of files that were staged before the files changed again. */
+          "staged",
+          /** Other checkouts of the repository with uncommitted changes. `paths` has their folders. */
+          "other-worktrees",
+          /** Commits on other branches. `count` counts the commits and `paths` is empty. */
+          "other-branches",
+          "stash",
+          /** Only a newer server knows this one. */
+          "other",
+        ]),
+        "other",
+      ),
+      count: NonNegativeInt,
+      /** The first few. */
+      paths: Schema.Array(Schema.String),
+    }),
+  ),
+});
+export type BoatThreadWork = typeof BoatThreadWork.Type;
+
 /** How many copies `boat.subscribeThreadCopies` lists. `boat.readThreadCopies` has all of them. */
 export const BOAT_LISTED_COPIES = 100;
 
@@ -468,6 +537,11 @@ export const BoatThreadCopy = Schema.Struct({
   disk: readUnknownAs(Schema.Literals(["kept", "expired", "not-found"]), "kept"),
   /** Boat keeps the disk of a stopped VM at least until then. Null while it runs or is gone. */
   diskKeptUntil: Schema.NullOr(IsoDateTime),
+  /**
+   * As of `savedAt` of the copy. Null when the VM ran a T3 Code that did not look, so there may be
+   * something.
+   */
+  work: Schema.NullOr(BoatThreadWork).pipe(Schema.withDecodingDefault(Effect.succeed(null))),
 });
 export type BoatThreadCopy = typeof BoatThreadCopy.Type;
 
@@ -497,6 +571,98 @@ export const BoatDeleteThreadCopyInput = Schema.Struct({
   threadId: ThreadId,
 });
 export type BoatDeleteThreadCopyInput = typeof BoatDeleteThreadCopyInput.Type;
+
+export const BoatCreateThreadBranchInput = Schema.Struct({
+  environmentId: EnvironmentId,
+  threadId: ThreadId,
+  /** A project on this server whose folder is a checkout of the thread's repository. */
+  projectId: ProjectId,
+});
+export type BoatCreateThreadBranchInput = typeof BoatCreateThreadBranchInput.Type;
+
+export const BoatCreateThreadBranchResult = Schema.Struct({
+  branch: Schema.String,
+  /** False when an earlier call made it. It then still has the work, and what the user added. */
+  created: Schema.Boolean,
+  /** When the VM saved this work. */
+  savedAt: IsoDateTime,
+  /** Only true when Boat said during this call that nothing ran after `savedAt`. */
+  isNewest: Schema.Boolean,
+});
+export type BoatCreateThreadBranchResult = typeof BoatCreateThreadBranchResult.Type;
+
+export const BoatThreadBranchFailure = readUnknownAs(
+  Schema.Union([
+    Schema.Struct({
+      reason: Schema.Literals([
+        /** GitHub has all of it, or this server knows of none. */
+        "no-work",
+        /** It is too large, or the VM could not read it. */
+        "only-on-vm",
+        /** Boat did not give it now. Another try can work. */
+        "not-here-yet",
+        "project-not-found",
+        /** The project's folder is no checkout of the thread's repository. */
+        "other-repository",
+        /** The work builds on a commit that neither the checkout nor GitHub has any more. */
+        "base-missing",
+        /**
+         * The checkout knows so little of GitHub's branches that T3 cannot tell the work from the rest.
+         * It works after a `git fetch` there.
+         */
+        "checkout-behind",
+        /** The checkout lacks a commit, and GitHub did not answer or refused the sign-in. */
+        "github-unreachable",
+        /** The checkout is a partial clone, and Git needs a file that it lacks to read the work. */
+        "partial-clone",
+        /** The VM's file is damaged, too large or holds something that Git calls unsafe. */
+        "not-accepted",
+        /** Only a newer server knows this one. */
+        "unknown",
+      ]),
+    }),
+    /** Git's own words, in English. */
+    Schema.Struct({ reason: Schema.Literal("git-failed"), message: Schema.String }),
+  ]),
+  { reason: "unknown" },
+);
+export type BoatThreadBranchFailure = typeof BoatThreadBranchFailure.Type;
+
+/** No branch was made, and the checkout is as it was. */
+export class BoatThreadBranchError extends Schema.TaggedError<BoatThreadBranchError>()(
+  "BoatThreadBranchError",
+  { failure: BoatThreadBranchFailure, cause: Schema.optionalKey(Schema.Defect()) },
+) {
+  override get message(): string {
+    const { failure } = this;
+    switch (failure.reason) {
+      case "no-work":
+        return "This thread has no work that GitHub lacks.";
+      case "only-on-vm":
+        return "Only the cloud VM has this thread's work. Wake it to get the work.";
+      case "not-here-yet":
+        return "Boat did not give this thread's work. Try again.";
+      case "project-not-found":
+        return "This project does not exist.";
+      case "other-repository":
+        return "This project is not a checkout of the thread's repository.";
+      case "base-missing":
+        return "The work builds on a commit that GitHub no longer has.";
+      case "checkout-behind":
+        return "This checkout is too far behind GitHub. Fetch in it first, then try again.";
+      case "github-unreachable":
+        return "The checkout lacks a commit that the work builds on, and GitHub did not give it.";
+      case "partial-clone":
+        return "This checkout is a partial clone and lacks files that the work builds on.";
+      case "not-accepted":
+        return "The file with this thread's work is too large, damaged or not safe.";
+      case "git-failed":
+        return `Git could not make the branch: ${failure.message}`;
+      case "unknown":
+        return "The branch could not be made.";
+    }
+  }
+}
 
 /** This server could not write to its disk, or a newer version of T3 Code saved the copy. */
 export class BoatThreadCopyError extends Schema.TaggedError<BoatThreadCopyError>()(

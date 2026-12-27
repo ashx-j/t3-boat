@@ -2,15 +2,23 @@ import { IsoDateTime, NonNegativeInt, ThreadId } from "@t3tools/contracts/baseSc
 import { BoatThreadCopy } from "@t3tools/contracts/boat";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
+import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 
 import type { BoatSandbox, BoatSnapshot, BoatStop } from "./BoatApi.ts";
 import { powerOf, type ThreadVmsOnBoat } from "./BoatThreadVms.ts";
-import type { ThreadCopyManifest } from "./ThreadCopyFormat.ts";
+import { ThreadCopyFile, type ThreadCopyManifest, ThreadCopyWork } from "./ThreadCopyFormat.ts";
 
 type Freshness = BoatThreadCopy["freshness"];
-const { environmentId, freshness, unknownBecause, disk, diskKeptUntil, ...CopyFields } =
-  BoatThreadCopy.fields;
+const {
+  environmentId,
+  freshness,
+  unknownBecause,
+  disk,
+  diskKeptUntil,
+  work: _work,
+  ...CopyFields
+} = BoatThreadCopy.fields;
 
 /** Holds a folder for each cloud thread, in the server's state folder. */
 export const COPIES_FOLDER = "boat-thread-copies";
@@ -18,6 +26,17 @@ export const COPIES_FOLDER = "boat-thread-copies";
 export const UNFINISHED_PREFIX = "new-";
 /** Of the folder that has the files of a copy, as they came. */
 export const FILES_PREFIX = "copy-";
+/** Of a bundle next to those folders. It stays while a newer copy has no newer bundle. */
+export const WORK_PREFIX = "work-";
+
+const ThreadWorkRecord = Schema.Struct({
+  summary: ThreadCopyWork,
+  /** The bundle of `summary`. */
+  wanted: Schema.NullOr(ThreadCopyFile),
+  /** The bundle that is here, as `work-<sha256>`. It can be of an earlier copy. */
+  held: Schema.NullOr(Schema.Struct({ sha256: Schema.String, savedAt: IsoDateTime })),
+});
+export type ThreadWorkRecord = typeof ThreadWorkRecord.Type;
 
 /** `record.json` in a cloud thread's folder. There is one for each VM that this server looked at. */
 export const ThreadCopyRecord = Schema.Struct({
@@ -37,6 +56,8 @@ export const ThreadCopyRecord = Schema.Struct({
       bytes: NonNegativeInt,
       /** Off once this server could not read the file. A look at the VM's disk brings it again. */
       isReadable: Schema.Boolean,
+      /** Null when the VM did not look for any. */
+      work: Schema.NullOr(ThreadWorkRecord).pipe(Schema.withDecodingDefault(Effect.succeed(null))),
     }),
   ),
   /** The last look at the VM's disk. One that brought a copy is not repeated until the next stop. */
@@ -69,6 +90,23 @@ export type ThreadCopyRecord = typeof ThreadCopyRecord.Type;
 const RecordJson = Schema.fromJsonString(ThreadCopyRecord);
 export const decodeThreadCopyRecord = Schema.decodeUnknownEffect(RecordJson);
 export const encodeThreadCopyRecord = Schema.encodeEffect(RecordJson);
+
+/** The newest bundle did not arrive yet. */
+export const isWorkComing = (work: ThreadWorkRecord | null | undefined) =>
+  work?.summary.state === "saved" &&
+  work.wanted !== null &&
+  work.wanted.sha256 !== work.held?.sha256;
+
+/** What a client sees of it. */
+export function describeWork(work: ThreadWorkRecord | null): BoatThreadCopy["work"] {
+  if (work === null) return null;
+  const { fingerprint: _fingerprint, problem: _problem, ...summary } = work.summary;
+  return {
+    ...summary,
+    state: isWorkComing(work) ? "coming" : summary.state,
+    savedAt: work.held?.savedAt ?? null,
+  };
+}
 
 /**
  * How long before the end of a stop its copy can have been written. After 10 minutes the VM gives up

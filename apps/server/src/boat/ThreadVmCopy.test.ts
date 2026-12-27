@@ -1,28 +1,16 @@
-import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
-import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import { EnvironmentId, EventId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
-import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
-import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as PlatformError from "effect/PlatformError";
 
+import { makeMcpTestBaseLayer } from "../../testkit/McpToolkitSupport.ts";
 import { threadCreatedEvent } from "../../testkit/PersistenceFixtures.ts";
-import * as ProviderReplayHarness from "../../testkit/ProviderReplayHarness.ts";
 import * as ServerConfig from "../config.ts";
 import { idleThreadProjection, liveThreadShell } from "../mcp/McpToolAccess.testkit.ts";
-import * as CommandReceiptStore from "../orchestration-v2/CommandReceiptStore.ts";
 import * as EventSink from "../orchestration-v2/EventSink.ts";
-import * as EventStore from "../orchestration-v2/EventStore.ts";
-import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
-import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
-import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
-import * as OrchestrationEventStore from "../persistence/OrchestrationEventStore.ts";
-import * as SqlitePersistence from "../persistence/Sqlite.ts";
-import * as ServerSettings from "../serverSettings.ts";
 import { checkConversation } from "./ThreadCopyConversation.ts";
 import {
   decodeThreadCopyManifest,
@@ -35,6 +23,7 @@ const THREAD = ThreadId.make("thread-1");
 const thread = idleThreadProjection({
   ...liveThreadShell(THREAD, { activeRunId: null }),
   title: "Fix it",
+  worktreePath: "/not/a/checkout",
 }).thread;
 const REQUEST = {
   version: 1,
@@ -50,36 +39,6 @@ const REQUEST = {
   },
   author: {},
 } as const;
-
-const layerPlatform = Layer.merge(NodeServices.layer, NodeCrypto.layer);
-const layerDatabase = SqlitePersistence.layerMemory.pipe(Layer.provide(NodeServices.layer));
-const layerStores = Layer.mergeAll(
-  layerDatabase,
-  EventStore.layer.pipe(Layer.provide(layerDatabase)),
-  ProjectionStore.layer.pipe(Layer.provide(layerDatabase), Layer.provide(NodeCrypto.layer)),
-  OrchestrationEventStore.layer.pipe(Layer.provide(layerDatabase)),
-);
-const layerThreads = ThreadManagement.layer.pipe(
-  Layer.provide(CommandReceiptStore.layer.pipe(Layer.provide(layerDatabase))),
-  Layer.provideMerge(ServerSettings.layerTest()),
-  Layer.provide(
-    ProviderReplayHarness.layerWithRegistry(
-      { name: "thread-vm-copy" },
-      ProviderAdapterRegistry.layerFromAdapters([]),
-      {
-        databaseLayer: layerDatabase,
-        runEffectWorker: false,
-        continuationRequests: Layer.succeed(
-          ProviderContinuationRequests.ProviderContinuationRequests,
-          { offer: () => Effect.void, take: Effect.never },
-        ),
-      },
-    ),
-  ),
-  Layer.provideMerge(EventSink.layer.pipe(Layer.provide(layerStores))),
-  Layer.provideMerge(ServerConfig.layerTest(process.cwd(), { prefix: "thread-vm-copy-" })),
-  Layer.provideMerge(layerPlatform),
-);
 
 const readDisk = Effect.gen(function* () {
   const fs = yield* FileSystem.FileSystem;
@@ -98,11 +57,17 @@ const readDisk = Effect.gen(function* () {
 /** A disk that can be full. */
 const makeDisk = Effect.gen(function* () {
   const fs = yield* FileSystem.FileSystem;
-  const space = { isFull: false };
+  const space = { isFull: false, isFilledByWork: false };
   return {
     space,
     fileSystem: FileSystem.FileSystem.of({
       ...fs,
+      makeTempDirectoryScoped: (options) =>
+        Effect.tap(fs.makeTempDirectoryScoped(options), () =>
+          Effect.sync(() => {
+            space.isFull ||= space.isFilledByWork;
+          }),
+        ),
       open: (...input) =>
         Effect.map(fs.open(...input), (file) => {
           const writeAll: typeof file.writeAll = (data) =>
@@ -122,78 +87,95 @@ const makeDisk = Effect.gen(function* () {
   };
 });
 
-it.layer(layerThreads)("the copy that a VM writes before it stops", (it) => {
-  it.effect(
-    "counts as the last one until the thread, the server or a full disk says otherwise",
-    () =>
-      Effect.gen(function* () {
-        const sink = yield* EventSink.EventSinkV2;
-        const path = yield* Path.Path;
-        const disk = yield* makeDisk;
-        const start = ThreadVmCopy.make(REQUEST).pipe(
-          Effect.provideService(FileSystem.FileSystem, disk.fileSystem),
-        );
-        const change = (id: string, title: string) =>
-          sink.write({
-            events: [
-              {
-                id: EventId.make(id),
-                type: "thread.metadata-updated",
-                threadId: THREAD,
-                occurredAt: DateTime.makeUnsafe(0),
-                payload: { ...thread, title },
-              },
-            ],
-          });
-        yield* sink.write({ events: [threadCreatedEvent("event:created", thread)] });
+it.layer(makeMcpTestBaseLayer({ prefix: "thread-vm-copy-" }))(
+  "the copy that a VM writes before it stops",
+  (it) => {
+    it.effect(
+      "counts as the last one until the thread, the server or a full disk says otherwise",
+      () =>
+        Effect.gen(function* () {
+          const sink = yield* EventSink.EventSinkV2;
+          const path = yield* Path.Path;
+          const disk = yield* makeDisk;
+          const start = ThreadVmCopy.make(REQUEST).pipe(
+            Effect.provideService(FileSystem.FileSystem, disk.fileSystem),
+          );
+          const change = (id: string, title: string) =>
+            sink.write({
+              events: [
+                {
+                  id: EventId.make(id),
+                  type: "thread.metadata-updated",
+                  threadId: THREAD,
+                  occurredAt: DateTime.makeUnsafe(0),
+                  payload: { ...thread, title },
+                },
+              ],
+            });
+          yield* sink.write({ events: [threadCreatedEvent("event:created", thread)] });
 
-        const copy = yield* start;
-        {
+          const copy = yield* start;
+          {
+            yield* copy.write;
+            const { folder, manifest, names } = yield* readDisk;
+            assert.isTrue(manifest?.isLast);
+            assert.strictEqual(names.length, 2);
+            yield* checkConversation({
+              conversationPath: path.join(folder, manifest!.files[0]!.name),
+              threadId: THREAD,
+              endsEarly: false,
+            });
+            yield* sink.write({
+              events: [
+                threadCreatedEvent("event:another", {
+                  ...thread,
+                  id: ThreadId.make("thread-2"),
+                  createdAt: DateTime.addDuration(thread.createdAt, "1 minute"),
+                }),
+              ],
+            });
+            yield* copy.check;
+            const another = (yield* readDisk).manifest;
+            assert.isTrue(another?.isLast);
+            assert.include(another?.missing, "other-threads");
+            yield* change("event:during-the-stop", "Fix that");
+            yield* copy.check;
+            assert.isFalse((yield* readDisk).manifest?.isLast);
+          }
+
           yield* copy.write;
-          const { folder, manifest, names } = yield* readDisk;
-          assert.isTrue(manifest?.isLast);
-          assert.strictEqual(names.length, 2);
-          yield* checkConversation({
-            conversationPath: path.join(folder, manifest!.files[0]!.name),
-            threadId: THREAD,
-            endsEarly: false,
-          });
-          yield* sink.write({
-            events: [
-              threadCreatedEvent("event:another", {
-                ...thread,
-                id: ThreadId.make("thread-2"),
-                createdAt: DateTime.addDuration(thread.createdAt, "1 minute"),
-              }),
-            ],
-          });
-          yield* copy.check;
-          const another = (yield* readDisk).manifest;
-          assert.isTrue(another?.isLast);
-          assert.include(another?.missing, "other-threads");
-          yield* change("event:during-the-stop", "Fix that");
-          yield* copy.check;
+          const second = yield* readDisk;
+          assert.isTrue(second.manifest?.isLast);
+          assert.strictEqual(second.manifest?.thread?.title, "Fix that");
+          // The server was cut during the stop, and starts again.
+          const restarted = yield* start;
           assert.isFalse((yield* readDisk).manifest?.isLast);
-        }
 
-        yield* copy.write;
-        const second = yield* readDisk;
-        assert.isTrue(second.manifest?.isLast);
-        assert.strictEqual(second.manifest?.thread?.title, "Fix that");
-        // The server was cut during the stop, and starts again.
-        const restarted = yield* start;
-        assert.isFalse((yield* readDisk).manifest?.isLast);
+          yield* change("event:next-turn", "Fix all");
+          disk.space.isFilledByWork = true;
+          yield* restarted.write;
+          const withoutWork = yield* readDisk;
+          assert.isTrue(withoutWork.manifest?.isLast);
+          assert.strictEqual(withoutWork.manifest?.thread?.title, "Fix all");
+          assert.strictEqual(withoutWork.manifest?.work?.state, "unreadable");
+          assert.sameMembers(withoutWork.names, [
+            THREAD_COPY_MANIFEST,
+            ...withoutWork.manifest!.files.map(({ name }) => name),
+          ]);
+          disk.space.isFilledByWork = false;
 
-        disk.space.isFull = true;
-        yield* restarted.write;
-        const failed = yield* readDisk;
-        assert.deepStrictEqual(failed.names, []);
+          yield* change("event:last-turn", "Fix more");
+          disk.space.isFull = true;
+          yield* restarted.write;
+          const failed = yield* readDisk;
+          assert.deepStrictEqual(failed.names, []);
 
-        disk.space.isFull = false;
-        yield* restarted.write;
-        disk.space.isFull = true;
-        yield* restarted.wentOn;
-        assert.isNull((yield* readDisk).manifest);
-      }).pipe(Effect.scoped),
-  );
-});
+          disk.space.isFull = false;
+          yield* restarted.write;
+          disk.space.isFull = true;
+          yield* restarted.wentOn;
+          assert.isNull((yield* readDisk).manifest);
+        }).pipe(Effect.scoped),
+    );
+  },
+);

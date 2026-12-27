@@ -882,8 +882,49 @@ Proposed:
   tell which, so it only says that the VM was not found.
 - After the user deleted a thread, the server keeps a note with its id, so the next look does not
   bring it back. A delete ends a download of that VM's copy.
-- The work that GitHub lacks gets a place next to the conversation, as another file in the manifest.
 - T3 can replace an expired VM from that copy.
+
+### Work that GitHub lacks
+
+Proposed:
+
+- The VM packs it at its stop as a Git bundle next to the conversation, and only once that is safe on
+  the disk. A large checkout can fill the disk or take all the time, and then costs only itself. The
+  commits that no branch on GitHub has keep their form. Uncommitted and new files become one more commit
+  on top, because a branch is the only thing that Git can hand over without touching the user's files.
+- "GitHub has it" means at the VM's last fetch. Somebody can have deleted that branch since, and a
+  fetch at every stop would cost time just when the VM must stop.
+- Nothing changes in the VM's checkout, and none of its hooks or filters run. A file that a filter
+  converts stays on the VM, because its raw content could be a secret that git-crypt was to hide.
+  Ignored files never travel, so an `.env` stays there.
+- Only the checkout of the VM's thread travels. Other branches, stashes, submodules, changes in other
+  worktrees and staged versions of files that changed again stay there, and the summary names them. It
+  does not know of repositories that the agent cloned elsewhere on the VM.
+- A file that stays is in the branch as GitHub has it, also when the agent had staged it.
+- The bundle may have 50 MB, like local work on its way out, and an uncommitted file 25 MB. Packing may
+  take 15 seconds. Beyond that the work stays on the VM, and the summary says so. The conversation comes
+  home in any case.
+- "None" and "could not be read" are different answers, because only the first one means that nothing is
+  lost with the VM. A process on the VM that writes files during the stop can still add something after
+  the read.
+- The user's server takes the bundle by itself, whatever its size, because it has the disk of a stopped
+  VM for 14 days only. An older version stays until a newer one arrived whole.
+- The user asks for a branch, and it gets a name of its own, `t3code/cloud/` and the thread's title. T3
+  never moves a branch, also not one it made, because the user can have it checked out. The same work
+  gives the same branch again, also after the user added commits to it. The first entry of the branch's
+  log says what it was made of. Any other work gets another branch, also work that an earlier branch
+  contains, because that one has more than the work.
+- Newer work is never replaced by older, so a VM that goes back to an older disk changes nothing here.
+  T3 calls work the newest only when Boat answered during the call.
+- The bundle comes from a VM, so Git reads it next to the checkout first. T3 accepts one ref with a fixed
+  name, checks the objects as strictly as a Git server checks a push, and refuses more than 1 GB or
+  200,000 objects after unpacking. The same limits hold for the files that a checkout would add. Only
+  then do the commits go into the user's repository, so a refusal leaves nothing there. T3 never checks
+  them out.
+- A checkout that lacks the commit below the work gets it from GitHub, without a ref. The VM names that
+  commit, and GitHub also gives commits of anybody's fork, so it goes the same way as the bundle. T3
+  measures from what the checkout knows of GitHub's own branches. A checkout that is too far behind for
+  that must fetch first, and the answer says so.
 
 ## Not in the first version
 
