@@ -22,6 +22,7 @@ import { forkParked } from "../serverActivation.ts";
 import * as BoatApi from "./BoatApi.ts";
 import { BOAT_LABEL } from "./boatLabels.ts";
 import * as ThreadVm from "./ThreadVm.ts";
+import * as ThreadVmCopy from "./ThreadVmCopy.ts";
 import { ThreadVmNewWork } from "./ThreadVmNewWork.ts";
 import { readThreadVmWork, type ThreadVmWork } from "./threadVmWork.ts";
 
@@ -162,6 +163,7 @@ export const sleepWhenDone = Effect.fn("ThreadVmSleep.sleepWhenDone")(function* 
   readonly limits: SleepLimits;
   readonly readWork: Effect.Effect<ThreadVmWork, E, R>;
   readonly isUserActive: Effect.Effect<boolean>;
+  readonly copy: ThreadVmCopy.ThreadVmCopy;
 }) {
   const { boat, sandboxId, limits } = options;
   const sql = yield* SqlClient.SqlClient;
@@ -257,6 +259,7 @@ export const sleepWhenDone = Effect.fn("ThreadVmSleep.sleepWhenDone")(function* 
     while (unanswered < MAX_UNANSWERED_POLLS && (yield* uptime) - since < MAX_STOP_MS) {
       const before = yield* Clock.currentTimeMillis;
       yield* Effect.sleep("2 seconds");
+      yield* options.copy.check;
       // Short, because a request that was open when the VM froze gets no answer.
       const answer = yield* boat.getSandbox(sandboxId).pipe(
         Effect.timeoutOption("5 seconds"),
@@ -283,6 +286,7 @@ export const sleepWhenDone = Effect.fn("ThreadVmSleep.sleepWhenDone")(function* 
     const endedStopId = yield* saveLabels(work);
     return yield* Effect.gen(function* () {
       yield* newWork.close;
+      yield* options.copy.write;
       yield* saveDisk;
       if (!(yield* look).isDue) return "needed";
       yield* Effect.logInfo("The cloud thread VM stops itself", {
@@ -296,7 +300,14 @@ export const sleepWhenDone = Effect.fn("ThreadVmSleep.sleepWhenDone")(function* 
         Effect.timeoutOrElse({ duration: "20 seconds", orElse: () => Effect.succeed(false) }),
       );
       return yield* awaitStop({ isAccepted, endedStopId });
-    }).pipe(Effect.ensuring(newWork.open));
+    }).pipe(
+      // A server that ends in the middle leaves the copy, because the VM may stop all the same. The
+      // next start marks it.
+      Effect.onExit((exit) =>
+        Exit.isFailure(exit) && Cause.hasInterrupts(exit.cause) ? Effect.void : options.copy.wentOn,
+      ),
+      Effect.ensuring(newWork.open),
+    );
   });
 
   const step = Effect.gen(function* () {
@@ -389,7 +400,9 @@ const readVariables = Effect.fn("ThreadVmSleep.readVariables")(function* () {
 /** Lets a thread VM stop itself when it has nothing to do. Does nothing on any other server. */
 export const layer = Layer.effectDiscard(
   Effect.gen(function* () {
-    if ((yield* ThreadVm.ThreadVm) === undefined) return;
+    const request = yield* ThreadVm.ThreadVm;
+    if (request === undefined) return;
+    const copy = yield* ThreadVmCopy.make(request);
     const policy = yield* BackgroundPolicy.BackgroundPolicy;
     // Someone who types or scrolls while a thread or a draft of this VM is open. Every client
     // watches the checkout's Git status then, and a sidebar row does so without the remote, which
@@ -417,6 +430,7 @@ export const layer = Layer.effectDiscard(
         limits,
         readWork: readThreadVmWork(),
         isUserActive,
+        copy,
       });
     }).pipe(
       Effect.provide(layerVmBoatApi),

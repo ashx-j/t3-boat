@@ -109,7 +109,8 @@ Use the cheapest test that can show the behaviour.
    your own home folder.
    To see other answers from Boat, run `vp run dev:fake-boat <state folder>` and start dev with
    `T3CODE_BOAT_API_URL` set to the address it prints. The key you save picks how it answers, and
-   it prints the keys. A sandbox is a folder that acts as HOME. An executable `.boat-fake/boot` in
+   it prints the keys. One of them lacks only `snapshot.read`, and with another no file of a snapshot
+   can be read. The fake takes one snapshot at each stop and none while a sandbox runs. A sandbox is a folder that acts as HOME. An executable `.boat-fake/boot` in
    it runs while the sandbox does and gets the port of the sandbox's `url` in `PORT`, so a script
    there can start a second T3 server in place of a VM. The fake has no systemd, no `boat` command
    and no variables file, it does not run `~/.boat/pre-stop`, and a stop ends every process, so it
@@ -147,7 +148,8 @@ the `Mobile Native Static Analysis` job, because at busy hours no Mac runner tak
   because the design needs it. Host nothing else that way, and only on sandboxes with the label
   above.
 - The feature takes a Boat API key. Ask the maintainer for one when a step first needs a real
-  key, through the harness's secret request and never in chat.
+  key, through the harness's secret request and never in chat. Copies of finished threads need
+  `snapshot.read`, which keys from before milestone 4 lack.
 - Test threads run on the maintainer's own subscriptions. Use the cheapest Claude model and
   short prompts.
 - Write the VM time that each check used into its pull request.

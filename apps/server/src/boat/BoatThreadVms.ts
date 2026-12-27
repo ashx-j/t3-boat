@@ -101,6 +101,14 @@ export interface BoatVmSession {
   readonly run: (command: string) => Effect.Effect<BoatApi.BoatCommandResult, BoatThreadVmError>;
 }
 
+export interface ThreadVmsOnBoat {
+  /** When Boat was asked. */
+  readonly at: number;
+  readonly environmentIds: ReadonlySet<string>;
+  /** By environment id, without the ids that several VMs claim. */
+  readonly sandboxes: ReadonlyMap<string, BoatApi.BoatSandbox>;
+}
+
 /** The VMs this server starts for threads. `ThreadVm.ts` is the other side, on such a VM. */
 export class BoatThreadVms extends Context.Service<
   BoatThreadVms,
@@ -125,11 +133,8 @@ export class BoatThreadVms extends Context.Service<
     readonly read: Effect.Effect<BoatReadThreadVmsResult, BoatThreadVmError>;
     /** Returns once T3 Code answers on the VM. Calls for one VM join. */
     readonly wake: (input: BoatWakeThreadVmInput) => Effect.Effect<void, BoatThreadVmError>;
-    /** What the last answer to `read` listed, and when it was asked for. Null before the first. */
-    readonly onBoat: Stream.Stream<{
-      readonly at: number;
-      readonly environmentIds: ReadonlySet<string>;
-    } | null>;
+    /** What the last answer to `read` listed. Null before the first. */
+    readonly onBoat: Stream.Stream<ThreadVmsOnBoat | null>;
     /**
      * Wakes the VM if it sleeps and signs in there. Fails when the VM is gone, and never starts
      * another one. The sign-in ends with the scope, or after `ttlMinutes` if the VM cannot be told.
@@ -178,7 +183,7 @@ const isLost = ({ state, dataExpiredAt }: BoatApi.BoatSandbox) =>
 const isStopping = ({ state, stop }: BoatApi.BoatSandbox) =>
   state === "archiving" || (state !== "archived" && stop !== null && BoatApi.isStopRunning(stop));
 
-function powerOf(sandbox: BoatApi.BoatSandbox): BoatThreadVmPower["power"] {
+export function powerOf(sandbox: BoatApi.BoatSandbox): BoatThreadVmPower["power"] {
   if (isLost(sandbox)) return "lost";
   if (isStopping(sandbox)) return "stopping";
   if (sandbox.state === "error") return "failed";
@@ -280,10 +285,7 @@ const make = Effect.gen(function* () {
   const wakes = new Map<EnvironmentId, Fiber.Fiber<void, BoatThreadVmError>>();
   const branches = new Map<EnvironmentId, string | null>();
 
-  const onBoat = yield* SubscriptionRef.make<{
-    readonly at: number;
-    readonly environmentIds: ReadonlySet<string>;
-  } | null>(null);
+  const onBoat = yield* SubscriptionRef.make<ThreadVmsOnBoat | null>(null);
   const [list, forgetList] = yield* Effect.cachedInvalidateWithTTL(
     Effect.zip(
       Clock.currentTimeMillis,
@@ -292,19 +294,25 @@ const make = Effect.gen(function* () {
       Effect.mapError(fromBoat),
       Effect.flatMap(([at, sandboxes]) => {
         const powers = new Map<string, BoatThreadVmPower>();
+        const byEnvironment = new Map<string, BoatApi.BoatSandbox>();
         for (const sandbox of sandboxes) {
           const environmentId = sandbox.labels[BOAT_LABEL.environment]?.trim();
           if (!environmentId) continue;
           const power = powerOf(sandbox);
+          // A VM can change its own labels, so one of two could pose as the other.
+          if (powers.has(environmentId)) byEnvironment.delete(environmentId);
+          else byEnvironment.set(environmentId, sandbox);
           powers.set(environmentId, {
             environmentId: EnvironmentId.make(environmentId),
             power,
             wakesAt: power === "asleep" ? wakesAt(sandbox) : null,
           });
         }
-        return SubscriptionRef.set(onBoat, { at, environmentIds: new Set(powers.keys()) }).pipe(
-          Effect.as([...powers.values()]),
-        );
+        return SubscriptionRef.set(onBoat, {
+          at,
+          environmentIds: new Set(powers.keys()),
+          sandboxes: byEnvironment,
+        }).pipe(Effect.as([...powers.values()]));
       }),
       Effect.withSpan("BoatThreadVms.list"),
     ),

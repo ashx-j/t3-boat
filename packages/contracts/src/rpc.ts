@@ -113,18 +113,21 @@ import {
   BoatAccountStatus,
   BoatAgentFiles,
   BoatCloudState,
+  BoatDeleteThreadCopyInput,
   BoatDiscardSendInput,
   BoatDiscardSendResult,
   BoatLocalWork,
   BoatPairThreadVmInput,
   BoatPairThreadVmResult,
   BoatReadLocalWorkInput,
+  BoatReadThreadCopiesResult,
   BoatReadThreadVmsResult,
   BoatRetrySendInput,
   BoatSendThreadInput,
   BoatSetAgentSourceInput,
   BoatSetUpTemplateInput,
   BoatStartThreadVmInput,
+  BoatThreadCopyError,
   BoatThreadSendError,
   BoatThreadVmError,
   BoatWakeThreadVmInput,
@@ -718,6 +721,8 @@ export const WS_METHODS = {
   boatReadThreadVms: "boat.readThreadVms",
   boatWakeThreadVm: "boat.wakeThreadVm",
   boatReadLocalWork: "boat.readLocalWork",
+  boatReadThreadCopies: "boat.readThreadCopies",
+  boatDeleteThreadCopy: "boat.deleteThreadCopy",
   serverSearchAcpRegistry: "server.searchAcpRegistry",
   serverPrepareAcpRegistryAgent: "server.prepareAcpRegistryAgent",
   serverUninstallAcpRegistryManagedBinary: "server.uninstallAcpRegistryManagedBinary",
@@ -1339,6 +1344,20 @@ const WsBoatReadThreadVmsRpc = Rpc.make(WS_METHODS.boatReadThreadVms, {
 const WsBoatWakeThreadVmRpc = Rpc.make(WS_METHODS.boatWakeThreadVm, {
   payload: BoatWakeThreadVmInput,
   error: Schema.Union([BoatThreadVmError, EnvironmentAuthorizationError]),
+});
+
+// All copies. `boat.subscribe` has the newest ones and says when one changes.
+const WsBoatReadThreadCopiesRpc = Rpc.make(WS_METHODS.boatReadThreadCopies, {
+  payload: Schema.Struct({}),
+  success: BoatReadThreadCopiesResult,
+  error: EnvironmentAuthorizationError,
+});
+
+// For a user who deletes the thread. This server then never collects the thread again. It leaves the
+// thread on the VM and the VM alone.
+const WsBoatDeleteThreadCopyRpc = Rpc.make(WS_METHODS.boatDeleteThreadCopy, {
+  payload: BoatDeleteThreadCopyInput,
+  error: Schema.Union([BoatThreadCopyError, EnvironmentAuthorizationError]),
 });
 
 const WsServerSearchAcpRegistryRpc = Rpc.make(WS_METHODS.serverSearchAcpRegistry, {
@@ -3008,6 +3027,8 @@ export const WsRpcGroup = RpcGroup.make(
   WsBoatReadThreadVmsRpc,
   WsBoatWakeThreadVmRpc,
   WsBoatReadLocalWorkRpc,
+  WsBoatReadThreadCopiesRpc,
+  WsBoatDeleteThreadCopyRpc,
   WsServerSearchAcpRegistryRpc,
   WsServerPrepareAcpRegistryAgentRpc,
   WsServerUninstallAcpRegistryManagedBinaryRpc,

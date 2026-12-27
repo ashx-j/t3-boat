@@ -65,14 +65,15 @@ Decided:
 
 Proposed:
 
-- The key carries nine actions: `sandbox.create`, `sandbox.read`, `sandbox.fork`,
-  `sandbox.resume`, `sandbox.stop`, `sandbox.update`, `sandbox.delete-own`, `exec` and
-  `account.read`. A fork needs both `sandbox.create` and `sandbox.fork`. `account.read` lets the
-  Cloud page show the account's limits. It also lists the names of the account's keys, never a
-  secret.
+- The key carries ten actions: `sandbox.create`, `sandbox.read`, `sandbox.fork`, `sandbox.resume`,
+  `sandbox.stop`, `sandbox.update`, `sandbox.delete-own`, `exec`, `account.read` and
+  `snapshot.read`. The last one is for the copies of finished threads. A key from before it was
+  asked for lacks it, and then only those copies are missing. A fork needs both `sandbox.create` and
+  `sandbox.fork`. `account.read` lets the Cloud page show the account's limits. It also lists the
+  names of the account's keys, never a secret.
 - The Cloud page asks Boat about a new key before it saves it, and saves only a key that Boat
   accepts. A mistyped key then never replaces one that works. The check reads the account, so it
-  proves `account.read` and none of the other eight actions. Proving those would start a VM, so a
+  proves `account.read` and none of the other nine actions. Proving those would start a VM, so a
   missing one shows when a call first needs it. Boat's answer does not name the missing action.
   The error lists what the call needs.
 - Reading the account needs the permission to change settings, like saving the key. It shows
@@ -668,6 +669,19 @@ Decided:
 
 - The output of a cloud thread reaches a machine of the user's, so reading a finished thread does
   not need its VM awake.
+- The copy is a mirror and not an import. The thread keeps the environment id and the thread id of
+  its VM, so a client that knows the VM shows one row and not two. An import would make a second
+  thread with a new id in a local project, and the user could go on in either of them.
+- The VM writes the copy to its own disk just before it stops, and the user's server reads it from
+  that disk through Boat's snapshot calls. Nothing wakes for it, no session on the VM is needed, and it
+  also works when every machine of the user's was off during the stop.
+- The conversation is in the format in which linked environments read each other's threads. Clients
+  can show it already, and versions of T3 Code already have to understand each other there. A small
+  manifest of our own goes with it.
+- A copy counts as current only when that is proven. Otherwise the client says when it was saved and
+  that the thread may have gone on. A copy that is not proven is never a reason to delete a VM.
+- Copies stay when Boat deletes the disk or someone deletes the VM. They go when the user deletes the
+  thread through that server. Nothing else deletes them.
 - Moving a whole thread to one of the user's machines is an extra that runs in the background for
   users with an always-on machine. It is not the default.
 - There is no guarantee for work on a VM when none of the user's machines is online for 14 days.
@@ -675,9 +689,28 @@ Decided:
 
 Proposed:
 
-- Any machine of the user's that comes online collects finished threads: the conversation plus
-  unpushed and uncommitted work, in the bundle from T3's thread move. A thread that ran while
-  every machine was off needs one wake in the background.
+- The proof is on the disk. The manifest says that nothing ran after the copy. The VM takes that back
+  when its stop fails, when it wakes, when its server starts, and when the thread gets an event while
+  the stop is in progress. It looks for such an event every 2 seconds, so work that starts in the last
+  2 seconds before the freeze is the one case that a "current" copy can miss. The user's server also
+  compares the time of the copy with the end of the stop, which finds a VM that something else
+  stopped. It does not trust a forced stop, or a snapshot that it knows from an earlier stop.
+- Writing the copy takes at most 20 seconds of the stop. If it fails, the VM stops all the same and
+  the manifest says so. An older copy on the disk stays and counts as older.
+- A copy has all turns of the VM's first thread, up to 64 MB. The output of tools, diffs, attachments
+  and child threads stay on the VM, and reading one of those says that. Other threads that the user
+  started on the VM are not in it either.
+- The server looks when Boat's list arrives, which is at its start and every 5 minutes, and at once
+  when a client opens such a thread. It takes 3 at a time, first those whose disk Boat may delete
+  within 4 days, then the newest. It looks at each stop once, and a restart does not repeat it.
+- Without `snapshot.read` it asks once and then again after an hour or with another key. The Cloud page
+  gets the missing action, and the key does not count as broken.
+- Each machine with the key keeps its own copies. They do not know of each other.
+- A VM that Boat no longer lists was deleted, or the key belongs to another account now. T3 cannot
+  tell which, so it only says that the VM was not found.
+- After the user deleted a thread, the server keeps a note with its id, so the next look does not
+  bring it back.
+- The work that GitHub lacks gets a place next to the conversation, as another file in the manifest.
 - T3 can replace an expired VM from that copy.
 
 ## Not in the first version
@@ -909,7 +942,21 @@ used about 35 minutes of `small` VM time on 2 VMs.
   was the first version of the tool, which used `t3 thread start`.
 - After a warm wake the connection dropped once for 5 seconds.
 
+Measured on 2026-12-27 with Boat's snapshot calls:
+
+- The list of a snapshot's files came in 3.5 seconds for a disk with 300,000 files and in 7 seconds for
+  one with 1.2 million. Boat cuts that list at 600,000 entries, so T3 asks for its files by their path
+  and never for the list. The error `inventory_too_large` did not appear.
+- A stop took between 11 and 80 seconds. A sandbox is `archived` only after its last save, and its
+  newest snapshot can be asked for right after that.
+- A key without `snapshot.read` gets 403 with the code `api_key_action_forbidden`.
+
 ### From Boat's docs, not tested
+
+- `GET /sandboxes/{id}/snapshots/latest` names the newest finished snapshot, and
+  `GET /snapshots/{id}/files?path=` returns one file of it, with the path relative to the home folder.
+  Neither contacts the sandbox or costs anything. A file that Boat cannot give gets 409 with
+  `legacy_snapshot`, `snapshot_not_indexed`, `base_image_file`, `inventory_too_large` or `is_symlink`.
 
 - A sandbox keeps the version of its Boat environment for life. A fork gets the version of its
   source, or the current one when it names the environment.
@@ -972,6 +1019,9 @@ Read on 2026-12-26 in T3 Code's main branch.
 
 ### Not tested yet
 
+- Reading a file from a real snapshot. The key at hand lacked `snapshot.read`, so the copies of
+  finished threads ran against the fake Boat only.
+- How long the copy of a long thread takes on a `small` VM.
 - A stop that Boat cannot finish within 10 minutes. The VM's server then takes new work, and Boat may
   still freeze it.
 - Why the T3 service restarted once right after a fork.

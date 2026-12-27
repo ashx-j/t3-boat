@@ -263,6 +263,7 @@ export const make = Effect.gen(function* () {
       boatSends: true,
       boatAgentFiles: true,
       boatLocalWork: true,
+      boatThreadCopies: true,
       projectWorktreeCleanup: true,
       settledWorktreeCleanup: true,
       worktreesDirectory: true,

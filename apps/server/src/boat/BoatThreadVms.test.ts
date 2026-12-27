@@ -164,6 +164,8 @@ const fakeBoat = (options: {
         return { id };
       }),
     updateSandbox: () => Effect.void,
+    latestSnapshot: () => Effect.succeed(null),
+    readSnapshotFile: () => Stream.empty,
     resumeSandbox: (input) =>
       Effect.gen(function* () {
         const sandbox = sandboxes.get(input.sandboxId)!;

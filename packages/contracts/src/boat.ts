@@ -28,6 +28,7 @@ export const BOAT_KEY_ACTIONS = [
   "sandbox.delete-own",
   "exec",
   "account.read",
+  "snapshot.read",
 ] as const;
 export const BoatKeyAction = Schema.Literals(BOAT_KEY_ACTIONS);
 export type BoatKeyAction = typeof BoatKeyAction.Type;
@@ -313,6 +314,74 @@ export const BoatThreadSend = Schema.Struct({
 });
 export type BoatThreadSend = typeof BoatThreadSend.Type;
 
+/** How many copies `boat.subscribe` lists. `boat.readThreadCopies` has all of them. */
+export const BOAT_LISTED_COPIES = 100;
+
+/**
+ * This server's copy of a cloud thread, which its VM made before it stopped. Read it with the
+ * `peerLinks.` calls that read a linked environment's thread. They wake nothing.
+ */
+export const BoatThreadCopy = Schema.Struct({
+  environmentId: EnvironmentId,
+  threadId: ThreadId,
+  title: Schema.String,
+  projectId: ProjectId,
+  projectTitle: Schema.String,
+  /** `<owner>/<repository>` on GitHub. */
+  repository: Schema.String,
+  /** How the last run ended. `unfinished` waits for the user, a timer or a usage limit. */
+  outcome: readUnknownAs(
+    Schema.Literals([
+      "completed",
+      "failed",
+      "interrupted",
+      "cancelled",
+      "unfinished",
+      /** The thread has no run, or only a newer server knows this one. */
+      "none",
+    ]),
+    "none",
+  ),
+  /** The thread has a question or an approval that only the user can answer. */
+  needsAnswer: Schema.Boolean,
+  /** When the last run ended. Null when it did not end. */
+  endedAt: Schema.NullOr(IsoDateTime),
+  savedAt: IsoDateTime,
+  /**
+   * `current` is proven: the VM made it at its last stop and has not run since. After `older` the VM
+   * ran on. `unknown` means that it may have: it runs now, or Boat no longer lists it. Never delete
+   * a VM because of a copy that is not `current`, and ask again right before.
+   */
+  freshness: readUnknownAs(Schema.Literals(["current", "older", "unknown"]), "unknown"),
+  /**
+   * `kept` also while the VM runs. Boat deleted the disk of an `expired` one. `not-found` was deleted
+   * by hand, or the saved key belongs to another account. Neither of the two can wake.
+   */
+  disk: readUnknownAs(Schema.Literals(["kept", "expired", "not-found"]), "kept"),
+  /** Boat keeps the disk of a stopped VM at least until then. Null while it runs or is gone. */
+  diskKeptUntil: Schema.NullOr(IsoDateTime),
+});
+export type BoatThreadCopy = typeof BoatThreadCopy.Type;
+
+export const BoatReadThreadCopiesResult = Schema.Array(BoatThreadCopy);
+export type BoatReadThreadCopiesResult = typeof BoatReadThreadCopiesResult.Type;
+
+export const BoatDeleteThreadCopyInput = Schema.Struct({
+  environmentId: EnvironmentId,
+  threadId: ThreadId,
+});
+export type BoatDeleteThreadCopyInput = typeof BoatDeleteThreadCopyInput.Type;
+
+/** This server could not write to its disk. */
+export class BoatThreadCopyError extends Schema.TaggedError<BoatThreadCopyError>()(
+  "BoatThreadCopyError",
+  { environmentId: EnvironmentId, cause: Schema.Defect() },
+) {
+  override get message(): string {
+    return "The copy of the cloud thread could not be deleted.";
+  }
+}
+
 /** Sent whole at the start and after each change. */
 export const BoatCloudState = Schema.Struct({
   template: BoatTemplate,
@@ -323,6 +392,16 @@ export const BoatCloudState = Schema.Struct({
    * paired with it. One that disappears without having been `sent` was discarded.
    */
   sends: Schema.Array(BoatThreadSend).pipe(Schema.withDecodingDefault(Effect.succeed([]))),
+  /** The newest `BOAT_LISTED_COPIES` by `savedAt`. A `sent` one in `sends` can be the same thread. */
+  copies: Schema.Array(BoatThreadCopy).pipe(Schema.withDecodingDefault(Effect.succeed([]))),
+  copyCount: NonNegativeInt.pipe(Schema.withDecodingDefault(Effect.succeed(0))),
+  /**
+   * `key-not-allowed` when the saved key lacks `snapshot.read`, else null. Finished threads then stay
+   * on their VMs, and everything else works. `Null` is first, because `BoatProblem` reads any value.
+   */
+  copiesProblem: Schema.Union([Schema.Null, BoatProblem]).pipe(
+    Schema.withDecodingDefault(Effect.succeed(null)),
+  ),
 });
 export type BoatCloudState = typeof BoatCloudState.Type;
 

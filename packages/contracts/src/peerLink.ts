@@ -168,6 +168,8 @@ export class PeerLinkThreadReadError extends Schema.TaggedError<PeerLinkThreadRe
       "thread_not_found",
       /** The linked environment runs a version that does not serve its threads to a link. */
       "incompatible",
+      /** This environment has a copy of a cloud thread, and only the VM has this part of it. */
+      "not_in_copy",
     ]),
     /** What this environment calls the linked one, when it still has the link. */
     label: Schema.NullOr(Schema.String),
