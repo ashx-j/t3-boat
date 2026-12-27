@@ -1,5 +1,5 @@
 import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
-import type { BoatThreadCopies, BoatThreadCopy } from "@t3tools/contracts/boat";
+import type { BoatThreadCopies, BoatThreadCopy } from "@t3tools/contracts/boat/threadCopy";
 import * as Option from "effect/Option";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";

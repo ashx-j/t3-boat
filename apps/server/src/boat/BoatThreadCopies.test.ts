@@ -5,7 +5,7 @@ import * as NodeCryptoLayer from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
-import type { BoatThreadCopy } from "@t3tools/contracts/boat";
+import type { BoatThreadCopy } from "@t3tools/contracts/boat/threadCopy";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { OrchestrationV2ThreadStreamItem } from "@t3tools/contracts/orchestrationV2";
 import { PeerLinkThreadReadError } from "@t3tools/contracts/peerLink";
@@ -517,7 +517,6 @@ it.layer(Layer.merge(NodeServices.layer, NodeCryptoLayer.layer))("BoatThreadCopi
           });
           yield* awaitCopy(({ unknownBecause }) => unknownBecause === "not-proven");
           const work = yield* copies.takeWork(INPUT);
-          assert.isFalse(work.isNewest);
           assert.strictEqual(yield* fs.readFileString(work.bundlePath), bundleOf("newer"));
         }).pipe(Effect.scoped, Effect.provide(layerServer));
       }),
@@ -538,8 +537,7 @@ it.layer(Layer.merge(NodeServices.layer, NodeCryptoLayer.layer))("BoatThreadCopi
         world.noWork = { ...nothing, leftOut: leftOut("conflict") };
         yield* stop("vm-1", "second", NEXT_DAY);
         yield* awaitCopy(({ title }) => title === "second");
-        const { bundlePath, isNewest } = yield* copies.takeWork(INPUT);
-        assert.isFalse(isNewest);
+        const { bundlePath } = yield* copies.takeWork(INPUT);
         assert.strictEqual(yield* fs.readFileString(bundlePath), bundleOf("first"));
 
         world.noWork = { ...nothing, leftOut: leftOut("ignored") };
@@ -560,26 +558,24 @@ it.layer(Layer.merge(NodeServices.layer, NodeCryptoLayer.layer))("BoatThreadCopi
           const copies = yield* BoatThreadCopies.BoatThreadCopies;
           const fs = yield* FileSystem.FileSystem;
           const take = Effect.gen(function* () {
-            const { bundlePath, isNewest } = yield* copies.takeWork(INPUT);
-            return { isNewest, text: yield* fs.readFileString(bundlePath) };
+            const { bundlePath } = yield* copies.takeWork(INPUT);
+            return yield* fs.readFileString(bundlePath);
           }).pipe(Effect.scoped);
-          const older = { isNewest: false, text: bundleOf("first") };
-
           world.work = bundleOf("first");
           yield* stop("vm-1", "first");
           yield* awaitCopy(({ work }) => work?.state === "saved");
-          assert.deepStrictEqual(yield* take, { ...older, isNewest: true });
+          assert.strictEqual(yield* take, bundleOf("first"));
 
           const folder = yield* readFolder;
           const lost = (yield* fs.readDirectory(folder)).filter((name) => name.startsWith("work-"));
           assert.lengthOf(lost, 1);
           yield* Effect.forEach(lost, (name) => fs.remove(`${folder}/${name}`));
-          assert.deepStrictEqual(yield* take, { ...older, isNewest: true });
+          assert.strictEqual(yield* take, bundleOf("first"));
 
           world.work = `# v2 git bundle\n${OID} refs/heads/main\n\nsecond`;
           yield* stop("vm-1", "second", NEXT_DAY);
           yield* awaitCopy(({ work }) => work?.state === "unreadable");
-          assert.deepStrictEqual(yield* take, older);
+          assert.strictEqual(yield* take, bundleOf("first"));
 
           world.work = bundleOf("third");
           world.answer = (bytes, name) =>
@@ -587,10 +583,10 @@ it.layer(Layer.merge(NodeServices.layer, NodeCryptoLayer.layer))("BoatThreadCopi
           yield* stop("vm-1", "third", THIRD_DAY);
           const third = yield* awaitCopy((copy) => copy.title === "third" && isCurrent(copy));
           assert.strictEqual(third.work?.state, "coming");
-          assert.deepStrictEqual(yield* take, older);
+          assert.strictEqual(yield* take, bundleOf("first"));
           world.answer = (bytes) => Stream.make(bytes);
           yield* TestClock.adjust("5 minutes");
-          assert.deepStrictEqual(yield* take, { isNewest: true, text: bundleOf("third") });
+          assert.strictEqual(yield* take, bundleOf("third"));
         }).pipe(Effect.provide(layerServer));
       }),
   );

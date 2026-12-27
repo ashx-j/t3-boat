@@ -2,7 +2,7 @@ import * as NodeUtil from "node:util";
 
 import { assert, it } from "@effect/vitest";
 import { CommandId, EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
-import type { BoatThreadVm } from "@t3tools/contracts/boat";
+import type { BoatThreadVm } from "@t3tools/contracts/boat/threadVm";
 import * as ConfigProvider from "effect/ConfigProvider";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
@@ -38,11 +38,7 @@ const PAIRING_CODE = "PA1RCODE";
 const AUTHOR = { name: "Someone", email: "someone@example.test" };
 const TOKEN = "s3ss10n-token";
 const vm = (name: string) => EnvironmentId.make(name);
-const input = (name: string, ref: string | null = null) => ({
-  environmentId: vm(name),
-  projectId: PROJECT,
-  ref,
-});
+const input = (name: string) => ({ environmentId: vm(name), projectId: PROJECT });
 
 /** A project in a folder of a checkout of a fork, whose `origin` is an SSH address. */
 const layerProject = Layer.effectDiscard(
@@ -222,14 +218,12 @@ const fakeBoat = (options: {
           return answer(
             JSON.stringify({
               version: 1,
-              requestId: environmentOf(sandbox),
               environmentId: environmentOf(sandbox),
               phase: "cloning",
               reason: null,
               projectId: PROJECT,
               workspacePath: null,
               hosted: true,
-              publicUrl: null,
               updatedAt: `start ${starts.get(sandboxId)}`,
               ...sandbox.record,
             }),
@@ -350,19 +344,14 @@ it.layer(layerProject)("BoatThreadVms", (it) => {
       });
       return Effect.gen(function* () {
         const threadVms = yield* BoatThreadVms.BoatThreadVms;
-        yield* Effect.all(
-          [threadVms.start(input("vm-1", "feature")), threadVms.start(input("vm-1", "feature"))],
-          { concurrency: 2 },
-        );
+        yield* Effect.all([threadVms.start(input("vm-1")), threadVms.start(input("vm-1"))], {
+          concurrency: 2,
+        });
         yield* awaitProjectRead("vm-1");
         yield* within(1, awaitPhase("vm-1", "ready"));
-        yield* threadVms.start(input("vm-1", "feature"));
+        yield* threadVms.start(input("vm-1"));
         const { pairingUrl } = yield* threadVms.pair({ environmentId: vm("vm-1") });
         assert.strictEqual(pairingUrl, `https://box-1-3773.on.boat.dev/pair#token=${PAIRING_CODE}`);
-
-        yield* threadVms.start(input("vm-1", "other"));
-        yield* awaitProjectRead("vm-1");
-        yield* within(1, awaitPhase("vm-1", "failed"));
 
         assert.strictEqual(sandboxes.size, 1);
         const { env, ...fork } = sandboxes.get("box-1")!.fork;
@@ -380,19 +369,16 @@ it.layer(layerProject)("BoatThreadVms", (it) => {
               "t3.role": "thread",
               "t3.environment": "vm-1",
               "t3.repository": "Me/App",
-              "t3.branch": "feature",
             },
           },
         );
         assert.deepStrictEqual(yield* decodeThreadVmRequest(env!.T3_BOAT_VM!), {
           version: 1,
-          requestId: "vm-1",
           environmentId: vm("vm-1"),
           project: {
             id: PROJECT,
             title: "Web app",
             repositoryUrl: "https://github.com/Me/App",
-            ref: "feature",
             subdirectory: "packages/web",
             scripts: [],
           },
@@ -431,27 +417,27 @@ it.layer(layerProject)("BoatThreadVms", (it) => {
     }).pipe(Effect.provide(layer));
   });
 
-  it.effect("refuses another branch on a VM that this server started before a restart", () => {
+  it.effect("refuses a VM that this server started for another repository before a restart", () => {
     const { sandboxes, layer } = fakeBoat({ onServerStart: becomesReady });
-    const start = (branch: string) =>
-      BoatThreadVms.BoatThreadVms.use(({ start }) => start(input("vm-1", branch))).pipe(
-        Effect.andThen(awaitProjectRead("vm-1")),
-        Effect.andThen(
-          within(
-            1,
-            awaitState("vm-1", ({ phase }) => phase === "ready" || phase === "failed"),
-          ),
+    const start = BoatThreadVms.BoatThreadVms.use(({ start }) => start(input("vm-1"))).pipe(
+      Effect.andThen(awaitProjectRead("vm-1")),
+      Effect.andThen(
+        within(
+          1,
+          awaitState("vm-1", ({ phase }) => phase === "ready" || phase === "failed"),
         ),
-        Effect.provide(layer),
-      );
+      ),
+      Effect.provide(layer),
+    );
     return Effect.gen(function* () {
-      assert.deepStrictEqual(yield* start("one"), { phase: "ready" });
-      assert.deepStrictEqual(yield* start("two"), {
+      assert.deepStrictEqual(yield* start, { phase: "ready" });
+      sandboxes.get("box-1")!.labels = { "t3.repository": "Me/Other" };
+      assert.deepStrictEqual(yield* start, {
         phase: "failed",
         failure: {
           reason: "project-failed",
           message:
-            "This cloud VM was started for the branch one of Me/App. Start a new cloud thread for another branch or repository.",
+            "This cloud VM was started for Me/Other. Start a new cloud thread for another repository.",
         },
       });
       assert.strictEqual(sandboxes.size, 1);

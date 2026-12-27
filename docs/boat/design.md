@@ -84,6 +84,8 @@ Proposed:
   later messages and local work to another account.
 - A server announces the feature with a capability named `boat`. The Cloud page says so when a
   machine runs a T3 Code without it.
+- Agents see the two cloud tools only while a key is saved. The tools' text goes into every thread, also
+  for a user without Boat.
 - An error from the Boat client carries Boat's code and drops the original failure. The original
   holds the request, with the key in a header and a VM's variables in the body.
 - The client sends a call again only if a second one does no more than the first, at most 3 times.
@@ -228,8 +230,9 @@ Proposed:
   the port once after 15 seconds and starts the service once after 40 seconds. That start does
   nothing to a service that runs. A silent server can be busy or cut off, and a restart would end
   its turns. Only a VM whose project failed gets a restart, because it has no turns.
-- A VM keeps the repository and the branch of its first start, and its labels name them. A start
-  that names others fails and says so. For an agent's thread the branch and the project are part of
+- A VM keeps the repository of its first start, and a label names it. A start for another one fails
+  and says so. The branch comes with the message, so a VM also starts before the user picks one. A
+  branch that GitHub lacks is refused then. For an agent's thread the branch and the project are part of
   the environment id, so a corrected branch gets a new VM.
 - A VM can change its own labels and writes its pairing link itself. Two VMs with one environment
   id therefore fail, and T3 takes only the code from the link and puts the VM's address from Boat in
@@ -259,14 +262,12 @@ Proposed:
 - The clone starts as soon as the VM boots, before the user sends. It is a full clone. Fetching
   file contents on demand saved 0.7 seconds on a large monorepo, which does not pay for a change
   to T3's clone code.
-- The clone happens in a folder of its own in T3's state folder, and one rename moves it into place
-  with the right branch checked out. The project's folder therefore exists only for a finished
-  checkout, and T3 never clones over it or changes it.
+- The clone happens in a folder of its own in T3's state folder, and one rename moves it into place.
+  The project's folder therefore exists only for a finished checkout, and T3 never clones over it or
+  changes it. It has the default branch checked out, and the thread's worktree starts from its own.
 - The VM clones the repository that the checkout has as `origin`. In a checkout of a fork that is
   the fork, where the user can push. T3 itself shows such a project under the repository it came
   from.
-- A request names a branch on GitHub or nothing, which means the default branch. A thread starts
-  from the branch the project has checked out, and a tag or a commit leaves it without one.
 - A failed clone is tried 3 more times within about 15 seconds, also when GitHub refuses the VM.
   Boat writes the VM's GitHub sign-in about a second after it starts T3, so the first try of a
   private repository can come too early.
@@ -683,8 +684,6 @@ Proposed:
   conflicts, because nothing tells the app that a merge is resolved.
 - Until the first read answers, after a failed one and for a client that may not see files, everything
   goes along that was not switched off, and the composer says so.
-- With a machine that takes local work, a draft's VM always starts with the default branch, so the user
-  can change the base while it starts.
 - An agent's `t3_cloud_thread_start` takes local work only when it asks for it. An agent often runs in
   a checkout with half-finished work, and it can say which part it means. By default it takes the
   branch of its own thread.
@@ -1143,7 +1142,6 @@ Proposed:
   log says what it was made of. Any other work gets another branch, also work that an earlier branch
   contains, because that one has more than the work.
 - Newer work is never replaced by older, so a VM that goes back to an older disk changes nothing here.
-  T3 calls work the newest only when Boat answered during the call.
 - The bundle comes from a VM, so Git reads it next to the checkout first. T3 accepts one ref with a fixed
   name, checks the objects as strictly as a Git server checks a push, and refuses more than 1 GB or
   200,000 objects after unpacking. The same limits hold for the files that a checkout would add. Only

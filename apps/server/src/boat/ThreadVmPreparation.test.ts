@@ -36,13 +36,11 @@ import type { ThreadVmRequest } from "./ThreadVmRequest.ts";
 const projectId = ProjectId.make("cloud-project");
 const request: ThreadVmRequest = {
   version: 1,
-  requestId: "request-1",
   environmentId: EnvironmentId.make("thread-vm"),
   project: {
     id: projectId,
     title: "Cloud project",
     repositoryUrl: "https://github.com/octocat/hello",
-    ref: "feature/start",
     subdirectory: "apps/web",
     scripts: [],
   },
@@ -114,7 +112,6 @@ const setUp = Effect.gen(function* () {
   yield* run("init", "--quiet", "--initial-branch", "main");
   yield* run("add", ".");
   yield* run("-c", "user.name=t", "-c", "user.email=t@t.test", "commit", "--quiet", "-m", "first");
-  yield* run("branch", "feature/start");
   const recordPath = path.join(stateDir, THREAD_VM_RECORD_FILE);
   return {
     checkout: path.join(baseDir, "projects/hello"),
@@ -123,14 +120,12 @@ const setUp = Effect.gen(function* () {
     writePhase: (phase: "cloning" | "ready") =>
       encodeThreadVmRecord({
         version: 1,
-        requestId: request.requestId,
         environmentId: request.environmentId,
         phase,
         reason: null,
         projectId,
         workspacePath: null,
         hosted: true,
-        publicUrl: null,
         updatedAt: "2026-12-26T00:00:00.000Z",
       }).pipe(Effect.flatMap((record) => fileSystem.writeFileString(recordPath, record))),
     start: ThreadVmPreparation.prepare(request).pipe(
@@ -174,7 +169,6 @@ it.effect("a clone that a kill cut short is started again, also while hosting fa
     assert.isFalse(record.hosted);
     assert.equal(record.workspacePath, path.join(vm.checkout, "apps/web"));
     assert.deepEqual(yield* fileSystem.readDirectory(vm.clonesDir), []);
-    assert.equal(yield* git.readCurrentBranch(vm.checkout), "feature/start");
     const { projects: listed } = yield* projects.snapshot;
     assert.deepEqual(
       listed.map((project) => [project.id, project.repositoryIdentity?.canonicalKey]),

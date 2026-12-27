@@ -14,12 +14,12 @@ import {
 import { settingSecretSources } from "@t3tools/client-runtime/secret-request";
 import { AuthProvidersManageScope, AuthSettingsWriteScope } from "@t3tools/contracts/auth";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { BoatAccount } from "@t3tools/contracts/boat/account";
 import type {
-  BoatAccount,
   BoatSetUpTemplateInput,
   BoatTemplate,
   BoatTemplateFailure,
-} from "@t3tools/contracts/boat";
+} from "@t3tools/contracts/boat/template";
 import { isManagedSettingPath } from "@t3tools/contracts/managedPolicy";
 import type { SecretProviderId } from "@t3tools/contracts/secretReference";
 import {

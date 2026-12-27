@@ -2,7 +2,7 @@
 import * as NodeCrypto from "node:crypto";
 
 import type { ThreadId } from "@t3tools/contracts/baseSchemas";
-import type { BoatThreadCopy } from "@t3tools/contracts/boat";
+import type { BoatThreadCopy } from "@t3tools/contracts/boat/threadCopy";
 import type { OrchestrationV2ThreadShell } from "@t3tools/contracts/orchestrationV2";
 import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
 import { backgroundWorkNeedsUserAction } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";

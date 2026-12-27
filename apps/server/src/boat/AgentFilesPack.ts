@@ -6,7 +6,7 @@ import {
   type BoatAgentFile,
   type BoatAgentFileLeft,
   type BoatAgentFiles,
-} from "@t3tools/contracts/boat";
+} from "@t3tools/contracts/boat/agentFiles";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";

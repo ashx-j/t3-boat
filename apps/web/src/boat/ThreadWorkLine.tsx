@@ -16,7 +16,7 @@ import {
   workKey,
 } from "@t3tools/client-runtime/boat/thread-work";
 import { runAtomCommand, squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
-import type { BoatThreadCopy, BoatThreadWork } from "@t3tools/contracts/boat";
+import type { BoatThreadCopy, BoatThreadWork } from "@t3tools/contracts/boat/threadCopy";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import * as Schema from "effect/Schema";
 import * as Atom from "effect/reactivity/Atom";

@@ -11,13 +11,11 @@ import {
 
 const request: ThreadVmRequest = {
   version: 1,
-  requestId: "request-1",
   environmentId: EnvironmentId.make("environment-1"),
   project: {
     id: ProjectId.make("project-1"),
     title: "Größe 'n' \"more\"",
     repositoryUrl: "https://github.com/octocat/hello.world",
-    ref: "feature/new-thing",
     subdirectory: "apps/web",
     scripts: [
       {
@@ -53,9 +51,6 @@ it.effect.each([
     {},
     { repositoryUrl: "https://github.com/octocat/.." },
   ],
-  ["a ref that reads as an option", {}, { ref: "--upload-pack=touch" }],
-  ["a ref with a revision range", {}, { ref: "main..other" }],
-  ["a ref with a space", {}, { ref: "main other" }],
   ["a subdirectory above the checkout", {}, { subdirectory: "apps/../../other" }],
   ["an absolute subdirectory", {}, { subdirectory: "/etc" }],
 ] as const)("refuses %s", ([, fields, project]) =>

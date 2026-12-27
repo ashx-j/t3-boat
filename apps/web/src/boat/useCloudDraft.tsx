@@ -1,6 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
 import {
-  cloudRef,
   cloudThreadSend,
   localWorkChoice,
   type CloudDraft,
@@ -18,7 +17,8 @@ import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environ
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { runAtomCommand, squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import { CommandId, type EnvironmentId } from "@t3tools/contracts/baseSchemas";
-import { type BoatLocalWork, BoatThreadSendError } from "@t3tools/contracts/boat";
+import type { BoatLocalWork } from "@t3tools/contracts/boat/localWork";
+import { BoatThreadSendError } from "@t3tools/contracts/boat/threadSend";
 import type { ScopedProjectRef } from "@t3tools/contracts/environment";
 import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { ServerProvider } from "@t3tools/contracts/server";
@@ -52,7 +52,7 @@ import { boatEnvironment } from "../state/boat";
 import { useEnvironmentConnectedWithConfig } from "../state/environments";
 import { serverEnvironment } from "../state/server";
 import { forgetHandOver, keepsEarlierHandOver } from "./handOver";
-import { settleLocalWork, takesLocalWork } from "./localWork";
+import { settleLocalWork } from "./localWork";
 import { chooseLocalWork, leaveCloud, ownLocalWork } from "./localWorkChoice";
 import { canRunInCloud, pickCloudModel, putDraftInCloud } from "./pickCloud";
 import { isRestoringAtom } from "./takeBack";
@@ -93,18 +93,17 @@ const isKnown = (error: unknown) =>
   isSendError(error) && (isLocalWorkRefusal(error.failure) || error.failure.reason === "discarded");
 
 /** Gives the VM a head start on the message. A failure shows once there is a message to keep. */
-function startVm(draftId: DraftId, draft: DraftSessionState, cloud: CloudDraft) {
+function startVm(draftId: DraftId, cloud: CloudDraft) {
   const { environmentId, host } = cloud;
   startedVms.add(environmentId);
-  const ownRef = takesLocalWork(host.environmentId) ? null : cloudRef(draft);
-  const ref = cloud.ref === undefined ? ownRef : cloud.ref;
-  if (cloud.ref === undefined) {
-    useComposerDraftStore.getState().setDraftThreadContext(draftId, { cloud: { ...cloud, ref } });
+  if (!cloud.isStarted) {
+    const store = useComposerDraftStore.getState();
+    store.setDraftThreadContext(draftId, { cloud: { ...cloud, isStarted: true } });
   }
   void runAtomCommand(
     appAtomRegistry,
     boatEnvironment.startThreadVm,
-    { environmentId: host.environmentId, input: { environmentId, projectId: host.projectId, ref } },
+    { environmentId: host.environmentId, input: { environmentId, projectId: host.projectId } },
     QUIET,
   );
 }
@@ -154,7 +153,7 @@ export function useCloudDraft(input: {
     lastRefusal?.branch === null || lastRefusal?.branch === draft?.branch ? lastRefusal : null;
 
   const start = useEffectEvent(() => {
-    if (draftId !== null && draft !== null && cloud !== null) startVm(draftId, draft, cloud);
+    if (draftId !== null && cloud !== null) startVm(draftId, cloud);
   });
   // A draft can also hold text from another day, or a message that came back from a failed VM.
   const [usedVm, setUsedVm] = useState<EnvironmentId | null>(null);
@@ -315,8 +314,7 @@ export function useCloudDraft(input: {
               appAtomRegistry.set(refusalAtom(draftId), null);
               appAtomRegistry.set(handOverAtom(draftId), thread);
               const work = await settleLocalWork(latestCloud, latest.branch);
-              const takes = takesLocalWork(cloud.host.environmentId);
-              const choice = takes ? localWorkChoice(latestCloud, work) : "none";
+              const choice = localWorkChoice(latestCloud, work);
               const goesAlong =
                 choice !== "none" && (work === null || countTaken(work, choice) > 0);
               const handOver = { ...thread, packs: goesAlong ? { work, choice } : null };
@@ -324,7 +322,6 @@ export function useCloudDraft(input: {
               const input = cloudThreadSend({
                 cloud: latestCloud,
                 draft: latest,
-                takesLocalWork: takes,
                 work,
                 pullRequestUrl: checkoutPullRequestUrlToLink(latest),
                 commandId: CommandId.make(randomUUID()),

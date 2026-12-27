@@ -1,7 +1,6 @@
 import type { CloudDraft } from "@t3tools/client-runtime/boat/cloud-draft";
 import { keepsChangesHere } from "@t3tools/client-runtime/boat/local-work";
-import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
-import type { BoatLocalWork } from "@t3tools/contracts/boat";
+import type { BoatLocalWork } from "@t3tools/contracts/boat/localWork";
 import type { ServerConfig } from "@t3tools/contracts/server";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 
@@ -13,12 +12,6 @@ import { waitForAtomValue } from "../state/waitForAtomValue";
 
 export const servesLocalWork = (config: ServerConfig | null) =>
   config?.environment.capabilities.boatLocalWork === true;
-
-/** Also true for a machine that has not said it yet, because leaving local work out would go unnoticed. */
-export function takesLocalWork(hostId: EnvironmentId): boolean {
-  const config = appAtomRegistry.get(serverEnvironment.configValueAtom(hostId));
-  return config === null || servesLocalWork(config);
-}
 
 export const localWorkQuery = ({ host }: CloudDraft, baseRef: string | null) =>
   boatEnvironment.localWork({
@@ -59,6 +52,4 @@ export async function settleLocalWork(
  * From the default branch, the changes in that checkout would stay behind.
  */
 export const startsFromCheckout = (draft: DraftSessionState | null) =>
-  draft?.cloud !== undefined &&
-  draft.envMode === "local" &&
-  takesLocalWork(draft.cloud.host.environmentId);
+  draft?.cloud !== undefined && draft.envMode === "local";

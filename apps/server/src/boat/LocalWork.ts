@@ -1,9 +1,6 @@
 import type { ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
-import {
-  BoatThreadSendError,
-  type BoatLocalWork,
-  type BoatReadLocalWorkInput,
-} from "@t3tools/contracts/boat";
+import type { BoatLocalWork, BoatReadLocalWorkInput } from "@t3tools/contracts/boat/localWork";
+import { BoatThreadSendError } from "@t3tools/contracts/boat/threadSend";
 import { PROVIDER_SEND_TURN_MAX_FILE_BYTES } from "@t3tools/contracts/chatAttachment";
 import type { RepositoryIdentity } from "@t3tools/contracts/environment";
 import * as Context from "effect/Context";

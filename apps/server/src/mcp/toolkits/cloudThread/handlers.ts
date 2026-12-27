@@ -1,5 +1,5 @@
 import { EnvironmentId, MessageId, ThreadId } from "@t3tools/contracts/baseSchemas";
-import type { BoatThreadSendFailure } from "@t3tools/contracts/boat";
+import type { BoatThreadSendFailure } from "@t3tools/contracts/boat/threadSend";
 import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import { truncate } from "@t3tools/shared/String";
 import { formatThreadLink } from "@t3tools/shared/threadLinks";
@@ -45,9 +45,9 @@ function failureText(failure: BoatThreadSendFailure): string {
     case "project-not-on-github":
       return "The project's `origin` remote is not on GitHub, so a cloud VM cannot clone it.";
     case "template-missing":
-      return "Cloud threads are not set up. The user sets them up in Settings > Connections > Cloud.";
+      return "Cloud threads are not set up. The user sets them up in Settings > Cloud.";
     case "template-outdated":
-      return "Cloud threads were set up by another T3 Code version. The user updates them in Settings > Connections > Cloud.";
+      return "Cloud threads were set up by another T3 Code version. The user updates them in Settings > Cloud.";
     case "vm-failed":
       return "The cloud VM or its T3 Code server did not start.";
     case "timed-out":
@@ -55,11 +55,11 @@ function failureText(failure: BoatThreadSendFailure): string {
     case "boat":
       switch (failure.problem.reason) {
         case "key-missing":
-          return "No Boat API key is saved. The user adds one in Settings > Connections > Cloud.";
+          return "No Boat API key is saved. The user adds one in Settings > Cloud.";
         case "too-many-running":
           return "Too many of the user's Boat VMs run at once. The user stops one on Boat.";
         default:
-          return `Boat refused or did not answer (${failure.problem.reason}). Settings > Connections > Cloud shows the account.`;
+          return `Boat refused or did not answer (${failure.problem.reason}). Settings > Cloud shows the account.`;
       }
   }
 }
@@ -129,7 +129,6 @@ const handlers = {
           environmentId,
           projectId,
           defaultModel: model,
-          ref: input.localWork ? null : (input.branch ?? null),
           ...(input.localWork && {
             localWork: { includeUncommitted: input.localWork === "all" },
             localBase: ownBranch,
@@ -144,7 +143,7 @@ const handlers = {
             interactionMode: "default",
             workspaceStrategy: {
               type: "worktree",
-              ...(input.localWork && input.branch !== undefined && { baseRef: input.branch }),
+              ...(input.branch !== undefined && { baseRef: input.branch }),
             },
             initialMessage: {
               messageId: MessageId.make(`${launch}:message`),

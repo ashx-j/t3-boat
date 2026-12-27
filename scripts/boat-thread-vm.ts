@@ -10,7 +10,6 @@ import * as NetService from "@t3tools/shared/Net";
 import * as Console from "effect/Console";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
-import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Argument from "effect/cli/Argument";
 import * as Command from "effect/cli/Command";
@@ -32,7 +31,6 @@ const command = Command.make(
   {
     repositoryUrl: Argument.String("repository-url"),
     home: Flag.String("home").pipe(Flag.withDescription("The folder that stands in for the VM.")),
-    ref: Flag.String("ref").pipe(Flag.withDescription("A branch on GitHub."), Flag.optional),
     environmentId: Flag.String("environment-id").pipe(Flag.withDefault("local-thread-vm")),
   },
   Effect.fn("boatThreadVm.run")(function* (input) {
@@ -49,13 +47,11 @@ const command = Command.make(
     yield* fileSystem.writeFileString(hostCommand, FAKE_HOST_COMMAND, { mode: 0o755 });
     const request = yield* encodeThreadVmRequest({
       version: 1,
-      requestId: input.environmentId,
       environmentId: EnvironmentId.make(input.environmentId),
       project: {
         id: ProjectId.make(`${input.environmentId}-project`),
         title: "Cloud project",
         repositoryUrl: input.repositoryUrl,
-        ref: Option.getOrNull(input.ref),
         subdirectory: null,
         scripts: [],
       },

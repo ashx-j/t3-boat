@@ -14,7 +14,7 @@ import {
 import { isThreadMachine } from "@t3tools/client-runtime/boat/thread-machines";
 import { runAtomCommand, squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
-import type { BoatDeleteThreadCopyInput } from "@t3tools/contracts/boat";
+import type { BoatDeleteThreadCopyInput } from "@t3tools/contracts/boat/threadDelete";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import * as Cause from "effect/Cause";
 import * as Equal from "effect/Equal";

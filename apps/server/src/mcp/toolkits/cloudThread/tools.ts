@@ -4,16 +4,20 @@ import {
   ThreadId,
   TrimmedNonEmptyString,
 } from "@t3tools/contracts/baseSchemas";
-import { BoatLocalWork, BoatTemplate } from "@t3tools/contracts/boat";
+import { BoatLocalWork } from "@t3tools/contracts/boat/localWork";
+import { BoatTemplate } from "@t3tools/contracts/boat/template";
 import {
   OrchestratorMcpClientRequestId,
   OrchestratorMcpEnvironmentTarget,
   OrchestratorMcpFailure,
   OrchestratorMcpModelSelection,
 } from "@t3tools/contracts/orchestratorMcp";
+import * as Context from "effect/Context";
+import * as Fiber from "effect/Fiber";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Digest from "effect/crypto/Digest";
 import * as Schema from "effect/Schema";
+import * as McpSchema from "effect/ai/McpSchema";
 import * as Tool from "effect/ai/Tool";
 import * as Toolkit from "effect/ai/Toolkit";
 
@@ -23,6 +27,14 @@ import * as ThreadManagementService from "../../../orchestration-v2/ThreadManage
 import * as ProviderRegistry from "../../../provider/ProviderRegistry.ts";
 import * as ServerSettings from "../../../serverSettings.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
+
+/** Without a key nobody can use them, and every thread would carry their schemas. */
+const whileKeyIsSaved = (): boolean => {
+  const fiber = Fiber.getCurrent();
+  const scope =
+    fiber && Context.getOrUndefined(fiber.context, McpInvocationContext.McpInvocationContext);
+  return scope?.boatKey === true;
+};
 
 const CloudThreadStartTool = Tool.make("t3_cloud_thread_start", {
   description:
@@ -73,7 +85,8 @@ const CloudThreadStartTool = Tool.make("t3_cloud_thread_start", {
   .annotate(Tool.Title, "Start a cloud thread")
   .annotate(Tool.Readonly, false)
   .annotate(Tool.Destructive, true)
-  .annotate(Tool.OpenWorld, true);
+  .annotate(Tool.OpenWorld, true)
+  .annotate(McpSchema.EnabledWhen, whileKeyIsSaved);
 
 const CloudSetUpTool = Tool.make("t3_cloud_set_up", {
   description:
@@ -90,6 +103,8 @@ const CloudSetUpTool = Tool.make("t3_cloud_set_up", {
     ThreadManagementService.ThreadManagementService,
     BoatTemplateVm.BoatTemplateVm,
   ],
-}).annotate(Tool.Destructive, false);
+})
+  .annotate(Tool.Destructive, false)
+  .annotate(McpSchema.EnabledWhen, whileKeyIsSaved);
 
 export const CloudThreadToolkit = Toolkit.make(CloudThreadStartTool, CloudSetUpTool);

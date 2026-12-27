@@ -9,7 +9,7 @@ import {
   ThreadId,
 } from "@t3tools/contracts/baseSchemas";
 import { ModelSelection } from "@t3tools/contracts/modelSelection";
-import { BoatThreadCopy, BoatThreadWork } from "@t3tools/contracts/boat";
+import { BoatThreadCopy, BoatThreadWork } from "@t3tools/contracts/boat/threadCopy";
 import {
   OrchestrationV2ThreadHistoryPage,
   OrchestrationV2ThreadStreamItem,

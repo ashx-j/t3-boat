@@ -1,5 +1,5 @@
 import { IsoDateTime, NonNegativeInt, ThreadId } from "@t3tools/contracts/baseSchemas";
-import { BoatThreadCopy } from "@t3tools/contracts/boat";
+import { BoatThreadCopy } from "@t3tools/contracts/boat/threadCopy";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -15,7 +15,6 @@ const {
   freshness,
   unknownBecause,
   disk,
-  diskKeptUntil,
   work: _work,
   ...CopyFields
 } = BoatThreadCopy.fields;
@@ -90,7 +89,7 @@ export const ThreadCopyRecord = Schema.Struct({
     }),
   ),
   /** From Boat's last list. Kept, so that a restart changes nothing for clients. */
-  seen: Schema.Struct({ freshness, unknownBecause, disk, diskKeptUntil }),
+  seen: Schema.Struct({ freshness, unknownBecause, disk }),
 });
 export type ThreadCopyRecord = typeof ThreadCopyRecord.Type;
 
@@ -161,7 +160,6 @@ const notFound = (unknownBecause: BoatThreadCopy["unknownBecause"]) => ({
   freshness: "unknown" as const,
   unknownBecause,
   disk: "not-found" as const,
-  diskKeptUntil: null,
 });
 
 /** Whether nothing stopped the VM since the look. */
@@ -192,12 +190,10 @@ export function seenOnBoat(
   if (sandbox.id !== sandboxId) return notFound("not-found");
   const power = powerOf(sandbox);
   const disk = power === "lost" ? ("expired" as const) : ("kept" as const);
-  const diskKeptUntil = power === "asleep" ? diskKeptUntilOf(sandbox) : null;
   const unknown = (unknownBecause: BoatThreadCopy["unknownBecause"]) => ({
     freshness: "unknown" as const,
     unknownBecause,
     disk,
-    diskKeptUntil,
   });
   if (copy?.isReadable === false) return unknown("not-readable");
   if (power === "failed") return unknown("vm-failed");
@@ -208,5 +204,5 @@ export function seenOnBoat(
   }
   if (look.result === "damaged" || look.result === "not-readable") return unknown("not-readable");
   if (look.freshness === "unknown") return unknown("not-proven");
-  return { freshness: look.freshness, unknownBecause: null, disk, diskKeptUntil };
+  return { freshness: look.freshness, unknownBecause: null, disk };
 }

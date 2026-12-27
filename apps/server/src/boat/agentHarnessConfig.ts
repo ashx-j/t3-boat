@@ -1,4 +1,4 @@
-import type { BoatAgentFileLeft } from "@t3tools/contracts/boat";
+import type { BoatAgentFileLeft } from "@t3tools/contracts/boat/agentFiles";
 import * as Option from "effect/Option";
 import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";

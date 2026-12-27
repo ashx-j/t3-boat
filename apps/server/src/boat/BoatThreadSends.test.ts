@@ -8,13 +8,10 @@ import {
   ProjectId,
   ThreadId,
 } from "@t3tools/contracts/baseSchemas";
-import {
-  BoatDeleteThreadError,
-  BoatThreadVmError,
-  type BoatLocalWork,
-  type BoatThreadSend,
-  type BoatThreadSendError,
-} from "@t3tools/contracts/boat";
+import type { BoatLocalWork } from "@t3tools/contracts/boat/localWork";
+import { BoatDeleteThreadError } from "@t3tools/contracts/boat/threadDelete";
+import type { BoatThreadSend, BoatThreadSendError } from "@t3tools/contracts/boat/threadSend";
+import { BoatThreadVmError } from "@t3tools/contracts/boat/threadVm";
 import { ChatAttachmentId, type ChatAttachment } from "@t3tools/contracts/chatAttachment";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as Effect from "effect/Effect";
@@ -48,7 +45,6 @@ const NOTES: ChatAttachment = {
 const input = (text = "Read the notes") => ({
   environmentId: ENVIRONMENT,
   projectId: ProjectId.make("project-1"),
-  ref: null,
   launch: {
     commandId: CommandId.make("command-1"),
     threadId: THREAD,

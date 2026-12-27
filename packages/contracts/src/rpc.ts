@@ -108,42 +108,7 @@ import {
   EnvironmentAuthorizationError,
 } from "./auth.ts";
 import { ClientActivityReportInput } from "./background.ts";
-import {
-  BoatAccountInput,
-  BoatAccountStatus,
-  BoatAgentFiles,
-  BoatCloudState,
-  BoatCreateThreadBranchInput,
-  BoatCreateThreadBranchResult,
-  BoatDeleteThreadCopyInput,
-  BoatDeleteThreadError,
-  BoatDeleteThreadInput,
-  BoatDeleteThreadResult,
-  BoatDiscardSendInput,
-  BoatDiscardSendResult,
-  BoatLocalWork,
-  BoatPairThreadVmInput,
-  BoatPairThreadVmResult,
-  BoatReadLocalWorkInput,
-  BoatReadThreadLossesInput,
-  BoatReadThreadPresenceInput,
-  BoatReadVmOwnerInput,
-  BoatReadThreadVmsResult,
-  BoatRetrySendInput,
-  BoatSendThreadInput,
-  BoatSetAgentSourceInput,
-  BoatSetUpTemplateInput,
-  BoatStartThreadVmInput,
-  BoatThreadBranchError,
-  BoatThreadCopies,
-  BoatThreadCopiesUpdate,
-  BoatThreadCopyError,
-  BoatThreadLosses,
-  BoatThreadPresence,
-  BoatThreadSendError,
-  BoatThreadVmError,
-  BoatWakeThreadVmInput,
-} from "./boat.ts";
+import { BoatRpcGroup } from "./boat/rpc.ts";
 import {
   FilesystemGetMetadataInput,
   FilesystemGetMetadataResult,
@@ -720,27 +685,6 @@ export const WS_METHODS = {
   serverUpdateSettings: "server.updateSettings",
   serverDiscoverSourceControl: "server.discoverSourceControl",
   serverCheckSecretSource: "server.checkSecretSource",
-  boatAccount: "boat.account",
-  boatSubscribe: "boat.subscribe",
-  boatSetUpTemplate: "boat.setUpTemplate",
-  boatReadAgentFiles: "boat.readAgentFiles",
-  boatSetAgentSource: "boat.setAgentSource",
-  boatStartThreadVm: "boat.startThreadVm",
-  boatPairThreadVm: "boat.pairThreadVm",
-  boatSendThread: "boat.sendThread",
-  boatRetrySend: "boat.retrySend",
-  boatDiscardSend: "boat.discardSend",
-  boatReadThreadVms: "boat.readThreadVms",
-  boatWakeThreadVm: "boat.wakeThreadVm",
-  boatReadLocalWork: "boat.readLocalWork",
-  boatSubscribeThreadCopies: "boat.subscribeThreadCopies",
-  boatReadThreadCopies: "boat.readThreadCopies",
-  boatDeleteThreadCopy: "boat.deleteThreadCopy",
-  boatDeleteThread: "boat.deleteThread",
-  boatReadVmOwner: "boat.readVmOwner",
-  boatReadThreadLosses: "boat.readThreadLosses",
-  boatReadThreadPresence: "boat.readThreadPresence",
-  boatCreateThreadBranch: "boat.createThreadBranch",
   serverSearchAcpRegistry: "server.searchAcpRegistry",
   serverPrepareAcpRegistryAgent: "server.prepareAcpRegistryAgent",
   serverUninstallAcpRegistryManagedBinary: "server.uninstallAcpRegistryManagedBinary",
@@ -1279,154 +1223,6 @@ const WsServerCheckSecretSourceRpc = Rpc.make(WS_METHODS.serverCheckSecretSource
   payload: Schema.Struct({ source: SecretReference }),
   success: SecretSourceCheckResult,
   error: EnvironmentAuthorizationError,
-});
-
-const WsBoatAccountRpc = Rpc.make(WS_METHODS.boatAccount, {
-  payload: BoatAccountInput,
-  success: BoatAccountStatus,
-  error: EnvironmentAuthorizationError,
-});
-
-const WsBoatSubscribeRpc = Rpc.make(WS_METHODS.boatSubscribe, {
-  payload: Schema.Struct({}),
-  success: BoatCloudState,
-  error: EnvironmentAuthorizationError,
-  stream: true,
-});
-
-// Both return once the work has started, and join work that already runs. `boat.subscribe` has the
-// progress and the failures.
-const WsBoatSetUpTemplateRpc = Rpc.make(WS_METHODS.boatSetUpTemplate, {
-  payload: BoatSetUpTemplateInput,
-  error: EnvironmentAuthorizationError,
-});
-
-// Reads the agents' folders of this machine, so only when somebody looks at the answer.
-const WsBoatReadAgentFilesRpc = Rpc.make(WS_METHODS.boatReadAgentFiles, {
-  payload: Schema.Struct({}),
-  success: BoatAgentFiles,
-  error: Schema.Union([BoatThreadVmError, EnvironmentAuthorizationError]),
-});
-
-// Returns once Boat has it. The template in `boat.subscribe` then names the source.
-const WsBoatSetAgentSourceRpc = Rpc.make(WS_METHODS.boatSetAgentSource, {
-  payload: BoatSetAgentSourceInput,
-  error: Schema.Union([BoatThreadVmError, EnvironmentAuthorizationError]),
-});
-
-const WsBoatStartThreadVmRpc = Rpc.make(WS_METHODS.boatStartThreadVm, {
-  payload: BoatStartThreadVmInput,
-  error: EnvironmentAuthorizationError,
-});
-
-const WsBoatPairThreadVmRpc = Rpc.make(WS_METHODS.boatPairThreadVm, {
-  payload: BoatPairThreadVmInput,
-  success: BoatPairThreadVmResult,
-  error: Schema.Union([BoatThreadVmError, EnvironmentAuthorizationError]),
-});
-
-// Returns once the message and its attachments are on this server's disk. The client may then close.
-const WsBoatSendThreadRpc = Rpc.make(WS_METHODS.boatSendThread, {
-  payload: BoatSendThreadInput,
-  error: Schema.Union([BoatThreadSendError, EnvironmentAuthorizationError]),
-});
-
-const WsBoatRetrySendRpc = Rpc.make(WS_METHODS.boatRetrySend, {
-  payload: BoatRetrySendInput,
-  error: Schema.Union([BoatThreadSendError, EnvironmentAuthorizationError]),
-});
-
-// Runs Git in the checkout, so only for a draft that goes to Cloud: once when it does, after a change
-// of its project or base, and when the window gets the focus again. Never while the user types. Fails
-// with the reason for which a send with `localWork` would be refused, but does not know the size.
-const WsBoatReadLocalWorkRpc = Rpc.make(WS_METHODS.boatReadLocalWork, {
-  payload: BoatReadLocalWorkInput,
-  success: BoatLocalWork,
-  error: Schema.Union([BoatThreadSendError, EnvironmentAuthorizationError]),
-});
-
-// Asks the VM first when it may have the message, which wakes it and can take half a minute.
-const WsBoatDiscardSendRpc = Rpc.make(WS_METHODS.boatDiscardSend, {
-  payload: BoatDiscardSendInput,
-  success: BoatDiscardSendResult,
-  error: Schema.Union([BoatThreadSendError, EnvironmentAuthorizationError]),
-});
-
-const WsBoatReadThreadVmsRpc = Rpc.make(WS_METHODS.boatReadThreadVms, {
-  payload: Schema.Struct({}),
-  success: BoatReadThreadVmsResult,
-  error: Schema.Union([BoatThreadVmError, EnvironmentAuthorizationError]),
-});
-
-// Returns once T3 Code answers on the VM, which can take half a minute.
-const WsBoatWakeThreadVmRpc = Rpc.make(WS_METHODS.boatWakeThreadVm, {
-  payload: BoatWakeThreadVmInput,
-  error: Schema.Union([BoatThreadVmError, EnvironmentAuthorizationError]),
-});
-
-// Apart from `boat.subscribe`, which changes with every step of a message.
-const WsBoatSubscribeThreadCopiesRpc = Rpc.make(WS_METHODS.boatSubscribeThreadCopies, {
-  payload: Schema.Struct({}),
-  success: BoatThreadCopiesUpdate,
-  error: EnvironmentAuthorizationError,
-  stream: true,
-});
-
-// All copies. `boat.subscribeThreadCopies` has the newest ones and says when one changes.
-const WsBoatReadThreadCopiesRpc = Rpc.make(WS_METHODS.boatReadThreadCopies, {
-  payload: Schema.Struct({}),
-  success: BoatThreadCopies,
-  error: EnvironmentAuthorizationError,
-});
-
-// For a user who deletes the thread. This server then never collects the thread again. It leaves the
-// thread on the VM and the VM alone. With `forgetsVm`, for a server that did not get
-// `boat.deleteThread`, it also drops its send and its link to the VM, and never shows or wakes that VM
-// again. That does nothing for a thread that the VM was not made for.
-const WsBoatDeleteThreadCopyRpc = Rpc.make(WS_METHODS.boatDeleteThreadCopy, {
-  payload: BoatDeleteThreadCopyInput,
-  error: Schema.Union([BoatThreadCopyError, EnvironmentAuthorizationError]),
-});
-
-// Deletes the VM with everything on it, without waking it, and then does what `boat.deleteThreadCopy`
-// does with `forgetsVm`. Ends a start or a wake that is under way, also of a thread that is not sent yet. The same call
-// again is safe. Several of the user's servers can do this, so ask one, and tell the others with
-// `boat.deleteThreadCopy`. Can take a minute while Boat makes the VM.
-const WsBoatDeleteThreadRpc = Rpc.make(WS_METHODS.boatDeleteThread, {
-  payload: BoatDeleteThreadInput,
-  success: BoatDeleteThreadResult,
-  error: Schema.Union([BoatDeleteThreadError, EnvironmentAuthorizationError]),
-});
-
-// The thread that the VM was made for, with which `boat.deleteThread` deletes the VM.
-const WsBoatReadVmOwnerRpc = Rpc.make(WS_METHODS.boatReadVmOwner, {
-  payload: BoatReadVmOwnerInput,
-  success: ThreadId,
-  error: EnvironmentAuthorizationError,
-});
-
-// To a VM that runs, before a user deletes its thread. Git can need 15 seconds for a large checkout.
-// The copies have the same of a VM that sleeps.
-const WsBoatReadThreadLossesRpc = Rpc.make(WS_METHODS.boatReadThreadLosses, {
-  payload: BoatReadThreadLossesInput,
-  success: BoatThreadLosses,
-  error: EnvironmentAuthorizationError,
-});
-
-// To a VM that no longer lists a thread which another machine sent to it. An older VM does not know the
-// call, and then nobody can tell a deleted thread from a lost one.
-const WsBoatReadThreadPresenceRpc = Rpc.make(WS_METHODS.boatReadThreadPresence, {
-  payload: BoatReadThreadPresenceInput,
-  success: BoatThreadPresence,
-  error: Schema.Union([OrchestrationV2GetShellSnapshotError, EnvironmentAuthorizationError]),
-});
-
-// Makes a branch of what the thread's copy has and GitHub lacks. It changes no file, index or existing
-// branch, and it wakes nothing. The same work again gives the same branch.
-const WsBoatCreateThreadBranchRpc = Rpc.make(WS_METHODS.boatCreateThreadBranch, {
-  payload: BoatCreateThreadBranchInput,
-  success: BoatCreateThreadBranchResult,
-  error: Schema.Union([BoatThreadBranchError, EnvironmentAuthorizationError]),
 });
 
 const WsServerSearchAcpRegistryRpc = Rpc.make(WS_METHODS.serverSearchAcpRegistry, {
@@ -3083,27 +2879,6 @@ export const WsRpcGroup = RpcGroup.make(
   WsPeerLinksPairLinkRpc,
   WsServerDiscoverSourceControlRpc,
   WsServerCheckSecretSourceRpc,
-  WsBoatAccountRpc,
-  WsBoatSubscribeRpc,
-  WsBoatSetUpTemplateRpc,
-  WsBoatReadAgentFilesRpc,
-  WsBoatSetAgentSourceRpc,
-  WsBoatStartThreadVmRpc,
-  WsBoatPairThreadVmRpc,
-  WsBoatSendThreadRpc,
-  WsBoatRetrySendRpc,
-  WsBoatDiscardSendRpc,
-  WsBoatReadThreadVmsRpc,
-  WsBoatWakeThreadVmRpc,
-  WsBoatReadLocalWorkRpc,
-  WsBoatSubscribeThreadCopiesRpc,
-  WsBoatReadThreadCopiesRpc,
-  WsBoatDeleteThreadCopyRpc,
-  WsBoatDeleteThreadRpc,
-  WsBoatReadVmOwnerRpc,
-  WsBoatReadThreadLossesRpc,
-  WsBoatReadThreadPresenceRpc,
-  WsBoatCreateThreadBranchRpc,
   WsServerSearchAcpRegistryRpc,
   WsServerPrepareAcpRegistryAgentRpc,
   WsServerUninstallAcpRegistryManagedBinaryRpc,
@@ -3323,4 +3098,6 @@ export const WsRpcGroup = RpcGroup.make(
   WsOrchestrationV2SubscribeThreadRpc,
   WsOrchestrationV2SubscribeCommandOutputRpc,
   WsOrchestrationV2SubscribePromptSuggestionRpc,
-).middleware(RpcScopeAuthorization);
+)
+  .merge(BoatRpcGroup)
+  .middleware(RpcScopeAuthorization);

@@ -4,12 +4,9 @@ import {
   ProjectId,
   type ThreadId,
 } from "@t3tools/contracts/baseSchemas";
-import type {
-  BoatLocalWork,
-  BoatLocalWorkInput,
-  BoatSendThreadInput,
-  BoatTemplate,
-} from "@t3tools/contracts/boat";
+import type { BoatLocalWork, BoatLocalWorkInput } from "@t3tools/contracts/boat/localWork";
+import type { BoatTemplate } from "@t3tools/contracts/boat/template";
+import type { BoatSendThreadInput } from "@t3tools/contracts/boat/threadSend";
 import type { ChatAttachment } from "@t3tools/contracts/chatAttachment";
 import {
   repositoryGroupingKeyOf,
@@ -30,8 +27,8 @@ export const CloudDraft = Schema.Struct({
   environmentId: EnvironmentId,
   /** The project on the machine that starts the VM. */
   host: Schema.Struct({ environmentId: EnvironmentId, projectId: ProjectId }),
-  /** The branch of the first start. A VM keeps it, so a repeated start has to name the same one. */
-  ref: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  /** Whether the draft has started its VM, which then has to go with it. */
+  isStarted: Schema.optionalKey(Schema.Boolean),
   /** What goes along of the base's local work. Absent for all of it. */
   localWork: Schema.optionalKey(Schema.Literals(["commits", "none"])),
   /** The text and the ids of what was attached, of the first version that the machine can have. */
@@ -68,26 +65,19 @@ export function unusedVmId(
 export type LocalWorkChoice = "all" | NonNullable<CloudDraft["localWork"]>;
 
 /**
- * What goes along of the base's `work`, null while that is not known. A VM that started from a named
- * branch cannot take local work, and a base that GitHub lacks needs its commits.
+ * What goes along of the base's `work`, null while that is not known. A base that GitHub lacks needs
+ * its commits.
  */
 export function localWorkChoice(
-  { localWork, ref }: CloudDraft,
+  { localWork }: CloudDraft,
   work: BoatLocalWork | null,
 ): LocalWorkChoice {
-  if (typeof ref === "string") return "none";
   return localWork === "none" && work?.githubBranch === null ? "commits" : (localWork ?? "all");
 }
 
 export function withLocalWork(cloud: CloudDraft, choice: LocalWorkChoice): CloudDraft {
-  const { localWork: _localWork, ref, ...rest } = cloud;
-  const needsNewVm = choice !== "none" && typeof ref === "string";
-  return {
-    ...rest,
-    ...(needsNewVm ? { environmentId: nextVmId(cloud.environmentId) } : {}),
-    ...(needsNewVm || ref === undefined ? {} : { ref }),
-    ...(choice === "all" ? {} : { localWork: choice }),
-  };
+  const { localWork: _localWork, ...rest } = cloud;
+  return choice === "all" ? rest : { ...rest, localWork: choice };
 }
 
 /** The choice behind a send that was taken back. */
@@ -163,7 +153,7 @@ interface DraftBase {
 }
 
 /** The branch of GitHub's to start from: the base the user picked, or null for the default one. */
-export function cloudRef(draft: DraftBase): string | null {
+function cloudRef(draft: DraftBase): string | null {
   if (draft.envMode !== "worktree" || draft.worktreePath !== null) return null;
   return draft.branch?.replace(/^origin\//, "") ?? null;
 }
@@ -177,8 +167,6 @@ export type CloudTurn = Pick<
 export function cloudThreadSend(input: {
   readonly cloud: CloudDraft;
   readonly draft: DraftBase;
-  /** Whether the machine that sends it can pack local work. */
-  readonly takesLocalWork: boolean;
   /** What the last read found. Null if there was none. */
   readonly work: BoatLocalWork | null;
   /** The pull request that the draft was made for. */
@@ -186,8 +174,8 @@ export function cloudThreadSend(input: {
   readonly commandId: CommandId;
   readonly turn: CloudTurn;
 }): BoatSendThreadInput {
-  const { cloud, draft, takesLocalWork, turn, work } = input;
-  const choice = takesLocalWork ? localWorkChoice(cloud, work) : "none";
+  const { cloud, draft, turn, work } = input;
+  const choice = localWorkChoice(cloud, work);
   // With `origin/` the machine finds no local work, and without it the local branch of that name.
   const baseRef = choice === "none" ? cloudRef(draft) : draft.branch;
   const isHeldBack = choice === "all" && work !== null && keepsChangesHere(work);
@@ -204,7 +192,6 @@ export function cloudThreadSend(input: {
   return {
     environmentId: cloud.environmentId,
     projectId: cloud.host.projectId,
-    ref: cloud.ref === undefined ? (takesLocalWork ? null : baseRef) : cloud.ref,
     ...(choice === "none"
       ? {}
       : {

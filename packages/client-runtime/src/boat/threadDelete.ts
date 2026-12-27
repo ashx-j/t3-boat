@@ -1,14 +1,13 @@
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { BoatProblem } from "@t3tools/contracts/boat/account";
+import type { BoatThreadCopy, BoatThreadWork } from "@t3tools/contracts/boat/threadCopy";
 import {
   BoatDeleteThreadError,
-  BoatThreadVmError,
   type BoatDeleteThreadResult,
-  type BoatProblem,
-  type BoatThreadCopy,
   type BoatThreadLosses,
-  type BoatThreadSend,
-  type BoatThreadWork,
-} from "@t3tools/contracts/boat";
+} from "@t3tools/contracts/boat/threadDelete";
+import type { BoatThreadSend } from "@t3tools/contracts/boat/threadSend";
+import { BoatThreadVmError } from "@t3tools/contracts/boat/threadVm";
 import type { OrchestrationV2ThreadShell } from "@t3tools/contracts/orchestrationV2";
 import * as DateTime from "effect/DateTime";
 import * as Schema from "effect/Schema";

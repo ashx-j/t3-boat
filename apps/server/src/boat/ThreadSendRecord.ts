@@ -1,11 +1,10 @@
 import { AttachmentCreateUploadUrlInput } from "@t3tools/contracts/assets";
+import { BoatLocalWorkInput } from "@t3tools/contracts/boat/localWork";
 import {
   BoatKeptLaunch,
-  BoatLocalWorkInput,
-  BoatStartThreadVmInput,
   BoatThreadSend,
   BoatThreadSendFailure,
-} from "@t3tools/contracts/boat";
+} from "@t3tools/contracts/boat/threadSend";
 import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { ChatAttachment } from "@t3tools/contracts/chatAttachment";
 import * as Schema from "effect/Schema";
@@ -48,7 +47,6 @@ export const ThreadSendRecord = Schema.Struct({
   /** Null once the VM has the thread, after its deletion, and a day after a discard. */
   payload: Schema.NullOr(
     Schema.Struct({
-      ref: BoatStartThreadVmInput.fields.ref,
       launch: BoatKeptLaunch,
       /** The kind of agent behind the launch's model on this server, or null when it is unknown. */
       driver: Schema.NullOr(Schema.String),

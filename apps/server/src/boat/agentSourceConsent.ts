@@ -1,5 +1,5 @@
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
-import type { BoatAgentSourceEnd } from "@t3tools/contracts/boat";
+import type { BoatAgentSourceEnd } from "@t3tools/contracts/boat/template";
 import type { SettingsSecretValue } from "@t3tools/contracts/settingsSecretValue";
 import * as SecretResolver from "@t3tools/secret-provider-core/server/SecretResolver";
 import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";

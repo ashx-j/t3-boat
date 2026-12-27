@@ -1,7 +1,7 @@
 // Boat's HTTP API (https://docs.boat.dev/api/v1.md), reduced to the calls and fields cloud threads
 // use. Errors carry Boat's error code and never a cause: the HTTP client's errors hold the request,
 // with the key in its headers and variables in its body, and a decode error quotes the answer.
-import { BoatApiKey, BoatKeyAction, type BoatProblem } from "@t3tools/contracts/boat";
+import { BoatApiKey, BoatKeyAction, type BoatProblem } from "@t3tools/contracts/boat/account";
 import {
   isSecretReference,
   type SettingsSecretValue,

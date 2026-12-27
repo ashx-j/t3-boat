@@ -29,13 +29,11 @@ const thread = idleThreadProjection({
 }).thread;
 const REQUEST = {
   version: 1,
-  requestId: "vm-1",
   environmentId: EnvironmentId.make("vm-1"),
   project: {
     id: ProjectId.make("project-1"),
     title: "App",
     repositoryUrl: "https://github.com/octocat/hello",
-    ref: null,
     subdirectory: null,
     scripts: [],
   },

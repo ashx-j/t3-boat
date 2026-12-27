@@ -7,7 +7,6 @@ export const THREAD_VM_RECORD_FILE = "boat-thread-vm.json";
 /** How far a thread VM got with preparing its project. The machine that forked the VM reads it. */
 export const ThreadVmRecord = Schema.Struct({
   version: Schema.Literal(1),
-  requestId: Schema.String,
   environmentId: EnvironmentId,
   /**
    * `hosting`, then `cloning`, then `ready` or `failed`. `ready` is final. After `failed` or a
@@ -21,8 +20,6 @@ export const ThreadVmRecord = Schema.Struct({
   workspacePath: Schema.NullOr(Schema.String),
   /** Whether Boat has hosted T3's port since the server started. Independent of the phase. */
   hosted: Schema.Boolean,
-  /** The address Boat printed when it last hosted the port. */
-  publicUrl: Schema.NullOr(Schema.String),
   updatedAt: Schema.String,
 });
 export type ThreadVmRecord = typeof ThreadVmRecord.Type;

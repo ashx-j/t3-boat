@@ -1,20 +1,18 @@
 import { CommandId, type EnvironmentId, type ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { BoatCloudState } from "@t3tools/contracts/boat/cloudState";
+import type { BoatLocalWork, BoatLocalWorkInput } from "@t3tools/contracts/boat/localWork";
+import type { BoatDeleteThreadInput } from "@t3tools/contracts/boat/threadDelete";
 import {
   BOAT_SEND_TEXT_START_MAX_CHARS,
   BoatThreadSendError,
-  type BoatCloudState,
-  type BoatDeleteThreadInput,
   type BoatDiscardSendInput,
   type BoatDiscardSendResult,
   type BoatKeptLaunch,
-  type BoatLocalWork,
-  type BoatLocalWorkInput,
   type BoatRetrySendInput,
-  type BoatStartThreadVmInput,
   type BoatThreadSend,
   type BoatThreadSendFailure,
-  type BoatThreadVm,
-} from "@t3tools/contracts/boat";
+} from "@t3tools/contracts/boat/threadSend";
+import type { BoatStartThreadVmInput, BoatThreadVm } from "@t3tools/contracts/boat/threadVm";
 import {
   ChatAttachmentId,
   PROVIDER_SEND_TURN_MAX_FILE_BYTES,
@@ -369,7 +367,7 @@ const make = Effect.gen(function* () {
 
   const signIn = (
     { environmentId, projectId }: ThreadSendRecord,
-    { ref, launch, localWork }: Payload,
+    { launch, localWork }: Payload,
     repairs: boolean,
     bundleBytes = 0,
     changesSettings = false,
@@ -384,7 +382,7 @@ const make = Effect.gen(function* () {
       repairs,
       ttlMinutes: SIGN_IN_MINUTES + Math.ceil(bytes / UPLOAD_BYTES_PER_MINUTE),
       branch:
-        localWork?.branch ?? launch.workspaceStrategy.baseRef?.replace(/^origin\//, "") ?? ref,
+        localWork?.branch ?? launch.workspaceStrategy.baseRef?.replace(/^origin\//, "") ?? null,
       changesSettings,
     });
   };
@@ -407,9 +405,9 @@ const make = Effect.gen(function* () {
     asked: boolean,
   ) {
     const { environmentId, projectId, threadId } = record;
-    const { driver, launch, launched, ref } = payload;
+    const { driver, launch, launched } = payload;
     // A VM that may have the message is only woken. A start could fork a second one.
-    if (!launched) yield* vms.ready({ environmentId, projectId, ref });
+    if (!launched) yield* vms.ready({ environmentId, projectId });
     yield* put(threadId, (send) => ({ ...send, delivering: true }));
     const folder = yield* folderOf(threadId);
     const bundle = payload.localWork?.start?.hasBundle
@@ -686,21 +684,21 @@ const make = Effect.gen(function* () {
   ) {
     const entry = (yield* SubscriptionRef.get(packing)).get(environmentId);
     if (entry === undefined) return yield* failed("not-found");
-    const { launch, localWork, ref } = entry.input;
+    const { launch, localWork } = entry.input;
     cancelledCommands.add(launch.commandId);
     yield* Fiber.interrupt(entry.fiber);
     if (!Exit.hasInterrupts(yield* Fiber.await(entry.fiber))) {
       cancelledCommands.delete(launch.commandId);
       return yield* failed("not-found");
     }
-    return { launch, ref, mayHaveArrived: false, ...(localWork && { localWork }) };
+    return { launch, mayHaveArrived: false, ...(localWork && { localWork }) };
   });
 
   const accept = Effect.fn("BoatThreadSends.accept")(function* (input: SendInput) {
-    const { environmentId, projectId, ref } = input;
+    const { environmentId, projectId } = input;
     const fingerprint = yield* encodeKeptLaunch(input.launch).pipe(
       Effect.flatMap((text) => {
-        const parts = [environmentId, projectId, ref ?? "", text];
+        const parts = [environmentId, projectId, text];
         const { localWork } = input;
         if (localWork !== undefined) parts.push(`local-work:${localWork.includeUncommitted}`);
         return hash(parts.join("\n"));
@@ -720,14 +718,13 @@ const make = Effect.gen(function* () {
     packed: PackedLocalWork | null,
   ) {
     if (yield* isAccepted(input, fingerprint)) return;
-    const { environmentId, projectId, ref } = input;
+    const { environmentId, projectId } = input;
     const { threadId } = input.launch;
     const { text } = input.launch.initialMessage;
     const attachments = input.launch.initialMessage.attachments.map(withStoredName);
     const { workspaceStrategy } = input.launch;
     // A user who takes the message back gets only the launch, which has to name the branch.
-    const baseRef =
-      workspaceStrategy.baseRef ?? input.localBase ?? packed?.branch ?? ref ?? undefined;
+    const baseRef = workspaceStrategy.baseRef ?? input.localBase ?? packed?.branch ?? undefined;
     const launch = {
       ...input.launch,
       modelSelection: input.launch.modelSelection ?? input.defaultModel ?? null,
@@ -760,7 +757,6 @@ const make = Effect.gen(function* () {
       localWork: packed?.sent ?? null,
       state: { phase: "pending" },
       payload: {
-        ref,
         launch,
         driver,
         launched: false,
@@ -949,13 +945,12 @@ const make = Effect.gen(function* () {
             Effect.mapError(() => failed("not-saved")),
           );
           yield* removeReplacedVmsLater(threadId);
-          return { launch, ref: payload.ref, mayHaveArrived, ...askedLocalWork(payload) };
+          return { launch, mayHaveArrived, ...askedLocalWork(payload) };
         }
-        const { launch, ref } = record.payload;
+        const { launch } = record.payload;
         yield* putBack(threadId, launch).pipe(Effect.mapError(() => failed("not-saved")));
         return {
           launch,
-          ref,
           mayHaveArrived: record.state.mayHaveArrived,
           ...askedLocalWork(record.payload),
         };

@@ -12,13 +12,11 @@ import { encodeThreadVmRequest } from "./ThreadVmRequest.ts";
 
 const encodedRequest = encodeThreadVmRequest({
   version: 1,
-  requestId: "request-1",
   environmentId: EnvironmentId.make("thread-vm"),
   project: {
     id: ProjectId.make("project-1"),
     title: "Project",
     repositoryUrl: "https://github.com/octocat/hello",
-    ref: null,
     subdirectory: null,
     scripts: [],
   },

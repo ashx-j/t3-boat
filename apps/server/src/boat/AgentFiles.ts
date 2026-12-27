@@ -1,11 +1,11 @@
 import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
-import {
-  BoatThreadVmError,
-  type BoatAgentFiles,
-  type BoatAgentFileLeft,
-  type BoatAgentFilesProblem,
-  type BoatAgentFilesProblemKind,
-} from "@t3tools/contracts/boat";
+import type {
+  BoatAgentFiles,
+  BoatAgentFileLeft,
+  BoatAgentFilesProblem,
+  BoatAgentFilesProblemKind,
+} from "@t3tools/contracts/boat/agentFiles";
+import { BoatThreadVmError } from "@t3tools/contracts/boat/threadVm";
 import {
   defaultInstanceIdForDriver,
   ProviderDriverKind,

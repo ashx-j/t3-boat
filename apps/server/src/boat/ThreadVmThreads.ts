@@ -1,5 +1,5 @@
 import type { ThreadId } from "@t3tools/contracts/baseSchemas";
-import type { BoatThreadPresence } from "@t3tools/contracts/boat";
+import type { BoatThreadPresence } from "@t3tools/contracts/boat/threadDelete";
 import {
   isListedThreadLineage,
   type OrchestrationV2ThreadShell,

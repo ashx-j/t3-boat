@@ -1,10 +1,7 @@
 import { type EnvironmentId, RunId, type ThreadId } from "@t3tools/contracts/baseSchemas";
-import {
-  type BoatThreadSend,
-  type BoatThreadPresence,
-  type BoatThreadSendFailure,
-  BoatThreadVmError,
-} from "@t3tools/contracts/boat";
+import type { BoatThreadPresence } from "@t3tools/contracts/boat/threadDelete";
+import type { BoatThreadSend, BoatThreadSendFailure } from "@t3tools/contracts/boat/threadSend";
+import { BoatThreadVmError } from "@t3tools/contracts/boat/threadVm";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import type {
@@ -12,7 +9,7 @@ import type {
   OrchestrationV2ThreadFamily,
   OrchestrationV2ThreadShell,
 } from "@t3tools/contracts/orchestrationV2";
-import { WS_METHODS } from "@t3tools/contracts/rpc";
+import { BOAT_WS_METHODS } from "@t3tools/contracts/boat/rpc";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -311,7 +308,7 @@ export function createThreadPresenceAtoms<R, ER, E>(
     staleTimeMs: Number.POSITIVE_INFINITY,
     idleTtlMs: 60_000,
     execute: ({ threadId }: { readonly threadId: ThreadId; readonly generation: number }) =>
-      request(WS_METHODS.boatReadThreadPresence, { threadId }).pipe(
+      request(BOAT_WS_METHODS.readThreadPresence, { threadId }).pipe(
         Effect.map(({ state }) => state),
       ),
   });

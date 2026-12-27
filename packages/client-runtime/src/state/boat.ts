@@ -1,15 +1,13 @@
 import {
   BOAT_KEY_ACTIONS,
   BoatApiKey,
-  BoatThreadSendError,
   type BoatAccount,
   type BoatProblem,
-  type BoatSendThreadInput,
-  type BoatTemplate,
-  type BoatTemplateFailure,
-  type BoatThreadCopies,
-} from "@t3tools/contracts/boat";
-import { WS_METHODS } from "@t3tools/contracts/rpc";
+} from "@t3tools/contracts/boat/account";
+import type { BoatTemplate, BoatTemplateFailure } from "@t3tools/contracts/boat/template";
+import type { BoatThreadCopies } from "@t3tools/contracts/boat/threadCopy";
+import { BoatThreadSendError, type BoatSendThreadInput } from "@t3tools/contracts/boat/threadSend";
+import { BOAT_WS_METHODS } from "@t3tools/contracts/boat/rpc";
 import type { SettingsSecretValue } from "@t3tools/contracts/settingsSecretValue";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
@@ -42,7 +40,7 @@ const sendRequest = <A, E, R>(request: Effect.Effect<A, E, R>) =>
 
 const sendCloudThread = (input: BoatSendThreadInput) =>
   awaitSession().pipe(
-    Effect.andThen(sendRequest(requestGuarded(WS_METHODS.boatSendThread, input))),
+    Effect.andThen(sendRequest(requestGuarded(BOAT_WS_METHODS.sendThread, input))),
   );
 
 const noThreadCopies = (): BoatThreadCopies => ({
@@ -67,67 +65,67 @@ export function createBoatEnvironmentAtoms<R, E>(
     /** The account behind the saved key. Needs `settings:write`, like `checkKey`. */
     account: createEnvironmentRpcQueryAtomFamily(runtime, {
       label: "environment-data:boat:account",
-      tag: WS_METHODS.boatAccount,
+      tag: BOAT_WS_METHODS.account,
     }),
     /** Reads the account with a key that is not saved, so a refused one never replaces a good one. */
     checkKey: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:boat:check-key",
-      tag: WS_METHODS.boatAccount,
+      tag: BOAT_WS_METHODS.account,
     }),
     /** The template, and the VMs and the first messages that this environment takes care of. */
     cloud: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
       label: "environment-data:boat:cloud",
-      tag: WS_METHODS.boatSubscribe,
+      tag: BOAT_WS_METHODS.subscribe,
       // A view that opens again makes the server ask Boat again. Its last state comes first.
       idleTtlMs: 0,
     }),
     setUpTemplate: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:boat:set-up-template",
-      tag: WS_METHODS.boatSetUpTemplate,
+      tag: BOAT_WS_METHODS.setUpTemplate,
     }),
     /** What this environment would hand over to cloud VMs. Needs `settings:write`. */
     agentFiles: createEnvironmentRpcQueryAtomFamily(runtime, {
       label: "environment-data:boat:agent-files",
-      tag: WS_METHODS.boatReadAgentFiles,
+      tag: BOAT_WS_METHODS.readAgentFiles,
       // The user can have changed a file since a view was last open.
       idleTtlMs: 0,
     }),
     setAgentSource: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:boat:set-agent-source",
-      tag: WS_METHODS.boatSetAgentSource,
+      tag: BOAT_WS_METHODS.setAgentSource,
     }),
     startThreadVm: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:boat:start-thread-vm",
-      tag: WS_METHODS.boatStartThreadVm,
+      tag: BOAT_WS_METHODS.startThreadVm,
     }),
     pairThreadVm: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:boat:pair-thread-vm",
-      tag: WS_METHODS.boatPairThreadVm,
+      tag: BOAT_WS_METHODS.pairThreadVm,
     }),
     sendThread: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:boat:send-thread",
-      tag: WS_METHODS.boatSendThread,
+      tag: BOAT_WS_METHODS.sendThread,
       execute: sendCloudThread,
     }),
     retrySend: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:boat:retry-send",
-      tag: WS_METHODS.boatRetrySend,
-      execute: (input) => sendRequest(requestGuarded(WS_METHODS.boatRetrySend, input)),
+      tag: BOAT_WS_METHODS.retrySend,
+      execute: (input) => sendRequest(requestGuarded(BOAT_WS_METHODS.retrySend, input)),
     }),
     discardSend: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:boat:discard-send",
-      tag: WS_METHODS.boatDiscardSend,
-      execute: (input) => sendRequest(requestGuarded(WS_METHODS.boatDiscardSend, input)),
+      tag: BOAT_WS_METHODS.discardSend,
+      execute: (input) => sendRequest(requestGuarded(BOAT_WS_METHODS.discardSend, input)),
     }),
     /** Which thread VMs sleep. A failure means that Boat could not be asked, not that they do. */
     readThreadVms: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:boat:read-thread-vms",
-      tag: WS_METHODS.boatReadThreadVms,
+      tag: BOAT_WS_METHODS.readThreadVms,
     }),
     /** The newest finished threads whose text this environment keeps, and how much Boat said about them. */
     threadCopies: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
       label: "environment-data:boat:thread-copies",
-      tag: WS_METHODS.boatSubscribeThreadCopies,
+      tag: BOAT_WS_METHODS.subscribeThreadCopies,
       transform: (updates) =>
         updates.pipe(
           Stream.scan(noThreadCopies, (before, update) => ({ copies: before.copies, ...update })),
@@ -138,40 +136,40 @@ export function createBoatEnvironmentAtoms<R, E>(
     /** All of them, for an environment that has more than `threadCopies` lists. */
     allThreadCopies: createEnvironmentRpcQueryAtomFamily(runtime, {
       label: "environment-data:boat:all-thread-copies",
-      tag: WS_METHODS.boatReadThreadCopies,
+      tag: BOAT_WS_METHODS.readThreadCopies,
       staleTimeMs: Number.POSITIVE_INFINITY,
     }),
     deleteThreadCopy: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:boat:delete-thread-copy",
-      tag: WS_METHODS.boatDeleteThreadCopy,
+      tag: BOAT_WS_METHODS.deleteThreadCopy,
     }),
     /** Deletes the thread that a VM was made for, and the VM. Can take a minute. */
     deleteThread: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:boat:delete-thread",
-      tag: WS_METHODS.boatDeleteThread,
+      tag: BOAT_WS_METHODS.deleteThread,
     }),
     /** Which thread a VM was made for. */
     readVmOwner: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:boat:read-vm-owner",
-      tag: WS_METHODS.boatReadVmOwner,
+      tag: BOAT_WS_METHODS.readVmOwner,
     }),
     /** What only this VM has. Runs Git there, so only right before a delete. */
     threadLosses: createEnvironmentRpcQueryAtomFamily(runtime, {
       label: "environment-data:boat:thread-losses",
-      tag: WS_METHODS.boatReadThreadLosses,
+      tag: BOAT_WS_METHODS.readThreadLosses,
       staleTimeMs: 0,
       idleTtlMs: 0,
     }),
     createThreadBranch: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:boat:create-thread-branch",
-      tag: WS_METHODS.boatCreateThreadBranch,
+      tag: BOAT_WS_METHODS.createThreadBranch,
     }),
     /** What GitHub lacks of a draft's base. Runs Git, so only for a draft that goes to Cloud, on each mount. */
     localWork: createEnvironmentRpcQueryAtomFamily(runtime, {
       label: "environment-data:boat:local-work",
-      tag: WS_METHODS.boatReadLocalWork,
+      tag: BOAT_WS_METHODS.readLocalWork,
       staleTimeMs: 0,
-      execute: (input) => explainsSendError(request(WS_METHODS.boatReadLocalWork, input)),
+      execute: (input) => explainsSendError(request(BOAT_WS_METHODS.readLocalWork, input)),
     }),
   };
 }

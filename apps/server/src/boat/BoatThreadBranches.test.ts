@@ -64,7 +64,6 @@ const makeWorld = Effect.gen(function* () {
           title: "Fix it",
           repository: held.repository,
           savedAt: "2026-12-01T10:00:00.000Z",
-          isNewest: true,
         };
       }).pipe(Effect.orDie),
   });

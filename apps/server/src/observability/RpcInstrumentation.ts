@@ -8,12 +8,14 @@ import type * as RpcGroup from "effect/rpc/RpcGroup";
 import * as RpcMiddleware from "effect/rpc/RpcMiddleware";
 import * as RpcSchema from "effect/rpc/RpcSchema";
 
+import { BOAT_RPC_AGGREGATES } from "../boat/boatRpcPolicy.ts";
 import { rpcRequestDuration, rpcRequestsTotal, withMetrics } from "./Metrics.ts";
 
 type WsRpcMethod = RpcGroup.Rpcs<typeof WsRpcGroup>["_tag"];
 
 // Trace queries and dashboards depend on these labels, including deviations from method prefixes.
 const RPC_AGGREGATES = {
+  ...BOAT_RPC_AGGREGATES,
   [ORCHESTRATION_V2_WS_METHODS.dispatchCommand]: "orchestrationV2",
   [ORCHESTRATION_V2_WS_METHODS.getWorkflowScript]: "orchestration",
   [ORCHESTRATION_V2_WS_METHODS.getNativeChildWork]: "orchestration",
@@ -106,27 +108,6 @@ const RPC_AGGREGATES = {
   [WS_METHODS.serverLogoutAcpRegistry]: "server",
   [WS_METHODS.serverDiscoverSourceControl]: "server",
   [WS_METHODS.serverCheckSecretSource]: "server",
-  [WS_METHODS.boatAccount]: "server",
-  [WS_METHODS.boatSubscribe]: "server",
-  [WS_METHODS.boatSetUpTemplate]: "server",
-  [WS_METHODS.boatReadAgentFiles]: "server",
-  [WS_METHODS.boatSetAgentSource]: "server",
-  [WS_METHODS.boatStartThreadVm]: "server",
-  [WS_METHODS.boatPairThreadVm]: "server",
-  [WS_METHODS.boatSendThread]: "server",
-  [WS_METHODS.boatRetrySend]: "server",
-  [WS_METHODS.boatDiscardSend]: "server",
-  [WS_METHODS.boatReadThreadVms]: "server",
-  [WS_METHODS.boatWakeThreadVm]: "server",
-  [WS_METHODS.boatReadLocalWork]: "server",
-  [WS_METHODS.boatSubscribeThreadCopies]: "server",
-  [WS_METHODS.boatReadThreadCopies]: "server",
-  [WS_METHODS.boatDeleteThreadCopy]: "server",
-  [WS_METHODS.boatDeleteThread]: "server",
-  [WS_METHODS.boatReadVmOwner]: "server",
-  [WS_METHODS.boatReadThreadLosses]: "server",
-  [WS_METHODS.boatReadThreadPresence]: "server",
-  [WS_METHODS.boatCreateThreadBranch]: "server",
   [WS_METHODS.serverGetTraceDiagnostics]: "server",
   [WS_METHODS.serverGetProcessDiagnostics]: "server",
   [WS_METHODS.serverGetHostResources]: "server",

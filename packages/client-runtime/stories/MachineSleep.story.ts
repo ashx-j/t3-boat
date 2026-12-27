@@ -1,8 +1,8 @@
 import { describe, expect, it } from "@effect/vitest";
 import { MessageId, RuntimeRequestId, ThreadId } from "@t3tools/contracts/baseSchemas";
-import type { BoatThreadVmPower } from "@t3tools/contracts/boat";
+import type { BoatThreadVmPower } from "@t3tools/contracts/boat/threadVm";
 import { ORCHESTRATION_V2_WS_METHODS } from "@t3tools/contracts/orchestrationV2";
-import { WS_METHODS } from "@t3tools/contracts/rpc";
+import { BOAT_WS_METHODS } from "@t3tools/contracts/boat/rpc";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
@@ -72,7 +72,7 @@ function cloud(
         failure: { reason: "boat", problem: { reason: "key-missing" } },
       };
       const host = state.host(laptop);
-      host.setRpcHandler(WS_METHODS.boatReadThreadVms, ({ request, socket }) =>
+      host.setRpcHandler(BOAT_WS_METHODS.readThreadVms, ({ request, socket }) =>
         Effect.sync(() => {
           if (options.hasKey === false) return socket.sendExitFail(request.id, keyMissing);
           counts.reads += 1;
@@ -89,7 +89,7 @@ function cloud(
           ]);
         }),
       );
-      host.setRpcHandler(WS_METHODS.boatWakeThreadVm, ({ request, socket }) =>
+      host.setRpcHandler(BOAT_WS_METHODS.wakeThreadVm, ({ request, socket }) =>
         Effect.gen(function* () {
           counts.wakes += 1;
           if (booted !== undefined) yield* Deferred.await(booted);
@@ -109,7 +109,7 @@ function cloud(
           socket.sendExitSuccess(request.id, null);
         }),
       );
-      host.setRpcHandler(WS_METHODS.boatPairThreadVm, ({ request, socket }) =>
+      host.setRpcHandler(BOAT_WS_METHODS.pairThreadVm, ({ request, socket }) =>
         Effect.sync(() => {
           counts.pairings += 1;
           if (!pairs) {
@@ -127,7 +127,7 @@ function cloud(
       );
       if (options.hasDesktop) {
         for (const other of [host, state.host(desktop)]) {
-          other.setRpcHandler(WS_METHODS.boatSubscribe, ({ request, socket }) =>
+          other.setRpcHandler(BOAT_WS_METHODS.subscribe, ({ request, socket }) =>
             Effect.sync(() => {
               const template = {
                 status: "ready",
@@ -139,7 +139,7 @@ function cloud(
             }),
           );
         }
-        state.host(desktop).setRpcHandler(WS_METHODS.boatWakeThreadVm, ({ request, socket }) =>
+        state.host(desktop).setRpcHandler(BOAT_WS_METHODS.wakeThreadVm, ({ request, socket }) =>
           Effect.sync(() => {
             counts.desktopWakes += 1;
             power = "awake";

@@ -2,7 +2,7 @@ import type {
   BoatAccount as BoatAccountState,
   BoatAccountInput,
   BoatAccountStatus,
-} from "@t3tools/contracts/boat";
+} from "@t3tools/contracts/boat/account";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";

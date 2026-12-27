@@ -12,6 +12,7 @@ import {
   AuthTerminalOperateScope,
   mcpClientScopes,
 } from "@t3tools/contracts/auth";
+import { BOAT_WS_METHODS } from "@t3tools/contracts/boat/rpc";
 import {
   EnvironmentId,
   ProjectId,
@@ -87,7 +88,7 @@ describe("RPC authorization scopes", () => {
   });
 
   it("keeps the names of a checkout's files behind the grant to see files", () => {
-    for (const method of [WS_METHODS.projectsListIgnoredFiles, WS_METHODS.boatReadLocalWork]) {
+    for (const method of [WS_METHODS.projectsListIgnoredFiles, BOAT_WS_METHODS.readLocalWork]) {
       expect(requiredScopeForRpcMethod(method)).toBe(AuthFilesystemReadScope);
     }
   });
