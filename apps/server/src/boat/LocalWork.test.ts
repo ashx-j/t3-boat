@@ -81,9 +81,9 @@ const makeCheckouts = Effect.gen(function* () {
     LocalWork.LocalWork.use((localWork) =>
       localWork.pack({ projectId: PROJECT, baseRef, includeUncommitted }),
     );
-  /** What a delivery does, and then T3 Code on the VM. Returns the thread's worktree. */
   const take = Effect.fnUntraced(function* (
     input: Omit<Parameters<typeof LocalWork.takeLocalWork>[0], "threadId">,
+    expected = 0,
   ) {
     const { code, stderr } = yield* runner.run({
       command: "bash",
@@ -91,26 +91,20 @@ const makeCheckouts = Effect.gen(function* () {
       cwd: vm!,
       env: { HOME: home },
     });
-    assert.strictEqual(code, 0, stderr);
+    assert.strictEqual(code, expected, stderr);
+    assert.isEmpty(yield* fs.readDirectory(attachments));
   });
+  /** What a delivery does, and then T3 Code on the VM. Returns the thread's worktree. */
   const arrive = Effect.fnUntraced(function* (
     { branch, bundlePath, start }: Effect.Success<ReturnType<typeof pack>>,
     name: string,
   ) {
     const bundleFile = start?.hasBundle ? "local work.bundle" : null;
     if (bundleFile) yield* fs.copyFile(bundlePath, path.join(attachments, bundleFile));
-    yield* take({ branch, start, bundleFile, formerBranches: [] });
+    const base = branch ?? start!.commit;
+    yield* take({ branch, start, bundleFile, formerBranches: [], base });
     const worktreePath = path.join(home, name);
-    yield* git(
-      vm!,
-      "worktree",
-      "add",
-      "--quiet",
-      "-b",
-      name,
-      worktreePath,
-      branch ?? start!.commit,
-    );
+    yield* git(vm!, "worktree", "add", "--quiet", "-b", name, worktreePath, base);
     const { restore } = yield* ThreadVmLocalWork.ThreadVmLocalWork;
     yield* restore({ threadId: THREAD, worktreePath });
     return worktreePath;
@@ -171,10 +165,29 @@ it.effect(
       assert.strictEqual(yield* git(third, "status", "--porcelain"), "");
       assert.strictEqual(yield* fs.readFileString(`${third}/committed`), "1\n");
       // And once more without any local work.
-      yield* take({ branch: null, start: null, bundleFile: null, formerBranches: ["main"] });
+      const resend = { branch: null, start: null, bundleFile: null };
+      yield* take({ ...resend, formerBranches: ["main"], base: "main" });
       assert.strictEqual(
         yield* git(vm, "rev-parse", "main"),
         yield* git(gitHub, "rev-parse", "main"),
+      );
+
+      // A branch that only the user has must not turn into the default branch.
+      yield* git(mine, "switch", "--quiet", "--create", "feature");
+      yield* arrive(yield* pack("feature", false), "fourth");
+      const ofFeature = { ...resend, formerBranches: ["feature"], base: "feature" };
+      yield* git(vm, "remote", "set-url", "origin", `${gitHub}-away`);
+      yield* take(ofFeature, LocalWork.GITHUB_SILENT);
+      yield* git(vm, "remote", "set-url", "origin", gitHub);
+      yield* take(ofFeature, LocalWork.BASE_MISSING);
+      // Now the user pushed it.
+      yield* arrive(yield* pack("feature", false), "fifth");
+      yield* commit(gitHub, { pushed: "1\n" });
+      yield* git(gitHub, "branch", "feature");
+      yield* take(ofFeature);
+      assert.strictEqual(
+        yield* git(vm, "rev-parse", "feature"),
+        yield* git(gitHub, "rev-parse", "feature"),
       );
     }).pipe(Effect.provide(layerTest)),
 );
