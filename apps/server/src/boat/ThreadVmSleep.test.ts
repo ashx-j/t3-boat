@@ -345,6 +345,44 @@ describe("a thread VM's sleep", () => {
     }).pipe(Effect.provide(layerTest)),
   );
 
+  it.effect("takes a jump of the clock for a wake only after a stop", () =>
+    Effect.gen(function* () {
+      const vm = yield* makeVm;
+      vm.stop = { id: "stop-before", status: "completed" };
+      yield* vm.start;
+      yield* vm.pass(8);
+      // The machine was busy and T3 hung.
+      vm.moveWallClock("1 minute");
+      yield* vm.pass(2);
+      assert.equal(vm.stops().length, 1);
+
+      yield* vm.pass(8);
+      // A user stopped it and opened it again.
+      vm.stop = { id: "stop-user", status: "pending" };
+      vm.moveWallClock("1 minute");
+      yield* vm.pass(1);
+      vm.stop = { id: "stop-user", status: "superseded" };
+      yield* vm.pass(9);
+      assert.equal(vm.stops().length, 1);
+      yield* vm.pass(2);
+      assert.equal(vm.stops().length, 2);
+    }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect("stays up for a timer only when that is due within the hour", () =>
+    Effect.gen(function* () {
+      const vm = yield* makeVm;
+      vm.work = { ...IDLE, waitsFor: ["timer"], nextTimerAt: 61 * MINUTE };
+      yield* vm.start;
+      yield* vm.pass(11);
+      assert.deepEqual(vm.stops(), ["10 exact stop"]);
+      assert.equal(vm.labels["t3.wake-at"], "1970-01-01T01:01:00.000Z");
+      vm.work = { ...vm.work, nextTimerAt: 65 * MINUTE };
+      yield* vm.pass(50);
+      assert.equal(vm.stops().length, 1);
+    }).pipe(Effect.provide(layerTest)),
+  );
+
   it.effect("counts on over a restart of the server, and from the start after a boot", () =>
     Effect.gen(function* () {
       const vm = yield* makeVm;

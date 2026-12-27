@@ -243,6 +243,12 @@ describe("threadVmWork", () => {
       "waiting",
       ["timer"],
     ],
+    [
+      "a scheduled task and a usage limit",
+      { timers: { scheduledTask: 1, usageLimit: 1, workflow: null } },
+      "idle",
+      ["timer", "usage-limit"],
+    ],
     ["a workflow step", { workflows: { running: true, waiting: false } }, "working", []],
   ])("%s", (_name, input, state, waitsFor) => {
     const work = threadVmWork({ ...NOTHING, ...input });
@@ -301,6 +307,19 @@ it.effect("reads runs, timers, side chats, setups and output", () =>
     assert.deepEqual(waiting.waitsFor, ["timer", "workflow"]);
     assert.equal(waiting.nextTimerAt, Date.parse("2026-12-26T18:00:00.000Z"));
 
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const archived = ThreadId.make("archived");
+    yield* projections.apply(
+      threadCreatedEvent("archived", makeThread(archived, AT, { archivedAt: AT })),
+    );
+    yield* sql`UPDATE scheduled_tasks SET thread_id = ${archived}, next_run_at = ${at}`;
+    const refused = yield* readThreadVmWork();
+    assert.deepEqual(
+      [refused.waitsFor, refused.nextTimerAt],
+      [["workflow"], Date.parse("2026-12-26T18:00:00.000Z")],
+    );
+    yield* sql`UPDATE scheduled_tasks SET thread_id = NULL`;
+
     yield* insertRun("queued", 3, "queued");
     const queued = yield* readThreadVmWork();
     assert.deepEqual(
@@ -308,7 +327,6 @@ it.effect("reads runs, timers, side chats, setups and output", () =>
       ["waiting", ["queued-message", "timer", "workflow"]],
     );
 
-    const projections = yield* ProjectionStore.ProjectionStoreV2;
     const sideChat = ThreadId.make("side-chat");
     const parent = ThreadId.make("thread-1");
     const setBackgroundTasks = (
