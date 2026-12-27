@@ -6,6 +6,7 @@ import * as Atom from "effect/reactivity/Atom";
 import { T, Var, useGT, useMessages } from "gt-react";
 import { useLayoutEffect, useRef, useState, type RefObject } from "react";
 
+import { VmOnly } from "../../boat/VmOnly";
 import { useCopyToClipboard } from "../../hooks/useCopyToClipboard";
 import { InlineButton } from "../ui/button";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
@@ -69,20 +70,21 @@ export function CommandOutputPanel(props: {
   });
 
   if (text.length === 0 && data?.savedOutputPath === undefined) {
-    if (error) {
+    if (error || data === null) {
       return (
-        <div className="text-destructive">
-          <T>
-            Couldn&apos;t load output: <Var>{error}</Var>
-          </T>
-        </div>
-      );
-    }
-    if (data === null) {
-      return (
-        <div className="text-muted-foreground italic">
-          <T>Loading output…</T>
-        </div>
+        <VmOnly environmentId={props.environmentId}>
+          {error ? (
+            <div className="text-destructive">
+              <T>
+                Couldn&apos;t load output: <Var>{error}</Var>
+              </T>
+            </div>
+          ) : (
+            <div className="text-muted-foreground italic">
+              <T>Loading output…</T>
+            </div>
+          )}
+        </VmOnly>
       );
     }
     return data.running ? null : (

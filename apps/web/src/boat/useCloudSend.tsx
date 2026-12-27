@@ -36,7 +36,7 @@ import { sentThreads } from "../state/threads";
 import { waitForAtomValue } from "../state/waitForAtomValue";
 import type { ChatMessage } from "../types";
 import { isTakingBackAtom, takeBack } from "./takeBack";
-import { threadSends } from "./threadSends";
+import { isCopyOnlyAtom, threadSends } from "./threadSends";
 import { useAgentFilesNotice } from "./useAgentFilesNotice";
 
 const LIST_TIMEOUT_MS = 5_000;
@@ -58,6 +58,12 @@ export function useCloudSend(threadRef: ScopedThreadRef) {
     sentThreads.standsInAtom(environmentId),
     (shown) => shown?.send.threadId === threadId,
   );
+  const hasCopy = useAtomValue(
+    threadSends.copyAtom(environmentId),
+    (copied) => copied?.copy.threadId === threadId,
+  );
+  const isCopyOnly = useAtomValue(isCopyOnlyAtom(environmentId));
+  const hostId = useAtomValue(threadSends.hostAtom(environmentId));
   const start = useAtomValue(sentThreads.messageStartAtom(environmentId));
   const agentFilesNotice = useAgentFilesNotice(environmentId);
   const hasConfig = useAtomValue(
@@ -190,17 +196,19 @@ export function useCloudSend(threadRef: ScopedThreadRef) {
     /** The VM does not have the thread yet, so there is nothing to load from it. */
     isUnsent,
     /** This client has not seen the thread on its VM yet, so nothing is known of its checkout. */
-    standsIn,
+    standsIn: standsIn || isCopyOnly,
+    isCopyOnly,
     /** The message, for a page that did not send it itself. */
     message,
     bannerItem,
     /** Null once the VM lists the thread. Until then a second message stays in the composer. */
-    sendBlockReason: !standsIn
-      ? null
-      : failure === null || isTakingBack
-        ? progress
-        : threadSendFailureTitle(failure, m),
+    sendBlockReason:
+      !standsIn || hasCopy
+        ? null
+        : failure === null || isTakingBack
+          ? progress
+          : threadSendFailureTitle(failure, m),
     /** Whose agents and settings to show, because a VM without a connection has not named its own. */
-    configEnvironmentId: entry !== null && !hasConfig ? entry.hostId : environmentId,
+    configEnvironmentId: hostId !== null && !hasConfig ? hostId : environmentId,
   };
 }

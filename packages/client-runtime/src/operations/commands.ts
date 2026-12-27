@@ -50,7 +50,8 @@ import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 
-import { isMachineResting } from "../connection/model.ts";
+import { hasLostSignIn } from "../connection/errors.ts";
+import { isMachineResting, type SupervisorConnectionState } from "../connection/model.ts";
 import * as EnvironmentSupervisor from "../connection/supervisor.ts";
 import {
   currentSession,
@@ -426,6 +427,10 @@ const unsentMessageLimit = (supervisor: Supervisor) =>
     Effect.as(Option.none<RpcSession>()),
   );
 
+/** A machine that can sleep and lost this client's sign-in gets a new one, and says when that fails. */
+const awaitsNewSignIn = (state: SupervisorConnectionState) =>
+  hasLostSignIn(state) && state.sleep !== undefined && state.sleep.wakeProblem === null;
+
 const nextSession = (
   supervisor: EnvironmentSupervisor.EnvironmentSupervisor["Service"],
   previous: Option.Option<RpcSession>,
@@ -440,8 +445,10 @@ const nextSession = (
     ),
     SubscriptionRef.changes(supervisor.state).pipe(
       Stream.filter(
-        ({ phase, sleep }) =>
-          phase === "available" || phase === "blocked" || sleep?.power === "gone",
+        (state) =>
+          state.phase === "available" ||
+          (state.phase === "blocked" && !awaitsNewSignIn(state)) ||
+          state.sleep?.power === "gone",
       ),
       Stream.runHead,
       Effect.as(Option.none()),

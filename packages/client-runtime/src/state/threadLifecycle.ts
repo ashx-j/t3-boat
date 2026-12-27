@@ -1,9 +1,11 @@
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { OrchestrationV2ShellSnapshot } from "@t3tools/contracts/orchestrationV2";
 import * as Effect from "effect/Effect";
 import * as Stream from "effect/Stream";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
+import type * as AtomRegistry from "effect/reactivity/AtomRegistry";
 
 import type {
   PendingThreadTriage,
@@ -22,7 +24,7 @@ import {
   ThreadCommandQueue,
   type ThreadShellUpdate,
 } from "./threadCommandQueue.ts";
-import { applyQueuedTriages, queuedThreadIds } from "./threadTriageOutbox.ts";
+import { applyQueuedTriages, type AwayThread, queuedThreadIds } from "./threadTriageOutbox.ts";
 
 type Target<Input> = { readonly environmentId: EnvironmentId; readonly input: Input };
 
@@ -102,6 +104,7 @@ export function createOptimisticThreadLifecycle<R, E>(
   sourceSnapshotAtom: (
     environmentId: EnvironmentId,
   ) => Atom.Atom<OrchestrationV2ShellSnapshot | null>,
+  awayThreadAtom?: (thread: ScopedThreadRef) => Atom.Atom<AwayThread | null>,
 ) {
   const streamAtom = <A>(
     stream: (queue: ThreadCommandQueue["Service"]) => Stream.Stream<A>,
@@ -155,18 +158,25 @@ export function createOptimisticThreadLifecycle<R, E>(
       queue: ThreadCommandQueue["Service"],
       target: Target<Input>,
       sent: Effect.Effect<A, CE>,
+      registry: AtomRegistry.AtomRegistry,
     ) => Effect.Effect<B, BE>,
   ): AtomCommand<Target<Input>, B, BE | E> => ({
     label: command.label,
     run: (registry, target) =>
-      ThreadCommandQueue.use((queue) => run(queue, target, command.run(registry, target))).pipe(
-        provideAtomRuntime(registry, runtime),
-      ),
+      ThreadCommandQueue.use((queue) =>
+        run(queue, target, command.run(registry, target), registry),
+      ).pipe(provideAtomRuntime(registry, runtime)),
   });
   const threadOf = (target: Target<{ readonly threadId: ThreadId }>) => ({
     environmentId: target.environmentId,
     threadId: target.input.threadId,
   });
+  const awayThread = (
+    registry: AtomRegistry.AtomRegistry,
+    target: Target<{ readonly threadId: ThreadId }>,
+  ) =>
+    (awayThreadAtom === undefined ? null : registry.get(awayThreadAtom(threadOf(target)))) ??
+    undefined;
 
   const wrap = <
     Input extends { readonly threadId: ThreadId },
@@ -188,8 +198,13 @@ export function createOptimisticThreadLifecycle<R, E>(
     command: AtomCommand<Target<Input>, A, CE>,
     toAction: (input: Input) => PendingThreadTriage["action"],
   ) =>
-    through(command, (queue, target, sent) =>
-      queue.queueWhenOffline(threadOf(target), toAction(target.input), sent),
+    through(command, (queue, target, sent, registry) =>
+      queue.queueWhenOffline(
+        threadOf(target),
+        toAction(target.input),
+        sent,
+        awayThread(registry, target),
+      ),
     );
 
   const cancelQueued = <
@@ -198,9 +213,11 @@ export function createOptimisticThreadLifecycle<R, E>(
     CE,
   >(
     command: AtomCommand<Target<Input>, A, CE>,
-    cancels: PendingThreadTriage["action"]["type"],
+    cancels: "settle" | "snooze",
   ) =>
-    through(command, (queue, target, sent) => queue.cancelQueued(threadOf(target), cancels, sent));
+    through(command, (queue, target, sent, registry) =>
+      queue.cancelQueued(threadOf(target), cancels, sent, awayThread(registry, target)),
+    );
 
   return {
     snapshotAtom,

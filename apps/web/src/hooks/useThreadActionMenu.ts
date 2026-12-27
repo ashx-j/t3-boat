@@ -43,7 +43,7 @@ import { openThreadHandoffDialog, readCanMoveThreads } from "../state/threadHand
 import { threadEnvironment } from "../state/threads";
 import { threadTriagePermitted, useOrchestrationCommand } from "../state/use-orchestration-command";
 import { readCanChangeThread, readSupportsThreadActions } from "../state/threadWake";
-import { readUnsentThreadMenu } from "../boat/unsentThreadMenu";
+import { readCloudThreadMenu } from "../boat/cloudThreadMenu";
 import {
   readEnvironmentSupportsAutoSettleOptOut,
   readProjects,
@@ -101,6 +101,7 @@ export function useThreadActionMenu(input: {
     setThreadAutoSettle,
     archiveThread,
     deleteThread,
+    confirmAndDeleteThread,
     markThreadUnread,
     turnThreadIntoProject,
   } = useThreadActions();
@@ -133,8 +134,11 @@ export function useThreadActionMenu(input: {
     if (threadRef === null) return null;
     const thread = readThreadShell(threadRef);
     if (!thread) return null;
-    const unsentMenu = readUnsentThreadMenu(threadRef, m);
-    if (unsentMenu !== null) return unsentMenu;
+    const cloudMenu = readCloudThreadMenu(threadRef, m, {
+      confirmAndDeleteThread,
+      markThreadUnread,
+    });
+    if (cloudMenu !== null) return cloudMenu;
     const now = new Date();
     const configLoaded = readSupportsThreadActions(threadRef.environmentId);
     const supports = {
