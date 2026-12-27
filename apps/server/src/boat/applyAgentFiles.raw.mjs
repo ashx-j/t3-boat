@@ -151,10 +151,10 @@ const apply = ({ hash, files, keeps }) => {
 };
 
 /**
- * Lists the MCP servers that the source brought into T3 Code's settings here, by name. Each has the
- * sums of the versions that T3 Code wrote or was about to write, so a server is the source's only as
- * long as it looks like one of them. `sum` stands for the settings of the last change that finished,
- * and `id` for the last change that began.
+ * Lists the MCP servers that the source brought into T3 Code's settings here. `servers` has the sum of
+ * the version that arrived for each name, or null while a change of it is not finished. The names are
+ * the source's, whatever somebody here makes of those servers. `sum` stands for the settings of the
+ * last change that finished, and `id` for the last change that began.
  */
 const keepSettings = ({ step, id, sum, onVm, servers }) => {
   const saved = JSON.parse(readFile(settingsFile) ?? "null");
@@ -162,23 +162,23 @@ const keepSettings = ({ step, id, sum, onVm, servers }) => {
   const save = (next) => write(settingsFile, JSON.stringify(next), 0o600);
   if (step === "begin") {
     const known = new Map(Object.entries(saved?.servers ?? {}));
-    const fromSource = onVm.map(
-      ([name, looks]) => known.get(name)?.includes(sumOf(looks)) ?? false,
-    );
-    const foreign = new Set(onVm.filter((_, index) => !fromSource[index]).map(([name]) => name));
-    for (const [name, looks] of servers) {
-      if (foreign.has(name)) continue;
-      known.set(name, [...new Set([...(known.get(name) ?? []), sumOf(looks)])]);
-    }
-    save({ id, sum: "", servers: Object.fromEntries(known) });
-    return { fromSource };
+    const fromSource = onVm.map((name) => known.has(name));
+    const isUnchanged = servers.map(([name, version]) => known.get(name) === sumOf(version));
+    const kept = new Set(servers.filter((_, index) => isUnchanged[index]).map(([name]) => name));
+    const others = new Set(onVm.filter((name) => !known.has(name)));
+    const names = new Set([...known.keys(), ...servers.map(([name]) => name)]);
+    const during = [...names]
+      .filter((name) => !others.has(name))
+      .map((name) => [name, kept.has(name) ? known.get(name) : null]);
+    save({ id, sum: "", servers: Object.fromEntries(during) });
+    return { fromSource, isUnchanged };
   }
   // A command of an older change can arrive after the next one began.
   if (saved?.id !== id) return {};
   if (sum === null) NodeFS.rmSync(settingsFile, { force: true });
   else {
-    const written = servers.map(([name, looks]) => [name, [sumOf(looks)]]);
-    save({ id, sum, servers: Object.fromEntries(written) });
+    const arrived = servers.map(([name, version]) => [name, sumOf(version)]);
+    save({ id, sum, servers: Object.fromEntries(arrived) });
   }
   return {};
 };

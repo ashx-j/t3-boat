@@ -68,8 +68,20 @@ export const makeAgentSourceConsent = Effect.fn("makeAgentSourceConsent")(functi
   const context = yield* Effect.context<FileSystem.FileSystem | Path.Path | Digest.Digest>();
   const filePath = path.join(stateDir, AGENT_SOURCE_CONSENT_FILE);
   const write = (contents: string) =>
-    writeFileStringAtomically({ filePath, contents }).pipe(Effect.orDie);
+    writeFileStringAtomically({ filePath, contents }).pipe(Effect.provide(context));
+  /** Null for none. Fails if it cannot be read, which is no withdrawal. */
+  const read = fs.readFileString(filePath).pipe(
+    Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed(null)),
+    Effect.flatMap((contents) =>
+      contents === null ? Effect.succeed(null) : decodeConsent(contents),
+    ),
+  );
   return {
+    /** Whether this machine still takes part, also when nobody can tell. Without a template to ask. */
+    mayHold: read.pipe(
+      Effect.map((saved) => saved !== null && "id" in saved),
+      Effect.orElseSucceed(() => true),
+    ),
     /**
      * Compares the agreement with the id in the template's label, or null for a label that does not
      * name this server. An agreement that no longer holds ends for good.
@@ -83,11 +95,8 @@ export const makeAgentSourceConsent = Effect.fn("makeAgentSourceConsent")(functi
         PlatformError.PlatformError | Schema.SchemaError,
         FileSystem.FileSystem | Path.Path | Digest.Digest
       > {
-        const contents = yield* fs
-          .readFileString(filePath)
-          .pipe(Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed(null)));
-        if (contents === null) return { holds: false };
-        const saved = yield* decodeConsent(contents);
+        const saved = yield* read;
+        if (saved === null) return { holds: false };
         if ("ended" in saved) return { holds: false, ended: saved.ended };
         const secret = yield* requireSettingsSecret(resolver, key).pipe(Effect.option);
         // Its store can be locked. Settings that cannot be read give an empty key.
@@ -109,6 +118,6 @@ export const makeAgentSourceConsent = Effect.fn("makeAgentSourceConsent")(functi
       const secret = yield* requireSettingsSecret(resolver, key);
       yield* write(yield* agentSourceConsent(environmentId, secret, id));
     }, Effect.provide(context)),
-    withdraw: fs.remove(filePath, { force: true }).pipe(Effect.orDie),
+    withdraw: fs.remove(filePath, { force: true }),
   };
 });

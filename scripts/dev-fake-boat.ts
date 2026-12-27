@@ -4,7 +4,9 @@
 //
 // The saved key picks how Boat answers, see KEYS. An executable `.boat-fake/boot` in a sandbox's
 // home runs while the sandbox does, with the sandbox's variables and the port of its `url` in PORT.
-// A file named `break-next-start` in the state dir makes the next start fail, as a broken VM.
+// Files in the state dir change what happens next, once each: `break-next-start` makes a start fail,
+// as a broken VM. `force-next-stop` and `lose-next-snapshot` make a stop fall back to the disk of the
+// stop before, and only the first of them says so.
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- NodeHttpServer.layer takes `NodeHttp.createServer` as arg
 import * as NodeHttp from "node:http";
 
@@ -16,6 +18,7 @@ import * as NetService from "@t3tools/shared/Net";
 import * as Clock from "effect/Clock";
 import * as Console from "effect/Console";
 import * as DateTime from "effect/DateTime";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
@@ -46,6 +49,8 @@ const KEYS = {
   boat_fake_403: "lacks every action",
   boat_fake_429: "is over the request limit",
   boat_fake_503: "finds Boat down",
+  boat_fake_no_snapshots: "lacks snapshot.read only, as keys from before it was asked for",
+  boat_fake_409: "works, but no single file of a snapshot can be read",
 } as const;
 type FakeKey = keyof typeof KEYS;
 
@@ -59,6 +64,7 @@ const BOOT_LOG = ".boat-fake/boot.log";
 const VM_KEY_FILE = ".config/ascii/boat/config.json";
 /** `CLOCKS_FILE` of ThreadVmSleep.ts. */
 const VM_CLOCKS_FILE = ".t3/userdata/boat-thread-vm-clocks.json";
+const DISK_KEPT_MS = Duration.toMillis("14 days");
 
 const Variables = Schema.Record(Schema.String, Schema.String);
 const Ttl = Schema.NullOr(Schema.Int.check(Schema.isGreaterThan(0)));
@@ -111,10 +117,19 @@ const Sandbox = Schema.Struct({
   port: Schema.NullOr(Schema.Number),
   /** The last stop. A resume changes it to `superseded`. */
   stop: Schema.NullOr(
-    Schema.Struct({ id: Schema.String, status: Schema.Literals(["completed", "superseded"]) }),
+    Schema.Struct({
+      id: Schema.String,
+      status: Schema.Literals(["completed", "superseded"]),
+      requestedAt: Schema.Number.pipe(Schema.withDecodingDefault(Effect.succeed(0))),
+      forced: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
+    }),
   ).pipe(Schema.withDecodingDefault(Effect.succeed(null))),
   /** Its last start failed. The next one repairs it. */
   broken: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
+  /** The disk at the last stop. Boat also takes one each minute, which no caller here needs. */
+  snapshot: Schema.NullOr(Schema.Struct({ id: Schema.String, createdAt: Schema.Number })).pipe(
+    Schema.withDecodingDefault(Effect.succeed(null)),
+  ),
 });
 type Sandbox = typeof Sandbox.Type;
 
@@ -145,8 +160,9 @@ const refuse = (status: number, code: string, message: string) =>
 /** `null` turns the auto-stop off, and only a missing value means the default. */
 const ttlSecondsOf = ({ ttlSeconds = DEFAULT_TTL_SECONDS }: typeof ForkBody.Type) => ttlSeconds;
 
+const ACTION_FORBIDDEN = refuse(403, "api_key_action_forbidden", "This key lacks the action.");
 const KEY_ERRORS: Partial<Record<FakeKey, FakeBoatError>> = {
-  boat_fake_403: refuse(403, "api_key_action_forbidden", "This key lacks the action."),
+  boat_fake_403: ACTION_FORBIDDEN,
   boat_fake_429: new FakeBoatError({
     status: 429,
     code: "rate_limited",
@@ -218,8 +234,15 @@ const makeFakeBoat = Effect.fn("devFakeBoat.make")(function* (options: {
   const homes = path.join(directory, "sandboxes");
   const commands = path.join(directory, "commands");
   const stateFile = path.join(directory, "state.json");
-  const breakNextStart = path.join(directory, "break-next-start");
+  /** Whether the state dir has this file, which counts once. */
+  const takeFile = Effect.fnUntraced(function* (name: string) {
+    const file = path.join(directory, name);
+    if (!(yield* fs.exists(file))) return false;
+    yield* fs.remove(file);
+    return true;
+  });
   const homeOf = (id: string) => path.join(homes, id);
+  const snapshots = path.join(directory, "snapshots");
 
   const isOurs = yield* fs.exists(stateFile);
   if (!isOurs && (yield* fs.exists(directory)) && (yield* fs.readDirectory(directory)).length > 0) {
@@ -227,6 +250,7 @@ const makeFakeBoat = Effect.fn("devFakeBoat.make")(function* (options: {
   }
   yield* fs.makeDirectory(homes, { recursive: true });
   yield* fs.makeDirectory(commands, { recursive: true });
+  yield* fs.makeDirectory(snapshots, { recursive: true });
   const serverEntry = path.resolve(import.meta.dirname, "../apps/server/src/bin.ts");
   for (const [name, script] of Object.entries(fakeVmCommands(node, serverEntry, options.service))) {
     yield* fs.writeFileString(path.join(commands, name), script, { mode: 0o755 });
@@ -285,6 +309,11 @@ const makeFakeBoat = Effect.fn("devFakeBoat.make")(function* (options: {
     return now < sandbox.settlesAt ? "archiving" : "archived";
   };
   const isoTime = (at: number) => DateTime.formatIso(DateTime.makeUnsafe(at));
+  const stopView = (stop: NonNullable<Sandbox["stop"]>, state: string) => ({
+    ...stop,
+    status: state === "archiving" ? "pending" : stop.status,
+    requestedAt: isoTime(stop.requestedAt),
+  });
   const view = Effect.fnUntraced(function* (sandbox: Sandbox) {
     const state = stateOf(sandbox, yield* Clock.currentTimeMillis);
     return {
@@ -293,7 +322,10 @@ const makeFakeBoat = Effect.fn("devFakeBoat.make")(function* (options: {
       type: sandbox.type,
       state,
       labels: sandbox.labels,
-      url: sandbox.port === null ? null : `http://127.0.0.1:${sandbox.port}`,
+      url:
+        sandbox.port === null || state === "archived" ? null : `http://127.0.0.1:${sandbox.port}`,
+      // The fake has ports in place of names.
+      subdomain: null,
       createdAt: isoTime(sandbox.createdAt),
       archiveAfter: sandbox.archiveAfter === null ? null : isoTime(sandbox.archiveAfter),
       stoppedAt: state === "archived" ? isoTime(sandbox.settlesAt) : null,
@@ -301,7 +333,7 @@ const makeFakeBoat = Effect.fn("devFakeBoat.make")(function* (options: {
       access: "owner",
       environment: ENVIRONMENT,
       error: null,
-      stop: state === "archiving" ? { id: sandbox.stop?.id, status: "pending" } : sandbox.stop,
+      stop: sandbox.stop && { ...stopView(sandbox.stop, state), requestedAt: null },
     };
   });
 
@@ -348,8 +380,7 @@ const makeFakeBoat = Effect.fn("devFakeBoat.make")(function* (options: {
       sandbox.port !== null && (yield* net.isPortAvailableOnLoopback(sandbox.port))
         ? sandbox.port
         : yield* net.reserveLoopbackPort();
-    const broken = yield* fs.exists(breakNextStart);
-    if (broken) yield* fs.remove(breakNextStart);
+    const broken = yield* takeFile("break-next-start");
     const started = {
       ...sandbox,
       port,
@@ -373,15 +404,31 @@ const makeFakeBoat = Effect.fn("devFakeBoat.make")(function* (options: {
     machines.delete(id);
     if (machine !== undefined) yield* Scope.close(machine, Exit.void);
   });
-  const stop = Effect.fnUntraced(function* (sandbox: Sandbox) {
+  const removeSnapshot = ({ id }: { readonly id: string }) =>
+    fs.remove(path.join(snapshots, id), { recursive: true, force: true });
+  const copyFolder = (from: string, to: string) => run("cp", ["-a", "--reflink=auto", from, to]);
+  const stop = Effect.fnUntraced(function* (sandbox: Sandbox, isForced = false) {
+    const requestedAt = yield* Clock.currentTimeMillis;
     yield* halt(sandbox.id);
+    const forced = (yield* takeFile("force-next-stop")) || isForced;
+    const isLost = (yield* takeFile("lose-next-snapshot")) || forced;
+    const home = homeOf(sandbox.id);
     const now = yield* Clock.currentTimeMillis;
+    const taken = { id: `snap_${sandbox.id}_${now}`, createdAt: now };
+    if (!isLost) {
+      yield* copyFolder(home, path.join(snapshots, taken.id));
+      if (sandbox.snapshot !== null) yield* removeSnapshot(sandbox.snapshot);
+    } else if (sandbox.snapshot !== null) {
+      yield* fs.remove(home, { recursive: true });
+      yield* copyFolder(path.join(snapshots, sandbox.snapshot.id), home);
+    }
     yield* put({
       ...sandbox,
       up: false,
       settlesAt: now + options.stopSeconds * 1000,
       archiveAfter: null,
-      stop: { id: `stop_${now}`, status: "completed" },
+      snapshot: isLost ? sandbox.snapshot : taken,
+      stop: { id: `stop_${now}`, status: "completed", requestedAt, forced },
     });
     // The machine can be the one that asked, and its request ends with it.
   }, Effect.uninterruptible);
@@ -449,6 +496,7 @@ const makeFakeBoat = Effect.fn("devFakeBoat.make")(function* (options: {
       port: null,
       stop: null,
       broken: false,
+      snapshot: null,
     };
   });
 
@@ -483,16 +531,22 @@ const makeFakeBoat = Effect.fn("devFakeBoat.make")(function* (options: {
     const matching = [...sandboxes.values()]
       .filter((sandbox) => labels.every(([key, value]) => sandbox.labels[key] === value))
       .toReversed();
+    const includes = new Set(query.get("include")?.split(","));
     const limit = Number(query.get("limit") ?? 50);
     const from = Number(query.get("cursor") ?? 0);
     const hasMore = matching.length > from + limit;
     return answer("sandbox.list", {
       sandboxes: yield* Effect.forEach(matching.slice(from, from + limit), (sandbox) =>
-        Effect.map(view(sandbox), (seen) =>
-          query.get("include") === "variables"
-            ? { ...seen, variables: Object.keys(sandbox.env).sort() }
-            : seen,
-        ),
+        Effect.map(view(sandbox), (seen) => ({
+          ...seen,
+          ...(includes.has("variables") ? { variables: Object.keys(sandbox.env).sort() } : {}),
+          ...(includes.has("dataExpiresAt")
+            ? {
+                dataExpiresAt:
+                  seen.stoppedAt === null ? null : isoTime(sandbox.settlesAt + DISK_KEPT_MS),
+              }
+            : {}),
+        })),
       ),
       pageInfo: { hasMore, nextCursor: hasMore ? String(from + limit) : null, limit },
     });
@@ -575,10 +629,21 @@ const makeFakeBoat = Effect.fn("devFakeBoat.make")(function* (options: {
   const stopRoute = Effect.gen(function* () {
     yield* readKey;
     const sandbox = yield* find;
-    yield* readBody(StopBody);
+    const { force } = yield* readBody(StopBody);
     if (!sandbox.up) return answer("sandbox.stopped", { id: sandbox.id, status: "archived" });
-    yield* stop(sandbox);
+    yield* stop(sandbox, force);
     return answer("sandbox.stopping", { id: sandbox.id, status: "archiving" }, 202);
+  });
+
+  const getStop = Effect.gen(function* () {
+    yield* readKey;
+    const sandbox = yield* find;
+    const { stopId } = yield* HttpRouter.params;
+    const { stop } = sandbox;
+    if (stop === null || stop.id !== stopId)
+      return yield* refuse(404, "stop_not_found", "No such stop.");
+    const state = stateOf(sandbox, yield* Clock.currentTimeMillis);
+    return answer("stop.status", { id: sandbox.id, stop: stopView(stop, state) });
   });
 
   const update = Effect.gen(function* () {
@@ -612,12 +677,13 @@ const makeFakeBoat = Effect.fn("devFakeBoat.make")(function* (options: {
 
   const remove = Effect.gen(function* () {
     yield* readKey;
-    const { id } = yield* find;
+    const { id, snapshot } = yield* find;
     const { headers } = yield* HttpServerRequest.HttpServerRequest;
     if (headers["x-ascii-confirm-delete"] !== id) {
       return yield* refuse(409, "confirmation_required", "X-Ascii-Confirm-Delete must name it.");
     }
     yield* halt(id);
+    if (snapshot !== null) yield* removeSnapshot(snapshot);
     sandboxes.delete(id);
     yield* save;
     yield* fs.remove(homeOf(id), { recursive: true, force: true });
@@ -673,6 +739,55 @@ const makeFakeBoat = Effect.fn("devFakeBoat.make")(function* (options: {
     });
   });
 
+  const readSnapshotKey = Effect.gen(function* () {
+    const key = yield* readKey;
+    return key === "boat_fake_no_snapshots" ? yield* ACTION_FORBIDDEN : key;
+  });
+  const latestSnapshot = Effect.gen(function* () {
+    yield* readSnapshotKey;
+    const { id, snapshot, up, settlesAt } = yield* find;
+    // The one of a stop is there once the sandbox is archived.
+    const isSaved = up || settlesAt <= (yield* Clock.currentTimeMillis);
+    return answer("snapshot.latest", {
+      snapshot:
+        snapshot === null || !isSaved
+          ? null
+          : {
+              id: snapshot.id,
+              sandboxId: id,
+              status: "completed",
+              createdAt: isoTime(snapshot.createdAt),
+              completedAt: isoTime(settlesAt),
+            },
+    });
+  });
+  const readSnapshotFile = Effect.gen(function* () {
+    const key = yield* readSnapshotKey;
+    const { snapshotId } = yield* HttpRouter.params;
+    const { url } = yield* HttpServerRequest.HttpServerRequest;
+    const file = new URL(url, "http://localhost").searchParams.get("path");
+    if (![...sandboxes.values()].some(({ snapshot }) => snapshot?.id === snapshotId)) {
+      return yield* refuse(404, "snapshot_not_found", "No such snapshot.");
+    }
+    if (key === "boat_fake_409") {
+      return yield* refuse(409, "inventory_too_large", "The snapshot has too many files.");
+    }
+    const disk = path.join(snapshots, snapshotId!);
+    const target = path.join(disk, file ?? "");
+    if (!file || !target.startsWith(`${disk}/`)) {
+      return yield* refuse(400, "invalid_path", "The path must be relative to the home folder.");
+    }
+    const missing = () => refuse(404, "not_found", "The snapshot has no such file.");
+    if (yield* fs.readLink(target).pipe(Effect.isSuccess)) {
+      return yield* refuse(409, "is_symlink", "This is a link.");
+    }
+    const { type } = yield* fs.stat(target).pipe(Effect.mapError(missing));
+    if (type !== "File") return yield* missing();
+    return HttpServerResponse.stream(fs.stream(target), {
+      contentType: "application/octet-stream",
+    });
+  });
+
   // The machines ended with the process that served them last time.
   yield* Effect.forEach(
     [...sandboxes.values()].filter(({ up }) => up),
@@ -719,7 +834,10 @@ const makeFakeBoat = Effect.fn("devFakeBoat.make")(function* (options: {
     route("POST", "/sandboxes/:sandboxId/fork", alone(fork)),
     route("POST", "/sandboxes/:sandboxId/resume", alone(resume)),
     route("POST", "/sandboxes/:sandboxId/stop", alone(stopRoute)),
+    route("GET", "/sandboxes/:sandboxId/stops/:stopId", getStop),
     route("POST", "/sandboxes/:sandboxId/commands", runCommand),
+    route("GET", "/sandboxes/:sandboxId/snapshots/latest", latestSnapshot),
+    route("GET", "/snapshots/:snapshotId/files", readSnapshotFile),
   );
 });
 

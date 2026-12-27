@@ -89,14 +89,6 @@ function transportOnVm(
   };
 }
 
-/** Tells a server from another one of the same name. Without secrets, which a VM does not show. */
-export const looksOf = ({ transport }: McpServerConfig) =>
-  JSON.stringify(
-    transport.type === "stdio"
-      ? [transport.command, transport.args, transport.env.map(({ name }) => name)]
-      : [transport.url, transport.headers.map(({ name }) => name), transport.oauth?.clientId],
-  );
-
 const serversOnVm = (
   servers: ServerSettings["mcpServers"],
   fitText: (text: string) => string,

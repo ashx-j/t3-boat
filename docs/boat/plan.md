@@ -200,6 +200,59 @@ design.md has the decisions under "Sending a thread".
   - The exec that creates the session puts its output in Boat's command history. Check that only the
     owner of the account can read it.
 
+## Milestone 4: finished threads come home
+
+A finished cloud thread can be read while its VM sleeps and after it is gone, on every client, also one
+that never paired with the VM. design.md has the decisions under "Finished threads".
+
+- [x] **4.1 The user's server has the copies.** `ThreadVmCopy.ts` writes the copy on the VM before it
+      stops. `BoatThreadCopies.ts` collects it, and `BoatThreadCopyRelay.ts` answers the `peerLinks.`
+      reads from it when no link does. `boat.subscribeThreadCopies` is the list.
+
+- [ ] **4.2 The app shows them.**
+  - Show each entry of `copies` as a thread, only with a server that has the capability
+    `boatThreadCopies`. A thread that the client also knows from the VM or from `sends` stays one row,
+    matched by environment id and thread id.
+  - A second home server can still list a thread that the user deleted on the first one.
+  - A client that never paired with the VM already shows the thread from `sends`, without its messages.
+    That entry ends after 30 days, and the copy takes its place.
+  - Opening one wakes nothing. Read it with `peerLinks.subscribeThread` and the history call, as the
+    page of a linked thread does. The stream stays open and sends a newer copy as another snapshot.
+  - Say when the copy was saved. With `freshness` other than `current`, say that the thread went on or
+    may have gone on. `unknownBecause` has the reason. With `askedAt` null or old, a `current` copy may
+    have become older too, so say when Boat was last asked.
+  - `modelSelection`, `archivedAt`, `settledAt`, `snoozedUntil`, `snoozedAt`, `lastVisitedAt`,
+    `pinnedAt` and `group` are the thread's own, so a client that never paired with the VM can show the
+    right icon and put the thread in the right place. An absent one is unknown.
+  - `missing` names what only the VM has. Say so for `earlier-turns` and `other-threads`.
+  - The snapshot of an open thread has the `copyId` of the entry it comes from. Show the state of the
+    entry only while the two are the same. A snapshot without one came from the VM.
+  - `onlyOnVm` on a read error means that only the VM has it, so offer to wake the VM instead of trying
+    again. The `reason` is `rejected`, because older apps cannot read an error with a new one.
+  - "Continue in cloud" wakes the VM. It is not possible once `disk` is `expired` or `not-found`.
+  - `problem` on the Cloud page names the action that the key lacks.
+  - Deleting such a thread calls `boat.deleteThreadCopy`.
+  - `boat.subscribeThreadCopies` has the newest 100 and `copyCount`. `boat.readThreadCopies` has all.
+
+- [ ] **4.3 The work that GitHub lacks.** Unpushed commits and uncommitted changes come home too, as
+      another file next to the conversation, with a summary for the list. The user can get them as a
+      branch.
+
+- [ ] **4.4 Threads and VMs go away.** Deleting a thread deletes its VM. The notes about deleted threads
+      and other records that have expired go away. Work that the user adds to a deleted thread cannot
+      come home after 4.1, and that case is gone once its VM goes with it. Nothing else deletes a VM,
+      and never a copy, also a `current` one. Before the user deletes a thread, say what exists only on
+      its VM. The copy names that in `missing`, with other threads too.
+
+- [ ] **4.5 Check on a real VM**, with a key that has `snapshot.read`.
+  - A thread finishes, its VM sleeps, and the copy arrives without a wake.
+  - Write into design.md how much longer the stop takes, also for a long thread, and how long the
+    download takes.
+  - Wake the VM within 10 minutes and after them, and stop it from Boat's side. Only a copy after which
+    nothing ran may be `current`.
+  - Compare the `requestedAt` of a stop with the `createdAt` of its snapshot. Look at the same after an
+    auto-stop.
+
 ## Milestone 5: agent files and tools
 
 The user's global instructions, skills, subagents, commands and T3's MCP servers are on every VM.
@@ -263,26 +316,6 @@ design.md has the decisions under "Agent files and tools".
 ## Later milestones
 
 Each gets its steps when its turn comes. This is what is known now.
-
-### 4. Finished threads come home
-
-A finished cloud thread can be read while its VM is off.
-
-- A client that never paired with the VM shows the thread from the list of sends, without its
-  messages. The copy also has to replace that entry, which ends after 30 days.
-- No server keeps a copy of another server's thread today. `PeerThreadRelay` stores nothing.
-- The existing move does not fit as it is. The VM would have to connect to the user's machine,
-  which fails behind a home router. It always starts a new agent turn on the destination. It
-  makes the source read-only.
-- Build a pull. A route on the VM returns the bundle and the messages, and the user's server
-  calls `HandoffGit.apply` and `ThreadImportService.importThread` with no continuation prompt.
-  The conversation builder in `ThreadHandoff.ts` is private today.
-- The import needs a project with that repository on the user's machine and does not create
-  one.
-- The copy holds the user's and the assistant's text and the work. Tool calls, diffs and
-  attachments stay on the VM. Say so at the milestone demo.
-- A wake that only collects must not resume a turn that was cut.
-- Settle when a thread's VM is deleted.
 
 ### 6. More machines, manager and timers
 
