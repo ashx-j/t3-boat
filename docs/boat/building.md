@@ -117,6 +117,8 @@ Use the cheapest test that can show the behaviour.
    like first on a sandbox's `PATH`, so "Set up cloud" runs the real setup script there and installs
    this checkout's server. A new command in that script needs a stand-in if it could reach the
    machine you work on.
+   Setup commands also run there, as your own user on the machine you work on. HOME is the sandbox's
+   folder and `sudo` does nothing, but nothing else holds them back. Try only harmless ones.
 3. A real VM, for what the first two cannot show: Boat's own behaviour, the service, sign-ins,
    sleep and wake.
 
