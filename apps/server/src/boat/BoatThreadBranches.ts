@@ -24,6 +24,9 @@ const MAX_BRANCHES_OF_A_NAME = 100;
 /** A small file can unpack into any size, or into a folder that contains itself many times. */
 const MAX_OBJECTS = 200_000;
 const MAX_UNPACKED_BYTES = 1024 * 1024 * 1024;
+/** The modes in Git's list of changes. */
+const DELETED = "000000";
+const SUBMODULE = "160000";
 /** Git reads a file above this in pieces and not at once. */
 const BIG_FILE_BYTES = 50 * 1024 * 1024;
 /** Git refuses to take more memory at once, such as for a tree that says it has 50 GB. */
@@ -65,7 +68,7 @@ const failed = (reason: PlainReason, cause?: unknown) =>
   });
 
 const make = Effect.gen(function* () {
-  const { execute, find, makeStore, read } = yield* CheckoutWork.make;
+  const { execute, find, makeStore, read, readWorktrees } = yield* CheckoutWork.make;
   const copies = yield* BoatThreadCopies.BoatThreadCopies;
   const projects = yield* ProjectService.ProjectService;
   const enrichment = yield* ProjectEnrichmentService.ProjectEnrichmentService;
@@ -92,18 +95,28 @@ const make = Effect.gen(function* () {
       Effect.map(({ exitCode }) => exitCode === 0),
     );
 
-  /** An earlier branch of the same work, also with commits that the user added. */
+  /**
+   * The branch that an earlier call made of this commit, also with commits that the user added. One
+   * that was made of other work can contain the commit too. The first entry of a branch's log tells.
+   */
   const findBranch = Effect.fn("BoatThreadBranches.findBranch")(function* (
     cwd: string,
     head: string,
   ) {
     const branches = yield* find(cwd, [
       "for-each-ref",
-      "--format=%(refname:lstrip=2)",
+      "--format=%(objectname) %(refname:lstrip=2)",
       `--contains=${head}`,
       `refs/heads/${BRANCH_PREFIX}`,
     ]);
-    return branches === null ? undefined : lines(branches)[0];
+    for (const line of lines(branches ?? "")) {
+      const at = line.indexOf(" ");
+      const branch = line.slice(at + 1);
+      if (line.slice(0, at) === head) return branch;
+      const log = yield* find(cwd, ["rev-list", "--walk-reflogs", `refs/heads/${branch}`, "--"]);
+      if (lines(log ?? "").at(-1) === head) return branch;
+    }
+    return undefined;
   });
 
   /** Gets the commits that the work builds on. They land in the checkout without a ref. */
@@ -132,6 +145,7 @@ const make = Effect.gen(function* () {
 
   /** Unpacks the bundle next to the checkout and looks at what is in it. */
   const inspect = Effect.fn("BoatThreadBranches.inspect")(function* (
+    cwd: string,
     store: string,
     { bundlePath }: BoatThreadCopies.HeldThreadWork,
     { bases, head, packStart }: ThreadBundle,
@@ -166,6 +180,14 @@ const make = Effect.gen(function* () {
         "--stdin",
       ],
       bundle.subarray(packStart),
+    ).pipe(
+      Effect.catch((error) =>
+        find(cwd, ["config", "--get-regexp", "^remote\\..*\\.promisor$"]).pipe(
+          Effect.flatMap((partial) =>
+            Effect.fail(partial === null ? error : failed("partial-clone", error)),
+          ),
+        ),
+      ),
     );
     if ((yield* inStore(["cat-file", "-t", head])).trim() !== "commit") {
       return yield* failed("not-accepted");
@@ -174,25 +196,42 @@ const make = Effect.gen(function* () {
       yield* inStore(["rev-list", "--objects", "--no-object-names", head, "--not", ...bases]),
     );
     if (objects.length > MAX_OBJECTS) return yield* failed("not-accepted");
-    const sizes = new Map(
-      lines(
-        yield* inStore(
-          ["cat-file", "--batch-check=%(objectname) %(objectsize)"],
-          `${objects.join("\n")}\n`,
-        ),
-      ).map((line) => {
+    const readSizes = Effect.fnUntraced(function* (oids: ReadonlyArray<string>) {
+      if (oids.length === 0) return [];
+      const output = yield* inStore(
+        ["cat-file", "--batch-check=%(objectname) %(objectsize)"],
+        `${oids.join("\n")}\n`,
+      );
+      return lines(output).map((line) => {
         const [oid = "", size] = line.split(" ");
-        return [oid, Number(size)] as const;
-      }),
-    );
+        return { oid, size: Number(size) };
+      });
+    });
     // Git writes the paths of every file, so a folder that contains itself passes the limit for the
     // output of a command.
     const changes = CheckoutWork.splitPaths(
       yield* inStore(["diff-tree", "-r", "-z", "--raw", "--no-renames", bases[0]!, head]),
     ).filter((entry) => entry.startsWith(":"));
-    const inFiles = changes.map((entry) => sizes.get(entry.split(" ")[3] ?? "") ?? 0);
-    const total = (values: Iterable<number>) => [...values].reduce((sum, value) => sum + value, 0);
-    if (total(sizes.values()) > MAX_UNPACKED_BYTES || total(inFiles) > MAX_UNPACKED_BYTES) {
+    if (changes.length > MAX_OBJECTS) return yield* failed("not-accepted");
+    /** How many changed files have the same content. */
+    const uses = new Map<string, number>();
+    for (const change of changes) {
+      const [, mode, , oid = ""] = change.split(" ");
+      const isFile = mode !== DELETED && mode !== SUBMODULE;
+      if (isFile) uses.set(oid, (uses.get(oid) ?? 0) + 1);
+    }
+    const own = new Set(objects);
+    // A small file can name one that GitHub has thousands of times. One use of it can be a move.
+    const known = [...uses.keys()].filter((oid) => !own.has(oid));
+    const [ownSizes, knownSizes] = [yield* readSizes(objects), yield* readSizes(known)];
+    const total = (values: ReadonlyArray<number>) => values.reduce((sum, value) => sum + value, 0);
+    const objectBytes = total(ownSizes.map(({ size }) => size));
+    const fileBytes = total([
+      ...ownSizes.map(({ oid, size }) => size * (uses.get(oid) ?? 0)),
+      ...knownSizes.map(({ oid, size }) => size * ((uses.get(oid) ?? 1) - 1)),
+    ]);
+    // A size that is no number is over the limit too.
+    if (!(objectBytes <= MAX_UNPACKED_BYTES && fileBytes <= MAX_UNPACKED_BYTES)) {
       return yield* failed("not-accepted");
     }
     yield* inStore(["update-ref", BUNDLE_REF, head]);
@@ -205,22 +244,30 @@ const make = Effect.gen(function* () {
     head: string,
   ) {
     const name = `${BRANCH_PREFIX}${branchNameFromTitle(title) || "thread"}`;
-    const taken = new Set(
-      lines(
-        yield* read(cwd, [
-          "for-each-ref",
-          "--format=%(refname:lstrip=2)",
-          `refs/heads/${BRANCH_PREFIX}`,
-        ]),
-      ).map((branch) => branch.toLowerCase()),
-    );
+    const branches = yield* read(cwd, [
+      "for-each-ref",
+      "--format=%(refname:lstrip=2)",
+      `refs/heads/${BRANCH_PREFIX}`,
+    ]);
+    // A checked-out branch without a commit has no ref, and would get all of this as its history.
+    const checkedOut = (yield* readWorktrees(cwd)).flatMap(({ branch }) => branch ?? []);
+    const taken = new Set([...lines(branches), ...checkedOut].map((it) => it.toLowerCase()));
     for (let count = 1; count <= MAX_BRANCHES_OF_A_NAME; count++) {
       const branch = count === 1 ? name : `${name}-${count}`;
       if (taken.has(branch.toLowerCase())) continue;
       const ref = `refs/heads/${branch}`;
       // Git refuses it if somebody made the branch meanwhile.
       const none = "0".repeat(head.length);
-      yield* read(cwd, ["update-ref", "-m", "branch: Created by T3 Code", ref, head, none]);
+      yield* read(cwd, [
+        "update-ref",
+        // `findBranch` reads it, also where the user keeps no logs.
+        "--create-reflog",
+        "-m",
+        "branch: Created by T3 Code",
+        ref,
+        head,
+        none,
+      ]);
       return branch;
     }
     return yield* new CheckoutWork.CheckoutWorkError({
@@ -255,7 +302,7 @@ const make = Effect.gen(function* () {
           }
           yield* fetchBases(cwd, remotes, bundle.bases);
           const store = yield* makeStore(cwd, work.folder);
-          yield* inspect(store, work, bundle);
+          yield* inspect(cwd, store, work, bundle);
           yield* read(cwd, ["-c", "protocol.file.allow=always", ...QUIET_FETCH, store, BUNDLE_REF]);
           const branch = yield* makeBranch(cwd, work.title, bundle.head);
           return { branch, created: true, savedAt, isNewest };

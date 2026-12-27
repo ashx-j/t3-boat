@@ -131,6 +131,14 @@ it.effect("brings a VM's work as a branch, and leaves both checkouts and every b
     yield* commit(vm, { "second turn": "1\n" });
     yield* stop;
     assert.deepInclude(yield* create, { branch: `${made.branch}-2`, created: true });
+    // The agent drops that turn, so the branch of it has more than the work.
+    yield* git(vm, "reset", "--quiet", "--hard", "HEAD^");
+    yield* stop;
+    assert.deepInclude(yield* create, { branch: `${made.branch}-3`, created: true });
+    assert.strictEqual(
+      yield* git(mine, "rev-parse", `${made.branch}-3`),
+      yield* git(vm, "rev-parse", "HEAD"),
+    );
     assert.strictEqual(yield* git(mine, "rev-parse", made.branch), added);
     assert.deepStrictEqual(yield* visible, mineBefore);
     assert.isFalse(yield* fs.exists(`${home}/hook-ran`));
@@ -142,6 +150,8 @@ it.effect("says why there is no branch, and refuses what a VM could use against 
     const fs = yield* FileSystem.FileSystem;
     const { commit, create, git, gitHub, held, home, look, mine, stop, vm } = yield* makeWorld;
     const refusal = Effect.map(Effect.flip(create), ({ failure }) => failure.reason);
+    yield* commit(gitHub, { large: "0".repeat(2_000_000) });
+    yield* git(vm, "pull", "--quiet", "origin", "main");
     assert.strictEqual((yield* stop).work.state, "none");
     yield* commit(vm, { committed: "1\n" });
     yield* stop;
@@ -164,6 +174,10 @@ it.effect("says why there is no branch, and refuses what a VM could use against 
     yield* fs.writeFile(held.file, whole.slice(0, -10));
     assert.strictEqual(yield* refusal, "not-accepted");
 
+    const makeTree = Effect.fnUntraced(function* (entries: string) {
+      yield* fs.writeFileString(`${home}/tree`, entries);
+      return yield* git(vm, "-c", `alias.t=!git mktree < "${home}/tree"`, "t");
+    });
     const bundle = Effect.fnUntraced(function* (tree: string, ref: string) {
       const head = yield* git(vm, "commit-tree", tree, "-p", "origin/main", "-m", "x");
       yield* git(vm, "update-ref", ref, head);
@@ -173,9 +187,12 @@ it.effect("says why there is no branch, and refuses what a VM could use against 
     yield* bundle("HEAD^{tree}", "refs/heads/another");
     assert.strictEqual(yield* refusal, "not-accepted");
     const inside = yield* git(vm, "rev-parse", "HEAD^{tree}");
-    yield* fs.writeFileString(`${home}/tree`, `040000 tree ${inside}\t.git\n`);
-    const hostile = yield* git(vm, "-c", `alias.t=!git mktree < "${home}/tree"`, "t");
-    yield* bundle(hostile, BUNDLE_REF);
+    yield* bundle(yield* makeTree(`040000 tree ${inside}\t.git\n`), BUNDLE_REF);
+    assert.strictEqual(yield* refusal, "not-accepted");
+    // A few KB that would fill the disk at a checkout, with a file that the user has already.
+    const large = yield* git(vm, "rev-parse", "origin/main:large");
+    const copies = Array.from({ length: 600 }, (_, at) => `100644 blob ${large}\t${at}\n`);
+    yield* bundle(yield* makeTree(copies.join("")), BUNDLE_REF);
     assert.strictEqual(yield* refusal, "not-accepted");
     // The commit that the work builds on has come, and nothing else.
     const { refs, status } = yield* look(mine);

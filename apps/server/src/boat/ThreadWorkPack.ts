@@ -5,6 +5,7 @@ import type { ThreadId } from "@t3tools/contracts/baseSchemas";
 import { PROVIDER_SEND_TURN_MAX_FILE_BYTES } from "@t3tools/contracts/chatAttachment";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
+import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import type * as PlatformError from "effect/PlatformError";
 import type * as Scope from "effect/Scope";
@@ -21,6 +22,8 @@ const MAX_FILE_BYTES = MAX_WORK_BYTES / 2;
 /** Git would need too long to pack more than this while the VM stops. */
 const MAX_FILES_BYTES = 4 * MAX_WORK_BYTES;
 const MAX_FILES = 20_000;
+/** The thread's own work must not wait for a look at the others. */
+const OTHER_WORKTREES_LIMIT = "3 seconds";
 /** The one that a VM clones from, see `ThreadVmPreparation.ts`. */
 const REMOTES = ["origin"];
 /** A list of threads shows these, so they stay few and short. */
@@ -151,6 +154,29 @@ export const make = Effect.gen(function* () {
     return { files: entries.length, additions: sum(0), deletions: sum(1) };
   });
 
+  /** The other checkouts of the repository on this VM that have changes, or may have some. */
+  const findOtherWork = Effect.fn("ThreadWorkPack.findOtherWork")(function* (
+    checkout: string,
+    scratch: string,
+  ) {
+    const others = (yield* git.readWorktrees(checkout)).flatMap(({ folder, isGone }) =>
+      isGone || folder === checkout ? [] : [folder],
+    );
+    const found = yield* Effect.filter(
+      others,
+      (folder) =>
+        filtersOff(folder).pipe(
+          Effect.flatMap((off) => git.readStatus(folder, [...git.readsFiles(scratch), ...off])),
+          Effect.map(({ ignoredFiles: _ignored, ...status }) =>
+            Object.values(status).some((paths) => paths.length > 0),
+          ),
+          Effect.orElseSucceed(() => true),
+        ),
+      { concurrency: 4 },
+    ).pipe(Effect.timeoutOption(OTHER_WORKTREES_LIMIT));
+    return Option.getOrElse(found, () => others);
+  });
+
   const hashFile = Effect.fnUntraced(function* (file: string) {
     const hash = NodeCrypto.createHash("sha256");
     yield* fs
@@ -185,8 +211,8 @@ export const make = Effect.gen(function* () {
 
     const chosen = yield* choose(checkout, status);
     const store = yield* makeStore(checkout, scratch);
-    const leaveOut = [
-      ...status.nestedRepositories,
+    const unchanged = [
+      ...status.conflicts,
       ...status.submodules,
       ...(chosen === null ? [] : [...chosen["too-large"], ...chosen.lfs, ...chosen.filter]),
     ];
@@ -200,8 +226,8 @@ export const make = Effect.gen(function* () {
             base: head,
             config,
             identity: hasIdentity ? {} : CheckoutWork.T3_IDENTITY,
-            leaveOut,
-            conflicts: status.conflicts,
+            leaveOut: status.nestedRepositories,
+            unchanged,
           });
 
     // The user has everything up to here at home.
@@ -249,6 +275,8 @@ export const make = Effect.gen(function* () {
         ["nested-repository", status.nestedRepositories],
         ["lfs", [...new Set([...(chosen?.lfs ?? []), ...lfs])]],
         ["filter", chosen?.filter],
+        ["staged", status.staged],
+        ["other-worktrees", yield* findOtherWork(checkout, scratch)],
       ] as const
     ).flatMap(([reason, paths = []]): ReadonlyArray<LeftOut> =>
       paths.length === 0

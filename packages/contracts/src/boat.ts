@@ -404,6 +404,10 @@ export const BoatThreadWork = Schema.Struct({
           "lfs",
           /** Uncommitted changes to files that another Git filter converts, as with git-crypt. */
           "filter",
+          /** Versions of files that were staged before the files changed again. */
+          "staged",
+          /** Other checkouts of the repository with uncommitted changes. `paths` has their folders. */
+          "other-worktrees",
           /** Commits on other branches. `count` counts the commits and `paths` is empty. */
           "other-branches",
           "stash",
@@ -562,7 +566,7 @@ export const BoatCreateThreadBranchResult = Schema.Struct({
   created: Schema.Boolean,
   /** When the VM saved this work. */
   savedAt: IsoDateTime,
-  /** False when the VM has or may have had newer work that is not here. */
+  /** Only true when Boat said during this call that nothing ran after `savedAt`. */
   isNewest: Schema.Boolean,
 });
 export type BoatCreateThreadBranchResult = typeof BoatCreateThreadBranchResult.Type;
@@ -584,6 +588,8 @@ export const BoatThreadBranchFailure = readUnknownAs(
         "base-missing",
         /** The checkout lacks a commit, and GitHub did not answer or refused the sign-in. */
         "github-unreachable",
+        /** The checkout is a partial clone, and Git needs a file that it lacks to read the work. */
+        "partial-clone",
         /** The VM's file is damaged or holds something that Git calls unsafe. */
         "not-accepted",
         /** Only a newer server knows this one. */
@@ -619,6 +625,8 @@ export class BoatThreadBranchError extends Schema.TaggedError<BoatThreadBranchEr
         return "The work builds on a commit that GitHub no longer has.";
       case "github-unreachable":
         return "The checkout lacks a commit that the work builds on, and GitHub did not give it.";
+      case "partial-clone":
+        return "This checkout is a partial clone and lacks files that the work builds on.";
       case "not-accepted":
         return "The file with this thread's work is damaged or not safe.";
       case "git-failed":

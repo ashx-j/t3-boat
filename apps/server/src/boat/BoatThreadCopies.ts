@@ -528,6 +528,12 @@ const make = Effect.gen(function* () {
     };
   };
 
+  /** What stays of the work once the disk that had it is not the VM's newest any more. */
+  const heldWork = (work: ThreadWorkRecord | null): ThreadWorkRecord | null => {
+    if (!isWorkComing(work)) return work;
+    return work && { ...work, wanted: null, summary: { ...work.summary, state: "unreadable" } };
+  };
+
   /** Whether the disk of this VM has something that this server has not looked at. */
   const isDue = (
     record: ThreadCopyRecord | undefined,
@@ -713,13 +719,11 @@ const make = Effect.gen(function* () {
       Option.getOrElse(DateTime.make(snapshot.createdAt), () => DateTime.makeUnsafe(now)),
     );
     // A repaired VM goes back to an older disk, and the first thread can be deleted there. What this
-    // server has stays.
-    if (
-      held &&
-      (held.threadId !== thread.id ||
-        (held.isReadable && !isHeld && Date.parse(held.savedAt) > savedAt.epochMilliseconds))
-    ) {
-      return yield* settle({ ...look, freshness: "unknown" });
+    // server has stays. The work can be newer in a copy with the same conversation.
+    const isOlder = held != null && Date.parse(held.savedAt) > savedAt.epochMilliseconds;
+    if (held && (held.threadId !== thread.id || (held.isReadable && isOlder))) {
+      const copy = { ...held, work: heldWork(held.work) };
+      return yield* settle({ ...look, freshness: "unknown" }, copy);
     }
 
     if (manifest.work?.problem) {
@@ -736,7 +740,10 @@ const make = Effect.gen(function* () {
       conversationFile: isHere ? held.conversationFile : conversation.name,
       bytes: conversation.bytes,
       isReadable: true,
-      work: workOf(manifest, held?.work?.held ?? null, details.savedAt),
+      work:
+        held && isOlder
+          ? heldWork(held.work)
+          : workOf(manifest, held?.work?.held ?? null, details.savedAt),
     };
     if (!isHere) {
       const isRead = yield* downloadConversation(
@@ -1180,13 +1187,15 @@ const make = Effect.gen(function* () {
   }: ThreadInput) {
     yield* Deferred.await(loaded);
     // The VM can have stopped with newer work since Boat's last list.
-    yield* noteLostWork(environmentId).pipe(
+    const problem = yield* noteLostWork(environmentId).pipe(
       Effect.andThen(refresh(environmentId)),
       Effect.flatMap(Fiber.join),
       Effect.timeoutOption(NEWER_WORK_WAIT),
     );
     const failed = (reason: "no-work" | "only-on-vm" | "not-here-yet", cause?: unknown) =>
       new BoatThreadBranchError({ failure: { reason }, ...(cause ? { cause } : {}) });
+    const listed = yield* onBoat;
+    // Without the lock, which a download can hold for minutes.
     return yield* Effect.gen(function* () {
       const record = yield* recordOf(environmentId);
       const copy = record?.copy;
@@ -1208,10 +1217,15 @@ const make = Effect.gen(function* () {
         isNewest:
           work.summary.state === "saved" &&
           !isWorkComing(work) &&
-          record?.seen.freshness === "current",
+          // No problem, and not only no answer in time.
+          Option.contains(problem, null) &&
+          record !== undefined &&
+          listed !== null &&
+          seenOnBoat(record, listed, false).freshness === "current",
       };
     }).pipe(
-      (effect) => locks.withLock(environmentId, effect),
+      // A newer bundle took the place in between.
+      Effect.retry({ times: 1, while: ({ _tag }) => _tag === "PlatformError" }),
       Effect.catchTags({ PlatformError: (cause) => Effect.fail(failed("not-here-yet", cause)) }),
     );
   });

@@ -243,7 +243,8 @@ that never paired with the VM. design.md has the decisions under "Finished threa
     - `state` is `none`, `saved`, `coming`, `too-large` or `unreadable`. With the last two only the VM
       has the newest work, so offer to wake it. `savedAt` is not null when this server has an earlier
       version, and the button works for that too.
-    - `leftOut` names what stays on the VM and why, also with `none`.
+    - `leftOut` names what stays on the VM and why, also with `none`. For `other-worktrees` the paths are
+      folders on the VM.
     - The button calls `boat.createThreadBranch` with a project of the same `repository` and shows the
       `branch` of the answer. With `created` false it was there already. With `isNewest` false the VM
       has or may have newer work.

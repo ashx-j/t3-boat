@@ -30,6 +30,8 @@ export interface CheckoutStatus {
   readonly changed: ReadonlyArray<string>;
   readonly untracked: ReadonlyArray<string>;
   readonly ignoredFiles: ReadonlyArray<string>;
+  /** Changed files whose staged version is neither the last commit's nor the file's own. */
+  readonly staged: ReadonlyArray<string>;
   /** Merge conflicts. `changed` has them too. */
   readonly conflicts: ReadonlyArray<string>;
   readonly submodules: ReadonlyArray<string>;
@@ -39,6 +41,7 @@ export const NO_STATUS: CheckoutStatus = {
   changed: [],
   untracked: [],
   ignoredFiles: [],
+  staged: [],
   conflicts: [],
   submodules: [],
   nestedRepositories: [],
@@ -52,6 +55,7 @@ function parseStatus(output: string): CheckoutStatus {
     changed: new Array<string>(),
     untracked: new Array<string>(),
     ignoredFiles: new Array<string>(),
+    staged: new Array<string>(),
     conflicts: new Array<string>(),
     submodules: new Array<string>(),
     nestedRepositories: new Array<string>(),
@@ -62,8 +66,11 @@ function parseStatus(output: string): CheckoutStatus {
       case "1":
       case "u": {
         const path = fields.slice(fields[0] === "1" ? 8 : 10).join(" ");
-        (fields[2]?.startsWith("S") ? status.submodules : status.changed).push(path);
+        const isSubmodule = fields[2]?.startsWith("S") === true;
+        (isSubmodule ? status.submodules : status.changed).push(path);
         if (fields[0] === "u") status.conflicts.push(path);
+        // Two letters: what differs from the last commit in the index, and from the index in the file.
+        else if (!isSubmodule && !fields[1]?.includes(".")) status.staged.push(path);
         break;
       }
       case "?": {
@@ -184,6 +191,22 @@ export const make = Effect.gen(function* () {
     return { count, parents: count === 0 ? [commit] : parents };
   });
 
+  /** All checkouts of the repository, with the branch of each, also one that has no commit yet. */
+  const readWorktrees = (cwd: string) =>
+    read(cwd, ["worktree", "list", "--porcelain"]).pipe(
+      Effect.map((output) =>
+        output.split("\n\n").flatMap((block) => {
+          const lines = block.split("\n");
+          const valueOf = (name: string) =>
+            lines.find((line) => line.startsWith(`${name} `))?.slice(name.length + 1) ?? null;
+          const folder = valueOf("worktree");
+          if (folder === null || lines.includes("bare")) return [];
+          const branch = valueOf("branch")?.replace(/^refs\/heads\//, "") ?? null;
+          return [{ folder, branch, isGone: valueOf("prunable") !== null }];
+        }),
+      ),
+    );
+
   /** The value of the attribute `filter` of each file, such as `lfs`, or null. */
   const readFilters = Effect.fnUntraced(function* (checkout: string, files: ReadonlyArray<string>) {
     const fields = splitPaths(
@@ -222,7 +245,7 @@ export const make = Effect.gen(function* () {
 
   /**
    * The checkout's files as a commit on `base`, or null when they are the same. Only `store` is
-   * written. A path of `leaveOut` stays as the index has it, and one of `conflicts` as `base` has it.
+   * written. A path of `leaveOut` stays as the index has it, and one of `unchanged` as `base` has it.
    */
   const snapshot = Effect.fn("CheckoutWork.snapshot")(
     function* (input: {
@@ -232,9 +255,9 @@ export const make = Effect.gen(function* () {
       readonly config: ReadonlyArray<string>;
       readonly identity: Partial<typeof T3_IDENTITY>;
       readonly leaveOut: ReadonlyArray<string>;
-      readonly conflicts?: ReadonlyArray<string>;
+      readonly unchanged?: ReadonlyArray<string>;
     }) {
-      const { base, checkout, config, conflicts = [], identity, leaveOut, store } = input;
+      const { base, checkout, config, identity, leaveOut, store, unchanged = [] } = input;
       const index = path.join(store, "checkout-index");
       const env = {
         ...identity,
@@ -278,21 +301,22 @@ export const make = Effect.gen(function* () {
           ...(sparse ? ["--sparse"] : []),
           "--",
           ":/",
-          ...[...leaveOut, ...conflicts].map((entry) => `:(top,exclude,literal)${entry}`),
+          ...[...leaveOut, ...unchanged].map((entry) => `:(top,exclude,literal)${entry}`),
         ],
         { env },
       );
-      if (conflicts.length > 0) {
+      if (unchanged.length > 0) {
         const kept = yield* read(checkout, [
           "--literal-pathspecs",
           "ls-tree",
+          "-r",
           "-z",
           "--full-tree",
           base,
           "--",
-          ...conflicts,
+          ...unchanged,
         ]);
-        const removed = conflicts.map((entry) => `0 ${"0".repeat(base.length)}\t${entry}\0`);
+        const removed = unchanged.map((entry) => `0 ${"0".repeat(base.length)}\t${entry}\0`);
         yield* execute(checkout, ["update-index", "-z", "--index-info"], {
           env,
           stdin: removed.join("") + kept,
@@ -383,6 +407,7 @@ export const make = Effect.gen(function* () {
     readLfsPaths,
     readsFiles,
     readStatus,
+    readWorktrees,
     snapshot,
     writeBundle,
   };

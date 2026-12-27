@@ -23,6 +23,7 @@ const THREAD = ThreadId.make("thread-1");
 const thread = idleThreadProjection({
   ...liveThreadShell(THREAD, { activeRunId: null }),
   title: "Fix it",
+  worktreePath: "/not/a/checkout",
 }).thread;
 const REQUEST = {
   version: 1,
@@ -56,11 +57,17 @@ const readDisk = Effect.gen(function* () {
 /** A disk that can be full. */
 const makeDisk = Effect.gen(function* () {
   const fs = yield* FileSystem.FileSystem;
-  const space = { isFull: false };
+  const space = { isFull: false, isFilledByWork: false };
   return {
     space,
     fileSystem: FileSystem.FileSystem.of({
       ...fs,
+      makeTempDirectoryScoped: (options) =>
+        Effect.tap(fs.makeTempDirectoryScoped(options), () =>
+          Effect.sync(() => {
+            space.isFull ||= space.isFilledByWork;
+          }),
+        ),
       open: (...input) =>
         Effect.map(fs.open(...input), (file) => {
           const writeAll: typeof file.writeAll = (data) =>
@@ -144,6 +151,20 @@ it.layer(makeMcpTestBaseLayer({ prefix: "thread-vm-copy-" }))(
           const restarted = yield* start;
           assert.isFalse((yield* readDisk).manifest?.isLast);
 
+          yield* change("event:next-turn", "Fix all");
+          disk.space.isFilledByWork = true;
+          yield* restarted.write;
+          const withoutWork = yield* readDisk;
+          assert.isTrue(withoutWork.manifest?.isLast);
+          assert.strictEqual(withoutWork.manifest?.thread?.title, "Fix all");
+          assert.strictEqual(withoutWork.manifest?.work?.state, "unreadable");
+          assert.sameMembers(withoutWork.names, [
+            THREAD_COPY_MANIFEST,
+            ...withoutWork.manifest!.files.map(({ name }) => name),
+          ]);
+          disk.space.isFilledByWork = false;
+
+          yield* change("event:last-turn", "Fix more");
           disk.space.isFull = true;
           yield* restarted.write;
           const failed = yield* readDisk;

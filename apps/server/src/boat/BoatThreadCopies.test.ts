@@ -442,6 +442,31 @@ it.layer(Layer.merge(NodeServices.layer, NodeCryptoLayer.layer))("BoatThreadCopi
   );
 
   it.effect(
+    "keeps newer work when the VM is back on an older disk with the same conversation",
+    () =>
+      Effect.gen(function* () {
+        const { layerServer, stop, world } = yield* makeWorld;
+        yield* Effect.gen(function* () {
+          const copies = yield* BoatThreadCopies.BoatThreadCopies;
+          const fs = yield* FileSystem.FileSystem;
+          world.work = bundleOf("newer");
+          yield* stop("vm-1", "same", NEXT_DAY);
+          yield* awaitCopy(({ work }) => work?.state === "saved");
+          world.work = bundleOf("older");
+          yield* stop("vm-1", "same", {
+            ...THIRD_DAY,
+            writtenAt: WRITTEN_AT,
+            snapshotAt: SNAPSHOT_AT,
+          });
+          yield* awaitCopy(({ unknownBecause }) => unknownBecause === "not-proven");
+          const work = yield* copies.takeWork(INPUT);
+          assert.isFalse(work.isNewest);
+          assert.strictEqual(yield* fs.readFileString(work.bundlePath), bundleOf("newer"));
+        }).pipe(Effect.scoped, Effect.provide(layerServer));
+      }),
+  );
+
+  it.effect(
     "brings lost work again, and keeps it when newer work arrives cut or is no such file",
     () =>
       Effect.gen(function* () {
