@@ -65,7 +65,7 @@ const lossesAtom = Atom.family((threadKey: string) => {
     if (isUnsent && copy === null && neverArrived(send)) return NO_LOSSES;
     const others = listedThreads(environmentId).filter(({ id }) => id !== threadId).length;
     const isLost = get(lostThreadsAtom).includes(threadId);
-    if (isLost || !get(isConnectedAtom(environmentId))) {
+    const readCopy = () => {
       const connection = AsyncResult.value(
         get(threadSends.connectionStateAtom(environmentId)),
       ).pipe(Option.getOrNull);
@@ -80,20 +80,17 @@ const lossesAtom = Atom.family((threadKey: string) => {
         askedAt: get(copyAskedAtAtom(environmentId)),
       };
       return lossesOfCopy(copy, seen, Date.now());
-    }
+    };
+    if (!get(isConnectedAtom(environmentId))) return readCopy();
+    const ofVm = (answer: Parameters<typeof lossesOfVm>[0]) =>
+      lossesOfVm(answer, others, isLost ? readCopy() : null);
     const config = get(serverEnvironment.configValueAtom(environmentId));
-    if (config?.environment.capabilities.boatThreadDelete !== true) {
-      return lossesOfVm(null, others);
-    }
+    if (config?.environment.capabilities.boatThreadDelete !== true) return ofVm(null);
     const answer = get(boatEnvironment.threadLosses({ environmentId, input: { threadId } }));
-    return AsyncResult.isInitial(answer) || answer.waiting
-      ? get(gaveUpAtom(threadKey))
-        ? lossesOfVm(null, others)
-        : null
-      : lossesOfVm(
-          AsyncResult.getOrElse(answer, () => null),
-          others,
-        );
+    if (!AsyncResult.isInitial(answer) && !answer.waiting) {
+      return ofVm(AsyncResult.getOrElse(answer, () => null));
+    }
+    return get(gaveUpAtom(threadKey)) ? ofVm(null) : null;
   });
 });
 

@@ -56,7 +56,9 @@ export function lossesOfCopy(
 ): ThreadLosses {
   if (copy === null) return unknownLosses(otherThreads);
   const { disk, freshness, missing, work } = copy;
-  if (isLost || disk !== "kept") {
+  // A VM without the thread saves no copy of it, so after a current one the thread is back.
+  const isStillLost = isLost && freshness !== "current";
+  if (isStillLost || disk !== "kept") {
     // The rest went with the disk. What came home goes now.
     const known = { ...NO_LOSSES, otherThreads: isLost ? otherThreads : 0 };
     return work === null || work.savedAt === null
@@ -90,9 +92,17 @@ const unknownLosses = (otherThreads: number): ThreadLosses => ({
   isUncertain: true,
 });
 
-/** What a VM that runs says itself. Null when it gave no answer. */
-export function lossesOfVm(answer: BoatThreadLosses | null, listedOthers: number): ThreadLosses {
-  if (answer === null) return unknownLosses(listedOthers);
+/**
+ * What a VM that runs says itself. Null when it gave no answer. Of a thread that it lost, it only knows
+ * the other threads, so `lost` has what this client knows from the copy.
+ */
+export function lossesOfVm(
+  answer: BoatThreadLosses | null,
+  listedOthers: number,
+  lost: ThreadLosses | null = null,
+): ThreadLosses {
+  if (answer === null) return { ...(lost ?? unknownLosses(listedOthers)), isUncertain: true };
+  if (lost !== null) return { ...lost, otherThreads: answer.otherThreads };
   const { otherThreads, threadId, work } = answer;
   return {
     work,
@@ -254,7 +264,7 @@ export async function deleteThroughHosts(input: {
 
 /**
  * Whether the VM was made for this thread. The server that deletes the VM decides. Without its answer
- * it is the thread that this client knows from the copy or the send, or else the only one in the list.
+ * it is the thread that this client knows from the copy or the send, or else the oldest in the list.
  */
 export async function ownsVm(input: {
   readonly threadId: ThreadId;
@@ -266,8 +276,8 @@ export async function ownsVm(input: {
   const [oldest] = [...listed].sort(
     (a, b) => DateTime.toEpochMillis(a.createdAt) - DateTime.toEpochMillis(b.createdAt),
   );
-  const owner = (await readOwner(oldest?.id ?? threadId)) ?? known;
-  return owner === null ? listed.every(({ id }) => id === threadId) : owner === threadId;
+  const oldestThreadId = oldest?.id ?? threadId;
+  return ((await readOwner(oldestThreadId)) ?? known ?? oldestThreadId) === threadId;
 }
 
 /** Whether the user would first have to give a machine another key. */
