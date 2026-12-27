@@ -783,6 +783,9 @@ it.layer(layerProject)("BoatThreadVms", (it) => {
         const waking = yield* Effect.forkChild(Effect.flip(wake({ environmentId: vm("vm-1") })), {
           startImmediately: true,
         });
+        const refused = yield* Effect.flip(remove(vm("vm-1"), { onlyWithVm: true }));
+        assert.strictEqual(refused.failure.reason, "boat");
+        assert.lengthOf(yield* read, 1);
         assert.deepStrictEqual(yield* remove(vm("vm-1")), {
           vm: "kept",
           keptBecause: "key-not-allowed",

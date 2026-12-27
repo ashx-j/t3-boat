@@ -109,7 +109,7 @@ const make = Effect.gen(function* () {
     remove: Effect.fn("BoatThreadDeletes.remove")(function* (input) {
       const notSaved = (cause: unknown) =>
         Effect.fail(new BoatDeleteThreadError({ failure: { reason: "not-saved" }, cause }));
-      return yield* dropAll(input, vms.remove(input.environmentId)).pipe(
+      return yield* dropAll(input, vms.remove(input.environmentId, input)).pipe(
         Effect.catchTags({ BoatThreadSendError: notSaved, BoatThreadCopyError: notSaved }),
       );
     }),

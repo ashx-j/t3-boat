@@ -1038,11 +1038,10 @@ Proposed:
   deletes several threads at once. For work that is at home, the question offers the branch.
 - With several machines the app first asks each one whether its Boat account has the VM, because a delete
   makes the server forget the thread also when it finds no VM. Then it asks those that have it, one after
-  the other, because a key may only delete what it made.
-- "Try again" looks again for what would be lost, and asks again only when that has changed.
+  the other, because a key may only delete what it made. If none may and another machine could not be
+  asked, that one can have the right key, so the thread stays.
+- "Try again" looks again for what would be lost, and asks again when that has changed or is uncertain.
 - Threads of a VM that is gone go one by one, because the client can still show the others.
-- A running VM knows best which thread is its first. The app asks it only when the copy or the send names
-  a thread that is not in the VM's list, because the answer needs Git and can take 15 seconds.
 - A draft starts its VM when the user begins to type, so dropping the draft deletes that VM, once the user can
   no longer undo it. The same goes for a draft that moves to another machine. The client saves which
   VMs have to go, because the machine can be away. It leaves out a VM that any thread, message or other

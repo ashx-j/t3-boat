@@ -2,6 +2,7 @@ import { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
 import {
   BoatDeleteThreadError,
   BoatThreadVmError,
+  type BoatDeleteThreadInput,
   type BoatDeleteThreadResult,
   type BoatPairThreadVmInput,
   type BoatPairThreadVmResult,
@@ -173,6 +174,7 @@ export class BoatThreadVms extends Context.Service<
      */
     readonly remove: (
       environmentId: EnvironmentId,
+      options?: Pick<BoatDeleteThreadInput, "onlyWithVm">,
     ) => Effect.Effect<BoatDeleteThreadResult, BoatDeleteThreadError>;
     /**
      * Ends all work on a VM and starts none on it again, until this server stops. Boat may still have
@@ -1079,7 +1081,10 @@ const make = Effect.gen(function* () {
     yield* forgetList;
   });
 
-  const remove = Effect.fn("BoatThreadVms.remove")(function* (environmentId: EnvironmentId) {
+  const remove = Effect.fn("BoatThreadVms.remove")(function* (
+    environmentId: EnvironmentId,
+    { onlyWithVm = false }: Pick<BoatDeleteThreadInput, "onlyWithVm"> = {},
+  ) {
     const wasForgotten = yield* isForgotten(environmentId);
     // Ends what holds the lock.
     yield* mark(environmentId);
@@ -1099,7 +1104,8 @@ const make = Effect.gen(function* () {
             }),
             Effect.catchIf(
               // Boat has one answer for a key without the action and for a VM of another key.
-              (error) => error._tag === "BoatKeyNotAllowedError" && error.actions.length > 0,
+              (error) =>
+                !onlyWithVm && error._tag === "BoatKeyNotAllowedError" && error.actions.length > 0,
               () =>
                 Effect.succeed({ vm: "kept" as const, keptBecause: "key-not-allowed" as const }),
             ),

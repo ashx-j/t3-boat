@@ -609,6 +609,11 @@ export type BoatDeleteThreadCopyInput = typeof BoatDeleteThreadCopyInput.Type;
 export const BoatDeleteThreadInput = Schema.Struct({
   environmentId: EnvironmentId,
   threadId: ThreadId,
+  /**
+   * When this server's key may not delete the VM, fails with `key-not-allowed` and changes nothing. For
+   * a user whose other machine can have the right key and cannot be asked now.
+   */
+  onlyWithVm: Schema.optionalKey(Schema.Boolean),
 });
 export type BoatDeleteThreadInput = typeof BoatDeleteThreadInput.Type;
 

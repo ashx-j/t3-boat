@@ -1,11 +1,13 @@
 import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   BoatDeleteThreadError,
+  BoatThreadVmError,
   type BoatDeleteThreadResult,
   type BoatProblem,
   type BoatThreadCopy,
   type BoatThreadWork,
 } from "@t3tools/contracts/boat";
+import * as DateTime from "effect/DateTime";
 import * as Schema from "effect/Schema";
 import { describe, expect, it } from "vite-plus/test";
 
@@ -15,7 +17,9 @@ import {
   lossesOfCopy,
   lossesOfVm,
   otherLossTexts,
+  ownsVm,
   type SeenOfVm,
+  vmDeleteProblemsText,
 } from "./threadDelete.ts";
 
 const laptop = EnvironmentId.make("laptop");
@@ -23,11 +27,16 @@ const server = EnvironmentId.make("server");
 
 const deleted: BoatDeleteThreadResult = { vm: "deleted", keptBecause: null };
 const notFound: BoatDeleteThreadResult = { vm: "not-found", keptBecause: null };
+const notCertain: BoatDeleteThreadResult = { vm: "kept", keptBecause: "not-certain" };
 const otherKey: BoatDeleteThreadResult = { vm: "kept", keptBecause: "key-not-allowed" };
-const boatSays = (reason: "key-missing" | "unreachable" | "payment-required") =>
-  new BoatDeleteThreadError({ failure: { reason: "boat", problem: { reason } as BoatProblem } });
+const boatFailure = (reason: BoatProblem["reason"]) =>
+  ({ reason: "boat", problem: { reason, actions: [] } as BoatProblem }) as const;
+const boatSays = (reason: BoatProblem["reason"]) =>
+  new BoatDeleteThreadError({ failure: boatFailure(reason) });
+const cannotLook = (reason: BoatProblem["reason"]) =>
+  new BoatThreadVmError({ failure: boatFailure(reason) });
 
-const isDeleteError = Schema.is(BoatDeleteThreadError);
+const isBoatError = Schema.is(Schema.Union([BoatDeleteThreadError, BoatThreadVmError]));
 const away = { hostId: EnvironmentId.make("away"), error: null };
 
 describe("deleting the VM of a cloud thread through the user's machines", () => {
@@ -64,38 +73,72 @@ describe("deleting the VM of a cloud thread through the user's machines", () => 
       result: deleted,
     },
     // The account of the one that nobody can ask can still have it, so the thread has to stay.
-    { says: "one is away", finds: [false], blocked: [away], answers: {}, isBlocked: true },
     {
-      says: "one has no key",
-      finds: [boatSays("key-missing"), false],
+      says: "one is away",
+      finds: [false],
+      blocked: [away],
       answers: {},
       isBlocked: true,
+      names: ["away"],
     },
     {
-      says: "one is offline",
-      finds: [boatSays("unreachable"), false],
+      says: "no one has a key",
+      finds: [cannotLook("key-missing"), cannotLook("key-refused")],
+      answers: {},
+      isBlocked: true,
+      names: ["laptop", "server"],
+    },
+    {
+      says: "one cannot reach Boat and one is away",
+      finds: [cannotLook("unreachable")],
+      blocked: [away],
       answers: {},
       isBlocked: false,
+      names: ["away", "laptop"],
+    },
+    {
+      says: "another key made it, and one is away",
+      finds: [true],
+      blocked: [away],
+      answers: { laptop: boatSays("key-not-allowed") },
+      isBlocked: true,
+      names: ["away"],
+    },
+    {
+      says: "another key made it, and one cannot reach Boat",
+      finds: [cannotLook("unreachable"), true],
+      answers: { server: boatSays("key-not-allowed") },
+      isBlocked: false,
+      names: ["laptop"],
+    },
+    {
+      says: "nobody is certain, and one could not look",
+      finds: [cannotLook("unreachable"), true],
+      answers: { server: notCertain },
+      result: notCertain,
+      unasked: ["laptop"],
     },
     {
       says: "Boat refuses",
       finds: [true, true],
       answers: { laptop: boatSays("payment-required") },
       isBlocked: false,
+      names: ["laptop"],
     },
   ])("asks only who can have it when $says", async ({ answers, blocked = [], finds, ...ends }) => {
     const hosts = [laptop, server].slice(0, finds.length);
     const asked: Array<EnvironmentId> = [];
-    const answerOf = <A>(answer: A | BoatDeleteThreadError) =>
-      isDeleteError(answer)
+    const answerOf = <A>(answer: A | BoatDeleteThreadError | BoatThreadVmError) =>
+      isBoatError(answer)
         ? ({ _tag: "Failure", error: answer } as const)
         : ({ _tag: "Success", value: answer } as const);
     const deletion = await deleteThroughHosts({
       hosts,
       blocked,
       findOn: async (hostId) => answerOf(finds[hosts.indexOf(hostId)]!),
-      deleteOn: async (hostId) => {
+      deleteOn: async (hostId, { onlyWithVm }) => {
         asked.push(hostId);
+        expect(onlyWithVm).toBe(blocked.length > 0 || finds.some(isBoatError));
         return answerOf(
           new Map<string, BoatDeleteThreadResult | BoatDeleteThreadError>(
             Object.entries(answers),
@@ -104,9 +147,35 @@ describe("deleting the VM of a cloud thread through the user's machines", () => 
       },
     });
     expect(asked).toEqual(Object.keys(answers));
-    expect(deletion).toMatchObject(
-      deletion._tag === "Deleted" ? { result: ends.result } : { isBlocked: ends.isBlocked },
+    if (deletion._tag === "Deleted") {
+      expect(deletion).toMatchObject({ result: ends.result, unasked: ends.unasked ?? [] });
+    } else {
+      expect(deletion.isBlocked).toBe(ends.isBlocked);
+      expect(deletion.problems.map(({ hostId }) => hostId)).toEqual(ends.names);
+    }
+  });
+
+  it("says why a machine could not look for the VM", () => {
+    const problems = [{ hostId: laptop, error: cannotLook("key-missing") }];
+    expect(vmDeleteProblemsText(problems, () => "Laptop")).toBe(
+      "Laptop: No Boat API key is saved.",
     );
+  });
+
+  it("takes the word of the server for who owns the VM, then what the client knows", async () => {
+    const [first, second] = [ThreadId.make("first"), ThreadId.make("second")];
+    const at = (time: string) => DateTime.makeUnsafe(time);
+    const listed = [
+      { id: second, createdAt: at("2026-01-02T00:00:00.000Z") },
+      { id: first, createdAt: at("2026-01-01T00:00:00.000Z") },
+    ];
+    const owns = (threadId: ThreadId, known: ThreadId | null, server: ThreadId | null) =>
+      ownsVm({ threadId, known, listed, readOwner: async () => server });
+    expect(await owns(second, first, second)).toBe(true);
+    // No machine is connected, so the delete stops and says so.
+    expect(await owns(first, first, null)).toBe(true);
+    expect(await owns(second, first, null)).toBe(false);
+    expect(await owns(first, null, null)).toBe(false);
   });
 });
 
