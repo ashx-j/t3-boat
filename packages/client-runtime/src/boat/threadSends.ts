@@ -411,7 +411,7 @@ export function createSentThreadAtoms<E>(input: {
     }),
   );
 
-  /** The thread's row with its copy. Null when no copy counts, `archived` when it has no row. */
+  /** The thread's row with its copy. Null when no copy counts. The lists leave an archived one out. */
   const copiedShellAtom = Atom.family((environmentId: EnvironmentId) =>
     Atom.make((get) => {
       const copy = get(sends.copyAtom(environmentId))?.copy;
@@ -421,7 +421,10 @@ export function createSentThreadAtoms<E>(input: {
         snapshot?.threads.find(({ id }) => id === copy.threadId) ??
         get(threadShellAtom(environmentId));
       if (row !== null && row.id !== copy.threadId) return null;
-      if (copy.archivedAt && (row === null || !isNewerThanCopy(row, copy))) return "archived";
+      const isNewer = row !== null && isNewerThanCopy(row, copy);
+      if (copy.archivedAt && !isNewer) {
+        return { ...withThreadCopy(row, copy), archivedAt: DateTime.makeUnsafe(copy.archivedAt) };
+      }
       // The VM once listed it, and then the user archived, settled or deleted it there.
       const isPutAway =
         row === null && snapshot !== null && get(input.arrivedAtom).includes(copy.threadId);
@@ -448,19 +451,18 @@ export function createSentThreadAtoms<E>(input: {
     Atom.make((get): OrchestrationV2ShellSnapshot | null => {
       const snapshot = get(input.snapshotAtom(environmentId));
       const isAway = get(isAwayAtom(environmentId));
-      const copied = isAway ? get(copiedShellAtom(environmentId)) : null;
-      const thread =
-        copied === null || copied === "archived" ? get(threadShellAtom(environmentId)) : copied;
+      const copied = get(copiedShellAtom(environmentId));
+      // The VM lists no archived thread. The row stays, so that one shows at once when it comes back.
+      const counts =
+        isAway || (copied?.archivedAt && !snapshot?.threads.some(({ id }) => id === copied.id));
+      const thread = (counts ? copied : null) ?? get(threadShellAtom(environmentId));
       if (!isAway && thread === null) return snapshot;
-      const copiedId = get(sends.copyAtom(environmentId))?.copy.threadId;
       const threads = [
         ...(snapshot?.threads.filter(({ id }) => id !== thread?.id) ?? []),
         ...(thread === null ? [] : [thread]),
       ].filter(
-        ({ id }) =>
-          (copied !== "archived" || id !== copiedId) &&
-          // The VM is not there to take a deleted one off its list.
-          !(isAway && get(sends.deletedAtom).includes(id)),
+        // The VM is not there to take a deleted one off its list.
+        ({ id }) => !(isAway && get(sends.deletedAtom).includes(id)),
       );
       if (snapshot === null && threads.length === 0) return null;
       return {

@@ -59,6 +59,12 @@ const canSortWhileAway = (
   );
 };
 
+/** These wake the machine themselves, with the thread already where the user put it. */
+const WAKES_ITSELF: ReadonlyArray<unknown> = [
+  threadEnvironment.archive,
+  threadEnvironment.unarchive,
+];
+
 /**
  * Wakes the machine of a thread before `command` goes to it. Null once it is ready, or the failure.
  * A change of where the thread is listed mostly waits instead.
@@ -68,7 +74,9 @@ export function wakeForCommand(
   command: unknown,
 ) {
   const { environmentId } = target;
-  return !canWake(environmentId) || canSortWhileAway(environmentId, target, command)
+  return !canWake(environmentId) ||
+    WAKES_ITSELF.includes(command) ||
+    canSortWhileAway(environmentId, target, command)
     ? null
     : awaitSleepingMachine(environmentId);
 }

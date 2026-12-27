@@ -1,5 +1,9 @@
 import { useAtomValue } from "@effect/atom-react";
 import {
+  type ArchivedVm,
+  createCloudArchiveAtoms,
+} from "@t3tools/client-runtime/boat/archived-threads";
+import {
   presentThreadShell,
   scopeProject,
   type EnvironmentProject,
@@ -13,30 +17,48 @@ import {
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedProjectRef, ScopedThreadRef } from "@t3tools/contracts/environment";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
 
+import { threadSends } from "../boat/threadSends";
 import { orchestrationEnvironment } from "../state/orchestration";
 import { serverEnvironment } from "../state/server";
-import { environmentThreadShells } from "../state/threads";
+import { environmentThreadShells, sentThreads } from "../state/threads";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 
-function archivedSnapshotAtom(environmentId: EnvironmentId) {
+function serverArchiveAtom(environmentId: EnvironmentId) {
   return orchestrationEnvironment.archivedShellSnapshot({
     environmentId,
     input: {},
   });
 }
 
+const { archiveAtom: archivedSnapshotAtom, vmsAtom } = createCloudArchiveAtoms({
+  sends: threadSends,
+  snapshotAtom: sentThreads.snapshotAtom,
+  archiveAtom: serverArchiveAtom,
+});
+
+/** An archived cloud thread has a row as well, which only counts once it is back from the archive. */
+const liveThreadRefsAtom = Atom.make((get) => {
+  const vms = get(vmsAtom);
+  return get(environmentThreadShells.threadRefsAtom).filter(
+    (ref) =>
+      !vms.has(ref.environmentId) ||
+      get(environmentThreadShells.threadShellAtom(ref))?.archivedAt === null,
+  );
+});
+
 const archivedSnapshotsAtom = createArchivedThreadSnapshotsAtomFamily({
   getSnapshotAtom: archivedSnapshotAtom,
   hiddenThreadTagsAtom: serverEnvironment.hiddenThreadTagsAtom,
   hiddenThreadKeysAtom: environmentThreadShells.hiddenThreadKeysAtom,
-  liveThreadRefsAtom: environmentThreadShells.threadRefsAtom,
+  liveThreadRefsAtom,
   anyEnvironmentHidingAtom: environmentThreadShells.anyEnvironmentHidingAtom,
   labelPrefix: "web:archived-thread-snapshots",
 });
 
 export function refreshArchivedThreadsForEnvironment(environmentId: EnvironmentId): void {
-  appAtomRegistry.refresh(archivedSnapshotAtom(environmentId));
+  appAtomRegistry.refresh(serverArchiveAtom(environmentId));
 }
 
 function readArchivedSnapshot(environmentId: EnvironmentId) {
@@ -75,21 +97,29 @@ export function readArchivedProjects(
 }
 
 export function useArchivedThreadSnapshots(environmentIds: ReadonlyArray<EnvironmentId>): {
-  readonly snapshots: ReadonlyArray<ArchivedSnapshotEntry>;
+  /** With those of the cloud threads that these environments started. `vm` is null for the others. */
+  readonly snapshots: ReadonlyArray<ArchivedSnapshotEntry & { readonly vm: ArchivedVm | null }>;
   readonly error: string | null;
   readonly isLoading: boolean;
   readonly refresh: () => void;
 } {
-  const environmentKey = makeArchivedThreadsEnvironmentKey(environmentIds);
+  const vms = useAtomValue(vmsAtom);
+  const shownIds = [
+    ...environmentIds,
+    ...[...vms].flatMap(([vmId, { homeId }]) => (environmentIds.includes(homeId) ? [vmId] : [])),
+  ];
+  const environmentKey = makeArchivedThreadsEnvironmentKey(shownIds);
   const result = useAtomValue(archivedSnapshotsAtom(environmentKey));
   const refresh = () => {
-    for (const environmentId of environmentIds) {
-      appAtomRegistry.refresh(archivedSnapshotAtom(environmentId));
-    }
+    for (const environmentId of shownIds) refreshArchivedThreadsForEnvironment(environmentId);
   };
 
   return {
     ...result,
+    snapshots: result.snapshots.map((entry) => ({
+      ...entry,
+      vm: vms.get(entry.environmentId) ?? null,
+    })),
     refresh,
   };
 }

@@ -36,6 +36,7 @@ import { environmentCatalog } from "../connection/catalog";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { isDesktopLocalConnectionTarget } from "../connection/desktopLocal";
 import { connectionAtomRuntime } from "../connection/runtime";
+import { awaitSleepingMachine } from "./machineSleep";
 import { serverEnvironment } from "./server";
 import { environmentShell } from "./shell";
 import { environmentPresentations } from "./presentation";
@@ -60,6 +61,11 @@ const threadCommands = createThreadEnvironmentAtoms(
   sentThreads.snapshotAtom,
   environmentShell.commandHistoryAtom,
   sentThreads.awayThreadAtom,
+  (environmentId) =>
+    Effect.flatMap(
+      Effect.promise(() => awaitSleepingMachine(environmentId)),
+      (failure) => (failure === null ? Effect.void : Effect.failCause(failure.cause)),
+    ),
 );
 const environmentThreads = createCopiedThreadAtoms({
   copyAtom: threadSends.copyAtom,

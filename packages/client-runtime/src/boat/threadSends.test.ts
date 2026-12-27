@@ -1,6 +1,7 @@
 import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { BoatThreadCopy, BoatThreadSend } from "@t3tools/contracts/boat";
 import type {
+  OrchestrationV2ArchivedShellSnapshot,
   OrchestrationV2ShellSnapshot,
   OrchestrationV2ThreadFamily,
   OrchestrationV2ThreadShell,
@@ -24,6 +25,7 @@ import {
 import type { EnvironmentCatalogState } from "../state/connections.ts";
 import type { EnvironmentShellState } from "../state/shell.ts";
 import { v2ThreadShell } from "../state/orchestrationV2TestFixtures.ts";
+import { createCloudArchiveAtoms } from "./archivedThreads.ts";
 import type { CloudThreadCopies } from "./threadCopies.ts";
 import { createSentThreadAtoms, createThreadSendAtoms } from "./threadSends.ts";
 import { isThreadMachine } from "./threadMachines.ts";
@@ -157,9 +159,15 @@ function setUp() {
   });
   registry.mount(threads.snapshotAtom(vmId));
   registry.mount(threads.arrivedIdsAtom);
+  const archives = createCloudArchiveAtoms({
+    sends,
+    snapshotAtom: threads.snapshotAtom,
+    archiveAtom: () => Atom.make(AsyncResult.initial<OrchestrationV2ArchivedShellSnapshot>(true)),
+  });
   return {
     registry,
     sends,
+    archives,
     set: registry.set.bind(registry),
     atoms: {
       catalogAtom,
@@ -278,15 +286,42 @@ describe("a finished thread with a copy", () => {
   });
 
   it("is where the user put it on the VM", () => {
-    const { atoms, set, threads } = setUp();
+    const { atoms, pair, set, threads } = setUp();
     set(atoms.listAtom, listOf({ ...row, pinnedAt: row.updatedAt }));
     set(atoms.copiesAtom, copiesOf({ settledAt: copy.savedAt }));
     // An absent field is unknown, so the pin stays.
     expect(threads()).toMatchObject([{ settledOverride: "settled", pinnedAt: row.updatedAt }]);
     set(atoms.copiesAtom, copiesOf({ settledAt: null, pinnedAt: null }));
     expect(threads()).toMatchObject([{ settledOverride: null, pinnedAt: null }]);
+    // The lists leave it out by that date, and Settings shows it.
+    const archivedAt = DateTime.makeUnsafe(copy.savedAt);
     set(atoms.copiesAtom, copiesOf({ archivedAt: copy.savedAt }));
-    expect(threads()).toEqual([]);
+    expect(threads()).toMatchObject([{ archivedAt }]);
+    pair();
+    set(atoms.statusAtom, "live");
+    set(atoms.listAtom, listOf());
+    expect(threads()).toMatchObject([{ archivedAt }]);
+    set(atoms.listAtom, listOf({ ...row, archivedAt: null }));
+    expect(threads()).toMatchObject([{ archivedAt: null }]);
+  });
+
+  it("is in the archive of the machine that started it, also once its VM is gone", () => {
+    const { archives, atoms, registry, set } = setUp();
+    const titles = () =>
+      AsyncResult.getOrElse(registry.get(archives.archiveAtom(vmId)), () => null)?.threads.map(
+        ({ projectId: id, title }) => ({ id, title }),
+      );
+    set(atoms.copiesAtom, copiesOf());
+    expect(titles()).toEqual([]);
+    for (const disk of ["kept", "expired"] as const) {
+      set(atoms.copiesAtom, copiesOf({ disk, archivedAt: copy.savedAt }));
+      expect(titles()).toEqual([{ id: projectId, title: copy.title }]);
+      expect(registry.get(archives.vmsAtom).get(vmId)).toEqual({
+        homeId: hostId,
+        label: "Cloud",
+        isGone: disk === "expired",
+      });
+    }
   });
 
   it("can be marked as read without the VM", () => {

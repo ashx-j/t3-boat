@@ -3,7 +3,10 @@ import { createMachineSleepAtoms } from "@t3tools/client-runtime/state/machine-s
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import * as Cause from "effect/Cause";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
+import { getMessages } from "gt-react";
 
 import { openThreadVm } from "../boat/connectThreadVms";
 import { connectionAtomRuntime } from "../connection/runtime";
@@ -73,8 +76,12 @@ async function connectMachine(environmentId: EnvironmentId) {
         readEnvironmentScopeDenied(environmentId, AuthOrchestrationOperateScope),
       timeoutMs: PERMISSION_TIMEOUT_MS,
     });
+    return result;
   }
-  return result;
+  const problem = connectionOf(environmentId)?.sleep?.wakeProblem;
+  return problem
+    ? AsyncResult.failure(Cause.fail(new Error(problem(await getMessages()))))
+    : result;
 }
 
 /**

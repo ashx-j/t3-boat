@@ -978,6 +978,8 @@ Proposed:
   delete its copy. Deleting a thread that shares its VM with others leaves the VM in the client's list.
 - With copies on several machines the newest counts. The page stays with the machine it reads from as
   long as that one is connected and has no older copy than the others, because a change reloads it.
+- An archived thread keeps a row with its date in the client's list of the VM, from the copy. The lists
+  leave such rows out, and "Unarchive" shows it at once by taking the date away.
 - The time of Boat's last list changes at least every 5 minutes. The server sends it without the list, so that
   nothing in the sidebar renders again for it.
 - While a VM is away, the client itself remembers what the user has read there. The VM keeps the last

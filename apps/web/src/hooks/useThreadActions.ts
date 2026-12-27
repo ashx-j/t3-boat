@@ -52,7 +52,7 @@ import { environmentServerConfigsAtom } from "../state/server";
 import { isScratchProject } from "@t3tools/client-runtime/state/projects";
 import { orchestrationEnvironment } from "../state/orchestration";
 import { projectEnvironment } from "../state/projects";
-import { awaitSleepingMachine } from "../state/machineSleep";
+import { awaitSleepingMachine, readIsMachineAway } from "../state/machineSleep";
 import { readCanChangeThread, readSupportsThreadActions } from "../state/threadWake";
 import { threadEnvironment } from "../state/threads";
 import { vcsEnvironment } from "../state/vcs";
@@ -389,12 +389,16 @@ function unsentThreadFailure({ environmentId }: ScopedThreadRef, m: M) {
 
 export function useThreadActions() {
   const m = useMessages();
-  const archiveThreadMutation = useOrchestrationCommand(threadEnvironment.archive, {
-    reportFailure: false,
-  });
-  const unarchiveThreadMutation = useOrchestrationCommand(threadEnvironment.unarchive, {
-    reportFailure: false,
-  });
+  const archiveThreadMutation = useOrchestrationCommand(
+    threadEnvironment.archive,
+    { reportFailure: false },
+    readCanChangeThread,
+  );
+  const unarchiveThreadMutation = useOrchestrationCommand(
+    threadEnvironment.unarchive,
+    { reportFailure: false },
+    readCanChangeThread,
+  );
   const deleteThreadMutation = useOrchestrationCommand(threadEnvironment.delete, {
     reportFailure: false,
   });
@@ -533,6 +537,15 @@ export function useThreadActions() {
     const shouldNavigateToDraft =
       currentRouteThreadRef?.threadId === threadRef.threadId &&
       currentRouteThreadRef.environmentId === threadRef.environmentId;
+    const openDraftInstead = () =>
+      settlePromise(() =>
+        handleNewThread(
+          readNewThreadProjectRef(scopeProjectRef(thread.environmentId, thread.projectId)),
+        ),
+      );
+    // A machine that wakes takes too long to move the user only then.
+    const leavesFirst = shouldNavigateToDraft && readIsMachineAway(threadRef.environmentId);
+    if (leavesFirst) await openDraftInstead();
     let navigatedDuringArchive = false;
     // The missing-thread redirect can replace this entry before the reply arrives; any other
     // history action while the archive is pending is the user's own choice, which must win.
@@ -562,12 +575,8 @@ export function useThreadActions() {
       failureTitle: msg("Failed to undo archive"),
     });
 
-    if (shouldNavigateToDraft && !navigatedDuringArchive) {
-      const navigationResult = await settlePromise(() =>
-        handleNewThread(
-          readNewThreadProjectRef(scopeProjectRef(thread.environmentId, thread.projectId)),
-        ),
-      );
+    if (shouldNavigateToDraft && !leavesFirst && !navigatedDuringArchive) {
+      const navigationResult = await openDraftInstead();
       if (navigationResult._tag === "Failure") {
         return navigationResult;
       }

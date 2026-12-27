@@ -166,8 +166,8 @@ design.md has the decisions under "Sending a thread".
   - [ ] After a lost connection, a message waits for its VM without an end, and a reload brings its text
         back. Sent again it gets a new id, so it runs twice if the VM had it. A remote machine without
         Boat has the same gap, so the fix belongs into T3's composer.
-  - [ ] A second "Archive" or "Delete" while the first one still wakes the VM shows an error and
-        loses the undo notice.
+  - [x] "Archive" hides the thread before its VM wakes, so nobody archives it twice. The same for its
+        undo. The thread comes back with the reason when the VM does not wake.
   - [x] A picture that waits in the composer of a sleeping thread does not wake the VM.
   - [ ] With 2 machines that hold the key, archived threads of one that is offline come back until
         their VMs are awake. `startSavingArrivedThreads` forgets ids of a machine without an answer.
@@ -204,8 +204,9 @@ that never paired with the VM. design.md has the decisions under "Finished threa
       decides between the client's own messages and the copy, and `threadSends.ts` puts both into the
       lists. On the web `threadCopyNotice.tsx` says what is wrong with a copy, `VmOnly.tsx` what only the
       VM has, and `GoneThreadBar.tsx` takes the composer's place once the VM is gone.
-  - Not there yet: archived threads whose VM is away are missing in Settings, because that page asks
-    each connected machine.
+  - [x] Settings shows the archived threads of VMs that are away. `archivedThreads.ts` in client-runtime
+        takes them from the copies. A VM's other threads are only there while it is connected.
+  - Not done: a reload while the VM wakes for an archive or its undo can lose the change.
   - With more than 100 copies the client reads the older ones once per session, so it misses what another
     client deletes among them, and a reload can show "Thread unavailable" for a moment.
   - The saved list of threads that arrived loses entries while a machine still connects, and 2 windows
