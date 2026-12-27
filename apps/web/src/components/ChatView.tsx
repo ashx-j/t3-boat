@@ -3341,7 +3341,9 @@ export default function ChatView(props: ChatViewProps) {
             ),
           ]
         : [];
-    const systemItems = cloudSend.isUnsent ? [] : systemComposerBannerItems;
+    const systemItems = cloudSend.isUnsent
+      ? []
+      : [...cloudSend.agentFilesNotice, ...systemComposerBannerItems];
     if (!localCheckoutBranchMismatch || !showBranchMismatchBanner || !activeBranchMismatchKey) {
       return [
         ...feedbackBannerItems,

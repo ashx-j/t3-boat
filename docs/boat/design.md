@@ -286,16 +286,25 @@ Decided:
   files of two machines.
 - The label `t3.agent-source` on the template holds the environment id of that machine, so every
   machine reads the same answer from Boat and changing it boots nothing. Without the label, nobody
-  hands over anything. "Set up cloud" does not name a source until the page says what goes along.
+  hands over anything. "Set up cloud" ends with that choice on the page, and it is off until the user
+  makes it.
 - The label alone is not enough, because everybody with access to the Boat account can set it. The
   machine also keeps its own user's agreement on its disk. The agreement ends with another Boat key,
   also when the key is a reference to a secret store and only the secret behind it changed. It also ends
   once another machine became the source, even if the label names this one again by the time this one
-  looks. A random value for each agreement, in a second label and in the file, tells those apart.
+  looks. A random value for each agreement, in a second label and in the file, tells those apart. The
+  file then keeps the reason, so the page can say why it is off.
 - The source hands its files over through exec while a new VM clones the project, and the VM counts as
   ready only after that. A VM that wakes gets newer ones in the background, so the wake does not wait.
-- **Every agent on a VM can read everything that was handed over, MCP secrets included.** The page has
-  to say so before the user names a source.
+- **Every agent on a VM can read everything that was handed over, MCP secrets included.** The page
+  says so and lists what goes along, and nobody can turn it on before that list is there.
+- In a Boat organization, teammates can open a VM that has none of its creator's personal logins, and so
+  read what was handed over. With the user's Claude or Codex login on it, a VM is private.
+- The arguments of an MCP server that is a command show up in Boat's process records for up to 7 days.
+  A secret for it belongs in an environment variable, and one for a remote server in a header.
+- What T3 brought goes away again. If no machine is the source, a wake takes back what a hand-over put
+  on that VM, and a wake also brings the current T3 settings. A removed or replaced MCP secret so
+  leaves every VM the next time it wakes. A server that somebody added on the VM stays.
 - What travels is a list of folders in the agents' homes and of keys. Whatever else is there stays
   behind, also a kind of file that a later version of an agent adds. A skill is a folder with anything
   in it, so in a skill everything goes except what looks private. That is a guess from names and text, and no
@@ -349,12 +358,50 @@ Proposed:
   disabled skills and servers, the names of custom models, the instruction texts and the project's
   override. An MCP server that is a command goes with its command, arguments and variables. Nothing of
   the agents' own settings goes except the custom models: no program path, home folder, variable or key. The VM
-  gets the servers that count for the thread's project as its own, and loses those that an earlier
-  delivery of the same thread brought and that no longer count. They are
-  those at the start of the thread, and a wake does not refresh them. MCP servers at a local or private
+  gets the servers that count for the thread's project as its own. MCP servers at a local or private
   address stay behind. A sign-in to an MCP server through the browser does not travel either.
-- A hand-over that fails does not stop the thread. The start says `agentFilesMissing`, and the next wake
-  tries again. The send says `agentSettingsMissing` if the settings did not arrive, which nothing repeats. An agent without the user's files is more useful than none.
+- A wake brings those settings through a session, with the same calls as a delivery. Writing them
+  through exec's standard input was rejected. T3 on the VM runs by then and writes the same settings
+  file, and it keeps the secrets of MCP servers in a store of its own, so a script would have to repeat
+  how it does both. The session costs a sign-in, so T3 first asks a small list on the VM through exec
+  whether anything differs.
+- That list has the names of the MCP servers that T3 brought, each with a checksum of the version that
+  arrived. As long as the source does not change a server, an edit on the VM stays. Once the source
+  changes or removes it, or sharing ends, T3 replaces or removes it, edited or not. Otherwise an old
+  secret could stay on a VM for good. A server that was on the VM before one of that name came from the
+  source is never touched.
+- T3 writes a name into the list before the settings change, so a change that was cut short is repeated
+  and leaves no server without an owner. The price is a rare case. If a new server did not arrive and
+  somebody adds one of the same name on that VM before the next wake, T3 takes it for its own. To
+  tell the two apart it would have to compare what they look like.
+- One lock for each VM covers every change of it, of the files and of the settings, by a delivery and by
+  a wake. Whoever has the lock asks for the source only then. So the last change that runs follows
+  the user's last decision, and an older one cannot overwrite it.
+- The list on the VM decides only what T3 replaces or removes there. An agent on the VM can change it, so
+  it never decides what the source sends. That is also why nobody believes the VM about its project, whose MCP servers can have secrets. The fork request has a variable whose name stands for the
+  project, and Boat lists the names of variables, which a VM cannot change. A VM from before that
+  variable gets the files when it wakes, and no settings, which the thread says. A delivery asks for the
+  same proof before it signs in, because the VM could also claim the id of a thread that has no VM yet.
+  Taking back needs no such proof.
+- Apart from MCP servers, the settings of the source replace what somebody changed on the VM, once
+  they differ from the last ones that arrived.
+- A hand-over that fails does not stop the thread, because an agent without the user's files is more
+  useful than none. The cloud state has a list `agentFilesProblems` with those VMs, the thread says it,
+  and the next wake tries again. What could not be taken back is a case of its own with a stronger note,
+  because the user relies on it. The list is in memory. After a restart of the server, the thread says
+  nothing until the next wake that fails.
+- Only the source changes a VM when it wakes, or any machine if there is no source. A client therefore
+  wakes a VM through the source if that is connected. Otherwise it takes any machine with the key, and
+  nothing changes on that wake.
+- An agreement that cannot be read, or a Boat key whose store is locked, is not a withdrawal. VMs stay as
+  they are until the answer is clear, and the page still shows the machine as the source. The same goes
+  for a Boat that gives no answer. The thread then says that something is missing or still there, going by
+  the last clear answer. Somebody who never shared anything sees nothing.
+- Without a template there is no label. The source is then unclear while this machine has an agreement,
+  and nobody once that is gone, so the user can still end the sharing.
+- The template's label and the agreement are read and changed under one lock. An answer of Boat from
+  before the user turned sharing on would otherwise end the new agreement.
+- A VM that is awake keeps what it has until it sleeps and wakes. Nothing runs on a timer for this.
 - The list on the VM is written before the files and again after them. The version of the set goes in
   last, so a hand-over that was cut short is repeated. Until then the list keeps the last finished
   checksum of a file apart from the pending one, or a repeat could not tell whose change is newer.
@@ -390,9 +437,10 @@ Proposed:
   `t3 thread start` through exec was rejected because it takes no attachments, no modes and no ids
   to recognise a repeat by.
 - It gets in with a session that it creates through exec, with the right to read and run threads
-  and nothing else. The source of the agent files also gets the right to change settings. The session stays in memory and is revoked after the delivery. If the machine
-  dies in between, the session ends by itself, 5 minutes after it was made plus time for the
-  uploads. Boat keeps what a command printed for 24 hours, so the short life matters.
+  and nothing else. If the VM's settings may have to change, it also gets the right to do that. The session
+  stays in memory and is revoked after the delivery. If the machine dies in between, the session ends
+  by itself, 5 minutes after it was made plus time for the uploads. Boat keeps what a command printed
+  for 24 hours, so the short life matters.
 - A pending send is a folder with a manifest and copies of the attachments, not a table. A migration
   number of this fork would collide with upstream's next one. The folder gets its final name in one
   rename, so a crash leaves a whole send or none. The manifest has a version, and local work that

@@ -1,21 +1,27 @@
-import { type ProjectId } from "@t3tools/contracts/baseSchemas";
-import { BoatThreadVmError, type BoatAgentFiles } from "@t3tools/contracts/boat";
+import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
+import {
+  BoatThreadVmError,
+  type BoatAgentFiles,
+  type BoatAgentFilesProblem,
+  type BoatAgentFilesProblemKind,
+} from "@t3tools/contracts/boat";
 import {
   defaultInstanceIdForDriver,
   ProviderDriverKind,
 } from "@t3tools/contracts/providerInstance";
-import type { ServerConfig as VmServerConfig } from "@t3tools/contracts/server";
 import {
   ClaudeSettings,
   CodexSettings,
+  DEFAULT_SERVER_SETTINGS,
   type ServerSettings as ServerSettingsValue,
-  type ServerSettingsPatch,
 } from "@t3tools/contracts/settings";
 import { expandHomeVariable } from "@t3tools/provider-core/server/pathExpansion";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import * as Config from "effect/Config";
 import * as Context from "effect/Context";
+import * as DateTime from "effect/DateTime";
+import type * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
@@ -23,7 +29,13 @@ import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
+import type * as Scope from "effect/Scope";
+import * as Stream from "effect/Stream";
+import * as Struct from "effect/Struct";
+import * as SubscriptionRef from "effect/SubscriptionRef";
 import * as Digest from "effect/crypto/Digest";
+import * as SecureRandom from "effect/crypto/SecureRandom";
+import * as Hex from "effect/encoding/Hex";
 
 import * as ServerConfig from "../config.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
@@ -31,13 +43,32 @@ import { resolveClaudeHomePath } from "../provider/Drivers/ClaudeHome.ts";
 import { resolveCodexHomeLayout } from "../provider/Drivers/CodexHomeLayout.ts";
 import { rawAsset, runsFromSource } from "../rawAsset.ts";
 import * as ServerSettings from "../serverSettings.ts";
-import { encodeAgentFiles, packAgentFiles, toVmPaths, type AgentHomes } from "./AgentFilesPack.ts";
-import { agentSettingsPatch, reportAgentSettings } from "./AgentSettings.ts";
+import {
+  encodeAgentFiles,
+  encodeScriptInput,
+  KEEPS_NOTHING,
+  packAgentFiles,
+  toVmPaths,
+  type AgentHomes,
+} from "./AgentFilesPack.ts";
+import {
+  agentSettingsPatch,
+  modelsForVm,
+  reportAgentSettings,
+  serversForVm,
+} from "./AgentSettings.ts";
 import * as BoatApi from "./BoatApi.ts";
 import * as BoatTemplateVm from "./BoatTemplateVm.ts";
+import {
+  readVmConfig,
+  updateVmSettings,
+  type ThreadDeliveryError,
+  type VmClient,
+} from "./VmClient.ts";
 
-/** A thread does not wait longer for the files. It then starts without them. */
-const HAND_OVER_LIMIT = "90 seconds";
+/** A thread does not wait longer for either. It then starts without them. */
+const FILES_LIMIT = "90 seconds";
+const SETTINGS_LIMIT = "2 minutes";
 const COMMAND_TIMEOUT_SECONDS = 60;
 /** Both commands do the same when they run twice. */
 const COMMAND_RETRY = { schedule: Schedule.spaced("2 seconds"), times: 3 };
@@ -56,11 +87,56 @@ class AgentFilesScriptError extends Schema.TaggedError<AgentFilesScriptError>()(
 }
 
 const decodeOnVm = Schema.decodeUnknownEffect(
-  Schema.fromJsonString(Schema.Struct({ home: Schema.String, hash: Schema.NullOr(Schema.String) })),
+  Schema.fromJsonString(
+    Schema.Struct({
+      home: Schema.String,
+      hash: Schema.NullOr(Schema.String),
+      files: Schema.Number,
+    }),
+  ),
+);
+const decodeIsCurrent = Schema.decodeUnknownEffect(
+  Schema.fromJsonString(Schema.Struct({ isCurrent: Schema.Boolean })),
+);
+const decodeBegun = Schema.decodeUnknownEffect(
+  Schema.fromJsonString(
+    Schema.Struct({
+      fromSource: Schema.Array(Schema.Boolean),
+      isUnchanged: Schema.Array(Schema.Boolean),
+    }),
+  ),
 );
 const decodeClaudeSettings = Schema.decodeUnknownOption(ClaudeSettings);
 const decodeCodexSettings = Schema.decodeUnknownOption(CodexSettings);
+/** Raise it when the same settings would be written differently, so that every VM gets them again. */
+const SETTINGS_FORMAT = 1;
+/** Everything that a VM gets from these settings, before it is fitted to the VM. */
+const settingsBytes = (settings: ServerSettingsValue, projectId: ProjectId, homes: AgentHomes) => {
+  const vm = { settings: DEFAULT_SERVER_SETTINGS };
+  const patch = agentSettingsPatch(settings, projectId, homes, vm, []);
+  // The patch has the models only for the agents that a VM lists.
+  return new TextEncoder().encode(JSON.stringify([SETTINGS_FORMAT, patch, modelsForVm(settings)]));
+};
+/** By name. The script on the VM keeps a checksum of each version. */
+type ServerVersions = ReadonlyArray<readonly [name: string, version: string]>;
+const versionsOf = (servers: ServerSettingsValue["mcpServers"]): ServerVersions =>
+  Object.entries(servers).map(([name, server]) => [name, JSON.stringify(server)]);
+
+class UnconfirmedProjectError extends Schema.TaggedError<UnconfirmedProjectError>()(
+  "UnconfirmedProjectError",
+  {},
+) {
+  override get message(): string {
+    return "The cloud VM names another project than the one it was started for.";
+  }
+}
 const DEFAULT_CODEX_SETTINGS = Schema.decodeSync(CodexSettings)({});
+
+type Part = "files" | "settings";
+interface VmToChange {
+  readonly sandboxId: string;
+  readonly environmentId: EnvironmentId;
+}
 
 /** Gives cloud VMs the user's instructions, skills and tools, when this server is their source. */
 export class AgentFiles extends Context.Service<
@@ -69,17 +145,34 @@ export class AgentFiles extends Context.Service<
     /** What would travel from this server and what would stay, whether or not it is the source. */
     readonly report: Effect.Effect<BoatAgentFiles, BoatThreadVmError>;
     /**
-     * Brings the files of a running sandbox up to date. Does nothing when another server is the
-     * source or none is. False when it did not work, which the log explains.
+     * Brings the files of a running VM up to date. Takes them back when no server is the source, and
+     * does nothing when it is another one. The log and `problems` say when it did not work.
      */
-    readonly handOver: (sandboxId: string) => Effect.Effect<boolean>;
-    /** What to change in the settings of a thread's VM. Null when this server is not the source. */
-    readonly settingsFor: (
-      projectId: ProjectId,
-    ) => Effect.Effect<
-      ((vm: Pick<VmServerConfig, "settings" | "homeDirectory">) => ServerSettingsPatch) | null,
-      BoatThreadVmError
-    >;
+    readonly handOver: (
+      vm: VmToChange & {
+        /** Whether it was just forked, so that nothing on it can be from a source. */
+        readonly isNew: boolean;
+      },
+    ) => Effect.Effect<void>;
+    /** Whether `handOverSettings` can have something to do on this VM. */
+    readonly needsSettings: (environmentId: EnvironmentId) => Effect.Effect<boolean>;
+    /** The same as `handOver` for T3 Code's settings on a thread's VM. */
+    readonly handOverSettings: (
+      vm: VmToChange & {
+        /** The one that the VM works with. */
+        readonly projectId: ProjectId;
+        /** False if only the VM says that this is its project. It then gets nothing new. */
+        readonly isProjectConfirmed: boolean;
+        /** With a sign-in that may change settings. Runs only if the VM needs a change. */
+        readonly connect: Effect.Effect<
+          VmClient,
+          BoatThreadVmError | ThreadDeliveryError,
+          Scope.Scope
+        >;
+      },
+    ) => Effect.Effect<void>;
+    /** The VMs that are not up to date, as far as this server knows since it started. */
+    readonly problems: Stream.Stream<ReadonlyArray<BoatAgentFilesProblem>>;
   }
 >()("t3/boat/AgentFiles") {}
 
@@ -89,7 +182,9 @@ const make = Effect.gen(function* () {
   const settings = yield* ServerSettings.ServerSettingsService;
   const path = yield* Path.Path;
   const { devUrl } = yield* ServerConfig.ServerConfig;
-  const environmentId = yield* (yield* ServerEnvironment.ServerEnvironment).getEnvironmentId;
+  const ownId = yield* (yield* ServerEnvironment.ServerEnvironment).getEnvironmentId;
+  const random = yield* SecureRandom.SecureRandom;
+  const digest = yield* Digest.Digest;
   const context = yield* Effect.context<FileSystem.FileSystem | Path.Path | Digest.Digest>();
   const locks = yield* KeyedLock.make<string>();
   const homeOverride = yield* Config.String("T3_BOAT_AGENT_HOME").pipe(Config.option);
@@ -148,7 +243,98 @@ const make = Effect.gen(function* () {
     return { home, claude: claudeHome, codex: sharedHomePath };
   }, Effect.provide(context));
 
-  const isSource = Effect.map(templates.agentSource, (source) => source === environmentId);
+  /**
+   * What had nothing from a source when this server last looked, and no source was seen since. Only
+   * good enough to say nothing, because another machine can have shared something meanwhile.
+   */
+  const clean = new Set<string>();
+
+  /** Whose files VMs get. Without an answer from Boat nothing changes on a VM. */
+  const source = templates.agentSource.pipe(
+    Effect.map((source) => {
+      if (source === undefined) return "unknown";
+      if (source === null) return "none";
+      clean.clear();
+      return source === ownId ? "this" : "other";
+    }),
+    Effect.catch(({ failure }) =>
+      Effect.logWarning("Could not ask Boat for the source of the agent files", {
+        reason: failure.reason,
+      }).pipe(Effect.as("unknown" as const)),
+    ),
+  );
+
+  const problems = yield* SubscriptionRef.make<ReadonlyMap<EnvironmentId, BoatAgentFilesProblem>>(
+    new Map(),
+  );
+  const noteProblem = Effect.fn("AgentFiles.noteProblem")(function* (
+    environmentId: EnvironmentId,
+    part: Part,
+    problem: BoatAgentFilesProblemKind | null,
+  ) {
+    const now = DateTime.formatIso(yield* DateTime.now);
+    yield* SubscriptionRef.update(problems, (current) => {
+      const before: BoatAgentFilesProblem = current.get(environmentId) ?? {
+        environmentId,
+        since: now,
+      };
+      if ((before[part] ?? null) === problem) return current;
+      const { [part]: _earlier, ...others } = before;
+      const next = new Map(current);
+      if (problem !== null) next.set(environmentId, { ...others, [part]: problem, since: now });
+      else if (Object.keys(others).length > 2) next.set(environmentId, others);
+      else next.delete(environmentId);
+      return next;
+    });
+  });
+
+  const cleanKey = (environmentId: EnvironmentId, part: Part) => `${environmentId} ${part}`;
+
+  /** What is wrong with a VM while nobody can tell who the source is, going by the last answer. */
+  const problemWhileUnclear = (environmentId: EnvironmentId, part: Part) =>
+    Effect.map(templates.lastAgentSource, (last): BoatAgentFilesProblemKind | null => {
+      if (last === ownId) return "missing";
+      return last === "ended" && !clean.has(cleanKey(environmentId, part)) ? "not-removed" : null;
+    });
+
+  /**
+   * The only way to change a VM. One change runs after the other, and each asks for the source when
+   * its turn comes, so the last one to run follows the user's last decision.
+   */
+  const change = <E>(
+    { sandboxId, environmentId }: VmToChange,
+    part: Part,
+    limit: Duration.Input,
+    run: (from: "this" | "none") => Effect.Effect<void, E>,
+  ) =>
+    locks.withLock(
+      sandboxId,
+      Effect.gen(function* () {
+        const key = cleanKey(environmentId, part);
+        const from = yield* source;
+        if (from === "unknown") {
+          const problem = yield* problemWhileUnclear(environmentId, part);
+          if (problem !== null) yield* noteProblem(environmentId, part, problem);
+          return;
+        }
+        if (from === "other") return yield* noteProblem(environmentId, part, null);
+        const worked = yield* run(from).pipe(
+          Effect.timeout(limit),
+          Effect.as(true),
+          Effect.catchCause((cause) =>
+            Effect.logWarning("A cloud VM does not have what its source has", {
+              sandboxId,
+              part,
+              source: from,
+              cause,
+            }).pipe(Effect.as(false)),
+          ),
+        );
+        if (worked && from === "none") clean.add(key);
+        const problem = from === "this" ? "missing" : "not-removed";
+        yield* noteProblem(environmentId, part, worked ? null : problem);
+      }),
+    );
 
   const report = Effect.gen(function* () {
     const current = yield* readSettings;
@@ -169,7 +355,7 @@ const make = Effect.gen(function* () {
 
   const run = Effect.fn("AgentFiles.run")(function* (
     sandboxId: string,
-    action: "read" | "apply",
+    action: "read" | "apply" | "settings",
     stdin?: string,
   ) {
     const { exitCode, stderr, stdout, timedOut } = yield* boat
@@ -191,13 +377,15 @@ const make = Effect.gen(function* () {
     return yield* new AgentFilesScriptError({ exitCode, timedOut, systemError });
   });
 
-  const sync = Effect.fn("AgentFiles.sync")(function* (sandboxId: string) {
-    if (!(yield* isSource)) return;
+  const sync = Effect.fn("AgentFiles.sync")(function* (sandboxId: string, from: "this" | "none") {
     const homes = yield* findHomes(yield* readSettings);
     if (homes === null) return;
-    const pack = yield* packAgentFiles(homes).pipe(Effect.provide(context));
+    const pack =
+      from === "this"
+        ? yield* packAgentFiles(homes).pipe(Effect.provide(context))
+        : { files: [], hash: "", keeps: KEEPS_NOTHING };
     const onVm = yield* run(sandboxId, "read").pipe(Effect.flatMap(decodeOnVm));
-    if (onVm.hash === pack.hash) return;
+    if (from === "none" ? onVm.files === 0 : onVm.hash === pack.hash) return;
     yield* run(sandboxId, "apply", yield* encodeAgentFiles(pack, toVmPaths(homes, onVm.home)));
     yield* Effect.logInfo("A cloud VM has new agent files", {
       sandboxId,
@@ -205,26 +393,101 @@ const make = Effect.gen(function* () {
     });
   });
 
+  const keepSettings = Effect.fn("AgentFiles.keepSettings")(function* (
+    sandboxId: string,
+    input:
+      | { readonly step: "ask"; readonly sum: string | null }
+      | {
+          readonly step: "begin";
+          readonly id: string;
+          readonly onVm: ReadonlyArray<string>;
+          readonly servers: ServerVersions;
+        }
+      | {
+          readonly step: "finish";
+          readonly id: string;
+          readonly sum: string | null;
+          readonly servers: ServerVersions;
+        },
+  ) {
+    return yield* run(sandboxId, "settings", yield* encodeScriptInput(input));
+  });
+
+  /**
+   * A server stays as it is on the VM until the source changes or removes it, also when somebody
+   * edited it there. After that the source wins, so that an old secret leaves every VM. The VM's list
+   * has each server before the VM gets it, so a change that stops halfway leaves none without an owner.
+   */
+  const syncSettings = Effect.fn("AgentFiles.syncSettings")(function* (
+    {
+      sandboxId,
+      projectId,
+      isProjectConfirmed,
+      connect,
+    }: Parameters<AgentFiles["Service"]["handOverSettings"]>[0],
+    from: "this" | "none",
+  ) {
+    if (from === "this" && !isProjectConfirmed) return yield* new UnconfirmedProjectError();
+    const current = yield* readSettings;
+    const homes = yield* findHomes(current);
+    if (homes === null) return;
+    const wanted = from === "none" ? DEFAULT_SERVER_SETTINGS : current;
+    const sum =
+      from === "none"
+        ? null
+        : Hex.encode(
+            yield* digest
+              .digest(Digest.sha256, settingsBytes(wanted, projectId, homes))
+              .pipe(Effect.orDie),
+          );
+    const { isCurrent } = yield* keepSettings(sandboxId, { step: "ask", sum }).pipe(
+      Effect.flatMap(decodeIsCurrent),
+    );
+    if (isCurrent) return;
+
+    const client = yield* connect;
+    const vm = yield* readVmConfig(client);
+    const id = yield* random.uuidV4();
+    const onVm = Object.keys(vm.settings.mcpServers);
+    const servers = versionsOf(serversForVm(wanted, projectId, homes, vm));
+    const { fromSource, isUnchanged } = yield* keepSettings(sandboxId, {
+      step: "begin",
+      id,
+      onVm,
+      servers,
+    }).pipe(Effect.flatMap(decodeBegun));
+    const known = onVm.filter((_name, index) => fromSource[index]);
+    const patch = agentSettingsPatch(wanted, projectId, homes, vm, known);
+    const unchanged = servers.filter((_server, index) => isUnchanged[index]).map(([name]) => name);
+    yield* updateVmSettings(client, {
+      ...patch,
+      mcpServers: Struct.omit(patch.mcpServers ?? {}, unchanged),
+    });
+    const arrived = servers.filter(([name]) => Object.hasOwn(patch.mcpServers ?? {}, name));
+    yield* keepSettings(sandboxId, { step: "finish", id, sum, servers: arrived });
+  }, Effect.scoped);
+
   return AgentFiles.of({
     report,
-    handOver: Effect.fn("AgentFiles.handOver")((sandboxId) =>
-      locks.withLock(sandboxId, sync(sandboxId)).pipe(
-        Effect.timeout(HAND_OVER_LIMIT),
-        Effect.as(true),
-        Effect.catchCause((cause) =>
-          Effect.logWarning("A cloud VM did not get the agent files", { sandboxId, cause }).pipe(
-            Effect.as(false),
-          ),
-        ),
-      ),
-    ),
-    settingsFor: Effect.fn("AgentFiles.settingsFor")(function* (projectId) {
-      if (!(yield* isSource)) return null;
-      const current = yield* readSettings;
-      const homes = yield* findHomes(current);
-      if (homes === null) return null;
-      return (vm) => agentSettingsPatch(current, projectId, homes, vm);
+    handOver: Effect.fn("AgentFiles.handOver")(function* ({ isNew, ...vm }) {
+      if (isNew) {
+        clean.add(cleanKey(vm.environmentId, "files"));
+        clean.add(cleanKey(vm.environmentId, "settings"));
+      }
+      yield* change(vm, "files", FILES_LIMIT, (from) =>
+        from === "none" && isNew ? Effect.void : sync(vm.sandboxId, from),
+      );
     }),
+    needsSettings: Effect.fn("AgentFiles.needsSettings")(function* (environmentId) {
+      const from = yield* source;
+      if (from === "none") return !clean.has(cleanKey(environmentId, "settings"));
+      if (from !== "unknown") return from === "this";
+      return (yield* problemWhileUnclear(environmentId, "settings")) !== null;
+    }),
+    handOverSettings: Effect.fn("AgentFiles.handOverSettings")(function* (vm) {
+      yield* change(vm, "settings", SETTINGS_LIMIT, (from) => syncSettings(vm, from));
+    }),
+    problems: SubscriptionRef.changes(problems).pipe(Stream.map((all) => [...all.values()])),
   });
 });
 

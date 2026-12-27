@@ -4502,13 +4502,21 @@ const layerWsRpc = (
           [WS_METHODS.serverCheckSecretSource]: (input) => secretCheck.check(input.source),
           [WS_METHODS.boatAccount]: (input) => boatAccount.read(input),
           [WS_METHODS.boatSubscribe]: () =>
-            Stream.zipLatestWith(
+            Stream.zipLatestAll(
               boatTemplateVm.changes,
               boatThreadSends.changes,
-              (template, threads) => ({ template, ...threads }),
+              agentFiles.problems,
+            ).pipe(
+              Stream.map(([template, threads, agentFilesProblems]) => ({
+                template,
+                ...threads,
+                agentFilesProblems,
+              })),
             ),
           [WS_METHODS.boatSetUpTemplate]: (input) => boatTemplateVm.setUp(input),
-          [WS_METHODS.boatReadAgentFiles]: () => agentFiles.report,
+          [WS_METHODS.boatReadAgentFiles]: () =>
+            // The page also shows the source, which another machine can have changed.
+            Effect.andThen(Effect.forkDetach(boatTemplateVm.read), agentFiles.report),
           [WS_METHODS.boatSetAgentSource]: (input) => boatTemplateVm.setAgentSource(input),
           [WS_METHODS.boatStartThreadVm]: (input) => boatThreadVms.start(input),
           [WS_METHODS.boatPairThreadVm]: (input) => boatThreadVms.pair(input),

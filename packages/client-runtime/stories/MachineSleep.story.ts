@@ -35,10 +35,21 @@ const vm = Story.Host.define("env-vm", {
   label: "Cloud",
   httpBaseUrl: "https://vm.example.test",
 });
+const desktop = Story.Host.define("env-desktop", {
+  label: "Desktop",
+  httpBaseUrl: "http://192.168.1.2:3773",
+  capabilities: { repositoryIdentity: true, boat: true },
+});
 const threadId = ThreadId.make("thread-1");
 
-/** A cloud VM behind the user's laptop, which asks for its state and wakes it. */
-function cloud(name: string, options: { readonly hasKey?: boolean } = {}) {
+/**
+ * A cloud VM behind the user's laptop, which asks for its state and wakes it. With `hasDesktop` there
+ * is a second machine that can wake it, which gives cloud agents their files.
+ */
+function cloud(
+  name: string,
+  options: { readonly hasKey?: boolean; readonly hasDesktop?: boolean } = {},
+) {
   let power: BoatThreadVmPower["power"] = "awake";
   let holds = false;
   let wakeFails = false;
@@ -46,7 +57,7 @@ function cloud(name: string, options: { readonly hasKey?: boolean } = {}) {
   /** Resolves when a VM that was started elsewhere is up. */
   let booted: Deferred.Deferred<void> | undefined;
   let sent: Fiber.Fiber<boolean> | undefined;
-  const counts = { reads: 0, wakes: 0, sent: 0 };
+  const counts = { reads: 0, wakes: 0, sent: 0, desktopWakes: 0 };
   /** The command ids that reached the VM's server, and those that it carried out. */
   const received: Array<unknown> = [];
   const done = new Set<unknown>();
@@ -95,6 +106,49 @@ function cloud(name: string, options: { readonly hasKey?: boolean } = {}) {
           socket.sendExitSuccess(request.id, null);
         }),
       );
+      if (options.hasDesktop) {
+        for (const other of [host, state.host(desktop)]) {
+          other.setRpcHandler(WS_METHODS.boatSubscribe, ({ request, socket }) =>
+            Effect.sync(() => {
+              const template = {
+                status: "ready",
+                version: "1.0.0",
+                outdated: false,
+                agentSource: desktop.environmentId,
+              };
+              socket.sendChunk(request.id, [{ template, threadVms: [] }]);
+            }),
+          );
+        }
+        state.host(desktop).setRpcHandler(WS_METHODS.boatWakeThreadVm, ({ request, socket }) =>
+          Effect.sync(() => {
+            counts.desktopWakes += 1;
+            power = "awake";
+            Object.assign(state.host(vm).endpointBehavior(), {
+              httpSilent: false,
+              socketSilent: false,
+            });
+            socket.sendExitSuccess(request.id, null);
+          }),
+        );
+        yield* state.registry().register(
+          new BearerConnectionRegistration({
+            target: new BearerConnectionTarget({
+              environmentId: desktop.environmentId,
+              label: "Desktop",
+              connectionId: "desktop",
+            }),
+            profile: new BearerConnectionProfile({
+              connectionId: "desktop",
+              environmentId: desktop.environmentId,
+              label: "Desktop",
+              httpBaseUrl: state.host(desktop).httpBaseUrl,
+              wsBaseUrl: state.host(desktop).wsBaseUrl,
+            }),
+            credential: new BearerConnectionCredential({ token: "token" }),
+          }),
+        );
+      }
       const machine = state.host(vm);
       machine.setRpcHandler(ORCHESTRATION_V2_WS_METHODS.dispatchCommand, ({ request, socket }) =>
         Effect.sync(() => {
@@ -150,7 +204,7 @@ function cloud(name: string, options: { readonly hasKey?: boolean } = {}) {
     );
 
   return {
-    run: Story.make({ name, hosts: [laptop, vm] }),
+    run: Story.make({ name, hosts: [laptop, vm, ...(options.hasDesktop ? [desktop] : [])] }),
     ready: [
       setUp,
       Story.Client.setPlatformPrimary(laptop),
@@ -369,6 +423,20 @@ describe("A machine that can sleep", () => {
       Story.settle(),
       t.expectSleep({ power: "awake" }),
       t.expectSent({ arrivals: 1, ok: true }),
+    );
+  });
+
+  it.effect("wakes through the machine that gives cloud agents their files", () => {
+    const t = cloud("wake-through-source", { hasDesktop: true });
+    return t.run(
+      ...t.ready,
+      Story.Client.awaitConnected(desktop),
+      t.sleeps,
+      Story.advance("20 seconds"),
+      t.userAsks,
+      Story.advance("2 seconds"),
+      Story.Client.awaitConnected(vm, { minGeneration: 2 }),
+      t.expectCounts({ wakes: 0, desktopWakes: 1 }),
     );
   });
 

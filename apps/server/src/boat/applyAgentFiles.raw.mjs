@@ -1,7 +1,6 @@
 // Applies the user's agent files on a Boat VM. AgentFiles.ts runs this there through Boat's exec, so a
-// VM with an older T3 Code works too. T3_AGENT_FILES is `read`, which prints the home folder and the
-// hash of what is there, or `apply`, which takes the files from standard input. Boat keeps the output
-// for a day, so it never names a file.
+// VM with an older T3 Code works too. T3_AGENT_FILES names the action. Boat keeps the output for a day,
+// so it never names a file or a server. What has names comes from standard input.
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
@@ -10,6 +9,7 @@ import * as NodeZlib from "node:zlib";
 const home = process.env.HOME;
 const folder = NodePath.join(home, ".t3", "boat");
 const manifestFile = NodePath.join(folder, "agent-files.json");
+const settingsFile = NodePath.join(folder, "agent-settings.json");
 const TEMPORARY_PREFIX = "agent-files-";
 
 const readFile = (file) => {
@@ -150,6 +150,42 @@ const apply = ({ hash, files, keeps }) => {
   writeManifest({ hash, files: after });
 };
 
+/**
+ * Lists the MCP servers that the source brought into T3 Code's settings here. `servers` has the sum of
+ * the version that arrived for each name, or null while a change of it is not finished. The names are
+ * the source's, whatever somebody here makes of those servers. `sum` stands for the settings of the
+ * last change that finished, and `id` for the last change that began.
+ */
+const keepSettings = ({ step, id, sum, onVm, servers }) => {
+  const saved = JSON.parse(readFile(settingsFile) ?? "null");
+  if (step === "ask") return { isCurrent: (saved === null ? null : saved.sum) === sum };
+  const save = (next) => write(settingsFile, JSON.stringify(next), 0o600);
+  if (step === "begin") {
+    const known = new Map(Object.entries(saved?.servers ?? {}));
+    const fromSource = onVm.map((name) => known.has(name));
+    const isUnchanged = servers.map(([name, version]) => known.get(name) === sumOf(version));
+    const kept = new Set(servers.filter((_, index) => isUnchanged[index]).map(([name]) => name));
+    const others = new Set(onVm.filter((name) => !known.has(name)));
+    const names = new Set([...known.keys(), ...servers.map(([name]) => name)]);
+    const during = [...names]
+      .filter((name) => !others.has(name))
+      .map((name) => [name, kept.has(name) ? known.get(name) : null]);
+    save({ id, sum: "", servers: Object.fromEntries(during) });
+    return { fromSource, isUnchanged };
+  }
+  // A command of an older change can arrive after the next one began.
+  if (saved?.id !== id) return {};
+  if (sum === null) NodeFS.rmSync(settingsFile, { force: true });
+  else {
+    const arrived = servers.map(([name, version]) => [name, sumOf(version)]);
+    save({ id, sum, servers: Object.fromEntries(arrived) });
+  }
+  return {};
+};
+
+const readInput = () =>
+  JSON.parse(NodeZlib.gunzipSync(Buffer.from(NodeFS.readFileSync(0, "utf8"), "base64")));
+
 try {
   NodeFS.mkdirSync(folder, { recursive: true });
   // Of a command that was killed. Only one runs at a time.
@@ -157,9 +193,12 @@ try {
     if (name.startsWith(TEMPORARY_PREFIX)) NodeFS.rmSync(NodePath.join(folder, name));
   }
   if (process.env.T3_AGENT_FILES === "apply") {
-    apply(JSON.parse(NodeZlib.gunzipSync(Buffer.from(NodeFS.readFileSync(0, "utf8"), "base64"))));
+    apply(readInput());
+  } else if (process.env.T3_AGENT_FILES === "settings") {
+    console.log(JSON.stringify(keepSettings(readInput())));
   } else {
-    console.log(JSON.stringify({ home, hash: readManifest().hash }));
+    const { hash, files } = readManifest();
+    console.log(JSON.stringify({ home, hash, files: Object.keys(files).length }));
   }
 } catch (error) {
   console.error(`${error.syscall ?? error.name} ${error.code ?? ""}`);

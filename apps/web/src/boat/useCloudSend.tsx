@@ -37,6 +37,7 @@ import { waitForAtomValue } from "../state/waitForAtomValue";
 import type { ChatMessage } from "../types";
 import { isTakingBackAtom, takeBack } from "./takeBack";
 import { isCopyOnlyAtom, threadSends } from "./threadSends";
+import { useAgentFilesNotice } from "./useAgentFilesNotice";
 
 const LIST_TIMEOUT_MS = 5_000;
 
@@ -64,6 +65,7 @@ export function useCloudSend(threadRef: ScopedThreadRef) {
   const isCopyOnly = useAtomValue(isCopyOnlyAtom(environmentId));
   const hostId = useAtomValue(threadSends.hostAtom(environmentId));
   const start = useAtomValue(sentThreads.messageStartAtom(environmentId));
+  const agentFilesNotice = useAgentFilesNotice(environmentId);
   const hasConfig = useAtomValue(
     serverEnvironment.configValueAtom(environmentId),
     (config) => config !== null,
@@ -190,6 +192,7 @@ export function useCloudSend(threadRef: ScopedThreadRef) {
         };
 
   return {
+    agentFilesNotice,
     /** The VM does not have the thread yet, so there is nothing to load from it. */
     isUnsent,
     /** This client has not seen the thread on its VM yet, so nothing is known of its checkout. */

@@ -3,7 +3,12 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
-import { DEFAULT_SERVER_SETTINGS, type ServerSettings } from "@t3tools/contracts/settings";
+import { WS_METHODS } from "@t3tools/contracts/rpc";
+import {
+  DEFAULT_SERVER_SETTINGS,
+  type ServerSettings,
+  type ServerSettingsPatch,
+} from "@t3tools/contracts/settings";
 import * as SecretResolver from "@t3tools/secret-provider-core/server/SecretResolver";
 import { mcpServerStartsEagerly } from "@t3tools/shared/agentTools";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
@@ -11,10 +16,13 @@ import { applyServerSettingsPatch } from "@t3tools/shared/serverSettings";
 import * as ConfigProvider from "effect/ConfigProvider";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
+import * as Stream from "effect/Stream";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientResponse from "effect/http/HttpClientResponse";
@@ -26,9 +34,11 @@ import * as ServerSettingsService from "../serverSettings.ts";
 import { hasSecret, isLocalData, isLocalDataName, isSecretFileName } from "./agentFileSecrets.ts";
 import * as AgentFiles from "./AgentFiles.ts";
 import { packAgentFiles, toVmPaths } from "./AgentFilesPack.ts";
+import { AGENT_SOURCE_CONSENT_FILE } from "./agentSourceConsent.ts";
 import { agentSettingsPatch, reportAgentSettings } from "./AgentSettings.ts";
 import * as BoatApi from "./BoatApi.ts";
 import * as BoatTemplateVm from "./BoatTemplateVm.ts";
+import type { VmClient } from "./VmClient.ts";
 
 /** In everything that must stay behind. */
 const POISON = "must-stay-behind";
@@ -156,6 +166,12 @@ it.effect("takes the user's own files and nothing else out of the agents' folder
       ".claude/hooks/start.sh": "-> ../../dotfiles/claude/hooks/start.sh",
       "dotfiles/claude/todos/list.txt": POISON,
       ".claude/todos": "-> ../dotfiles/claude/todos",
+      "dotfiles/claude/memory/MEMORY.md": POISON,
+      ".claude/projects/notes/memory": "-> ../../../dotfiles/claude/memory",
+      // The user's own link, which makes nothing in it an agent's.
+      ".claude/dots": "-> ../dotfiles",
+      ".claude/output-styles": "-> ../dotfiles/styles",
+      "dotfiles/styles/short.md": "Short",
       "dotfiles/claude-old/history.jsonl": POISON,
       "dotfiles/claude-old/projects/app/memory/MEMORY.md": POISON,
       ".codex": "-> dotfiles/codex",
@@ -211,11 +227,13 @@ it.effect("takes the user's own files and nothing else out of the agents' folder
         ".claude/agents/reviewer.md",
         ".claude/commands/ship.md",
         ".claude/commands/team/standup.md",
+        ".claude/output-styles/short.md",
         ".claude/rules/web/css.md",
         ".claude/skills/deploy/SKILL.md",
         ".claude/skills/deploy/scripts/run.sh",
         ".claude/skills/dotfiles/SKILL.md",
         ".claude/skills/dotfiles/claude/output-style.txt",
+        ".claude/skills/dotfiles/styles/short.md",
         ".claude/skills/linked/SKILL.md",
         ".claude/skills/shared/SKILL.md",
         ".claude/skills/shared/data/chat.txt",
@@ -262,6 +280,7 @@ it.effect("takes the user's own files and nothing else out of the agents' folder
       "dotfiles/claude/statusline.sh: agent-data",
       "dotfiles/claude/hooks/start.sh: agent-data",
       "dotfiles/claude/todos: agent-data",
+      "dotfiles/claude/memory: agent-data",
       "dotfiles/codex: agent-data",
       "dotfiles/claude-old: agent-data",
       ".trash: hidden",
@@ -326,6 +345,11 @@ const settingsWith = (settings: Partial<ServerSettings>): ServerSettings => ({
   ...settings,
 });
 
+const httpServer = (name: string, enabled = true) => ({
+  enabled,
+  transport: { type: "http" as const, url: `https://${name}.example.com/mcp`, headers: [] },
+});
+
 const decodeCommand = Schema.decodeUnknownSync(
   Schema.Struct({
     command: Schema.String,
@@ -340,6 +364,8 @@ const layerVm = (input: {
   readonly agentHome: string;
   readonly commands: Array<string>;
   readonly templateLabels: Record<string, string>;
+  /** Boat refuses to answer when this is false. */
+  readonly onLook?: () => boolean;
 }) => {
   const readTemplate = () => ({
     id: "template",
@@ -356,10 +382,13 @@ const layerVm = (input: {
         Effect.gen(function* () {
           const sent = request.body.toJSON() as { readonly body: string };
           if (request.method === "PATCH") {
+            for (const label of Object.keys(input.templateLabels))
+              delete input.templateLabels[label];
             Object.assign(input.templateLabels, JSON.parse(sent.body).labels);
             return Response.json({ ok: true });
           }
           if (!request.url.endsWith("/sandboxes/box-1/commands")) {
+            if (input.onLook?.() === false) return Response.json({}, { status: 403 });
             return Response.json({ sandboxes: [readTemplate()] });
           }
           const { command, env, stdin } = decodeCommand(JSON.parse(sent.body));
@@ -391,8 +420,6 @@ const layerVm = (input: {
             label: Effect.succeed,
           }),
         ),
-        ServerSettingsService.layerTest({ boat: { apiKey: "boat_key" } }),
-        ServerConfig.layerTest(process.cwd(), { prefix: "t3-agent-files-" }),
         Layer.succeed(
           ServerEnvironment.ServerEnvironment,
           ServerEnvironment.ServerEnvironment.of({
@@ -410,6 +437,8 @@ const layerVm = (input: {
       ),
     ),
     Layer.provide(ProcessRunner.layer),
+    Layer.provideMerge(ServerSettingsService.layerTest({ boat: { apiKey: "boat_key" } })),
+    Layer.provideMerge(ServerConfig.layerTest(process.cwd(), { prefix: "t3-agent-files-" })),
     Layer.provideMerge(layerNode),
   );
 };
@@ -440,20 +469,23 @@ it.live("keeps a VM's files in step with the source, and leaves what somebody el
     const commands: Array<string> = [];
     const templateLabels: Record<string, string> = { "t3.role": "template" };
     const context = yield* Layer.build(layerVm({ vmHome, templateLabels, agentHome, commands }));
-    const handOver = Context.get(context, AgentFiles.AgentFiles).handOver("box-1");
+    const agentFiles = Context.get(context, AgentFiles.AgentFiles);
+    const templates = Context.get(context, BoatTemplateVm.BoatTemplateVm);
+    const environmentId = EnvironmentId.make("cloud-1");
+    const handOver = agentFiles.handOver({ sandboxId: "box-1", environmentId, isNew: false });
     const onVm = (file: string) =>
       fs.readFileString(`${vmHome}/.claude/${file}`).pipe(Effect.orElseSucceed(() => null));
 
-    yield* handOver;
     templateLabels["t3.agent-source"] = "server-2";
     yield* handOver;
+    assert.deepStrictEqual(commands, []);
     // Somebody else set it, and the user of this server never agreed.
     templateLabels["t3.agent-source"] = SERVER;
     yield* handOver;
-    assert.deepStrictEqual(commands, []);
+    assert.isNull(yield* onVm("skills/private-name/SKILL.md"));
 
-    yield* Context.get(context, BoatTemplateVm.BoatTemplateVm).setAgentSource({ enabled: true });
-    assert.isTrue(yield* handOver);
+    yield* templates.setAgentSource({ enabled: true });
+    yield* handOver;
     assert.strictEqual(
       yield* onVm("CLAUDE.md"),
       `Run ${vmHome}/.claude/x.sh, not ${agentHome}-old/x.sh`,
@@ -478,7 +510,7 @@ it.live("keeps a VM's files in step with the source, and leaves what somebody el
       ".claude/commands/b.md": "B, second version",
       ".claude/skills/private-name/notes": "A file now",
     });
-    assert.isTrue(yield* handOver);
+    yield* handOver;
     assert.isNull(yield* onVm("skills/gone/SKILL.md"));
     assert.strictEqual(yield* onVm("skills/gone/edited.md"), "Edited on the VM");
     assert.strictEqual(yield* onVm("commands/a.md"), "Edited on the VM");
@@ -494,21 +526,185 @@ it.live("keeps a VM's files in step with the source, and leaves what somebody el
       yield* fs.rename(`${agentHome}/.claude/${name}`, `${agentHome}/${name.replace("/", "-")}`);
       yield* writeTree(agentHome, { [`.claude/${name}`]: "-> nowhere" });
     }
-    assert.isTrue(yield* handOver);
+    yield* handOver;
     assert.strictEqual(yield* onVm("skills/private-name/SKILL.md"), "One");
     assert.strictEqual(yield* onVm("commands/b.md"), "B, second version");
     for (const name of unread) yield* fs.remove(`${agentHome}/.claude/${name}`);
     yield* writeTree(vmHome, { ".claude/skills/private-name/__pycache__/x.pyc": "Made here" });
-    assert.isTrue(yield* handOver);
+    yield* handOver;
     assert.isNull(yield* onVm("skills/private-name/SKILL.md"));
     assert.isNull(yield* onVm("commands/b.md"));
     // It comes back in spite of what its last run left there.
     yield* writeTree(agentHome, { ".claude/skills/private-name/SKILL.md": "Back" });
-    assert.isTrue(yield* handOver);
+    yield* handOver;
     assert.strictEqual(yield* onVm("skills/private-name/SKILL.md"), "Back");
+
+    yield* templates.setAgentSource({ enabled: false });
+    yield* handOver;
+    assert.isNull(yield* onVm("CLAUDE.md"));
+    assert.isNull(yield* onVm("skills/private-name/SKILL.md"));
+    assert.strictEqual(yield* onVm("skills/boat/SKILL.md"), "Boat's");
+    assert.strictEqual(yield* onVm("skills/gone/edited.md"), "Edited on the VM");
+    const before = commands.length;
+    yield* handOver;
+    assert.strictEqual(commands.length, before + 1);
 
     // Boat keeps commands and their output.
     assert.notInclude(commands.join("\n"), "private-name");
+  }).pipe(Effect.scoped, Effect.provide(layerNode)),
+);
+
+it.live("changes a VM's settings one after the other, and takes back what it brought", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const commands: Array<string> = [];
+    const templateLabels: Record<string, string> = { "t3.role": "template" };
+    const homes = { vmHome: yield* makeHome({}), agentHome: yield* makeHome({}) };
+    let looks = 0;
+    let isBoatUp = false;
+    const onLook = () => {
+      looks++;
+      return isBoatUp;
+    };
+    const context = yield* Layer.build(layerVm({ ...homes, templateLabels, commands, onLook }));
+    const agentFiles = Context.get(context, AgentFiles.AgentFiles);
+    const templates = Context.get(context, BoatTemplateVm.BoatTemplateVm);
+    const { stateDir } = Context.get(context, ServerConfig.ServerConfig);
+    const { updateSettings } = Context.get(context, ServerSettingsService.ServerSettingsService);
+    const project = ProjectId.make("project-1");
+
+    let vm = settingsWith({ mcpServers: { "of-the-vm": httpServer("vm") } });
+    const takes = (patch: ServerSettingsPatch) =>
+      Effect.sync(() => {
+        vm = applyServerSettingsPatch(vm, patch);
+      });
+    let update: (patch: ServerSettingsPatch) => Effect.Effect<void, string> = takes;
+    const client = {
+      [WS_METHODS.serverGetConfig]: () => Effect.sync(() => ({ settings: vm })),
+      [WS_METHODS.serverUpdateSettings]: ({ patch }: { readonly patch: ServerSettingsPatch }) =>
+        update(patch),
+    } as unknown as VmClient;
+    /** Whether it had to connect to the VM. */
+    const handOver = Effect.gen(function* () {
+      let connected = false;
+      yield* agentFiles.handOverSettings({
+        sandboxId: "box-1",
+        environmentId: EnvironmentId.make("cloud-1"),
+        projectId: project,
+        isProjectConfirmed: true,
+        connect: Effect.sync(() => {
+          connected = true;
+          return client;
+        }),
+      });
+      return connected;
+    });
+    const problem = agentFiles.problems.pipe(
+      Stream.runHead,
+      Effect.map((all) => Option.getOrThrow(all)[0]),
+    );
+    const names = () => Object.keys(vm.mcpServers).toSorted();
+    const editOnVm = (name: string) => {
+      vm = applyServerSettingsPatch(vm, { mcpServers: { [name]: httpServer("edited") } });
+    };
+
+    // Nobody who never shared anything has to hear that Boat gives no answer.
+    yield* handOver;
+    assert.isUndefined(yield* problem);
+    isBoatUp = true;
+    yield* templates.setAgentSource({ enabled: true });
+    yield* updateSettings({
+      mcpServers: { tracker: httpServer("tracker"), "of-the-vm": httpServer("source") },
+    });
+    assert.isTrue(yield* handOver);
+    assert.deepStrictEqual(names(), ["of-the-vm", "tracker"]);
+    assert.isFalse(yield* handOver);
+    yield* updateSettings({
+      providerInstances: {
+        [ProviderInstanceId.make("claudeAgent")]: {
+          driver: ProviderDriverKind.make("claudeAgent"),
+          config: { customModels: ["my-model"] },
+        },
+      },
+    });
+    assert.isTrue(yield* handOver);
+
+    // An edit on the VM stays for as long as the source does not change that server.
+    editOnVm("tracker");
+    yield* updateSettings({ mcpServers: { later: httpServer("later") } });
+    assert.isTrue(yield* handOver);
+    assert.deepStrictEqual(vm.mcpServers["tracker"], httpServer("edited"));
+    yield* updateSettings({ mcpServers: { tracker: httpServer("tracker-2") } });
+    yield* handOver;
+    assert.deepStrictEqual(vm.mcpServers["tracker"], httpServer("tracker-2"));
+    editOnVm("tracker");
+    yield* updateSettings({ mcpServers: { tracker: null } });
+    yield* handOver;
+    assert.deepStrictEqual(names(), ["later", "of-the-vm"]);
+
+    // It stops after the VM took it, so nobody knows here that the VM has it.
+    yield* updateSettings({ mcpServers: { notes: httpServer("notes") } });
+    update = (patch) => Effect.andThen(takes(patch), Effect.fail("lost"));
+    yield* handOver;
+    assert.include(yield* problem, { settings: "missing" });
+    update = takes;
+    yield* updateSettings({ mcpServers: { notes: httpServer("notes-2") } });
+    yield* handOver;
+    assert.isUndefined(yield* problem);
+    assert.deepStrictEqual(vm.mcpServers["notes"], httpServer("notes-2"));
+
+    // A wake while a delivery still writes. It may not even ask for the source before its turn.
+    yield* updateSettings({ mcpServers: { first: httpServer("first") } });
+    let looksMeanwhile = 0;
+    let wake: Fiber.Fiber<unknown> | undefined;
+    update = Effect.fnUntraced(function* (patch) {
+      update = takes;
+      yield* updateSettings({ mcpServers: { first: null, second: httpServer("second") } }).pipe(
+        Effect.orDie,
+      );
+      const before = looks;
+      wake = yield* Effect.forkDetach(handOver);
+      for (let turn = 0; turn < 200; turn++) yield* Effect.yieldNow;
+      looksMeanwhile = looks - before;
+      yield* takes(patch);
+    });
+    yield* handOver;
+    yield* Fiber.join(wake!);
+    assert.strictEqual(looksMeanwhile, 0);
+    assert.deepStrictEqual(names(), ["later", "notes", "of-the-vm", "second"]);
+
+    // An agreement that cannot be read is no withdrawal.
+    const agreement = `${stateDir}/${AGENT_SOURCE_CONSENT_FILE}`;
+    const agreed = yield* fs.readFileString(agreement);
+    yield* fs.writeFileString(agreement, "{");
+    assert.isUndefined(yield* templates.agentSource);
+    assert.isFalse(yield* handOver);
+    assert.include(yield* problem, { settings: "missing" });
+    yield* fs.writeFileString(agreement, agreed);
+    yield* handOver;
+    assert.isUndefined(yield* problem);
+
+    editOnVm("later");
+    yield* templates.setAgentSource({ enabled: false });
+    isBoatUp = false;
+    yield* handOver;
+    assert.include(yield* problem, { settings: "not-removed" });
+    isBoatUp = true;
+    update = () => Effect.fail("lost");
+    yield* handOver;
+    const notRemoved = yield* problem;
+    assert.include(notRemoved, { settings: "not-removed" });
+    yield* handOver;
+    assert.strictEqual(yield* problem, notRemoved);
+    update = takes;
+    yield* handOver;
+    assert.isUndefined(yield* problem);
+    assert.deepStrictEqual(vm.mcpServers, { "of-the-vm": httpServer("vm") });
+    isBoatUp = false;
+    yield* handOver;
+    assert.isUndefined(yield* problem);
+    // Boat keeps commands and their output.
+    assert.notInclude(commands.join("\n"), "of-the-vm");
   }).pipe(Effect.scoped, Effect.provide(layerNode)),
 );
 
@@ -558,13 +754,19 @@ it("sends a VM the user's servers and models, and nothing about this machine", (
     },
   });
   const onVm = { driver, config: { binaryPath: "/home/user/.t3/boat/claude" } };
-  const patch = agentSettingsPatch(settings, project, homesIn("/home/me"), {
-    homeDirectory: "/home/user",
-    settings: settingsWith({
-      providerInstances: { [claude]: onVm },
-      projectSettingsOverrides: { [project]: { defaultProjectScripts: [] } },
-    }),
-  });
+  const patch = agentSettingsPatch(
+    settings,
+    project,
+    homesIn("/home/me"),
+    {
+      homeDirectory: "/home/user",
+      settings: settingsWith({
+        providerInstances: { [claude]: onVm },
+        projectSettingsOverrides: { [project]: { defaultProjectScripts: [] } },
+      }),
+    },
+    [],
+  );
 
   assert.notInclude(JSON.stringify(patch), POISON);
   assert.deepStrictEqual(Object.keys(patch.mcpServers ?? {}), ["tracker", "script"]);
@@ -589,10 +791,7 @@ it("sends a VM the user's servers and models, and nothing about this machine", (
 
 it("gives a VM the servers of its project, and takes back what an earlier delivery left", () => {
   const project = ProjectId.make("project-1");
-  const http = (name: string, enabled = true) => ({
-    enabled,
-    transport: { type: "http" as const, url: `https://${name}.example.com/mcp`, headers: [] },
-  });
+  const http = httpServer;
   const command = {
     enabled: true,
     transport: { type: "stdio" as const, command: "watch", args: [], env: [] },
@@ -600,7 +799,13 @@ it("gives a VM the servers of its project, and takes back what an earlier delive
   const deliver = (vm: ServerSettings, source: Partial<ServerSettings>) =>
     applyServerSettingsPatch(
       vm,
-      agentSettingsPatch(settingsWith(source), project, homesIn("/home/me"), { settings: vm }),
+      agentSettingsPatch(
+        settingsWith(source),
+        project,
+        homesIn("/home/me"),
+        { settings: vm },
+        Object.keys(vm.mcpServers),
+      ),
     );
   const mcpServers = {
     everywhere: http("everywhere"),
@@ -660,6 +865,7 @@ it("fits every way to write a Windows home folder to the VM", () => {
   ] as const) {
     assert.strictEqual(toVm(written), onVm);
   }
+  assert.throws(() => toVmPaths(homesIn("/home/me"), `/${"x".repeat(1024)}`));
 });
 
 it("sees a secret in a file, and none in text about secrets", () => {
@@ -700,6 +906,7 @@ it("sees a secret in a file, and none in text about secrets", () => {
     ["tool --api", "-key a1b2c3d4e5f6a7b8c9d0"],
     ["DB_PASSWORD", "=Hunter2hunter"],
     ["DB_PASS", "=Hunter2hunter"],
+    ["dbPass", ': "Hunter2hunter"'],
     // Those tokens have no digit.
     ["hf", "_aBcDeFgHiJkLmNoPqRsTuVwXyZaBcDeFgH"],
     ["**API key:** ", random],
@@ -728,6 +935,8 @@ it("sees a secret in a file, and none in text about secrets", () => {
     "The token is a random value. Keep every secret in ~/.config/app/credentials.",
     "secretAccessKey: process.env.R2_SECRET_ACCESS_KEY",
     "curl -u user:password https://example.com, or docker run -u 1000:1000",
+    'date -u +%Y-%m-%dT00:00:00Z, then sqlmap -u "http://site/page?id=1"',
+    "| Create an API key | `/v1/organizations/api_keys` |\n--token\n0123456789abcdef0123456789abcdef",
   ]) {
     assert.isFalse(hasSecret(text), text);
   }
@@ -737,6 +946,7 @@ it("knows a secret and a program's own data by the name of the file or its text"
   const holds = (name: string) => isSecretFileName(name) || isLocalDataName(name);
   for (const name of [
     "passwords.txt",
+    "passwords.md",
     "gmail_token.json",
     "prod.tfvars",
     "secrets",
