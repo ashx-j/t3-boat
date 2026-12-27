@@ -158,7 +158,7 @@ it.effect("reads a collected reference again once it is invalidated", () =>
           openrouter: "",
           elevenlabs: "",
         },
-        boat: { apiKey: source("boat#key") },
+        boat: { apiKey: source("boat#key"), setupCommands: "" },
         usageLimitSources,
         textGenerators: {},
         easDeviceHosts,
