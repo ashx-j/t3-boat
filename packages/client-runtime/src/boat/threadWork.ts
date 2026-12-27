@@ -2,9 +2,8 @@ import { type EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   BoatCreateThreadBranchResult,
   BoatThreadBranchError,
-  type BoatThreadCopy,
-  type BoatThreadWork,
-} from "@t3tools/contracts/boat";
+} from "@t3tools/contracts/boat/threadBranch";
+import type { BoatThreadCopy, BoatThreadWork } from "@t3tools/contracts/boat/threadCopy";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import * as Schema from "effect/Schema";
 import * as Atom from "effect/reactivity/Atom";

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "@effect/vitest";
 import { EnvironmentId, ProjectId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
-import type { BoatThreadCopy } from "@t3tools/contracts/boat";
+import type { BoatThreadCopy } from "@t3tools/contracts/boat/threadCopy";
 import type { OrchestrationV2ThreadShell } from "@t3tools/contracts/orchestrationV2";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
@@ -45,7 +45,6 @@ const copy: BoatThreadCopy = {
   freshness: "current",
   unknownBecause: null,
   disk: "kept",
-  diskKeptUntil: null,
   work: null,
 };
 const running: OrchestrationV2ThreadShell = {

@@ -1,15 +1,14 @@
 import * as NodeUtil from "node:util";
 
 import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
-import {
-  BoatThreadVmError,
-  type BoatAgentSourceEnd,
-  type BoatSetAgentSourceInput,
-  type BoatSetUpTemplateInput,
-  type BoatTemplate,
-  type BoatTemplateFailure,
-  type BoatThreadVmFailure,
-} from "@t3tools/contracts/boat";
+import type { BoatSetAgentSourceInput } from "@t3tools/contracts/boat/agentFiles";
+import type {
+  BoatAgentSourceEnd,
+  BoatSetUpTemplateInput,
+  BoatTemplate,
+  BoatTemplateFailure,
+} from "@t3tools/contracts/boat/template";
+import { BoatThreadVmError, type BoatThreadVmFailure } from "@t3tools/contracts/boat/threadVm";
 import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
 import type { SettingsSecretValue } from "@t3tools/contracts/settingsSecretValue";
 import {

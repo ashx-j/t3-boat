@@ -1,6 +1,6 @@
 import { CommandId, type ProjectId } from "@t3tools/contracts/baseSchemas";
 import { ATTACHMENT_UPLOAD_URL_TTL_MS } from "@t3tools/contracts/assets";
-import type { BoatKeptLaunch } from "@t3tools/contracts/boat";
+import type { BoatKeptLaunch } from "@t3tools/contracts/boat/threadSend";
 import { ChatAttachmentId, type ChatAttachment } from "@t3tools/contracts/chatAttachment";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import {

@@ -23,6 +23,7 @@ import {
   clientRpcRequiredScopes,
 } from "@t3tools/contracts/clientRpcPermissions";
 import type { DeviceListInput } from "@t3tools/contracts/device";
+import { BOAT_WS_METHODS } from "@t3tools/contracts/boat/rpc";
 import {
   ORCHESTRATION_V2_WS_METHODS,
   type OrchestrationV2Command,
@@ -42,12 +43,14 @@ import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import * as Layer from "effect/Layer";
 import type * as RpcGroup from "effect/rpc/RpcGroup";
+import { BOAT_RPC_REQUIRED_SCOPES } from "../boat/boatRpcPolicy.ts";
 import { isProviderSignOutPrompt } from "../orchestration-v2/CommandPolicy.ts";
 
 type WsRpcMethod = RpcGroup.Rpcs<typeof WsRpcGroup>["_tag"];
 
 export const RPC_REQUIRED_SCOPES = {
   ...CLIENT_GUARDED_RPC_SCOPES,
+  ...BOAT_RPC_REQUIRED_SCOPES,
   [ORCHESTRATION_V2_WS_METHODS.dispatchCommand]: AuthOrchestrationOperateScope,
   [ORCHESTRATION_V2_WS_METHODS.getWorkflowScript]: AuthOrchestrationReadScope,
   [ORCHESTRATION_V2_WS_METHODS.getNativeChildWork]: AuthOrchestrationReadScope,
@@ -204,16 +207,8 @@ export const RPC_REQUIRED_SCOPES = {
   [WS_METHODS.sourceControlAppAccess]: AuthOrchestrationReadScope,
   [WS_METHODS.sourceControlStarred]: AuthOrchestrationReadScope,
   [WS_METHODS.subscribeProjectClones]: AuthOrchestrationReadScope,
-  [WS_METHODS.boatSubscribe]: AuthOrchestrationReadScope,
-  [WS_METHODS.boatReadThreadVms]: AuthOrchestrationReadScope,
-  [WS_METHODS.boatSubscribeThreadCopies]: AuthOrchestrationReadScope,
-  [WS_METHODS.boatReadThreadCopies]: AuthOrchestrationReadScope,
-  [WS_METHODS.boatReadVmOwner]: AuthOrchestrationReadScope,
-  [WS_METHODS.boatReadThreadLosses]: AuthOrchestrationReadScope,
-  [WS_METHODS.boatReadThreadPresence]: AuthOrchestrationReadScope,
   [WS_METHODS.projectsListEntries]: AuthFilesystemReadScope,
   [WS_METHODS.projectsListIgnoredFiles]: AuthFilesystemReadScope,
-  [WS_METHODS.boatReadLocalWork]: AuthFilesystemReadScope,
   [WS_METHODS.projectsReadFile]: AuthFilesystemReadScope,
   [WS_METHODS.projectsSearchContents]: AuthFilesystemReadScope,
   [WS_METHODS.projectsSearchEntries]: AuthFilesystemReadScope,
@@ -274,10 +269,6 @@ export const RPC_REQUIRED_SCOPES = {
   [WS_METHODS.deviceConfigure]: AuthSettingsWriteScope,
   [WS_METHODS.deviceTestHost]: AuthSettingsWriteScope,
   [WS_METHODS.deviceEasAccount]: AuthSettingsWriteScope,
-  // Billing state of the account whose key only settings writers may change.
-  [WS_METHODS.boatAccount]: AuthSettingsWriteScope,
-  // Names the files in this machine's home folder that would travel.
-  [WS_METHODS.boatReadAgentFiles]: AuthSettingsWriteScope,
   [WS_METHODS.deviceSimlockIdentity]: AuthSettingsWriteScope,
   [WS_METHODS.deviceList]: AuthOrchestrationReadScope,
   [WS_METHODS.deviceOpen]: AuthOrchestrationOperateScope,
@@ -381,7 +372,7 @@ const requiredScopesForRpcCall = (
   if (
     (method === WS_METHODS.deviceSimlockIdentity ||
       method === WS_METHODS.deviceEasAccount ||
-      method === WS_METHODS.boatAccount ||
+      method === BOAT_WS_METHODS.account ||
       method === WS_METHODS.serverListTextGeneratorModels) &&
     containsSecretReference(payload)
   ) {

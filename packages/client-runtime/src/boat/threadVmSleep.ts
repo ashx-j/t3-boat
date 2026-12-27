@@ -1,6 +1,7 @@
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
-import { type BoatProblem, BoatThreadVmError } from "@t3tools/contracts/boat";
-import { WS_METHODS } from "@t3tools/contracts/rpc";
+import type { BoatProblem } from "@t3tools/contracts/boat/account";
+import { BoatThreadVmError } from "@t3tools/contracts/boat/threadVm";
+import { BOAT_WS_METHODS } from "@t3tools/contracts/boat/rpc";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -108,7 +109,7 @@ export const layer = (visible: Stream.Stream<boolean>) =>
 
       /** The machine that this one takes for the source of what cloud agents get, if it knows. */
       const sourceAsSeenBy = (host: EnvironmentId) =>
-        registry.runStream(host, subscribe(WS_METHODS.boatSubscribe, {})).pipe(
+        registry.runStream(host, subscribe(BOAT_WS_METHODS.subscribe, {})).pipe(
           Stream.filter(({ template }) => template.status !== "checking"),
           Stream.runHead,
           Effect.map(
@@ -169,7 +170,7 @@ export const layer = (visible: Stream.Stream<boolean>) =>
           let failure: MachineSleepError | null = null;
           for (const host of yield* hosts) {
             const result = yield* registry
-              .run(host, request(WS_METHODS.boatReadThreadVms, {}))
+              .run(host, request(BOAT_WS_METHODS.readThreadVms, {}))
               .pipe(Effect.timeout(READ_TIMEOUT), Effect.exit);
             if (Exit.isFailure(result)) {
               const { lacksKey, error } = problemOf(result.cause);
@@ -192,7 +193,7 @@ export const layer = (visible: Stream.Stream<boolean>) =>
         }),
         wake: Effect.fn("ThreadVmSleep.wake")(function* (environmentId, evenFailed) {
           yield* throughFirst(yield* hostsToWakeWith, (host) =>
-            runEnvironmentRpcCommand(host, WS_METHODS.boatWakeThreadVm, {
+            runEnvironmentRpcCommand(host, BOAT_WS_METHODS.wakeThreadVm, {
               environmentId,
               repairs: evenFailed,
             }),
@@ -200,7 +201,7 @@ export const layer = (visible: Stream.Stream<boolean>) =>
         }),
         signIn: Effect.fn("ThreadVmSleep.signIn")(function* (environmentId) {
           const { pairingUrl } = yield* throughFirst(yield* hosts, (host) =>
-            runEnvironmentRpcCommand(host, WS_METHODS.boatPairThreadVm, {
+            runEnvironmentRpcCommand(host, BOAT_WS_METHODS.pairThreadVm, {
               environmentId,
               repairs: false,
             }),

@@ -1,5 +1,7 @@
 import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
-import type { BoatThreadCopy, BoatThreadPresence, BoatThreadSend } from "@t3tools/contracts/boat";
+import type { BoatThreadCopy } from "@t3tools/contracts/boat/threadCopy";
+import type { BoatThreadPresence } from "@t3tools/contracts/boat/threadDelete";
+import type { BoatThreadSend } from "@t3tools/contracts/boat/threadSend";
 import type {
   OrchestrationV2ArchivedShellSnapshot,
   OrchestrationV2ShellSnapshot,
@@ -97,7 +99,6 @@ const copy: BoatThreadCopy = {
   freshness: "current",
   unknownBecause: null,
   disk: "kept",
-  diskKeptUntil: null,
   work: null,
 };
 const copiesOf = (change: Partial<BoatThreadCopy> = {}): CloudThreadCopies =>

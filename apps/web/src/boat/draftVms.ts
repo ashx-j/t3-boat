@@ -99,9 +99,9 @@ export function endVm(entry: EndingVm): boolean {
   return true;
 }
 
-/** The VM that a draft has started. Naming its branch is what the draft does at that moment. */
+/** The VM that a draft has started. */
 function vmOfDraft({ cloud, promotedTo, threadId }: DraftSessionState): EndingVm | null {
-  return cloud?.ref === undefined || promotedTo
+  return !cloud?.isStarted || promotedTo
     ? null
     : { hostId: cloud.host.environmentId, environmentId: cloud.environmentId, threadId };
 }
@@ -189,7 +189,7 @@ export function startDeletingDraftVms(): () => void {
     },
     { immediate: true },
   );
-  // A draft leaves its VM when it goes away or to another machine or project, or starts from another branch.
+  // A draft leaves its VM when it goes away or to another machine or project.
   const stopFollowing = useComposerDraftStore.subscribe((state, previous) => {
     const drafts = state.draftThreadsByThreadKey;
     if (drafts === previous.draftThreadsByThreadKey) return;

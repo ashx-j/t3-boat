@@ -3,16 +3,18 @@ import * as NodeCrypto from "node:crypto";
 
 import { EnvironmentId, type ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { PeerLink } from "@t3tools/contracts/peerLink";
+import type { BoatCloudState } from "@t3tools/contracts/boat/cloudState";
+import { BoatThreadBranchError } from "@t3tools/contracts/boat/threadBranch";
 import {
   BOAT_LISTED_COPIES,
-  BoatThreadBranchError,
   BoatThreadCopyError,
-  type BoatCloudState,
-  type BoatDeleteThreadCopyInput,
-  type BoatDeleteThreadInput,
   type BoatThreadCopies as BoatThreadCopiesState,
   type BoatThreadCopy,
-} from "@t3tools/contracts/boat";
+} from "@t3tools/contracts/boat/threadCopy";
+import type {
+  BoatDeleteThreadCopyInput,
+  BoatDeleteThreadInput,
+} from "@t3tools/contracts/boat/threadDelete";
 import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import * as Clock from "effect/Clock";
@@ -176,7 +178,6 @@ export interface HeldThreadWork {
   readonly title: string;
   readonly repository: string;
   readonly savedAt: string;
-  readonly isNewest: boolean;
 }
 
 /**
@@ -1242,7 +1243,6 @@ const make = Effect.gen(function* () {
     freshness: "unknown",
     unknownBecause: "not-looked",
     disk: "kept",
-    diskKeptUntil: null,
   } as const;
   const withNote = Effect.fnUntraced(function* (
     deleted: ThreadCopyRecord["deleted"],
@@ -1341,14 +1341,13 @@ const make = Effect.gen(function* () {
   }: ThreadInput) {
     yield* Deferred.await(loaded);
     // The VM can have stopped with newer work since Boat's last list.
-    const problem = yield* noteLostWork(environmentId).pipe(
+    yield* noteLostWork(environmentId).pipe(
       Effect.andThen(refresh(environmentId)),
       Effect.flatMap(Fiber.join),
       Effect.timeoutOption(NEWER_WORK_WAIT),
     );
     const failed = (reason: "no-work" | "only-on-vm" | "not-here-yet", cause?: unknown) =>
       new BoatThreadBranchError({ failure: { reason }, ...(cause ? { cause } : {}) });
-    const listed = yield* onBoat;
     // Without the lock, which a download can hold for minutes.
     return yield* Effect.gen(function* () {
       const record = yield* recordOf(environmentId);
@@ -1367,14 +1366,6 @@ const make = Effect.gen(function* () {
         title: copy.title,
         repository: copy.repository,
         savedAt: work.held.savedAt,
-        isNewest:
-          work.summary.state === "saved" &&
-          !isWorkComing(work) &&
-          // No problem, and not only no answer in time.
-          Option.contains(problem, null) &&
-          record !== undefined &&
-          listed !== null &&
-          seenOnBoat(record, listed, false).freshness === "current",
       };
     }).pipe(
       // A newer bundle took the place in between.

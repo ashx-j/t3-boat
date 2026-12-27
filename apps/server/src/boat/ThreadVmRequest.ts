@@ -44,25 +44,6 @@ const GitHubRepositoryUrl = Schema.String.check(
   }),
 );
 
-// The rules of `git check-ref-format --branch`, which also keep a name from reading as an option.
-const isBranchName = (name: string) =>
-  name !== "HEAD" &&
-  name !== "@" &&
-  !name.startsWith("-") &&
-  !name.endsWith(".") &&
-  !name.includes("..") &&
-  !name.includes("@{") &&
-  !/[~^:?*[\\]/.test(name) &&
-  Array.from(name).every((character) => character > " " && character !== "\x7f") &&
-  name
-    .split("/")
-    .every((part) => part.length > 0 && !part.startsWith(".") && !part.endsWith(".lock"));
-
-const BranchName = Schema.String.check(
-  Schema.isMaxLength(250),
-  Schema.makeFilter(isBranchName, { expected: "a Git branch name" }),
-);
-
 const isPathInsideCheckout = (path: string) =>
   !path.includes("\\") &&
   !path.includes("\0") &&
@@ -82,21 +63,13 @@ const CheckoutSubdirectory = Schema.String.check(
  */
 export const ThreadVmRequest = Schema.Struct({
   version: Schema.Literal(1),
-  /** Also Boat's idempotency key, so a repeated request finds the same VM. */
-  requestId: TrimmedNonEmptyString,
-  /** The id this VM's server answers under. */
+  /** The id this VM's server answers under. Also Boat's idempotency key, so a repeated request finds the same VM. */
   environmentId: EnvironmentId,
   project: Schema.Struct({
     id: ProjectId,
     title: TrimmedNonEmptyString,
     repositoryUrl: GitHubRepositoryUrl,
-    /**
-     * A branch on `origin`, without `origin/`, or null for the repository's default branch. Tags
-     * and commits are refused: a thread starts from the branch the project has checked out, and
-     * those leave it without one.
-     */
-    ref: Schema.NullOr(BranchName),
-    /** The project's folder in the checkout, or null for its root. The root also stands in for a folder the branch lacks. */
+    /** The project's folder in the checkout, or null for its root. The root also stands in for a folder that the default branch lacks. */
     subdirectory: Schema.NullOr(CheckoutSubdirectory),
     /** As `resolveProjectScripts` gives them on the user's machine. */
     scripts: Schema.Array(ProjectScript),

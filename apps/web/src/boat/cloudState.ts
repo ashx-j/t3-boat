@@ -1,5 +1,5 @@
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
-import type { BoatCloudState } from "@t3tools/contracts/boat";
+import type { BoatCloudState } from "@t3tools/contracts/boat/cloudState";
 import * as Option from "effect/Option";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";

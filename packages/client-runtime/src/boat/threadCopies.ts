@@ -4,7 +4,7 @@ import {
   RuntimeRequestId,
   type ThreadId,
 } from "@t3tools/contracts/baseSchemas";
-import type { BoatThreadCopies, BoatThreadCopy } from "@t3tools/contracts/boat";
+import type { BoatThreadCopies, BoatThreadCopy } from "@t3tools/contracts/boat/threadCopy";
 import type { OrchestrationProjectShell } from "@t3tools/contracts/orchestrationProject";
 import type { OrchestrationV2ThreadShell } from "@t3tools/contracts/orchestrationV2";
 import * as DateTime from "effect/DateTime";

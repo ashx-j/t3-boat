@@ -1,4 +1,7 @@
-import type { BoatReadThreadLossesInput, BoatThreadLosses } from "@t3tools/contracts/boat";
+import type {
+  BoatReadThreadLossesInput,
+  BoatThreadLosses,
+} from "@t3tools/contracts/boat/threadDelete";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Function from "effect/Function";

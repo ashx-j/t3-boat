@@ -1,12 +1,11 @@
 import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { BoatProblem } from "@t3tools/contracts/boat/account";
+import type { BoatThreadCopy, BoatThreadWork } from "@t3tools/contracts/boat/threadCopy";
 import {
   BoatDeleteThreadError,
-  BoatThreadVmError,
   type BoatDeleteThreadResult,
-  type BoatProblem,
-  type BoatThreadCopy,
-  type BoatThreadWork,
-} from "@t3tools/contracts/boat";
+} from "@t3tools/contracts/boat/threadDelete";
+import { BoatThreadVmError } from "@t3tools/contracts/boat/threadVm";
 import * as DateTime from "effect/DateTime";
 import * as Schema from "effect/Schema";
 import { describe, expect, it } from "vite-plus/test";
@@ -214,7 +213,6 @@ const copy: BoatThreadCopy = {
   freshness: "current",
   unknownBecause: null,
   disk: "kept",
-  diskKeptUntil: null,
   work: clean,
 };
 

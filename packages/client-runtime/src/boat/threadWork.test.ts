@@ -1,5 +1,5 @@
 import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
-import type { BoatThreadCopy, BoatThreadWork } from "@t3tools/contracts/boat";
+import type { BoatThreadCopy, BoatThreadWork } from "@t3tools/contracts/boat/threadCopy";
 import { describe, expect, it } from "vite-plus/test";
 
 import type { EnvironmentProject } from "../state/shell.ts";
@@ -44,7 +44,6 @@ const copy: BoatThreadCopy = {
   freshness: "current",
   unknownBecause: null,
   disk: "kept",
-  diskKeptUntil: null,
   work,
 };
 
@@ -137,7 +136,6 @@ describe("the work of a cloud thread that GitHub lacks", () => {
       branch: "t3code/cloud/fix",
       created: true,
       savedAt,
-      isNewest: true,
     };
     const later = {
       ...copy,

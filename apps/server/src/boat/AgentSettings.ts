@@ -2,7 +2,11 @@ import * as NodeNet from "node:net";
 
 import type { McpServerConfig, McpServerTransport } from "@t3tools/contracts/agentTools";
 import type { ProjectId } from "@t3tools/contracts/baseSchemas";
-import type { BoatAgentFile, BoatAgentFileLeft, BoatAgentFiles } from "@t3tools/contracts/boat";
+import type {
+  BoatAgentFile,
+  BoatAgentFileLeft,
+  BoatAgentFiles,
+} from "@t3tools/contracts/boat/agentFiles";
 import type { ServerConfig } from "@t3tools/contracts/server";
 import type {
   ProjectSettingsOverrides,

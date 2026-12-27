@@ -19,7 +19,7 @@ import {
 } from "@t3tools/client-runtime/state/runtime";
 import { ChatAttachmentId } from "@t3tools/contracts/chatAttachment";
 import { type EnvironmentId, MessageId } from "@t3tools/contracts/baseSchemas";
-import { BoatThreadSendError } from "@t3tools/contracts/boat";
+import { BoatThreadSendError } from "@t3tools/contracts/boat/threadSend";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import * as Schema from "effect/Schema";
 import { Link } from "@tanstack/react-router";

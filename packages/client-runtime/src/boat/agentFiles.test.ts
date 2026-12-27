@@ -1,4 +1,4 @@
-import type { BoatAgentFile, BoatAgentFileLeft } from "@t3tools/contracts/boat";
+import type { BoatAgentFile, BoatAgentFileLeft } from "@t3tools/contracts/boat/agentFiles";
 import { expect, it } from "vite-plus/test";
 
 import { agentFilesOverview } from "./agentFiles.ts";

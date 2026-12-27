@@ -49,15 +49,6 @@ class ThreadVmHostError extends Schema.TaggedError<ThreadVmHostError>()("ThreadV
   }
 }
 
-class ThreadVmBranchMissingError extends Schema.TaggedError<ThreadVmBranchMissingError>()(
-  "ThreadVmBranchMissingError",
-  { branch: Schema.String },
-) {
-  override get message(): string {
-    return `The branch ${this.branch} is not on GitHub.`;
-  }
-}
-
 class ThreadVmFolderTakenError extends Schema.TaggedError<ThreadVmFolderTakenError>()(
   "ThreadVmFolderTakenError",
   { folder: Schema.String },
@@ -79,11 +70,7 @@ class ThreadVmRepositoryUnknownError extends Schema.TaggedError<ThreadVmReposito
 const isSourceControlRepositoryError = Schema.is(SourceControlRepositoryError);
 const isGitCommandError = Schema.is(GitCommandError);
 const isOwnFailure = Schema.is(
-  Schema.Union([
-    ThreadVmBranchMissingError,
-    ThreadVmFolderTakenError,
-    ThreadVmRepositoryUnknownError,
-  ]),
+  Schema.Union([ThreadVmFolderTakenError, ThreadVmRepositoryUnknownError]),
 );
 
 const nameWithOwner = (repositoryUrl: string) =>
@@ -120,18 +107,16 @@ export const prepare = Effect.fn("ThreadVmPreparation.prepare")(function* (
     .pipe(
       Effect.flatMap(decodeThreadVmRecord),
       Effect.option,
-      Effect.map(Option.filter((record) => record.requestId === request.requestId)),
+      Effect.map(Option.filter((record) => record.environmentId === request.environmentId)),
     );
   const prepared = Option.exists(previous, (record) => record.phase === "ready");
   const record = yield* SynchronizedRef.make<ThreadVmRecord>({
     version: 1,
-    requestId: request.requestId,
     environmentId: request.environmentId,
     phase: "hosting",
     reason: null,
     projectId: project.id,
     workspacePath: null,
-    publicUrl: null,
     ...Option.getOrUndefined(Option.filter(previous, () => prepared)),
     hosted: false,
     updatedAt: "",
@@ -164,10 +149,7 @@ export const prepare = Effect.fn("ThreadVmPreparation.prepare")(function* (
     if (result.code !== 0) {
       return yield* new ThreadVmHostError({ port: config.port, exitCode: result.code });
     }
-    yield* save({
-      hosted: true,
-      publicUrl: /https:\/\/[^\s"'<>]+/.exec(result.stdout)?.[0] ?? null,
-    });
+    yield* save({ hosted: true });
   }).pipe(Effect.withSpan("ThreadVmPreparation.host"));
 
   // On the projects' disk, because a rename moves the finished checkout over.
@@ -180,23 +162,6 @@ export const prepare = Effect.fn("ThreadVmPreparation.prepare")(function* (
       { remoteUrl: project.repositoryUrl, destinationPath: checkout, protocol: "https" },
       { timeoutMs: CLONE_TIMEOUT_MS },
     );
-    if (project.ref !== null && (yield* git.readCurrentBranch(checkout)) !== project.ref) {
-      const remoteRef = `refs/remotes/origin/${project.ref}`;
-      const { exitCode } = yield* git.execute({
-        operation: "ThreadVmPreparation.findBranch",
-        cwd: checkout,
-        args: ["show-ref", "--verify", "--quiet", remoteRef],
-        allowNonZeroExit: true,
-      });
-      if (exitCode !== 0) return yield* new ThreadVmBranchMissingError({ branch: project.ref });
-      yield* git.execute({
-        operation: "ThreadVmPreparation.checkOut",
-        cwd: checkout,
-        args: ["switch", "--create", project.ref, "--track", remoteRef],
-        env: { GIT_TERMINAL_PROMPT: "0" },
-        timeoutMs: CLONE_TIMEOUT_MS,
-      });
-    }
     yield* fileSystem.rename(checkout, workspaceRoot);
   }, Effect.scoped);
 

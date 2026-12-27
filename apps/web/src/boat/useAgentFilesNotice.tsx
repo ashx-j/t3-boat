@@ -1,7 +1,7 @@
 import { useAtomValue } from "@effect/atom-react";
 import { agentFilesProblemText } from "@t3tools/client-runtime/boat/agent-files";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
-import type { BoatAgentFilesProblem } from "@t3tools/contracts/boat";
+import type { BoatAgentFilesProblem } from "@t3tools/contracts/boat/agentFiles";
 import * as Atom from "effect/reactivity/Atom";
 import { msg, useMessages } from "gt-react";
 import { CloudIcon } from "lucide-react";

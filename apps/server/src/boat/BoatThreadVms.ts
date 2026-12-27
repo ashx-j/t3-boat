@@ -1,9 +1,11 @@
 import { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
 import {
   BoatDeleteThreadError,
-  BoatThreadVmError,
   type BoatDeleteThreadInput,
   type BoatDeleteThreadResult,
+} from "@t3tools/contracts/boat/threadDelete";
+import {
+  BoatThreadVmError,
   type BoatPairThreadVmInput,
   type BoatPairThreadVmResult,
   type BoatStartThreadVmInput,
@@ -11,7 +13,7 @@ import {
   type BoatThreadVm,
   type BoatThreadVmPower,
   type BoatWakeThreadVmInput,
-} from "@t3tools/contracts/boat";
+} from "@t3tools/contracts/boat/threadVm";
 import {
   ExecutionEnvironmentDescriptor,
   type RepositoryIdentity,
@@ -287,18 +289,13 @@ export function portAddress(sandboxUrl: string, port: number) {
   return `${url.protocol}//${[`${name}-${port}`, ...domain].join(".")}`;
 }
 
-/** A VM keeps the repository and the branch of its first start. */
-const assertStartedFor = (
-  labels: Readonly<Record<string, string>>,
-  { ref }: BoatStartThreadVmInput,
-  { repository }: { readonly repository: string },
-) => {
-  const branch = labels[BOAT_LABEL.branch] ?? null;
+/** A VM keeps the repository of its first start. */
+const assertStartedFor = (labels: Readonly<Record<string, string>>, repository: string) => {
   const startedFor = labels[BOAT_LABEL.repository];
-  if (startedFor?.toLowerCase() === repository.toLowerCase() && branch === ref) return Effect.void;
+  if (startedFor?.toLowerCase() === repository.toLowerCase()) return Effect.void;
   return Effect.fail(
     projectFailed(
-      `This cloud VM was started for ${branch === null ? "the default branch" : `the branch ${branch}`} of ${startedFor ?? "another repository"}. Start a new cloud thread for another branch or repository.`,
+      `This cloud VM was started for ${startedFor ?? "another repository"}. Start a new cloud thread for another repository.`,
     ),
   );
 };
@@ -375,7 +372,6 @@ const make = Effect.gen(function* () {
   const vms = yield* SubscriptionRef.make<ReadonlyMap<EnvironmentId, BoatThreadVm>>(new Map());
   /** Apart for a wake that may repair, which must not get the failure of one that may not. */
   const wakes = new Map<string, Fiber.Fiber<void, BoatThreadVmError>>();
-  const branches = new Map<EnvironmentId, string | null>();
 
   /** The VMs of deleted threads. */
   const forgotten = yield* SubscriptionRef.make<ReadonlySet<EnvironmentId>>(new Set());
@@ -571,22 +567,18 @@ const make = Effect.gen(function* () {
     const scripts = resolveProjectScripts(yield* settings.getSettings.pipe(Effect.orDie), project);
     const request = yield* encodeThreadVmRequest({
       version: 1,
-      requestId: input.environmentId,
       environmentId: input.environmentId,
       project: {
         id: project.id,
         title: project.title,
         repositoryUrl: `https://github.com/${repository}`,
-        ref: input.ref,
         subdirectory: yield* subdirectoryOf(project.workspaceRoot, rootPath),
         scripts,
       },
       author: yield* readAuthor(project.workspaceRoot),
     }).pipe(
       Effect.mapError(() =>
-        projectFailed(
-          "A cloud VM cannot use the name of this branch, the repository or the project's folder.",
-        ),
+        projectFailed("A cloud VM cannot use the name of the repository or the project's folder."),
       ),
     );
     const newVm = {
@@ -603,7 +595,6 @@ const make = Effect.gen(function* () {
         [BOAT_LABEL.environment]: input.environmentId,
         [BOAT_LABEL.repository]: repository,
         [BOAT_LABEL.version]: version,
-        ...(input.ref === null ? {} : { [BOAT_LABEL.branch]: input.ref }),
       },
       size: "small",
       ttlSeconds,
@@ -849,7 +840,7 @@ const make = Effect.gen(function* () {
       const source = yield* readProject(input.projectId);
       const existing = yield* find(environmentId);
       if (existing !== undefined) {
-        yield* assertStartedFor(existing.labels, input, source);
+        yield* assertStartedFor(existing.labels, source.repository);
         yield* confirmProject(existing, input.projectId);
       }
       if (yield* isForgotten(environmentId)) return;
@@ -896,10 +887,8 @@ const make = Effect.gen(function* () {
     if (yield* isForgotten(environmentId)) return;
     const isNew = yield* SubscriptionRef.modify(vms, (current) => {
       const known = current.get(environmentId);
-      // For another project or branch the call goes on and fails, as it does after a restart.
-      const isSame = known?.projectId === projectId && branches.get(environmentId) === input.ref;
-      branches.set(environmentId, input.ref);
-      return isSame && known.state.phase !== "failed"
+      // For another project the call goes on and fails, as it does after a restart.
+      return known?.projectId === projectId && known.state.phase !== "failed"
         ? [false, current]
         : [
             true,
@@ -1094,7 +1083,6 @@ const make = Effect.gen(function* () {
   ) {
     if (isVmDeleted) deletedVariables.set(yield* idVariable(environmentId), environmentId);
     yield* mark(environmentId);
-    branches.delete(environmentId);
     yield* SubscriptionRef.update(vms, (current) => {
       const others = new Map(current);
       others.delete(environmentId);

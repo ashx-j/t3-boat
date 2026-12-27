@@ -76,9 +76,9 @@ themselves yet. Boat's auto-stop ends them.
       VM, run `vp run dev:boat-vm <GitHub URL> --home <new folder>`. Run it again with the same
       folder to see a restart.
 
-Steps 1.6 to 1.8 share one contract: `packages/contracts/src/boat.ts`, the `boat.` RPCs in `ws.ts`,
-the services `BoatTemplateVm` and `BoatThreadVms` in `apps/server/src/boat/`, and the atoms in
-`packages/client-runtime/src/state/boat.ts`.
+Steps 1.6 to 1.8 share one contract: `packages/contracts/src/boat/`, whose `rpc.ts` has the `boat.`
+RPCs, the services `BoatTemplateVm` and `BoatThreadVms` in `apps/server/src/boat/`, where
+`boatRpcHandlers.ts` answers those RPCs, and the atoms in `packages/client-runtime/src/state/boat.ts`.
 
 - [x] **1.6 The template.** `BoatTemplateVm.ts` in `apps/server/src/boat/` builds, finds and
       replaces the template. `setUpTemplate.raw.sh` is everything that happens on the VM. The Cloud

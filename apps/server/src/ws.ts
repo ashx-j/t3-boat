@@ -17,7 +17,6 @@ import {
   AuthOrchestrationOperateScope,
   AuthTerminalOperateScope,
   AuthProvidersManageScope,
-  AuthFilesystemReadScope,
   AuthSettingsWriteScope,
   EnvironmentAuthorizationError,
   type AuthAccessStreamEvent,
@@ -101,6 +100,7 @@ import {
   RelayClientInstallFailedError,
   type RelayClientInstallProgressEvent,
 } from "@t3tools/contracts/relayClient";
+import { BoatRpcGroup } from "@t3tools/contracts/boat/rpc";
 import { type RpcScopeAuthorization, WS_METHODS, WsRpcGroup } from "@t3tools/contracts/rpc";
 import type { ScheduledTaskListResult } from "@t3tools/contracts/scheduledTask";
 import {
@@ -262,17 +262,8 @@ import {
   userFacingDispatchErrorMessage,
 } from "./orchestration-v2/UserFacingErrors.ts";
 import * as ProviderRegistry from "./provider/ProviderRegistry.ts";
-import * as AgentFiles from "./boat/AgentFiles.ts";
-import * as BoatAccount from "./boat/BoatAccount.ts";
+import { makeBoatRpcLayer } from "./boat/boatRpcHandlers.ts";
 import * as BoatTemplateVm from "./boat/BoatTemplateVm.ts";
-import * as BoatThreadBranches from "./boat/BoatThreadBranches.ts";
-import * as BoatThreadDeletes from "./boat/BoatThreadDeletes.ts";
-import { readThreadPresence } from "./boat/ThreadVmThreads.ts";
-import * as ThreadVmLosses from "./boat/ThreadVmLosses.ts";
-import * as BoatThreadCopies from "./boat/BoatThreadCopies.ts";
-import * as BoatThreadSends from "./boat/BoatThreadSends.ts";
-import * as BoatThreadVms from "./boat/BoatThreadVms.ts";
-import * as BoatLocalWork from "./boat/LocalWork.ts";
 import * as SecretCheck from "./secrets/SecretCheck.ts";
 import * as AcpRegistrySessions from "./provider/AcpRegistrySessions.ts";
 import * as ProviderInstanceRegistry from "./provider/ProviderInstanceRegistry.ts";
@@ -1371,6 +1362,7 @@ const EXTRACTED_WS_RPC_TAGS = new Set<string>([
   ...ORCHESTRATION_DISPATCH_WS_RPC_TAGS,
   ...VCS_STATUS_AND_WORKSPACE_WS_RPC_TAGS,
   ...TERMINAL_WS_RPC_TAGS,
+  ...BoatRpcGroup.requests.keys(),
 ]);
 type ExtractedWsRpcTag =
   | (typeof SERVER_CONFIG_WS_RPC_TAGS)[number]
@@ -1379,7 +1371,8 @@ type ExtractedWsRpcTag =
   | (typeof ORCHESTRATION_READ_WS_RPC_TAGS)[number]
   | (typeof ORCHESTRATION_DISPATCH_WS_RPC_TAGS)[number]
   | (typeof VCS_STATUS_AND_WORKSPACE_WS_RPC_TAGS)[number]
-  | (typeof TERMINAL_WS_RPC_TAGS)[number];
+  | (typeof TERMINAL_WS_RPC_TAGS)[number]
+  | RpcGroup.Rpcs<typeof BoatRpcGroup>["_tag"];
 type RemainingWsRpc = Exclude<ServerWsRpc, { readonly _tag: ExtractedWsRpcTag }>;
 
 // RpcGroup.toLayer derives each handler's requirements by scanning every RPC in
@@ -3590,17 +3583,6 @@ const layerWsRpc = (
         const usageLimitSources = yield* UsageLimitSources.UsageLimitSources;
         const sourceControlDiscovery = yield* SourceControlDiscovery.SourceControlDiscovery;
         const secretCheck = yield* SecretCheck.SecretCheck;
-        const boatAccount = yield* BoatAccount.BoatAccount;
-        const boatTemplateVm = yield* BoatTemplateVm.BoatTemplateVm;
-        const agentFiles = yield* AgentFiles.AgentFiles;
-        const projects = yield* ProjectService.ProjectService;
-        const boatThreadVms = yield* BoatThreadVms.BoatThreadVms;
-        const boatThreadSends = yield* BoatThreadSends.BoatThreadSends;
-        const boatThreadCopies = yield* BoatThreadCopies.BoatThreadCopies;
-        const boatThreadBranches = yield* BoatThreadBranches.BoatThreadBranches;
-        const boatThreadDeletes = yield* BoatThreadDeletes.BoatThreadDeletes;
-        const threadVmLosses = yield* ThreadVmLosses.ThreadVmLosses;
-        const boatLocalWork = yield* BoatLocalWork.LocalWork;
         const otlpEndpointCheck = yield* OtlpEndpointCheck.OtlpEndpointCheck;
         const textGenerators = yield* TextGenerators.TextGenerators;
         const sourceControlRepositories =
@@ -4517,70 +4499,6 @@ const layerWsRpc = (
             ),
           [WS_METHODS.serverDiscoverSourceControl]: (_input) => sourceControlDiscovery.discover,
           [WS_METHODS.serverCheckSecretSource]: (input) => secretCheck.check(input.source),
-          [WS_METHODS.boatAccount]: (input) => boatAccount.read(input),
-          [WS_METHODS.boatSubscribe]: () =>
-            Stream.zipLatestAll(
-              currentSession.scopes.includes(AuthSettingsWriteScope)
-                ? boatTemplateVm.changesWithCommands
-                : boatTemplateVm.changes,
-              boatThreadSends.changes,
-              boatThreadCopies.forcedStops,
-              agentFiles.problems,
-            ).pipe(
-              Stream.map(([template, threads, forcedStops, agentFilesProblems]) => ({
-                template,
-                ...threads,
-                forcedStops,
-                sends: currentSession.scopes.includes(AuthFilesystemReadScope)
-                  ? threads.sends
-                  : BoatThreadSends.withoutFileNames(threads.sends),
-                agentFilesProblems,
-              })),
-            ),
-          [WS_METHODS.boatSetUpTemplate]: (input) => boatTemplateVm.setUp(input),
-          [WS_METHODS.boatReadAgentFiles]: () =>
-            // The page also shows the source, which another machine can have changed.
-            Effect.forkDetach(boatTemplateVm.read).pipe(
-              Effect.andThen(projects.listShells()),
-              Effect.map((shells) => shells.map(({ workspaceRoot }) => workspaceRoot)),
-              Effect.orElseSucceed((): ReadonlyArray<string> => []),
-              Effect.flatMap(agentFiles.report),
-            ),
-          [WS_METHODS.boatSetAgentSource]: (input) => boatTemplateVm.setAgentSource(input),
-          [WS_METHODS.boatStartThreadVm]: (input) => boatThreadVms.start(input),
-          [WS_METHODS.boatPairThreadVm]: (input) => boatThreadVms.pair(input),
-          [WS_METHODS.boatSendThread]: (input) => boatThreadSends.send(input),
-          [WS_METHODS.boatRetrySend]: (input) => boatThreadSends.retry(input),
-          [WS_METHODS.boatDiscardSend]: (input) => boatThreadSends.discard(input),
-          [WS_METHODS.boatReadThreadVms]: () => boatThreadVms.read,
-          [WS_METHODS.boatWakeThreadVm]: (input) => boatThreadVms.wake(input),
-          [WS_METHODS.boatReadLocalWork]: (input) => boatLocalWork.read(input),
-          [WS_METHODS.boatSubscribeThreadCopies]: () =>
-            BoatThreadCopies.updatesOf(boatThreadCopies.changes).pipe(
-              // Many VMs can stop or be collected at once, and then each message has every row.
-              Stream.throttle({
-                cost: () => 1,
-                units: 1,
-                duration: "2 seconds",
-                strategy: "shape",
-              }),
-            ),
-          [WS_METHODS.boatReadThreadCopies]: () => boatThreadCopies.read,
-          [WS_METHODS.boatDeleteThreadCopy]: (input) => boatThreadDeletes.forget(input),
-          [WS_METHODS.boatDeleteThread]: (input) => boatThreadDeletes.remove(input),
-          [WS_METHODS.boatReadVmOwner]: (input) => boatThreadDeletes.ownerOf(input),
-          [WS_METHODS.boatReadThreadLosses]: (input) => threadVmLosses.read(input),
-          [WS_METHODS.boatReadThreadPresence]: ({ threadId }) =>
-            readThreadPresence(threadManagement, threadId).pipe(
-              Effect.mapError(
-                (cause) =>
-                  new OrchestrationV2GetShellSnapshotError({
-                    message: "Failed to look for the thread",
-                    cause,
-                  }),
-              ),
-            ),
-          [WS_METHODS.boatCreateThreadBranch]: (input) => boatThreadBranches.create(input),
           [WS_METHODS.serverGetTraceDiagnostics]: (_input) =>
             TraceDiagnostics.readTraceDiagnostics({
               traceFilePath: config.serverTracePath,
@@ -5425,14 +5343,8 @@ export const layer = Layer.unwrap(
     const peerThreadRelay = yield* PeerThreadRelay.PeerThreadRelay;
     const peerClientPairing = yield* PeerClientPairing.PeerClientPairing;
     const threadHandoff = yield* ThreadHandoff.ThreadHandoff;
-    const boatThreadVms = yield* BoatThreadVms.BoatThreadVms;
-    const boatThreadSends = yield* BoatThreadSends.BoatThreadSends;
-    const boatThreadCopies = yield* BoatThreadCopies.BoatThreadCopies;
-    const boatThreadBranches = yield* BoatThreadBranches.BoatThreadBranches;
-    const boatThreadDeletes = yield* BoatThreadDeletes.BoatThreadDeletes;
-    const threadVmLosses = yield* ThreadVmLosses.ThreadVmLosses;
-    const boatLocalWork = yield* BoatLocalWork.LocalWork;
     const sql = yield* SqlClient.SqlClient;
+    const boatRpcLayer = yield* makeBoatRpcLayer;
     return makeWsRoute((connection) =>
       RpcServer.make(ServerWsRpcGroup, WS_RPC_SERVER_OPTIONS).pipe(
         Effect.provide(
@@ -5450,6 +5362,7 @@ export const layer = Layer.unwrap(
                 ),
               ),
             ).pipe(
+              Layer.merge(boatRpcLayer(connection.session.scopes)),
               // Handler-context reporters see only request defects, not server-wide defects.
               Layer.provide(DefectReporter.layer),
               Layer.provide(AcpRegistrySessions.layer),
@@ -5483,17 +5396,6 @@ export const layer = Layer.unwrap(
               Layer.provide(Layer.succeed(PeerThreadRelay.PeerThreadRelay, peerThreadRelay)),
               Layer.provide(Layer.succeed(PeerClientPairing.PeerClientPairing, peerClientPairing)),
               Layer.provide(Layer.succeed(ThreadHandoff.ThreadHandoff, threadHandoff)),
-              Layer.provide(
-                Layer.mergeAll(
-                  Layer.succeed(BoatThreadVms.BoatThreadVms, boatThreadVms),
-                  Layer.succeed(BoatThreadSends.BoatThreadSends, boatThreadSends),
-                  Layer.succeed(BoatThreadCopies.BoatThreadCopies, boatThreadCopies),
-                  Layer.succeed(BoatThreadBranches.BoatThreadBranches, boatThreadBranches),
-                  Layer.succeed(BoatThreadDeletes.BoatThreadDeletes, boatThreadDeletes),
-                  Layer.succeed(ThreadVmLosses.ThreadVmLosses, threadVmLosses),
-                  Layer.succeed(BoatLocalWork.LocalWork, boatLocalWork),
-                ),
-              ),
               Layer.provide(
                 SourceControlDiscovery.layer.pipe(
                   Layer.provide(

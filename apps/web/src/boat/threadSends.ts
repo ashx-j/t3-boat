@@ -9,7 +9,8 @@ import { parseScopedThreadKey, scopedThreadKey } from "@t3tools/client-runtime/e
 import { AVAILABLE_CONNECTION_STATE, type MachineSleep } from "@t3tools/client-runtime/connection";
 import { enabledEnvironmentIds } from "@t3tools/client-runtime/state/connections";
 import { type EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
-import type { BoatThreadCopies, BoatThreadSend } from "@t3tools/contracts/boat";
+import type { BoatThreadCopies } from "@t3tools/contracts/boat/threadCopy";
+import type { BoatThreadSend } from "@t3tools/contracts/boat/threadSend";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { ServerConfig } from "@t3tools/contracts/server";
 import * as Option from "effect/Option";

@@ -39,9 +39,6 @@ import * as HttpRouter from "effect/http/HttpRouter";
 import * as HttpServer from "effect/http/HttpServer";
 import * as HttpApiBuilder from "effect/http-api/HttpApiBuilder";
 
-import * as ThreadVmPreparation from "./boat/ThreadVmPreparation.ts";
-import * as ThreadVmLosses from "./boat/ThreadVmLosses.ts";
-import * as ThreadVmSleep from "./boat/ThreadVmSleep.ts";
 import * as BackgroundPolicy from "./background/BackgroundPolicy.ts";
 import * as HostPowerMonitor from "./background/HostPowerMonitor.ts";
 import * as KeepAwake from "./background/KeepAwake.ts";
@@ -87,7 +84,6 @@ import * as SqlitePersistence from "./persistence/Sqlite.ts";
 import * as PullRequestFilesViewed from "./persistence/PullRequestFilesViewed.ts";
 import * as PullRequestReviewGuides from "./persistence/PullRequestReviewGuides.ts";
 import * as PullRequestReviewGuideService from "./pullRequest/PullRequestReviewGuideService.ts";
-import * as Scheduler from "./scheduling/Scheduler.ts";
 import * as ServerLifecycleEvents from "./serverLifecycleEvents.ts";
 import * as AnalyticsService from "./telemetry/AnalyticsService.ts";
 import * as DelegatedTaskAnalytics from "./telemetry/DelegatedTaskAnalytics.ts";
@@ -112,19 +108,7 @@ import * as SourceControlBuiltInDrivers from "./sourceControl/builtInDrivers.ts"
 import * as SourceControlSignIn from "./sourceControl/SourceControlSignIn.ts";
 import { sourceControlDefinitions } from "./sourceControl/sourceControlDefinitions.ts";
 import * as TextGeneration from "./textGeneration/TextGeneration.ts";
-import * as AgentFiles from "./boat/AgentFiles.ts";
-import * as BoatAccount from "./boat/BoatAccount.ts";
-import * as BoatApi from "./boat/BoatApi.ts";
-import * as BoatTemplateVm from "./boat/BoatTemplateVm.ts";
-import * as BoatThreadBranches from "./boat/BoatThreadBranches.ts";
-import * as BoatThreadCopies from "./boat/BoatThreadCopies.ts";
-import * as BoatThreadCopyRelay from "./boat/BoatThreadCopyRelay.ts";
-import * as BoatThreadDeletes from "./boat/BoatThreadDeletes.ts";
-import * as BoatThreadSends from "./boat/BoatThreadSends.ts";
-import * as BoatThreadVmLinks from "./boat/BoatThreadVmLinks.ts";
-import * as BoatThreadVms from "./boat/BoatThreadVms.ts";
-import * as BoatLocalWork from "./boat/LocalWork.ts";
-import * as BoatThreadVmTimers from "./boat/BoatThreadVmTimers.ts";
+import * as BoatLive from "./boat/BoatLive.ts";
 import * as SecretCheck from "./secrets/SecretCheck.ts";
 import * as SecretResolver from "./secrets/SecretResolver.ts";
 import * as ProviderInstanceRegistryHydration from "./provider/ProviderInstanceRegistryHydration.ts";
@@ -921,15 +905,7 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
       WrappedService.layer,
     ),
   ),
-  Layer.provideMerge(
-    Layer.merge(
-      SecretCheck.layer,
-      Layer.merge(
-        BoatAccount.layer,
-        AgentFiles.layer.pipe(Layer.provideMerge(BoatTemplateVm.layer)),
-      ).pipe(Layer.provideMerge(BoatApi.layer)),
-    ),
-  ),
+  Layer.provideMerge(Layer.merge(SecretCheck.layer, BoatLive.layerAccount)),
   Layer.provideMerge(SecretResolver.layer),
   // Above the settings it writes when a theme is applied.
   Layer.provideMerge(Layer.merge(EnvironmentTheme.layer, HomeWidgets.layer)),
@@ -1117,9 +1093,7 @@ const layerMakeRoutes = Layer.mergeAll(
   ),
   // Shares the WebSocket's ProviderMaintenanceRunner, so its updates queue behind manual ones.
   ProviderAutoUpdate.layer,
-  ThreadVmPreparation.layer,
-  ThreadVmSleep.layer.pipe(Layer.provide(ProjectionStoreV2.layer)),
-  BoatThreadVmTimers.layer.pipe(Layer.provide(Scheduler.layer)),
+  BoatLive.layerReactors,
 ).pipe(
   Layer.provide(
     PullRequestReviewGuideService.layer.pipe(Layer.provide(PullRequestReviewGuides.layer)),
@@ -1134,21 +1108,8 @@ const layerMakeRoutes = Layer.mergeAll(
   ),
   // Links agents ask for: shown in a thread from /mcp, answered over WebSocket.
   Layer.provide(PeerLinkRequests.layer),
-  // VMs for cloud threads, their first messages and the copies of finished ones, asked for over
-  // WebSocket and by agents from /mcp. The relay and `BoatThreadVmLinks` take the place of
-  // services for links below.
-  Layer.provide(
-    Layer.mergeAll(
-      BoatThreadDeletes.layer,
-      BoatThreadCopyRelay.layer,
-      BoatThreadVmLinks.layer,
-      BoatThreadBranches.layer,
-      ThreadVmLosses.layer.pipe(Layer.provide(ProjectionStoreV2.layer)),
-    ).pipe(
-      Layer.provideMerge(Layer.merge(BoatThreadSends.layer, BoatThreadCopies.layer)),
-      Layer.provideMerge(Layer.merge(BoatThreadVms.layer, BoatLocalWork.layer)),
-    ),
-  ),
+  // Three of its services take the place of those for links below.
+  Layer.provide(BoatLive.layer),
   // Moving a thread to a linked environment, from Settings, menus and agents,
   // and applying one moved here (t3_thread_import).
   Layer.provide(

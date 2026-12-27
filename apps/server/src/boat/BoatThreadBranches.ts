@@ -2,7 +2,7 @@ import {
   BoatThreadBranchError,
   type BoatCreateThreadBranchInput,
   type BoatCreateThreadBranchResult,
-} from "@t3tools/contracts/boat";
+} from "@t3tools/contracts/boat/threadBranch";
 import { branchNameFromTitle } from "@t3tools/shared/git";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import * as Context from "effect/Context";
@@ -348,7 +348,7 @@ const make = Effect.gen(function* () {
         Effect.mapError((cause) => failed("not-here-yet", cause)),
       );
       if (bundle === null) return yield* failed("not-accepted");
-      const { savedAt, isNewest } = work;
+      const { savedAt } = work;
       const commonDir = yield* read(cwd, [
         "rev-parse",
         "--path-format=absolute",
@@ -358,9 +358,7 @@ const make = Effect.gen(function* () {
         commonDir,
         Effect.gen(function* () {
           const existing = yield* findBranch(cwd, bundle.head);
-          if (existing !== undefined) {
-            return { branch: existing, created: false, savedAt, isNewest };
-          }
+          if (existing !== undefined) return { branch: existing, created: false, savedAt };
           const store = yield* makeStore(cwd, work.folder);
           const missing = yield* fetchBases(cwd, store, remotes, bundle.bases);
           yield* unpack(cwd, store, work, bundle);
@@ -381,7 +379,7 @@ const make = Effect.gen(function* () {
             { raisesOomScore: true },
           );
           const branch = yield* makeBranch(cwd, work.title, bundle.head);
-          return { branch, created: true, savedAt, isNewest };
+          return { branch, created: true, savedAt };
         }),
       );
     },

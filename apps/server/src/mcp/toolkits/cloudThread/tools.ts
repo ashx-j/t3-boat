@@ -4,16 +4,20 @@ import {
   ThreadId,
   TrimmedNonEmptyString,
 } from "@t3tools/contracts/baseSchemas";
-import { BoatLocalWork, BoatTemplate } from "@t3tools/contracts/boat";
+import { BoatLocalWork } from "@t3tools/contracts/boat/localWork";
+import { BoatTemplate } from "@t3tools/contracts/boat/template";
 import {
   OrchestratorMcpClientRequestId,
   OrchestratorMcpEnvironmentTarget,
   OrchestratorMcpFailure,
   OrchestratorMcpModelSelection,
 } from "@t3tools/contracts/orchestratorMcp";
+import * as Context from "effect/Context";
+import * as Fiber from "effect/Fiber";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Digest from "effect/crypto/Digest";
 import * as Schema from "effect/Schema";
+import * as McpSchema from "effect/ai/McpSchema";
 import * as Tool from "effect/ai/Tool";
 import * as Toolkit from "effect/ai/Toolkit";
 
@@ -24,6 +28,27 @@ import * as ProviderRegistry from "../../../provider/ProviderRegistry.ts";
 import * as ServerSettings from "../../../serverSettings.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 
+// The rules of `git check-ref-format --branch`. A name that breaks them would cost a VM first.
+const isBranchName = (name: string) =>
+  name !== "HEAD" &&
+  name !== "@" &&
+  !name.startsWith("-") &&
+  !name.endsWith(".") &&
+  !name.includes("..") &&
+  !name.includes("@{") &&
+  !/[~^:?*[\\\s\p{Cc}]/u.test(name) &&
+  name
+    .split("/")
+    .every((part) => part.length > 0 && !part.startsWith(".") && !part.endsWith(".lock"));
+
+/** Without a key nobody can use it, and every thread would carry its schema. */
+const whileKeyIsSaved = (): boolean => {
+  const fiber = Fiber.getCurrent();
+  const scope =
+    fiber && Context.getOrUndefined(fiber.context, McpInvocationContext.McpInvocationContext);
+  return scope?.boatKey === true;
+};
+
 const CloudThreadStartTool = Tool.make("t3_cloud_thread_start", {
   description:
     "Top-level thread on a new cloud VM, only when the user asks for a cloud thread. Task in `message`. The VM clones the project from GitHub; local work stays here unless `localWork` names it, ignored files always.",
@@ -31,11 +56,12 @@ const CloudThreadStartTool = Tool.make("t3_cloud_thread_start", {
     projectId: Schema.optional(ProjectId),
     message: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(120_000)),
     title: Schema.optional(TrimmedNonEmptyString),
+    // Agents do not get the description of a trimmed string.
     branch: Schema.optional(
-      TrimmedNonEmptyString.annotate({
+      Schema.String.annotate({
         description:
           "On GitHub, without `origin/`; with `localWork` a local one. Default: GitHub's default branch, with `localWork` yours.",
-      }),
+      }).check(Schema.makeFilter(isBranchName, { expected: "a Git branch name" })),
     ),
     localWork: Schema.optional(
       Schema.Literals(["commits", "all"]).annotate({
@@ -73,7 +99,8 @@ const CloudThreadStartTool = Tool.make("t3_cloud_thread_start", {
   .annotate(Tool.Title, "Start a cloud thread")
   .annotate(Tool.Readonly, false)
   .annotate(Tool.Destructive, true)
-  .annotate(Tool.OpenWorld, true);
+  .annotate(Tool.OpenWorld, true)
+  .annotate(McpSchema.EnabledWhen, whileKeyIsSaved);
 
 const CloudSetUpTool = Tool.make("t3_cloud_set_up", {
   description:

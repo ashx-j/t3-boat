@@ -1,5 +1,5 @@
 import * as NodeWS from "@effect/platform-node/NodeWS";
-import { BoatThreadSendFailure } from "@t3tools/contracts/boat";
+import { BoatThreadSendFailure } from "@t3tools/contracts/boat/threadSend";
 import {
   ORCHESTRATION_PROTOCOL_QUERY_PARAM,
   ORCHESTRATION_PROTOCOL_VERSION,

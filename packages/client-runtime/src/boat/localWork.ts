@@ -1,8 +1,5 @@
-import {
-  type BoatLocalWork,
-  type BoatThreadSendError,
-  isLikelySecret,
-} from "@t3tools/contracts/boat";
+import { type BoatLocalWork, isLikelySecret } from "@t3tools/contracts/boat/localWork";
+import type { BoatThreadSendError } from "@t3tools/contracts/boat/threadSend";
 import { mSource, msg, part, plural, type M } from "gt-i18n";
 
 import type { LocalWorkChoice } from "./cloudDraft.ts";

@@ -2,7 +2,7 @@ import { threadVmErrorText } from "@t3tools/client-runtime/boat/thread-sends";
 import type { MachineSleep } from "@t3tools/client-runtime/connection";
 import { runAtomCommand, squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
-import { BoatThreadVmError } from "@t3tools/contracts/boat";
+import { BoatThreadVmError } from "@t3tools/contracts/boat/threadVm";
 import * as Cause from "effect/Cause";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";

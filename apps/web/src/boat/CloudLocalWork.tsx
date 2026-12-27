@@ -12,7 +12,7 @@ import {
   withoutChangesText,
 } from "@t3tools/client-runtime/boat/local-work";
 import { AuthFilesystemReadScope } from "@t3tools/contracts/auth";
-import { type BoatLocalWork, isLikelySecret } from "@t3tools/contracts/boat";
+import { type BoatLocalWork, isLikelySecret } from "@t3tools/contracts/boat/localWork";
 import type { ScopedProjectRef } from "@t3tools/contracts/environment";
 import { msg, part, plural, useMessages } from "gt-react";
 import { CloudAlertIcon, CloudOffIcon, CloudUploadIcon, TriangleAlertIcon } from "lucide-react";

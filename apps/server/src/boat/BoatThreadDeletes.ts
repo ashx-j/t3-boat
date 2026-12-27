@@ -1,12 +1,12 @@
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { BoatThreadCopyError } from "@t3tools/contracts/boat/threadCopy";
 import {
   BoatDeleteThreadError,
-  BoatThreadCopyError,
   type BoatDeleteThreadCopyInput,
   type BoatDeleteThreadInput,
   type BoatDeleteThreadResult,
   type BoatReadVmOwnerInput,
-} from "@t3tools/contracts/boat";
+} from "@t3tools/contracts/boat/threadDelete";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";

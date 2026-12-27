@@ -11,7 +11,8 @@ import {
 } from "@t3tools/client-runtime/boat/agent-files";
 import { isAtomCommandInterrupted } from "@t3tools/client-runtime/state/runtime";
 import { AuthSettingsWriteScope } from "@t3tools/contracts/auth";
-import type { BoatAgentFile, BoatTemplate } from "@t3tools/contracts/boat";
+import type { BoatAgentFile } from "@t3tools/contracts/boat/agentFiles";
+import type { BoatTemplate } from "@t3tools/contracts/boat/template";
 import { Plural, T, useGT, useMessages, Var } from "gt-react";
 import { ChevronRightIcon, TriangleAlertIcon } from "lucide-react";
 import { type ReactNode, useState } from "react";

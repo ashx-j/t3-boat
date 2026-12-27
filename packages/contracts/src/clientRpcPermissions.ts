@@ -9,17 +9,18 @@ import {
   AuthProvidersManageScope,
   AuthSettingsWriteScope,
   AuthSourceControlWriteScope,
-  AuthStandardClientScopes,
   AuthTerminalOperateScope,
   type AuthEnvironmentScope,
   mcpClientScopes,
 } from "./auth.ts";
+import { BOAT_CLIENT_GUARDED_RPC_SCOPES, boatClientRpcScopes } from "./boat/rpc.ts";
 import { PeerLinkLinkPairingInput } from "./peerLink.ts";
 import { ORCHESTRATION_V2_WS_METHODS } from "./orchestrationV2.ts";
 import { WS_METHODS } from "./rpc.ts";
 
 /** Incremental client enforcement; the server still authorizes every request. */
 export const CLIENT_GUARDED_RPC_SCOPES = {
+  ...BOAT_CLIENT_GUARDED_RPC_SCOPES,
   [WS_METHODS.providerAuthRemoveMethod]: AuthProvidersManageScope,
   // An MCP sign-in stores a credential for the agent, as an account sign-in does.
   [WS_METHODS.providerMcpSignInStart]: AuthProvidersManageScope,
@@ -83,7 +84,6 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   // The server runs an approved layout command: approving one is running code there, as a terminal does.
   [WS_METHODS.workspaceApproveLayoutCommands]: AuthTerminalOperateScope,
   [WS_METHODS.vcsCreateRef]: AuthSourceControlWriteScope,
-  [WS_METHODS.boatCreateThreadBranch]: AuthSourceControlWriteScope,
   [WS_METHODS.vcsSwitchRef]: AuthSourceControlWriteScope,
   [WS_METHODS.vcsInit]: AuthSourceControlWriteScope,
 
@@ -106,19 +106,6 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.workflowsDeleteDefinition]: AuthTerminalOperateScope,
   // Force stop kills agent processes, as Stop on a terminal does.
   [ORCHESTRATION_V2_WS_METHODS.forceStopThread]: AuthOrchestrationOperateScope,
-  // Builds a VM on the account whose key only settings writers may change.
-  [WS_METHODS.boatSetUpTemplate]: AuthSettingsWriteScope,
-  // Sends this machine's agent files and MCP secrets to every cloud VM from then on.
-  [WS_METHODS.boatSetAgentSource]: AuthSettingsWriteScope,
-  [WS_METHODS.boatStartThreadVm]: AuthOrchestrationOperateScope,
-  [WS_METHODS.boatSendThread]: AuthOrchestrationOperateScope,
-  [WS_METHODS.boatRetrySend]: AuthOrchestrationOperateScope,
-  [WS_METHODS.boatDiscardSend]: AuthOrchestrationOperateScope,
-  [WS_METHODS.boatDeleteThreadCopy]: AuthOrchestrationOperateScope,
-  [WS_METHODS.boatDeleteThread]: AuthOrchestrationOperateScope,
-  // The answer is a pairing link with full access to the VM.
-  [WS_METHODS.boatPairThreadVm]: AuthAccessWriteScope,
-  [WS_METHODS.boatWakeThreadVm]: AuthAccessWriteScope,
   // A guest link hands thread access to someone outside, like a pairing link.
   [WS_METHODS.guestShareCreate]: AuthAccessWriteScope,
   [WS_METHODS.peerLinksLink]: AuthAccessWriteScope,
@@ -162,7 +149,6 @@ export function clientRpcRequiredScopes(
     const held = mcpClientScopes(decodeLinkPairing(input).access);
     return [AuthAccessWriteScope, ...held];
   }
-  if (method === WS_METHODS.boatPairThreadVm) return AuthStandardClientScopes;
   if (method === WS_METHODS.guestShareCreate) {
     return [AuthAccessWriteScope, AuthOrchestrationReadScope];
   }
@@ -170,10 +156,8 @@ export function clientRpcRequiredScopes(
   if (method === WS_METHODS.serverCheckSecretSource) {
     return [AuthSettingsWriteScope, AuthProvidersManageScope];
   }
-  // The MCP servers and their secrets go along, which only this scope may change.
-  if (method === WS_METHODS.boatSetAgentSource) {
-    return [AuthSettingsWriteScope, AuthProvidersManageScope];
-  }
+  const boatScopes = boatClientRpcScopes(method);
+  if (boatScopes !== null) return boatScopes;
   return Object.hasOwn(CLIENT_GUARDED_RPC_SCOPES, method)
     ? [CLIENT_GUARDED_RPC_SCOPES[method as ClientGuardedRpcTag]]
     : [];

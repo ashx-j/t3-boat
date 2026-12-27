@@ -3,8 +3,8 @@ import type {
   BoatAgentFileLeft,
   BoatAgentFiles,
   BoatAgentFilesProblem,
-  BoatAgentSourceEnd,
-} from "@t3tools/contracts/boat";
+} from "@t3tools/contracts/boat/agentFiles";
+import type { BoatAgentSourceEnd } from "@t3tools/contracts/boat/template";
 import { mSource, msg, type M } from "gt-i18n";
 
 type Kind = BoatAgentFile["kind"];
