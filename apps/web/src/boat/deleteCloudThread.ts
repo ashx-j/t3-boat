@@ -50,18 +50,19 @@ const REFUSED = {
 const canDelete = (hostId: EnvironmentId) =>
   appAtomRegistry.get(boatEnvironment.deleteThreadCopy.permissionAtom(hostId));
 
-/** The user's machines, without those whose T3 Code has no cloud threads. */
+/** The user's machines. A stock one counts while it is off, because its Boat account may be in use by then. */
 const readMachines = () =>
   [...appAtomRegistry.get(environmentCatalog.catalogValueAtom).entries].flatMap(
     ([hostId, entry]) => {
+      if (isThreadMachine(entry)) return [];
       const config = appAtomRegistry.get(serverEnvironment.configValueAtom(hostId));
-      if (isThreadMachine(entry) || (config !== null && !servesBoat(config))) return [];
       const connection = appAtomRegistry.get(environmentCatalog.stateAtom(hostId));
       const isConnected =
         entry.enabled &&
         config !== null &&
         AsyncResult.isSuccess(connection) &&
         connection.value.phase === "connected";
+      if (isConnected && !servesBoat(config)) return [];
       return [{ hostId, name: entry.target.label, isConnected }];
     },
   );

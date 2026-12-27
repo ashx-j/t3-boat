@@ -1354,8 +1354,8 @@ const make = Effect.gen(function* () {
       const copy = record?.copy;
       if (copy?.threadId !== threadId) return yield* failed("no-work");
       const { work } = copy;
-      if (work?.summary.state === "none" && !work.held) return yield* failed("no-work");
-      if (!work?.held) return yield* failed(isWorkComing(work) ? "not-here-yet" : "only-on-vm");
+      if (work.summary.state === "none" && !work.held) return yield* failed("no-work");
+      if (!work.held) return yield* failed(isWorkComing(work) ? "not-here-yet" : "only-on-vm");
       const folder = yield* makeNewFolder(folderOf(environmentId));
       const bundlePath = path.join(folder, "work.bundle");
       // A link of its own, so a newer one can take the place while Git reads this.

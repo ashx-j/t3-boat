@@ -970,7 +970,7 @@ const make = Effect.gen(function* () {
     function* <A, E>(
       environmentId: EnvironmentId,
       use: (vm: ReachedVm, sandbox: BoatApi.BoatSandbox) => Effect.Effect<A, E>,
-      repairs = true,
+      repairs: boolean,
     ) {
       const sandbox = yield* find(environmentId);
       if (sandbox === undefined) return yield* failed("vm-failed");
