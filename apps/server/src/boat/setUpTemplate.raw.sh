@@ -8,6 +8,7 @@
 #   T3_VERSION         release to install, such as 0.1.18-boat.1
 #   T3_CHECKSUMS_URL   a file that exists only when the release does
 #   T3_INSTALL_URL     the installer of that release
+#   T3_RELEASES_URL    where the installer finds releases, instead of upstream's
 set -euo pipefail
 
 fail() {
@@ -123,6 +124,7 @@ esac
 installer="$(mktemp)"
 curl -fsSL --retry 3 --max-time 60 "$T3_INSTALL_URL" -o "$installer" ||
   fail "The VM could not download the installer of T3 Code $T3_VERSION."
-run "T3 Code $T3_VERSION could not be installed." env T3CODE_VERSION="$T3_VERSION" sh "$installer"
+run "T3 Code $T3_VERSION could not be installed." \
+  env T3CODE_RELEASE_BASE_URL="$T3_RELEASES_URL" T3CODE_VERSION="$T3_VERSION" sh "$installer"
 rm "$installer"
 run "T3 Code could not set up its service." "$HOME/.local/bin/t3" service install

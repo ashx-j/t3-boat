@@ -393,6 +393,8 @@ it.layer(layerAdvertisedTools)("AgentContextBudget", (it) => {
                   enabledWhen !== McpInvocationContext.linkedCallersOnly
                 );
               })
+              // The fork's own tools, so that its budget stays the same file as upstream's.
+              .filter(({ tool }) => !tool.name.startsWith("t3_cloud_"))
               .map(({ tool }) => ({
                 name: tool.name,
                 description: tool.description,
