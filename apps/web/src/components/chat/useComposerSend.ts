@@ -26,7 +26,6 @@ import {
 } from "../ChatView.logic";
 import { isUsageLimitsCommand } from "@t3tools/shared/usageLimits";
 import { isSkillReloadCommand } from "@t3tools/client-runtime/providerSkills";
-import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type {
   ComposerContextRecord,
@@ -137,8 +136,7 @@ import {
   refreshExpiredAttachmentUploads,
   readAttachmentUpload,
   releaseDraftAttachments,
-  retryAttachmentUpload,
-  startAttachmentUpload,
+  startMessageUploads,
 } from "../../lib/attachmentUploadQueue";
 import type { useCloudDraft } from "../../boat/useCloudDraft";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
@@ -153,8 +151,9 @@ import {
   fileAttachmentCapabilityBlockReason,
 } from "./composerAttachmentFiles";
 import { awaitSleepingMachine } from "../../state/machineSleep";
+import { readCanOperateThreads } from "../../state/threadPermission";
 import { useLinkedEnvironments } from "../../state/peerLinks";
-import { readEnvironmentScope, readPreparedConnection } from "../../state/session";
+import { readPreparedConnection } from "../../state/session";
 import { ensureWorktreeLayoutApproved } from "../../worktreeLayoutApproval";
 import { useOrchestrationCommand } from "../../state/use-orchestration-command";
 import {
@@ -552,7 +551,7 @@ export function useComposerSend(input: ComposerSendInput) {
     // An answer responds to the open request rather than starting a turn, so the new-message
     // guards below (loading, busy, provider) must not swallow it.
     if (answeringQuestion && !startsSideChat && !directAnnotation) {
-      if (readEnvironmentScope(environmentId, AuthOrchestrationOperateScope) && activeThread) {
+      if (readCanOperateThreads(environmentId) && activeThread) {
         onAdvanceActivePendingUserInput();
       }
       return;
@@ -571,7 +570,7 @@ export function useComposerSend(input: ComposerSendInput) {
       );
     };
     if (
-      !readEnvironmentScope(environmentId, AuthOrchestrationOperateScope) ||
+      !readCanOperateThreads(environmentId) ||
       !activeThread ||
       // Saving a queued edit is fine; steering or restarting with it starts a turn.
       (input.workspaceMissing &&
@@ -670,15 +669,12 @@ export function useComposerSend(input: ComposerSendInput) {
     }
     const startDraftAttachmentUploads = (
       attachments: ReadonlyArray<ComposerImageAttachment | ComposerFileAttachment>,
-    ) => {
-      for (const attachment of attachments) {
-        const upload =
-          readAttachmentUpload(attachment.id)?.status === "failed"
-            ? retryAttachmentUpload
-            : startAttachmentUpload;
-        upload({ environmentId, image: attachment, draftTarget: composerDraftTarget });
-      }
-    };
+    ) =>
+      startMessageUploads({
+        environmentId,
+        images: attachments,
+        draftTarget: composerDraftTarget,
+      });
     const warnStrandedThreadContext = (
       text: string,
       records: ReadonlyArray<ThreadContextRecord>,
@@ -1328,7 +1324,7 @@ export function useComposerSend(input: ComposerSendInput) {
       return;
     }
     if (
-      !readEnvironmentScope(environmentId, AuthOrchestrationOperateScope) ||
+      !readCanOperateThreads(environmentId) ||
       attachmentCapabilitiesBeforeDispatch.fileBlockReason !== null
     ) {
       sendInFlightRef.current = false;
@@ -1531,7 +1527,9 @@ export function useComposerSend(input: ComposerSendInput) {
       );
     }
 
-    const machineReady = awaitSleepingMachine(environmentId);
+    const machineReady = awaitSleepingMachine(environmentId, () => {
+      if (turnUsesAttachmentUploads) startDraftAttachmentUploads(composerAttachmentsSnapshot);
+    });
     const turnAttachmentsPromise = machineReady.then(() =>
       prepareTurnAttachments({
         environmentId,
@@ -1796,6 +1794,8 @@ export function useComposerSend(input: ComposerSendInput) {
         failure = startResult;
       } else {
         turnStartSucceeded = true;
+        // A machine that can sleep reports only the result.
+        markMessageSent();
         if (isSkillReloadCommand(trimmed)) {
           void refreshProviders({
             environmentId,

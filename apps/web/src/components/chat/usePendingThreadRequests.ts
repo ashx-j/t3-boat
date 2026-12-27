@@ -2,7 +2,6 @@ import { useMessages, msg } from "gt-react";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 
 import type { ThreadStructure } from "@t3tools/client-runtime/state/shell";
-import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
 import type { EnvironmentId, RuntimeRequestId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type {
@@ -30,6 +29,7 @@ import { useStableCallback } from "../../hooks/useStableCallback";
 import {
   getUploadedAttachments,
   refreshExpiredAttachmentUploads,
+  startMessageUploads,
   useAttachmentUploadStore,
 } from "../../lib/attachmentUploadQueue";
 import { composerDraftContentChanged } from "./composerSend.logic";
@@ -62,7 +62,8 @@ import {
   derivePendingUserInputs,
   type PendingUserInput,
 } from "../../session-logic";
-import { readEnvironmentScope } from "../../state/session";
+import { awaitSleepingMachine } from "../../state/machineSleep";
+import { readCanOperateThreads } from "../../state/threadPermission";
 import { threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { useOrchestrationCommand } from "../../state/use-orchestration-command";
@@ -372,8 +373,7 @@ export function usePendingThreadRequests(input: {
     decision: ProviderApprovalDecision,
     feedback?: string,
   ) => {
-    if (!activeThreadId || !readEnvironmentScope(environmentId, AuthOrchestrationOperateScope))
-      return;
+    if (!activeThreadId || !readCanOperateThreads(environmentId)) return;
     if (
       pendingApprovals.find((approval) => approval.requestId === requestId)?.responseCapability !==
       "live"
@@ -408,8 +408,7 @@ export function usePendingThreadRequests(input: {
     requestId: RuntimeRequestId,
     answers: Record<string, unknown>,
   ) => {
-    if (!activeThreadId || !readEnvironmentScope(environmentId, AuthOrchestrationOperateScope))
-      return;
+    if (!activeThreadId || !readCanOperateThreads(environmentId)) return;
     const pendingInput = pendingUserInputs.find((input) => input.requestId === requestId);
     if (!pendingInput || pendingInput.responseCapability === "not_resumable") return;
     const responseKey = JSON.stringify([environmentId, activeThreadId, requestId]);
@@ -440,6 +439,23 @@ export function usePendingThreadRequests(input: {
         const draft = useComposerDraftStore.getState().getComposerDraft(target);
         return { question, target, draft };
       });
+      const answerUploads = questionDrafts.flatMap(({ target, draft }) => {
+        const images = draft ? [...draft.images, ...draft.files] : [];
+        return images.length === 0 ? [] : [{ environmentId, images, draftTarget: target }];
+      });
+      if (answerUploads.length > 0) {
+        const asleep = await awaitSleepingMachine(environmentId, () =>
+          answerUploads.forEach(startMessageUploads),
+        );
+        if (asleep !== null) {
+          setThreadError(
+            activeThreadId,
+            thrownErrorMessage(squashAtomCommandFailure(asleep), m) ??
+              m(msg("Failed to submit user input.")),
+          );
+          return asleep;
+        }
+      }
       for (const { question, target, draft } of questionDrafts) {
         if ((useQuestionAttachmentPreparation.getState().counts[target] ?? 0) > 0) return;
         // A skipped optional question has no entry and must not gain an undefined one.

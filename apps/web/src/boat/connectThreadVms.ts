@@ -6,10 +6,12 @@ import { useComposerDraftStore } from "../composerDraftStore";
 import { environmentCatalog } from "../connection/catalog";
 import { connectPairing } from "../connection/onboarding";
 import { appAtomRegistry } from "../rpc/atomRegistry";
+import { isPageInView, subscribePageInView } from "../lib/documentActivity";
 import { boatEnvironment } from "../state/boat";
 import { environmentPresentations } from "../state/presentation";
 import { cloudStateAtom } from "./useCloudMachine";
 
+const REPEAT_MS = 60_000;
 const QUIET = { reportFailure: false, reportDefect: false };
 
 interface ThreadVmHost {
@@ -68,25 +70,38 @@ async function onlyAwake(vms: ReadonlyArray<ThreadVmHost>) {
 
 /** Connects to the VMs that an agent or another client started, so their threads show up here. */
 export function startThreadVmConnections(): () => void {
-  const pairing = new Set<EnvironmentId>();
-  return appAtomRegistry.subscribe(
-    unknownVmsAtom,
-    (vms) => {
-      const drafts = Object.values(useComposerDraftStore.getState().draftThreadsByThreadKey);
-      const unknown = vms.filter(
-        ({ environmentId }) =>
-          !pairing.has(environmentId) &&
-          // The draft's own page pairs with its VM and shows a failure.
-          !drafts.some(({ cloud }) => cloud?.environmentId === environmentId),
-      );
-      if (unknown.length === 0) return;
-      for (const { environmentId } of unknown) pairing.add(environmentId);
-      void onlyAwake(unknown)
-        .then((awake) => Promise.all(awake.map(pairWithThreadVm)))
-        .finally(() => {
-          for (const { environmentId } of unknown) pairing.delete(environmentId);
-        });
-    },
-    { immediate: true },
-  );
+  let timer: number | undefined;
+  let running = false;
+  let changed = false;
+  const pairUnknown = async () => {
+    changed = running;
+    if (running) return;
+    window.clearTimeout(timer);
+    const drafts = Object.values(useComposerDraftStore.getState().draftThreadsByThreadKey);
+    const unknown = appAtomRegistry.get(unknownVmsAtom).filter(
+      // The draft's own page pairs with its VM and shows a failure.
+      ({ environmentId }) => !drafts.some(({ cloud }) => cloud?.environmentId === environmentId),
+    );
+    if (unknown.length === 0) return;
+    running = true;
+    try {
+      await Promise.all((await onlyAwake(unknown)).map(pairWithThreadVm));
+    } finally {
+      running = false;
+      // The rest sleeps or could not be asked about. Nothing else tells when one runs again.
+      timer = window.setTimeout(changed ? pairUnknown : repeat, changed ? 0 : REPEAT_MS);
+    }
+  };
+  const repeat = () => {
+    if (isPageInView(window)) void pairUnknown();
+  };
+  const stopWatchingPage = subscribePageInView(repeat, window);
+  const unsubscribe = appAtomRegistry.subscribe(unknownVmsAtom, () => void pairUnknown(), {
+    immediate: true,
+  });
+  return () => {
+    window.clearTimeout(timer);
+    stopWatchingPage();
+    unsubscribe();
+  };
 }

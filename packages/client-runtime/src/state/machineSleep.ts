@@ -14,13 +14,17 @@ export function createMachineSleepAtoms<R, E>(
     /** Only for something the user did. Does nothing for a machine that never sleeps. */
     wake: createRuntimeCommand(runtime, {
       label: "machine-sleep:wake",
-      execute: (environmentId: EnvironmentId) =>
+      execute: (input: {
+        readonly environmentId: EnvironmentId;
+        /** The user accepts that the machine can lose its latest work. */
+        readonly evenFailed?: boolean;
+      }) =>
         EnvironmentRegistry.EnvironmentRegistry.pipe(
           Effect.flatMap((registry) =>
             registry.run(
-              environmentId,
+              input.environmentId,
               EnvironmentSupervisor.EnvironmentSupervisor.pipe(
-                Effect.flatMap((supervisor) => supervisor.wake ?? Effect.void),
+                Effect.flatMap((supervisor) => supervisor.wake?.(input) ?? Effect.void),
               ),
             ),
           ),

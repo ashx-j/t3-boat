@@ -22,7 +22,7 @@ import * as Atom from "effect/reactivity/Atom";
 import { isGuestPage } from "../guestPage";
 import { isLocalEnvironmentDisabled } from "../localEnvironment";
 
-import { getDocumentActivity, subscribeDocumentActivity } from "../lib/documentActivity";
+import { isPageInView, subscribePageInView } from "../lib/documentActivity";
 import * as Runtime from "../lib/runtime";
 import * as BackgroundActivityReporter from "../lib/backgroundActivityReporter";
 import * as ConnectionPlatform from "./platform";
@@ -89,8 +89,8 @@ const layerMachineSleep = MachineSleeping.layer.pipe(
       Stream.callback<boolean>((queue) =>
         Effect.acquireRelease(
           Effect.sync(() => {
-            const report = () => Queue.offerUnsafe(queue, getDocumentActivity().visible);
-            const unsubscribe = subscribeDocumentActivity(report);
+            const report = () => Queue.offerUnsafe(queue, isPageInView(window));
+            const unsubscribe = subscribePageInView(report, window);
             report();
             return unsubscribe;
           }),

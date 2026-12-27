@@ -1,7 +1,9 @@
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
-import { BoatThreadVmError } from "@t3tools/contracts/boat";
+import { type BoatProblem, BoatThreadVmError } from "@t3tools/contracts/boat";
 import { WS_METHODS } from "@t3tools/contracts/rpc";
+import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
@@ -28,18 +30,32 @@ const READ_TIMEOUT = "20 seconds";
 
 const isThreadVmError = Schema.is(BoatThreadVmError);
 
-const lacksKey = (error: unknown) =>
-  isThreadVmError(error) &&
-  error.failure.reason === "boat" &&
-  error.failure.problem.reason === "key-missing";
+/** These lie with the machine that asks Boat, so one with another key or network may do better. */
+const HOST_PROBLEMS: ReadonlySet<BoatProblem["reason"]> = new Set([
+  "key-missing",
+  "key-unreadable",
+  "key-refused",
+  "key-not-allowed",
+  "unreachable",
+]);
 
-const failed = (error: unknown) =>
-  new MachineSleepError({
-    text: (resolve: M = mSource) =>
-      isThreadVmError(error)
-        ? cloudDraftFailureText(error.failure, resolve)
-        : (thrownErrorMessage(error, resolve) ?? resolve(msg("Boat did not answer. Try again."))),
-  });
+/** What one machine said. A connection that closes interrupts the request instead of failing it. */
+const problemOf = (cause: Cause.Cause<unknown>) => {
+  const error = Option.getOrNull(Cause.findErrorOption(cause));
+  const failure = isThreadVmError(error) ? error.failure : null;
+  const problem = failure?.reason === "boat" ? failure.problem.reason : null;
+  return {
+    lacksKey: problem === "key-missing",
+    /** Whether another machine would get the same answer about the VM. */
+    isFinal: failure !== null && (problem === null || !HOST_PROBLEMS.has(problem)),
+    error: new MachineSleepError({
+      text: (resolve: M = mSource) =>
+        failure !== null
+          ? cloudDraftFailureText(failure, resolve)
+          : (thrownErrorMessage(error, resolve) ?? resolve(msg("Boat did not answer. Try again."))),
+    }),
+  };
+};
 
 const noHost = new MachineSleepError({
   text: (resolve: M = mSource) =>
@@ -69,9 +85,12 @@ export const layer = (visible: Stream.Stream<boolean>) =>
               : Effect.succeed(false),
           ),
           Effect.timeoutOption(HOSTS_TIMEOUT),
-          Effect.map(Option.getOrElse(() => false)),
-          Effect.orElseSucceed(() => false),
-          Effect.map((able) => (able ? [environmentId] : [])),
+          Effect.exit,
+          Effect.map((able) =>
+            Exit.isSuccess(able) && Option.getOrElse(able.value, () => false)
+              ? [environmentId]
+              : [],
+          ),
         );
 
       const hosts = Effect.gen(function* () {
@@ -97,13 +116,14 @@ export const layer = (visible: Stream.Stream<boolean>) =>
           for (const host of yield* hosts) {
             const result = yield* registry
               .run(host, request(WS_METHODS.boatReadThreadVms, {}))
-              .pipe(Effect.timeout(READ_TIMEOUT), Effect.result);
-            if (result._tag === "Failure") {
-              if (!lacksKey(result.failure)) failure = failed(result.failure);
+              .pipe(Effect.timeout(READ_TIMEOUT), Effect.exit);
+            if (Exit.isFailure(result)) {
+              const { lacksKey, error } = problemOf(result.cause);
+              if (!lacksKey) failure = error;
               continue;
             }
             answered = true;
-            for (const vm of result.success) {
+            for (const vm of result.value) {
               power.set(vm.environmentId, vm.power === "lost" ? "gone" : vm.power);
             }
             if (environmentIds.every((environmentId) => power.has(environmentId))) return power;
@@ -117,18 +137,21 @@ export const layer = (visible: Stream.Stream<boolean>) =>
           return power;
         }),
         wake: Effect.fn("ThreadVmSleep.wake")(function* (environmentId) {
+          let failure: MachineSleepError | null = null;
           for (const host of yield* hosts) {
             const result = yield* runEnvironmentRpcCommand(host, WS_METHODS.boatWakeThreadVm, {
               environmentId,
             }).pipe(
               Effect.provideService(EnvironmentRegistry.EnvironmentRegistry, registry),
               Effect.provideService(EnvironmentSessions.EnvironmentSessions, sessions),
-              Effect.result,
+              Effect.exit,
             );
-            if (result._tag === "Success") return;
-            if (!lacksKey(result.failure)) return yield* failed(result.failure);
+            if (Exit.isSuccess(result)) return;
+            const { lacksKey, isFinal, error } = problemOf(result.cause);
+            if (isFinal) return yield* error;
+            if (!lacksKey) failure = error;
           }
-          return yield* noHost;
+          return yield* failure ?? noHost;
         }),
       });
     }),

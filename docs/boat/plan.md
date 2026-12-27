@@ -173,6 +173,8 @@ The user sends and can close the app at once. Attachments and work that GitHub l
 
 A finished cloud thread can be read while its VM is off.
 
+- The copy also has to show the thread on a client that never paired with its VM. Today such a
+  thread is missing there until the VM is awake, because pairing would wake it.
 - No server keeps a copy of another server's thread today. `PeerThreadRelay` stores nothing.
 - The existing move does not fit as it is. The VM would have to connect to the user's machine,
   which fails behind a home router. It always starts a new agent turn on the destination. It

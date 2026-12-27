@@ -3,6 +3,7 @@ import { MessageId, RuntimeRequestId, ThreadId } from "@t3tools/contracts/baseSc
 import type { BoatThreadVmPower } from "@t3tools/contracts/boat";
 import { ORCHESTRATION_V2_WS_METHODS } from "@t3tools/contracts/orchestrationV2";
 import { WS_METHODS } from "@t3tools/contracts/rpc";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
@@ -41,8 +42,11 @@ function cloud(name: string, options: { readonly hasKey?: boolean } = {}) {
   let power: BoatThreadVmPower["power"] = "awake";
   let holds = false;
   let wakeFails = false;
+  let boatAnswers: "yes" | "no" | "never" = "yes";
+  /** Resolves when a VM that was started elsewhere is up. */
+  let booted: Deferred.Deferred<void> | undefined;
   let sent: Fiber.Fiber<boolean> | undefined;
-  const counts = { reads: 0, wakes: 0 };
+  const counts = { reads: 0, wakes: 0, sent: 0 };
   /** The command ids that reached the VM's server, and those that it carried out. */
   const received: Array<unknown> = [];
   const done = new Set<unknown>();
@@ -58,14 +62,23 @@ function cloud(name: string, options: { readonly hasKey?: boolean } = {}) {
         Effect.sync(() => {
           if (options.hasKey === false) return socket.sendExitFail(request.id, keyMissing);
           counts.reads += 1;
+          if (boatAnswers === "never") return;
+          if (boatAnswers === "no") {
+            socket.sendExitFail(request.id, {
+              _tag: "BoatThreadVmError",
+              failure: { reason: "boat", problem: { reason: "unreachable" } },
+            });
+            return;
+          }
           socket.sendExitSuccess(request.id, [
             { environmentId: vm.environmentId, power, wakesAt: null },
           ]);
         }),
       );
       host.setRpcHandler(WS_METHODS.boatWakeThreadVm, ({ request, socket }) =>
-        Effect.sync(() => {
+        Effect.gen(function* () {
           counts.wakes += 1;
+          if (booted !== undefined) yield* Deferred.await(booted);
           if (wakeFails) {
             socket.sendExitFail(request.id, {
               _tag: "BoatThreadVmError",
@@ -156,6 +169,20 @@ function cloud(name: string, options: { readonly hasKey?: boolean } = {}) {
         yield* dropSocketsSafe(state.host(vm));
       }),
     ),
+    startsElsewhere: Story.do("another device starts the VM", () =>
+      Effect.gen(function* () {
+        power = "awake";
+        booted = yield* Deferred.make<void>();
+      }),
+    ),
+    isUp: Story.do("the VM is up", () => Deferred.succeed(booted!, undefined).pipe(Effect.asVoid)),
+    boatAnswers: (next: typeof boatAnswers) =>
+      Story.do(`Boat answers: ${next}`, () => {
+        boatAnswers = next;
+      }),
+    laptopReconnects: Story.do("the connection to the laptop breaks", (state) =>
+      dropSocketsSafe(state.host(laptop)),
+    ),
     wakesFail: (next: boolean) =>
       Story.do(`wakes ${next ? "fail" : "work"}`, () => {
         wakeFails = next;
@@ -166,7 +193,7 @@ function cloud(name: string, options: { readonly hasKey?: boolean } = {}) {
         .run(
           vm.environmentId,
           EnvironmentSupervisor.EnvironmentSupervisor.pipe(
-            Effect.flatMap((supervisor) => supervisor.wake ?? Effect.void),
+            Effect.flatMap((supervisor) => supervisor.wake?.() ?? Effect.void),
           ),
         ),
     ),
@@ -182,6 +209,9 @@ function cloud(name: string, options: { readonly hasKey?: boolean } = {}) {
         runtimeMode: "full-access",
         interactionMode: "default",
         waitForSession: true,
+        onSent: () => {
+          counts.sent += 1;
+        },
       }),
     ),
     answers: send(
@@ -196,7 +226,7 @@ function cloud(name: string, options: { readonly hasKey?: boolean } = {}) {
         Effect.gen(function* () {
           const { sleep } = yield* state.registry().state(vm.environmentId);
           expect(sleep?.power).toBe(expected.power);
-          expect(sleep?.problem?.() ?? undefined).toBe(expected.why);
+          expect((sleep?.wakeProblem ?? sleep?.problem)?.()).toBe(expected.why);
         }),
       ),
     expectCounts: (expected: Partial<typeof counts>) =>
@@ -264,6 +294,7 @@ describe("A machine that can sleep", () => {
         t[sends],
         Story.advance("3 minutes"),
         t.expectSent({ arrivals: 1, ok: "waiting" }),
+        t.expectCounts({ sent: 0 }),
         t.wakesFail(true),
         t.sleeps,
         Story.advance("20 seconds"),
@@ -294,6 +325,49 @@ describe("A machine that can sleep", () => {
       t.sendsMessage,
       Story.Client.awaitConnected(vm, { minGeneration: 2 }),
       Story.settle(),
+      t.expectSent({ arrivals: 1, ok: true }),
+    );
+  });
+
+  it.effect("keeps a held message while nobody can ask Boat", () => {
+    const t = cloud("boat-gone");
+    return t.run(
+      ...t.ready,
+      t.holdsCommands,
+      t.sendsMessage,
+      Story.advance("5 seconds"),
+      t.boatAnswers("never"),
+      t.sleeps,
+      Story.advance("5 seconds"),
+      t.laptopReconnects,
+      Story.advance("5 seconds"),
+      t.boatAnswers("no"),
+      Story.advance("3 minutes"),
+      t.expectSent({ arrivals: 1, ok: "waiting" }),
+      t.expectCounts({ wakes: 0 }),
+
+      t.boatAnswers("yes"),
+      Story.advance("90 seconds"),
+      t.expectSent({ arrivals: 2, ok: true }),
+      t.expectCounts({ wakes: 1 }),
+    );
+  });
+
+  it.effect("waits for a machine that another device already started", () => {
+    const t = cloud("starts-elsewhere");
+    return t.run(
+      ...t.ready,
+      t.sleeps,
+      t.startsElsewhere,
+      t.sendsMessage,
+      Story.advance("40 seconds"),
+      t.expectSleep({ power: "starting" }),
+      t.expectSent({ arrivals: 0, ok: "waiting" }),
+
+      t.isUp,
+      Story.Client.awaitConnected(vm, { minGeneration: 2 }),
+      Story.settle(),
+      t.expectSleep({ power: "awake" }),
       t.expectSent({ arrivals: 1, ok: true }),
     );
   });

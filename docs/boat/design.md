@@ -201,7 +201,10 @@ Proposed:
   its thread stays reachable.
 - The Usage page leaves out the tokens that threads used on VMs, because it adds up machines.
 - Every client connected to the machine that started a VM pairs with it by itself once it is ready,
-  also when an agent or another client started it. Its thread would stay invisible otherwise.
+  also when an agent or another client started it. Pairing wakes a VM, so a client pairs only with
+  one that is awake, or a new device would start every VM the user has. It asks once a minute while
+  the app is visible. A VM that sleeps when a client first sees it therefore has no thread there
+  until it wakes. Milestone 4 closes that gap with a copy on the user's machine.
 - An agent that starts a cloud thread gets the thread, never the pairing code. A pairing code
   gives its holder a terminal on the VM.
 - Only an agent with full access can start a cloud thread, also when an administrator allows less
@@ -400,15 +403,24 @@ Proposed:
 - The app wakes a VM only for something the user did: opening its thread on a visible page, typing
   in the composer, sending, answering, or the Wake button. An open tab, a reconnect or a timer would
   start the VM again after every idle stop.
+- A VM in `failed` wakes only from the Wake button, after the thread has said what that can lose. A
+  message to it goes back to the composer.
+- A request that finds the VM already on still calls the wake, because Boat also counts a VM as on
+  while it boots. The thread says "Waking" until the client is connected, for up to 30 seconds after
+  the wake.
+- A VM's answer on what this client may do needs a connection. On a fresh page the app lets the user
+  write to a sleeping VM unless it has refused before, and the server decides after the wake.
 - The app asks 1 second after a VM's connection is gone, once for all of them, and then less and
   less often, down to once a minute. It asks only while the app is visible or the user waits for a
   VM, and never while all VMs are connected. It does not try to connect to a VM that rests.
 - A stopping VM holds a message without an answer, so the app waits up to 12 minutes for it instead
   of 1. When the connection ends, the app wakes the VM and sends the message again with the same
   command id. Answers and approvals do the same. A message that was never sent goes back to the
-  composer when the wake fails. One that may have arrived waits for the user to try again.
-- A VM that no reachable machine finds in Boat's list counts as gone. This assumes that all of the
-  user's machines use one Boat account.
+  composer when the wake fails. One that may have arrived waits for the user to try again. Its draft
+  stays saved until the VM confirms, so a reload keeps the text.
+- A VM that no reachable machine finds in Boat's list counts as gone, until another of the user's
+  machines connects and is asked too. This assumes that all of the user's machines use one Boat
+  account.
 - In the sidebar, "Asleep" stands in for Working and the connection states only. A thread that needs
   the user, failed or finished says so while its VM sleeps.
 - Any machine with the key wakes the VM through Boat, and the client then reconnects on the same

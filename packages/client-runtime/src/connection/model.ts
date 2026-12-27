@@ -195,17 +195,41 @@ export type ConnectionAttemptStage = "preparing" | "opening" | "synchronizing";
 
 /** What is known about a machine that can sleep, beside the connection to it. */
 export interface MachineSleep {
-  /** `unknown` until someone who can tell was asked. A `gone` machine never comes back. */
-  readonly power: "unknown" | "awake" | "stopping" | "asleep" | "waking" | "gone";
-  /** Why the last wake failed, or why nobody could be asked. */
-  readonly problem: ((resolve?: M) => string) | null;
-  /** When the user last did something that needs the machine. Null once a wake began. */
-  readonly wakeRequestedAt: number | null;
+  /**
+   * `unknown` until someone who can tell was asked. A `starting` machine is on, but nobody has
+   * reached it yet. Waking a `failed` one can lose its latest work. A `gone` one never comes back.
+   */
+  readonly power:
+    | "unknown"
+    | "awake"
+    | "stopping"
+    | "asleep"
+    | "waking"
+    | "starting"
+    | "failed"
+    | "gone";
+  /** Why nobody could say how the machine is. Null after the next answer. */
+  readonly problem: MachineProblem | null;
+  /** Why the last wake failed. */
+  readonly wakeProblem: MachineProblem | null;
+  /** The last thing the user did that needs the machine. Null once a wake began. */
+  readonly wakeRequest: MachineWakeRequest | null;
+}
+
+export type MachineProblem = (resolve?: M) => string;
+
+export interface MachineWakeRequest {
+  readonly at: number;
+  /** The user accepts that the wake of a `failed` machine can lose work. */
+  readonly evenFailed: boolean;
 }
 
 /** Whether the machine is known to be off. It gets no connection attempts then. */
 export const isMachineResting = (sleep: MachineSleep | undefined) =>
-  sleep !== undefined && sleep.power !== "awake" && sleep.power !== "unknown";
+  sleep !== undefined &&
+  sleep.power !== "awake" &&
+  sleep.power !== "starting" &&
+  sleep.power !== "unknown";
 
 export interface SupervisorConnectionState {
   readonly desired: boolean;

@@ -74,7 +74,7 @@ import {
   readEnvironmentProviders,
   useEnvironmentConnectedWithConfig,
 } from "../state/environments";
-import { machineSleep } from "../state/machineSleep";
+import { connectMachine } from "../state/machineSleep";
 import { environmentPresentations } from "../state/presentation";
 import { serverEnvironment } from "../state/server";
 import { useEnvironmentScope } from "../state/session";
@@ -173,8 +173,10 @@ async function connectVm({ environmentId, host }: CloudDraft) {
     appAtomRegistry.get(progressAtom(environmentId)).connectingSince === since;
   setProgress(environmentId, { connectingSince: since });
   // A VM that this client knows only has to wake up.
-  const reconnected = await run(machineSleep.awaitConnection, environmentId);
-  if (reconnected._tag === "Success") return;
+  if ((await connectMachine(environmentId))._tag === "Success") {
+    if (isCurrent()) setProgress(environmentId, { connectingSince: null });
+    return;
+  }
   // The host wakes the VM first and puts its own limit on that.
   const result = await pairWithThreadVm({ environmentId, hostId: host.environmentId });
   if (!isCurrent()) return;

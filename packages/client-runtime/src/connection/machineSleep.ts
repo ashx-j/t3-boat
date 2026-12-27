@@ -8,10 +8,14 @@ import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
-import type { M } from "gt-i18n";
 
 import type { ConnectionCatalogEntry } from "./catalog.ts";
-import { type MachineSleep, type SupervisorConnectionState } from "./model.ts";
+import type {
+  MachineProblem,
+  MachineSleep,
+  MachineWakeRequest,
+  SupervisorConnectionState,
+} from "./model.ts";
 import * as EnvironmentRegistry from "./registry.ts";
 import * as EnvironmentSupervisor from "./supervisor.ts";
 
@@ -21,11 +25,13 @@ const FIRST_REPEAT_MS = 5_000;
 const REPEAT_MS = 60_000;
 /** A request that finds its machine awake counts this long, for a stop that shows a moment later. */
 const REQUEST_MS = 60_000;
+/** After a wake, the client gets this long to connect before the machine counts as unreachable. */
+const CONNECT_MS = 30_000;
 
 export class MachineSleepError extends Schema.TaggedError<MachineSleepError>()(
   "MachineSleepError",
   {
-    text: Schema.declare((value): value is (resolve?: M) => string => typeof value === "function"),
+    text: Schema.declare((value): value is MachineProblem => typeof value === "function"),
   },
 ) {
   override get message(): string {
@@ -33,7 +39,7 @@ export class MachineSleepError extends Schema.TaggedError<MachineSleepError>()(
   }
 }
 
-export type MachinePower = Exclude<MachineSleep["power"], "unknown" | "waking">;
+export type MachinePower = Exclude<MachineSleep["power"], "unknown" | "waking" | "starting">;
 
 /** Knows which saved machines can sleep, how to ask for their state, and how to wake them. */
 export class SleepingMachines extends Context.Service<
@@ -52,7 +58,7 @@ export class SleepingMachines extends Context.Service<
 >()("@t3tools/client-runtime/connection/machineSleep/SleepingMachines") {}
 
 const initialSleep = (current: MachineSleep | undefined): MachineSleep =>
-  current ?? { power: "unknown", problem: null, wakeRequestedAt: null };
+  current ?? { power: "unknown", problem: null, wakeProblem: null, wakeRequest: null };
 
 /** Asks about machines whose connection is gone, tells their supervisors, and wakes on request. */
 export const watch = Effect.gen(function* () {
@@ -64,8 +70,11 @@ export const watch = Effect.gen(function* () {
   /** The machines that were asked about since their connection went. */
   const asked = new Set<EnvironmentId>();
   const waking = new Set<EnvironmentId>();
+  const wokeAt = new Map<EnvironmentId, number>();
+  /** Machines to ask about once more, although they are gone. */
+  const recheck = new Set<EnvironmentId>();
   /** The request that each machine's last question already covered. */
-  const covered = new Map<EnvironmentId, number | null>();
+  const covered = new Map<EnvironmentId, MachineWakeRequest | null>();
   let visible = false;
   let readAt = Number.POSITIVE_INFINITY;
   let lastReadAt = Number.NEGATIVE_INFINITY;
@@ -84,28 +93,34 @@ export const watch = Effect.gen(function* () {
       )
       .pipe(Effect.catchTags({ EnvironmentNotRegisteredError: () => Effect.void }));
 
-  const requestedAt = (environmentId: EnvironmentId) =>
-    states.get(environmentId)?.sleep?.wakeRequestedAt ?? null;
-  const isRequested = (environmentId: EnvironmentId, now: number) => {
-    const at = requestedAt(environmentId);
-    return at !== null && now - at < REQUEST_MS;
+  const lastRequest = (environmentId: EnvironmentId) =>
+    states.get(environmentId)?.sleep?.wakeRequest ?? null;
+  const openRequest = (environmentId: EnvironmentId, now: number) => {
+    const request = lastRequest(environmentId);
+    return request !== null && now - request.at < REQUEST_MS ? request : null;
   };
 
   const wake = Effect.fn("MachineSleep.wake")(
-    function* (environmentId: EnvironmentId) {
+    function* (environmentId: EnvironmentId, from: Exclude<MachinePower, "gone">) {
       const problem = yield* machines
         .wake(environmentId)
         .pipe(
           Effect.as(null),
           Effect.catchTags({ MachineSleepError: ({ text }) => Effect.succeed(text) }),
         );
-      yield* update(environmentId, (current) => ({
-        ...current,
-        power: problem === null ? "awake" : "asleep",
-        problem,
-      }));
+      const now = yield* Clock.currentTimeMillis;
       // It can still be out of reach for this client, or already asleep again.
-      readAt = (yield* Clock.currentTimeMillis) + (problem === null ? FIRST_REPEAT_MS : REPEAT_MS);
+      readAt = now + (problem === null ? FIRST_REPEAT_MS : REPEAT_MS);
+      if (states.get(environmentId)?.phase === "connected") return;
+      if (problem === null) wokeAt.set(environmentId, now);
+      yield* update(environmentId, () => ({
+        power: problem === null ? "starting" : from === "failed" ? "failed" : "asleep",
+        problem: null,
+        wakeProblem: problem,
+        // Its result also answers what the user did meanwhile.
+        wakeRequest: null,
+      }));
+      if (problem === null && from === "awake") yield* registry.retryNow(environmentId);
     },
     (effect, environmentId) =>
       effect.pipe(
@@ -123,7 +138,8 @@ export const watch = Effect.gen(function* () {
     environmentIds: ReadonlyArray<EnvironmentId>,
   ) {
     for (const environmentId of environmentIds) {
-      covered.set(environmentId, requestedAt(environmentId));
+      covered.set(environmentId, lastRequest(environmentId));
+      recheck.delete(environmentId);
     }
     const answer = yield* machines.read(environmentIds).pipe(
       Effect.map((power) => ({ power, problem: null })),
@@ -138,26 +154,36 @@ export const watch = Effect.gen(function* () {
       if (states.get(environmentId)?.phase === "connected") continue;
       asked.add(environmentId);
       const power = answer.power.get(environmentId);
-      const requested = isRequested(environmentId, now);
+      const request = openRequest(environmentId, now);
       if (power === undefined || power === "awake") allResting = false;
-      if (requested && (power === "asleep" || power === "stopping")) {
+      if (
+        request !== null &&
+        power !== undefined &&
+        power !== "gone" &&
+        (power !== "failed" || request.evenFailed)
+      ) {
         waking.add(environmentId);
         yield* update(environmentId, () => ({
-          power: "waking",
+          // One that is on may only have to finish its start, or to be reached again.
+          power: power === "awake" ? "starting" : "waking",
           problem: null,
-          wakeRequestedAt: null,
+          wakeProblem: null,
+          wakeRequest: null,
         }));
-        yield* Effect.forkScoped(wake(environmentId));
+        if (power === "awake") yield* registry.retryNow(environmentId);
+        yield* Effect.forkScoped(wake(environmentId, power));
         continue;
       }
+      const connects = now - (wokeAt.get(environmentId) ?? Number.NEGATIVE_INFINITY) < CONNECT_MS;
       yield* update(environmentId, (current) => ({
-        power: power ?? current.power,
-        wakeRequestedAt: requested ? current.wakeRequestedAt : null,
-        // A wake that failed stays the news while the machine sleeps on.
-        problem: answer.problem ?? (power === "asleep" ? current.problem : null),
+        power: power === "awake" && connects ? "starting" : (power ?? current.power),
+        problem: answer.problem,
+        // A wake that failed stays the news while the machine is off.
+        wakeProblem: power === "awake" || power === "gone" ? null : current.wakeProblem,
+        wakeRequest: power === undefined && request !== null ? current.wakeRequest : null,
       }));
       // Without an answer the machine may still be up, so the user's request is worth one attempt.
-      if (requested) yield* registry.retryNow(environmentId);
+      if (request !== null && power === undefined) yield* registry.retryNow(environmentId);
     }
     return allResting;
   });
@@ -167,18 +193,19 @@ export const watch = Effect.gen(function* () {
     const away: Array<EnvironmentId> = [];
     for (const environmentId of sleepers) {
       const state = states.get(environmentId);
-      if (state === undefined || !state.desired || waking.has(environmentId)) continue;
+      if (state === undefined || !state.desired) continue;
       if (state.phase === "connected") {
         asked.delete(environmentId);
-        if (state.sleep?.power !== "awake" || state.sleep.problem !== null) {
-          yield* update(environmentId, (current) => ({
-            ...current,
-            power: "awake",
-            problem: null,
-          }));
-        }
+        wokeAt.delete(environmentId);
+        yield* update(environmentId, (current) => ({
+          ...current,
+          power: "awake",
+          problem: null,
+          wakeProblem: null,
+        }));
         continue;
       }
+      if (waking.has(environmentId)) continue;
       if (!asked.has(environmentId)) {
         if (state.sleep?.power !== "unknown") {
           yield* update(environmentId, (current) => ({ ...current, power: "unknown" }));
@@ -186,11 +213,11 @@ export const watch = Effect.gen(function* () {
         readAt = Math.min(readAt, now + SETTLE_MS);
         repeatMs = FIRST_REPEAT_MS;
       } else if (
-        isRequested(environmentId, now) &&
-        covered.get(environmentId) !== requestedAt(environmentId)
+        openRequest(environmentId, now) !== null &&
+        covered.get(environmentId) !== lastRequest(environmentId)
       ) {
         readAt = Math.min(readAt, now);
-      } else if (state.sleep?.power === "gone") {
+      } else if (state.sleep?.power === "gone" && !recheck.has(environmentId)) {
         continue;
       }
       away.push(environmentId);
@@ -228,6 +255,7 @@ export const watch = Effect.gen(function* () {
     Stream.runForEach((canAsk) =>
       Effect.gen(function* () {
         if (canAsk && asked.size > 0) {
+          for (const environmentId of asked) recheck.add(environmentId);
           readAt = Math.min(readAt, (yield* Clock.currentTimeMillis) + SETTLE_MS);
         }
         yield* Queue.offer(changed, undefined);
@@ -251,7 +279,7 @@ export const watch = Effect.gen(function* () {
     const away = yield* reconcile(now);
     if (away.length === 0) readAt = Number.POSITIVE_INFINITY;
     else if (readAt === Number.POSITIVE_INFINITY) readAt = now + REPEAT_MS;
-    const canAsk = away.length > 0 && (visible || away.some((id) => isRequested(id, now)));
+    const canAsk = away.length > 0 && (visible || away.some((id) => openRequest(id, now) !== null));
     if (!canAsk) {
       yield* Queue.take(changed);
       continue;

@@ -365,7 +365,7 @@ export class EnvironmentSupervisor extends Context.Service<
       change: (current: MachineSleep | undefined) => MachineSleep | undefined,
     ) => Effect.Effect<void>;
     /** Asks for a machine that can sleep. Only for something the user did, never for a reconnect. */
-    readonly wake?: Effect.Effect<void>;
+    readonly wake?: (options?: { readonly evenFailed?: boolean }) => Effect.Effect<void>;
     /**
      * Resolves once the supervisor is torn down (environment replaced or removed). `state` keeps
      * its last phase then, since publishing one would show the environment as switched off.
@@ -2134,11 +2134,20 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
       );
     });
 
-  const wake = Clock.currentTimeMillis.pipe(
-    Effect.flatMap((wakeRequestedAt) =>
-      updateSleep((current) => current && { ...current, problem: null, wakeRequestedAt }),
-    ),
-  );
+  const wake = ({ evenFailed = false }: { readonly evenFailed?: boolean } = {}) =>
+    Clock.currentTimeMillis.pipe(
+      Effect.flatMap((at) =>
+        updateSleep(
+          (current) =>
+            current && {
+              ...current,
+              problem: null,
+              wakeProblem: null,
+              wakeRequest: { at, evenFailed },
+            },
+        ),
+      ),
+    );
 
   return EnvironmentSupervisor.of({
     target,

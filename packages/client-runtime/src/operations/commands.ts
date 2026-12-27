@@ -243,7 +243,10 @@ export interface StartThreadTurnInput extends ThreadCommandInput {
    * text until `onSent` and reports no failure before.
    */
   readonly waitForSession?: boolean;
-  /** Called when the message leaves. Until then only this client has its text. */
+  /**
+   * Called when the message leaves. Until then only this client has its text. Never called for a
+   * machine that can sleep, which can hold a message for minutes: there only the result tells.
+   */
   readonly onSent?: () => void;
 }
 
@@ -389,25 +392,28 @@ const SLEEPING_MACHINE_DISPATCH_TIMEOUT = "12 minutes";
 
 type Supervisor = EnvironmentSupervisor.EnvironmentSupervisor["Service"];
 
-/** Asks for the machine whenever it sleeps, until a wake fails. The user then has to try again. */
+/** Asks for the machine whenever it sleeps, until a wake fails. Then the user has to try again. */
 const keepAsking = (supervisor: Supervisor) =>
   SubscriptionRef.changes(supervisor.state).pipe(
     Stream.filter(
       ({ sleep }) =>
         (sleep?.power === "asleep" || sleep?.power === "stopping") &&
-        sleep.problem === null &&
-        sleep.wakeRequestedAt === null,
+        sleep.wakeProblem === null &&
+        sleep.wakeRequest === null,
     ),
-    Stream.runForEach(() => supervisor.wake ?? Effect.void),
+    Stream.runForEach(() => supervisor.wake?.() ?? Effect.void),
     Effect.andThen(Effect.never),
   );
 
-/** A wake takes longer than a reconnect, so it ends the wait only when it fails. */
+/** A wake takes longer than a reconnect, so it ends the wait only when it fails or cannot begin. */
 const unsentMessageLimit = (supervisor: Supervisor) =>
   SubscriptionRef.changes(supervisor.state).pipe(
-    Stream.map(({ sleep }) =>
-      !isMachineResting(sleep) ? "wait" : sleep?.problem ? "failed" : "waking",
-    ),
+    Stream.map(({ sleep }) => {
+      if (sleep?.power !== "starting" && !isMachineResting(sleep)) return "wait";
+      return sleep?.power === "failed" || sleep?.problem || sleep?.wakeProblem
+        ? "failed"
+        : "waking";
+    }),
     Stream.changes,
     Stream.switchMap((step) =>
       step === "waking"
@@ -446,7 +452,7 @@ const nextSession = (
 export const awaitSession = Effect.fn("EnvironmentCommands.awaitSession")(function* () {
   const supervisor = yield* EnvironmentSupervisor.EnvironmentSupervisor;
   if (Option.isNone(yield* SubscriptionRef.get(supervisor.session))) {
-    yield* supervisor.wake ?? Effect.void;
+    yield* supervisor.wake?.() ?? Effect.void;
     yield* Effect.raceFirst(nextSession(supervisor, Option.none()), unsentMessageLimit(supervisor));
   }
   return yield* currentSession();
@@ -485,7 +491,9 @@ const dispatchMessage = Effect.fn("EnvironmentCommands.dispatchMessage")(functio
             environmentId: supervisor.target.environmentId,
             outcomeUnknown: true,
             ...translatableMessage(
-              msg`${{ host: supervisor.target.label }} did not confirm the message within 60 seconds.`,
+              sleep === undefined
+                ? msg`${{ host: supervisor.target.label }} did not confirm the message within 60 seconds.`
+                : msg`${{ host: supervisor.target.label }} did not confirm the message within 12 minutes.`,
             ),
           }),
         ),
@@ -944,6 +952,11 @@ export const setThreadGroup = Effect.fn("EnvironmentCommands.setThreadGroup")(fu
 // it when manualContinuationOfRunId is set.
 const MANUAL_CONTINUATION_FALLBACK_TEXT = "Continue where you left off.";
 
+const canMachineSleep = EnvironmentSupervisor.EnvironmentSupervisor.pipe(
+  Effect.flatMap(({ state }) => SubscriptionRef.get(state)),
+  Effect.map(({ sleep }) => sleep !== undefined),
+);
+
 export const startThreadTurn = Effect.fn("EnvironmentCommands.startThreadTurn")(function* (
   input: StartThreadTurnInput,
 ) {
@@ -960,7 +973,7 @@ export const startThreadTurn = Effect.fn("EnvironmentCommands.startThreadTurn")(
     attachments,
   );
   const resend = input.resendAfterSocketLoss ?? true;
-  input.onSent?.();
+  if (!(yield* canMachineSleep)) input.onSent?.();
   const bootstrap = input.bootstrap?.createThread;
   const existingThread = input.bootstrap?.existingThread;
   const prepareWorktree = input.bootstrap?.prepareWorktree;
