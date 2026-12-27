@@ -747,6 +747,34 @@ An eighth round on 2026-12-27 ran the whole flow from the web app on Boat 3 time
   is a false alarm. Boat keeps SQLite's database files on the first file system for programs that
   have them open and for new ones alike, so 2 programs see the same database.
 
+A ninth round on 2026-12-27 checked sleep and wake from the web app, with release
+`0.1.18-boat.1.rc.3`, Haiku and limits of 1 to 5 minutes instead of the real ones. It used about 35
+minutes of `small` VM time on 2 VMs.
+
+| Step                                       | Time       |
+| ------------------------------------------ | ---------- |
+| Stop while Boat had no trouble             | 10 to 13 s |
+| Warm wake by opening the thread, connected | 7 s        |
+| Cold wake by opening the thread, connected | 30 to 34 s |
+| Open the thread while the VM stops, usable | 5 s        |
+| Scheduled task due, then its run finished  | 29 s       |
+
+- A warm wake kept the boot id and the T3 process. A cold wake 12 minutes after the stop had a new
+  boot id, and T3 started by itself. The auto-stop was 1 hour ahead after both.
+- A question stayed open across a cold wake under "Cancelled because the server restarted before the
+  provider work completed." The answer started a run that knew the conversation.
+- A pending approval was gone after a cold wake, with the same notice. A click on "Approve" during the
+  wake did nothing and showed no error. "Try that command again." brought the approval back.
+- A VM slept with a task scheduled for 02:03:00. The user's server woke it at 02:03:02, after 16
+  minutes of sleep, and the task ran once.
+- A wake during a stop got the same machine back. Boat then reports the stop as `superseded`.
+- Boat's storage answered 503 for about 10 minutes. Stops stayed `pending` that long, and the VMs were
+  saved and stopped once it recovered. A later stop took 2 minutes for no visible reason. Nothing was
+  lost.
+- An agent's `t3_cloud_thread_start` kept quotes, backticks, backslashes, umlauts and line breaks.
+  Without a model it started the VM before it said that the project has no default one.
+- After a warm wake the connection dropped once for 5 seconds.
+
 ### From Boat's docs, not tested
 
 - A sandbox keeps the version of its Boat environment for life. A fork gets the version of its

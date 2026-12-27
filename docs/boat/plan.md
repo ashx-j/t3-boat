@@ -135,19 +135,11 @@ the app says "asleep" in between.
       supervisor does not retry a machine that rests. `awaitSession` in `operations/commands.ts`
       wakes a machine before a send. design.md has the rules.
 
-- [ ] **2.5 Check on real VMs.** Set `T3_BOAT_IDLE_STOP_SECONDS`, `T3_BOAT_WAITING_STOP_SECONDS`,
-      `T3_BOAT_SILENT_STOP_SECONDS` and `T3_BOAT_AUTO_STOP_SECONDS` in the fork request to shorten
-      the timers. Check the idle stop, a wake by opening, a wake by sending, and a question across a
-      cold wake. Record a clip. Then show the maintainer.
-  - Check that `/proc/sys/kernel/random/boot_id` differs after a cold wake. If it stays the same,
-    the VM counts on from before the stop and stops again soon after the wake.
-  - Check `archiveAfter` after a wake. It has to be about 1 hour ahead.
-  - Wake a VM while it stops. See whether Boat takes the machine back or answers `409`, and whether
-    the VM then stays up.
-  - Let a VM sleep that has a scheduled task, and check that the task runs on time after the server
-    of the user's machine woke it. A resume with `freshMachine` forces the cold wake.
-  - Check whether a T3 run counts as use for Boat after a stop that ended as `failed`. If not, Boat
-    keeps trying to stop a VM that works again.
+- [x] **2.5 Check on real VMs.** The ninth round in design.md has the results.
+      `T3_BOAT_IDLE_STOP_SECONDS`, `T3_BOAT_WAITING_STOP_SECONDS`, `T3_BOAT_SILENT_STOP_SECONDS` and
+      `T3_BOAT_AUTO_STOP_SECONDS` in the environment of the VM's T3 service shorten the timers.
+  - Not seen yet: whether a T3 run counts as use for Boat after a stop that ended as `failed`. If
+    not, Boat keeps trying to stop a VM that works again.
 
 ## Milestone 3: send and leave
 
