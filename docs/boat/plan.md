@@ -163,6 +163,9 @@ design.md has the decisions under "Sending a thread".
         the message has another. A trial allows 2 running sandboxes, so its third try can fail.
   - [ ] When the machine refuses a message that it packed and the page was reloaded meanwhile, the
         banner goes and nothing says that the message was not sent. The text is still in the draft.
+  - [ ] After a lost connection, a message waits for its VM without an end, and a reload brings its text
+        back. Sent again it gets a new id, so it runs twice if the VM had it. A remote machine without
+        Boat has the same gap, so the fix belongs into T3's composer.
   - [ ] A second "Archive" or "Delete" while the first one still wakes the VM shows an error and
         loses the undo notice.
   - [x] A picture that waits in the composer of a sleeping thread does not wake the VM.
