@@ -23,6 +23,7 @@ import * as BackgroundPolicy from "../background/BackgroundPolicy.ts";
 import * as HostPowerMonitor from "../background/HostPowerMonitor.ts";
 import * as BoatApi from "../boat/BoatApi.ts";
 import * as BoatTemplateVm from "../boat/BoatTemplateVm.ts";
+import * as BoatThreadSends from "../boat/BoatThreadSends.ts";
 import * as BoatThreadVms from "../boat/BoatThreadVms.ts";
 import * as CheckpointStore from "../checkpointing/CheckpointStore.ts";
 import * as CloudManagedEndpointRuntime from "../cloud/ManagedEndpointRuntime.ts";
@@ -314,7 +315,8 @@ const layerAdvertisedTools = McpHttpServer.layerTools.pipe(
   Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
   Layer.provide(PullRequestSyncReactor.layer),
   Layer.provide(
-    BoatThreadVms.layer.pipe(
+    BoatThreadSends.layer.pipe(
+      Layer.provide(BoatThreadVms.layer),
       Layer.provideMerge(BoatTemplateVm.layer),
       Layer.provide(BoatApi.layer),
     ),

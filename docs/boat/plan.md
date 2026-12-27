@@ -86,8 +86,8 @@ the services `BoatTemplateVm` and `BoatThreadVms` in `apps/server/src/boat/`, an
       Boat.
 
 - [x] **1.7 A VM for a project.** The server side of the user picking Cloud.
-      `BoatThreadVms` in `apps/server/src/boat/` starts a VM, pairs with it and sends it a first
-      message. The tool `t3_cloud_thread_start` gives agents the last one.
+      `BoatThreadVms` in `apps/server/src/boat/` starts a VM, wakes it and pairs with it. The tool
+      `t3_cloud_thread_start` starts a thread there for an agent.
       `node scripts/dev-boat.ts <new folder>` starts everything that steps 1.8 and later need, without Boat
       and without a model. building.md says how. With `--without-template` you set the
       template up yourself on the Cloud page.
@@ -110,9 +110,8 @@ the services `BoatTemplateVm` and `BoatThreadVms` in `apps/server/src/boat/`, an
     names the environment.
   - `~/.ascii/host 3773 --public` through exec, when the record says that the port is not hosted.
   - `t3 service restart` through exec after a failed clone.
-  - `t3_cloud_thread_start` from an agent, with a message that holds quotes and line breaks.
 
-- [ ] **1.10 The user's name on commits.** A thread VM has no Git name and address, so agents commit
+- [x] **1.10 The user's name on commits.** A thread VM has no Git name and address, so agents commit
       as themselves. The user's machine sends its own `user.name` and `user.email` for the project
       with the request, and the VM sets them when it has none.
 
@@ -161,24 +160,59 @@ the app says "asleep" in between.
   - Check whether a T3 run counts as use for Boat after a stop that ended as `failed`. If not, Boat
     keeps trying to stop a VM that works again.
 
+## Milestone 3: send and leave
+
+The user sends and can close the app at once. Attachments and work that GitHub lacks go along.
+design.md has the decisions under "Sending a thread".
+
+- [x] **3.1 The user's server delivers.** `BoatThreadSends` in `apps/server/src/boat/` keeps a send
+      on disk and goes on with it after a restart, and `ThreadDelivery.ts` gives it to the VM.
+      `boat.sendThread`, `boat.retrySend` and `boat.discardSend` are the calls, and `sends` in
+      `boat.subscribe` is the list. `t3_cloud_thread_start` uses the same delivery.
+
+- [ ] **3.2 The app hands over a send.**
+  - Upload the attachments to the user's server, then call `boat.sendThread` with the draft's thread
+    id and the environment id that the draft made up. Clear the draft only after the call returned.
+    A call without an answer is repeated with exactly the same input.
+  - This replaces the wait in the app from step 1.8. The app still pairs with the VM in the
+    background, or the user cannot open the thread.
+  - Show each entry of `sends` as a thread that is still sending, on every client of that server.
+    Keep showing it until the VM's own list has the thread. The comment on `sends` in the contract
+    says how to avoid a gap. A `sent` one can stand for a thread whose VM sleeps and that this client
+    has not paired with yet.
+  - Hand over a send only to a server with the capability `boatSends`.
+  - A failed send says why and offers "Try again" and taking the message back. `may-be-sent`
+    means that a new VM could send the message twice, so offer only the same VM. After
+    `refused` or `model-unavailable`, taking it back lets the user pick another model or branch.
+  - A message that was taken back gets a new command id when it is sent again. After
+    `mayHaveArrived` it also needs a new thread id and a new VM.
+  - `sends` also lists the threads that an agent started.
+  - Done with the fake Boat when the app closes right after the send and the thread is there, with
+    its attachment, when it opens again.
+
+- [ ] **3.3 Local work travels along.** Unpushed commits, uncommitted changes and untracked files.
+  - `HandoffGit.pack` on the user's machine when the send is accepted, the bundle next to the
+    attachments, upload, `HandoffGit.apply` on the VM, then a launch with `existing_worktree`.
+  - `BoatThreadLaunch` allows only a new worktree today, and a branch that GitHub lacks is refused.
+    Both change here. A manifest that an older server wrote must still be read.
+  - The limit is 50 MiB. Ignored files and LFS contents stay behind.
+
+- [ ] **3.4 Check on real VMs.** Record a clip and write the timings into design.md. Then show the
+      maintainer.
+  - Send with an attachment while the VM starts and close the app at once. The thread runs, and
+    `t3 auth session list` on the VM shows no session named "T3 Code send".
+  - Restart the user's server during the start. The message arrives once.
+  - Send to a VM that sleeps, with a `freshMachine` resume and without.
+  - Start from a named branch, and from one that was pushed after the VM's clone. The fetch uses the
+    GitHub sign-in that Boat gave the VM.
+  - Upload a file of close to 50 MB through Boat's address.
+  - `t3_cloud_thread_start` from an agent, with a message that holds quotes and line breaks.
+  - The exec that creates the session puts its output in Boat's command history. Check that only the
+    owner of the account can read it.
+
 ## Later milestones
 
 Each gets its steps when its turn comes. This is what is known now.
-
-### 3. Send and leave
-
-The user sends and can close the app at once. Attachments and work that GitHub lacks go along.
-
-- The user's server delivers the message once the VM is ready, so it needs its own way into the
-  VM. Boat's exec takes up to 5 MB on standard input and needs no T3 session, so `t3 thread start`
-  through exec may be enough for text. A peer link made with a code from exec (`PeerLinks.link`,
-  full access) lets it launch, send and upload.
-- A repeated delivery reuses the same thread, message and command ids. T3 then recognises it.
-- Work that GitHub lacks travels as the move bundle: `HandoffGit.pack` on the user's machine,
-  upload, `HandoffGit.apply` on the VM, then a launch with `existing_worktree`. The limit is 50
-  MiB. Ignored files and LFS contents stay behind.
-- A pending send survives a restart of the user's server, and the thread shows that it is still
-  sending.
 
 ### 4. Finished threads come home
 

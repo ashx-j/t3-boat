@@ -12,6 +12,7 @@ import * as Layer from "effect/Layer";
 import * as Logger from "effect/Logger";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import * as Redacted from "effect/Redacted";
 import * as Stream from "effect/Stream";
 import * as Tracer from "effect/Tracer";
 import * as TestClock from "effect/testing/TestClock";
@@ -31,7 +32,8 @@ import { decodeThreadVmRequest } from "./ThreadVmRequest.ts";
 
 const PROJECT = ProjectId.make("project-1");
 const PAIRING_CODE = "PA1RCODE";
-const THREAD = "thread-on-vm";
+const AUTHOR = { name: "Someone", email: "someone@example.test" };
+const TOKEN = "s3ss10n-token";
 const vm = (name: string) => EnvironmentId.make(name);
 const input = (name: string, ref: string | null = null) => ({
   environmentId: vm(name),
@@ -51,6 +53,8 @@ const layerProject = Layer.effectDiscard(
       runner.run({ command: "git", args: ["-C", checkout, ...args] });
     yield* git("init");
     yield* git("remote", "add", "origin", "git@github.com:Me/App.git");
+    yield* git("config", "user.name", AUTHOR.name);
+    yield* git("config", "user.email", AUTHOR.email);
     yield* git("remote", "add", "upstream", "https://github.com/Upstream/App.git");
     const workspaceRoot = path.join(checkout, "packages/web");
     yield* fs.makeDirectory(workspaceRoot, { recursive: true });
@@ -72,9 +76,10 @@ interface FakeVm {
   /** Whether T3 Code on it answers. */
   serving: boolean;
   record: Partial<ThreadVmRecord>;
-  threads: number;
   /** In place of the address that a pairing link was asked for. */
   linkOrigin?: string;
+  /** Runs a sign-in as the VM's shell would, in place of a fixed answer. */
+  shell?: (command: string) => Effect.Effect<string>;
   /** What the VM itself set. */
   labels?: Readonly<Record<string, string>>;
   isDeleted?: boolean;
@@ -150,7 +155,6 @@ const fakeBoat = (options: {
           state: "ready",
           serving: false,
           record: {},
-          threads: 0,
           commands: [],
         });
         startServer(id);
@@ -172,8 +176,8 @@ const fakeBoat = (options: {
         sandbox.state = "ready";
         startServer(input.sandboxId);
       }),
-    runCommand: ({ sandboxId, command, stdin }) =>
-      Effect.sync(() => {
+    runCommand: ({ sandboxId, command }) =>
+      Effect.gen(function* () {
         const sandbox = sandboxes.get(sandboxId)!;
         const answer = (stdout: string) => ({ stdout, stderr: "", exitCode: 0, timedOut: false });
         if (command.startsWith("cat ")) {
@@ -199,15 +203,9 @@ const fakeBoat = (options: {
           const baseUrl = sandbox.linkOrigin ?? /--base-url '([^']+)'/.exec(command)![1];
           return answer(JSON.stringify({ pairUrl: `${baseUrl}/pair#token=${PAIRING_CODE}` }));
         }
-        if (command.includes("thread list")) {
-          return answer(
-            JSON.stringify(Array.from({ length: sandbox.threads }, () => ({ threadId: THREAD }))),
-          );
-        }
-        if (command.includes("thread start")) {
-          assert.strictEqual(stdin, "Say 'hi' to $HOME");
-          sandbox.threads++;
-          return answer(JSON.stringify({ threadId: THREAD, projectId: PROJECT, runId: "run-1" }));
+        if (command.includes("auth session issue")) {
+          if (sandbox.shell !== undefined) return answer(yield* sandbox.shell(command));
+          return answer(`main\n${JSON.stringify({ sessionId: "session-1", token: TOKEN })}`);
         }
         return answer("");
       }),
@@ -342,6 +340,7 @@ it.layer(layerProject)("BoatThreadVms", (it) => {
             subdirectory: "packages/web",
             scripts: [],
           },
+          author: AUTHOR,
         });
       }).pipe(Effect.provide(layer));
     },
@@ -374,24 +373,6 @@ it.layer(layerProject)("BoatThreadVms", (it) => {
         failure: { reason: "timed-out" },
       });
     }).pipe(Effect.provide(layer));
-  });
-
-  it.effect("sends the first message once, also after this server restarted", () => {
-    const { sandboxes, layer } = fakeBoat({ onServerStart: becomesReady });
-    const startThread = Effect.gen(function* () {
-      const { startThread } = yield* BoatThreadVms.BoatThreadVms;
-      const send = startThread({ ...input("vm-1"), message: "Say 'hi' to $HOME" });
-      const fiber = yield* Effect.forkChild(Effect.all([send, send], { concurrency: 2 }));
-      yield* awaitProjectRead("vm-1");
-      return yield* within(1, Fiber.join(fiber));
-    });
-    return Effect.gen(function* () {
-      const first = yield* startThread.pipe(Effect.provide(layer));
-      assert.strictEqual(first[0].threadId, THREAD);
-      assert.deepStrictEqual(yield* startThread.pipe(Effect.provide(layer)), first);
-      assert.strictEqual(sandboxes.size, 1);
-      assert.strictEqual(sandboxes.get("box-1")!.threads, 1);
-    });
   });
 
   it.effect("refuses another branch on a VM that this server started before a restart", () => {
@@ -441,37 +422,109 @@ it.layer(layerProject)("BoatThreadVms", (it) => {
     }).pipe(Effect.provide(layer));
   });
 
-  it.effect("wakes a sleeping VM to pair and keeps the link out of logs and spans", () => {
-    const { sandboxes, layer } = fakeBoat({ onServerStart: becomesReady });
-    const seen: Array<unknown> = [];
-    const logger = Logger.make(({ message, cause }) => void seen.push(message, cause));
-    const spans: Array<Tracer.NativeSpan> = [];
-    const tracer = Tracer.make({
-      span: (options) => {
-        const span = new Tracer.NativeSpan(options);
-        spans.push(span);
-        return span;
-      },
-    });
-    const start = BoatThreadVms.BoatThreadVms.use(({ start }) => start(input("vm-1"))).pipe(
-      Effect.andThen(awaitProjectRead("vm-1")),
-      Effect.andThen(within(1, awaitPhase("vm-1", "ready"))),
-    );
-    return Effect.gen(function* () {
-      yield* start.pipe(Effect.provide(layer));
-      const sandbox = sandboxes.get("box-1")!;
-      sandbox.state = "archived";
-      const pair = BoatThreadVms.BoatThreadVms.use(({ pair }) =>
-        pair({ environmentId: vm("vm-1") }),
+  it.effect(
+    "wakes a sleeping VM and keeps its link, its sign-in and the user's address out of logs",
+    () => {
+      const { sandboxes, layer } = fakeBoat({ onServerStart: becomesReady });
+      const seen: Array<unknown> = [];
+      const logger = Logger.make(({ message, cause }) => void seen.push(message, cause));
+      const spans: Array<Tracer.NativeSpan> = [];
+      const tracer = Tracer.make({
+        span: (options) => {
+          const span = new Tracer.NativeSpan(options);
+          spans.push(span);
+          return span;
+        },
+      });
+      const start = BoatThreadVms.BoatThreadVms.use(({ start }) => start(input("vm-1"))).pipe(
+        Effect.andThen(awaitProjectRead("vm-1")),
+        Effect.andThen(within(1, awaitPhase("vm-1", "ready"))),
       );
-      const { pairingUrl } = yield* within(1, pair).pipe(Effect.provide(layer));
-      assert.include(pairingUrl, PAIRING_CODE);
-      assert.strictEqual(sandbox.state, "ready");
-      assert.isAbove(spans.length, 0);
-      // A span also holds the result of its effect, which no exporter writes.
-      const exported = spans.map(({ name, attributes, events }) => ({ name, attributes, events }));
-      assert.notInclude(NodeUtil.inspect([seen, exported], { depth: 12 }), PAIRING_CODE);
-    }).pipe(Effect.withTracer(tracer), Effect.provide(Logger.layer([logger])));
+      return Effect.gen(function* () {
+        yield* start.pipe(Effect.provide(layer));
+        const sandbox = sandboxes.get("box-1")!;
+        sandbox.state = "archived";
+        const pair = BoatThreadVms.BoatThreadVms.use(({ pair }) =>
+          pair({ environmentId: vm("vm-1") }),
+        );
+        const { pairingUrl } = yield* within(1, pair).pipe(Effect.provide(layer));
+        assert.include(pairingUrl, PAIRING_CODE);
+        assert.strictEqual(sandbox.state, "ready");
+
+        sandbox.state = "archived";
+        const signIn = BoatThreadVms.BoatThreadVms.use(({ signIn }) =>
+          signIn({ environmentId: vm("vm-1"), repairs: false, ttlMinutes: 5, branch: null }),
+        ).pipe(Effect.scoped);
+        const { token } = yield* within(1, signIn).pipe(Effect.provide(layer));
+        assert.strictEqual(Redacted.value(token), TOKEN);
+        assert.include(sandbox.commands.at(-1)!, "auth session revoke 'session-1'");
+
+        assert.isAbove(spans.length, 0);
+        // A span also holds the result of its effect, which no exporter writes.
+        const exported = spans.map(({ name, attributes, events }) => ({
+          name,
+          attributes,
+          events,
+        }));
+        const written = NodeUtil.inspect([seen, exported], { depth: 12 });
+        assert.notInclude(written, PAIRING_CODE);
+        assert.notInclude(written, TOKEN);
+        assert.notInclude(written, AUTHOR.email);
+      }).pipe(Effect.withTracer(tracer), Effect.provide(Logger.layer([logger])));
+    },
+  );
+
+  it.effect("signs in with each kind of branch, and leaves a VM that broke alone", () => {
+    const { sandboxes, calls, layer } = fakeBoat({ onServerStart: becomesReady });
+    return Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const runner = yield* ProcessRunner.ProcessRunner;
+      const home = yield* fs.makeTempDirectoryScoped({ prefix: "t3-boat-sign-in-" });
+      const origin = path.join(home, "origin");
+      const checkout = path.join(home, "it's a checkout");
+      const git = (...args: ReadonlyArray<string>) => runner.run({ command: "git", args });
+      yield* git("init", "--quiet", "--initial-branch", "main", origin);
+      const commit = ["commit", "--quiet", "--allow-empty", "--message", "first"];
+      yield* git("-C", origin, "-c", "user.name=t", "-c", "user.email=t@t.test", ...commit);
+      yield* git("-C", origin, "branch", "started-from");
+      yield* git("-C", origin, "branch", "on-github");
+      yield* git("clone", "--quiet", origin, checkout);
+      yield* git("-C", checkout, "switch", "--quiet", "started-from");
+      yield* git("-C", origin, "branch", "pushed-later");
+      const session = JSON.stringify({ sessionId: "session-1", token: TOKEN }, null, 2);
+      yield* fs.makeDirectory(path.join(home, ".local/bin"), { recursive: true });
+      const t3 = path.join(home, ".local/bin/t3");
+      yield* fs.writeFileString(t3, `#!/bin/sh\necho '${session}'\n`, { mode: 0o755 });
+
+      const threadVms = yield* BoatThreadVms.BoatThreadVms;
+      yield* threadVms.start(input("vm-1"));
+      yield* awaitProjectRead("vm-1");
+      yield* within(1, awaitPhase("vm-1", "ready"));
+      const sandbox = sandboxes.get("box-1")!;
+      sandbox.record = { ...sandbox.record, workspacePath: checkout };
+      sandbox.shell = (command) =>
+        runner.run({ command: "bash", args: ["-c", command], env: { HOME: home } }).pipe(
+          Effect.map(({ stdout }) => stdout),
+          Effect.orDie,
+        );
+      const signIn = (branch: string | null) =>
+        threadVms
+          .signIn({ environmentId: vm("vm-1"), repairs: false, ttlMinutes: 5, branch })
+          .pipe(Effect.scoped);
+      const branches = [null, "started-from", "on-github", "pushed-later", "nowhere"];
+      const sessions = yield* Effect.forEach(branches, signIn);
+      assert.deepStrictEqual(
+        sessions.map(({ branch }) => branch),
+        ["started-from", "started-from", "origin/on-github", "origin/pushed-later", null],
+      );
+      const revoked = sandbox.commands.filter((command) => command.includes("session revoke"));
+      assert.lengthOf(revoked, branches.length);
+
+      sandbox.state = "error";
+      assert.strictEqual((yield* Effect.flip(signIn(null))).failure.reason, "vm-failed");
+      assert.deepStrictEqual(calls.resumes, []);
+    }).pipe(Effect.provide(Layer.merge(layer, ProcessRunner.layer)));
   });
 
   it.effect("gives no link that a VM points elsewhere or that two VMs could have written", () => {
