@@ -9,6 +9,9 @@ import * as SecureRandom from "effect/crypto/SecureRandom";
 
 import * as BoatTemplateVm from "../../../boat/BoatTemplateVm.ts";
 import * as BoatThreadSends from "../../../boat/BoatThreadSends.ts";
+import * as ThreadDelivery from "../../../boat/ThreadDelivery.ts";
+import * as ProviderRegistry from "../../../provider/ProviderRegistry.ts";
+import * as ServerSettings from "../../../serverSettings.ts";
 import { firstLineTitle } from "../../firstLineTitle.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import {
@@ -17,6 +20,7 @@ import {
   MAX_WAIT_TIMEOUT_MS,
   readCaller,
   resolveProjectId,
+  unavailable,
 } from "../../threadAccess.ts";
 import { CloudThreadToolkit } from "./tools.ts";
 
@@ -68,6 +72,25 @@ const handlers = {
         "Only a caller with full-access/default access can start a cloud thread, because the VM has no limits from here.",
       );
       const projectId = yield* resolveProjectId(caller, input.projectId);
+      const settings = yield* ServerSettings.ServerSettingsService;
+      const registry = yield* ProviderRegistry.ProviderRegistry;
+      const model =
+        input.modelSelection ??
+        (yield* ThreadDelivery.defaultSelection(
+          {
+            settings: yield* settings.getSettings.pipe(Effect.mapError(unavailable)),
+            providers: yield* registry.getProviders,
+          },
+          projectId,
+        )) ??
+        caller.caller?.modelSelection;
+      if (model === undefined) {
+        return yield* new OrchestratorMcpFailure({
+          code: "invalid_request",
+          message:
+            "Pass modelSelection: the project has no default model. orchestrator_capabilities lists providers and models.",
+        });
+      }
       const clientRequestId =
         input.clientRequestId ?? (yield* (yield* SecureRandom.SecureRandom).uuidV4());
       // Without a worktree of its own, the caller works in the project's folder, the default.
@@ -102,6 +125,7 @@ const handlers = {
         .deliver({
           environmentId,
           projectId,
+          defaultModel: model,
           ref: input.localWork ? null : (input.branch ?? null),
           ...(input.localWork && {
             localWork: { includeUncommitted: input.localWork === "all" },

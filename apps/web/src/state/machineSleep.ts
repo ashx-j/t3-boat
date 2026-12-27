@@ -3,7 +3,9 @@ import { createMachineSleepAtoms } from "@t3tools/client-runtime/state/machine-s
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import * as Atom from "effect/reactivity/Atom";
 
+import { openThreadVm } from "../boat/connectThreadVms";
 import { connectionAtomRuntime } from "../connection/runtime";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { environmentPresentations } from "./presentation";
@@ -24,19 +26,24 @@ export const machineSleep = createMachineSleepAtoms(connectionAtomRuntime);
 const connectionOf = (environmentId: EnvironmentId) =>
   appAtomRegistry.get(environmentPresentations.connectionAtom(environmentId));
 
+const canWakeAtom = Atom.family((environmentId: EnvironmentId | null) =>
+  Atom.make(
+    (get) =>
+      environmentId !== null &&
+      canSendToMachine(get(environmentPresentations.connectionAtom(environmentId))?.sleep),
+  ),
+);
+
 /** See `readCanOperateThreads`. */
-export function useCanOperateThreads(environmentId: EnvironmentId): boolean {
+export function useCanOperateThreads(environmentId: EnvironmentId | null): boolean {
   const granted = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
   const denied = useEnvironmentScopeDenied(environmentId, AuthOrchestrationOperateScope);
-  const canWake = useAtomValue(
-    environmentPresentations.connectionAtom(environmentId),
-    (connection) => canSendToMachine(connection?.sleep),
-  );
+  const canWake = useAtomValue(canWakeAtom(environmentId));
   return granted || (canWake && !denied);
 }
 
 /** Connects to the machine, which wakes it, and waits for what it lets this client do. */
-export async function connectMachine(environmentId: EnvironmentId) {
+async function connectMachine(environmentId: EnvironmentId) {
   const result = await runAtomCommand(
     appAtomRegistry,
     machineSleep.awaitConnection,
@@ -61,11 +68,15 @@ export async function connectMachine(environmentId: EnvironmentId) {
  * failure. Runs `onAwake` only if it had to wait.
  */
 export async function awaitSleepingMachine(environmentId: EnvironmentId, onAwake?: () => void) {
+  const pairing = openThreadVm({ environmentId });
+  const pairFailure = await pairing;
+  if (pairFailure !== null) return pairFailure;
   const connection = connectionOf(environmentId);
   if (
-    connection?.sleep === undefined ||
-    (connection.phase === "connected" &&
-      readEnvironmentScope(environmentId, AuthOrchestrationOperateScope))
+    pairing === null &&
+    (connection?.sleep === undefined ||
+      (connection.phase === "connected" &&
+        readEnvironmentScope(environmentId, AuthOrchestrationOperateScope)))
   ) {
     return null;
   }

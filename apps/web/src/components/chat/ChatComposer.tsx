@@ -21,6 +21,7 @@ import {
 } from "./runtimeModeConfig";
 import { isLocalEnvironmentDisabled } from "../../localEnvironment";
 import { usePrimaryEnvironmentId } from "../../state/environments";
+import { awaitSleepingMachine, useCanOperateThreads } from "../../state/machineSleep";
 import { useRightPanelStore } from "~/rightPanelStore";
 import {
   importPastedComposerText,
@@ -634,21 +635,19 @@ export interface ChatComposerProps {
   onSteerNextQueuedMessage: () => boolean;
   /** Queued messages, or background work the thread waits on. */
   threadOwesWork: () => boolean;
-  captureDetachedSend?: () =>
-    | ((
-        e?: { preventDefault: () => void },
-        dispatchMode?: ComposerDispatchMode,
-        submissionIntent?: ComposerSubmissionIntent,
-        directAnnotation?: {
-          annotation: PreviewAnnotationPayload;
-          image: ComposerImageAttachment | null;
-        },
-        detachedOverride?: {
-          readonly prompt: string;
-          readonly sendContext: ReturnType<ChatComposerHandle["getSendContext"]>;
-        },
-      ) => void)
-    | null;
+  captureDetachedSend?: () => (
+    e?: { preventDefault: () => void },
+    dispatchMode?: ComposerDispatchMode,
+    submissionIntent?: ComposerSubmissionIntent,
+    directAnnotation?: {
+      annotation: PreviewAnnotationPayload;
+      image: ComposerImageAttachment | null;
+    },
+    detachedOverride?: {
+      readonly prompt: string;
+      readonly sendContext: ReturnType<ChatComposerHandle["getSendContext"]>;
+    },
+  ) => void;
   onResume: () => void;
   onInterrupt: () => void;
   onSelectActivePendingUserInputOption: (questionId: string, optionValue: string) => boolean;
@@ -1234,6 +1233,8 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   const setComposerDraftReplyTo = useComposerDraftStore((store) => store.setReplyTo);
   const navigate = useNavigate();
 
+  // Not `canOperateThread`, which is also true for a thread whose VM cannot take a file yet.
+  const canUpload = useCanOperateThreads(environmentId);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- restores saved voice recordings from IndexedDB and starts or releases server attachment uploads as upload capability, limits and draft attachments change
   useEffect(() => {
     let cancelled = false;
@@ -1261,7 +1262,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       }
       return cancel;
     }
-    if (!canOperateThread) return cancel;
+    if (!canUpload) return cancel;
     const fitsLimit = (file: ComposerFileAttachment) =>
       fileFitsUploadLimit(file, maxFileAttachmentBytes, environmentId);
     const invalidFiles = composerFiles.filter((file) => !fitsLimit(file));
@@ -1278,13 +1279,14 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         environmentId,
         image: attachment,
         draftTarget: attachmentDraftTarget,
+        connect: async () => (await awaitSleepingMachine(environmentId)) === null,
       });
     }
     return cancel;
   }, [
     attachmentUploadsCapabilityKnown,
     attachmentDraftTarget,
-    canOperateThread,
+    canUpload,
     composerFiles,
     composerImages,
     environmentId,

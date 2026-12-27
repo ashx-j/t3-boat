@@ -101,7 +101,8 @@ Use the cheapest test that can show the behaviour.
    dev server with a key and a public GitHub project. Each thread VM is a second T3 server from this
    checkout with the Replay provider. Ctrl-C stops all of it. The same folder goes on where it
    stopped, and `--help` lists the options, such as another repository or an outdated template.
-   With `--idle-seconds 30` a VM goes to sleep half a minute after its last work.
+   With `--idle-seconds 30` a VM goes to sleep half a minute after its last work. After
+   `touch <folder>/boat/break-next-start` the next VM breaks while it starts.
    Its `agent-home` folder stands in for your home folder. The dev server is the source of the agent
    files, so what you change there reaches a new VM and one that wakes. Files that must stay behind are
    in it too. Any other dev server packs nothing unless `T3_BOAT_AGENT_HOME` names a folder. Never name

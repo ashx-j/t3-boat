@@ -5,6 +5,8 @@ import { useGT, useMessages } from "gt-react";
 import { useEffect, useState } from "react";
 
 import { startThreadVmConnections } from "./boat/connectThreadVms";
+import { startFollowingSends, startTakeBacks } from "./boat/takeBack";
+import { startSavingArrivedThreads } from "./boat/threadSends";
 import { startBackgroundThreadAnnouncements } from "./components/BackgroundThreadAnnouncer";
 import { startHostFreezeToasts } from "./components/HostFreezeToastCoordinator";
 import { startLegacyThreadMigrationToast } from "./components/LegacyThreadMigrationToast";
@@ -14,6 +16,7 @@ import { installChatRouteCommands } from "./shortcuts/chatRouteCommands";
 import { installCommandPaletteCommands } from "./shortcuts/commandPaletteCommands";
 import { useStableCallback } from "./hooks/useStableCallback";
 import { appAtomRegistry } from "./rpc/atomRegistry";
+import { sentThreads } from "./state/threads";
 
 import { ElectronBrowserHost } from "./browser/ElectronBrowserHost";
 import { QuitHoldOverlay } from "./components/QuitHoldOverlay";
@@ -34,6 +37,9 @@ function AppNotifications({ router }: { readonly router: AppRouter }) {
       startBackgroundThreadAnnouncements(appAtomRegistry, router, m),
       startHostFreezeToasts(m),
       startThreadVmConnections(),
+      startSavingArrivedThreads(sentThreads.arrivedIdsAtom),
+      startFollowingSends(router),
+      startTakeBacks(router),
       startLegacyThreadMigrationToast(m),
       startPermissionUpdateNotices(router, m),
       startGuideRunNotifications(appAtomRegistry, router, m),

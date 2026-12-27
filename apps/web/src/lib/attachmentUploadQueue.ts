@@ -60,6 +60,8 @@ interface UploadJob {
   readonly previous?: ReadyAttachmentUpload;
   /** Draft-owned; delete only through releasePersistedAttachmentUpload, never queue cancel/retry. */
   readonly persistedAttachmentId?: string;
+  /** Waits for a machine that sleeps. False when it does not wake. */
+  readonly connect?: () => Promise<boolean>;
 }
 
 type DraftFileOwner = Pick<UploadJob, "image" | "environmentId" | "draftTarget">;
@@ -208,6 +210,9 @@ const failUpload = (job: UploadJob, reasonMessage: string | Msg, attachmentId?: 
 const uploadJob = Effect.fn("WebAttachmentUploads.upload")(function* (job: UploadJob) {
   if (!readCanOperateThreads(job.environmentId)) {
     return yield* failUpload(job, msg("This connection cannot upload attachments."));
+  }
+  if (job.connect && !(yield* Effect.promise(job.connect))) {
+    return yield* failUpload(job, msg("Not connected"));
   }
   let file = job.image.file;
   if (job.persistedAttachmentId) {
@@ -384,6 +389,7 @@ export function startAttachmentUpload(input: {
   readonly image: ComposerImageAttachment | ComposerFileAttachment;
   readonly draftTarget?: ComposerThreadTarget;
   readonly force?: boolean;
+  readonly connect?: UploadJob["connect"];
 }): void {
   if (!readCanOperateThreads(input.environmentId)) return;
   const existingHold = heldUploads.get(input.image.id);
@@ -429,6 +435,7 @@ export function startAttachmentUpload(input: {
     environmentId: input.environmentId,
     ...(input.draftTarget !== undefined ? { draftTarget: input.draftTarget } : {}),
     ...(previous ? { previous } : {}),
+    ...(input.connect ? { connect: input.connect } : {}),
     ...(!input.force &&
     input.image.type === "file" &&
     input.image.uploadEnvironmentId === input.environmentId &&

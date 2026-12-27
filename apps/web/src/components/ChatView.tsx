@@ -60,6 +60,7 @@ import { recallCheckoutIsRepo, rememberCheckoutIsRepo } from "./ChatView.logic";
 import { isThreadMachine } from "@t3tools/client-runtime/boat/thread-machines";
 import { useCloudDraft } from "../boat/useCloudDraft";
 import { useCloudMachine } from "../boat/useCloudMachine";
+import { useCloudSend } from "../boat/useCloudSend";
 import { useLogicalProjectEnvironments } from "../hooks/useLogicalProjectEnvironments";
 import { useStableCallback } from "../hooks/useStableCallback";
 import { useProjectScriptEditing } from "./chat/useProjectScriptEditing";
@@ -440,7 +441,7 @@ import { useThreadLinkedPullRequest } from "./pullRequest/useThreadLinkedPullReq
 import { useProactivePanels } from "../hooks/useProactivePanels";
 import { useIncrementalTimelineEntries } from "../hooks/useIncrementalTimelineEntries";
 import { useRightPanelSurfaceClose } from "../hooks/useRightPanelSurfaceClose";
-import { useWakeForThread } from "./machineSleep";
+import { useIsFirstConnection, useWakeForThread } from "./machineSleep";
 import { useCanOperateThreads } from "../state/machineSleep";
 import { canSendToMachine, readCanOperateThreads } from "../state/threadPermission";
 import { ComposerBannerStack, type ComposerBannerStackItem } from "./chat/ComposerBannerStack";
@@ -649,11 +650,14 @@ export default function ChatView(props: ChatViewProps) {
     parentPanel?.hostRef ?? null,
     selectShellWorktreePath,
   );
-  const canOperateThread = useCanOperateThreads(environmentId);
   const canOperateTerminal = useEnvironmentScope(environmentId, AuthTerminalOperateScope);
   const draftId = routeKind === "draft" ? props.draftId : null;
   const handleNewThread = useNewThreadHandler();
   const routeThreadRef = scopeThreadRef(environmentId, threadId);
+  const cloudSend = useCloudSend(routeThreadRef);
+  // The composer keeps a second message while the VM cannot say yet what this client may do there.
+  const canOperateThread =
+    useCanOperateThreads(environmentId) || cloudSend.sendBlockReason !== null;
   const routeThreadKey = scopedThreadKey(routeThreadRef);
   const currentRouteThreadKeyRef = useRef<string | null>(routeThreadKey);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- publishes the committed route thread key to a ref that async handlers check before applying results
@@ -705,7 +709,7 @@ export default function ChatView(props: ChatViewProps) {
         : null,
   );
   const serverThreadShell = useQuietThreadShell(routeThreadRef);
-  const routeThreadDetailRef = resolveThreadDetailRef(routeThreadRef, {
+  const routeThreadDetailRef = resolveThreadDetailRef(cloudSend.isUnsent ? null : routeThreadRef, {
     shellExists: serverThreadShell !== null,
     waitForShell: draftThread !== null,
   });
@@ -761,12 +765,15 @@ export default function ChatView(props: ChatViewProps) {
     : null;
   const threadStatus = useThreadStatus(routeThreadDetailRef);
   const threadSyncError = useThreadError(routeThreadDetailRef);
-  const threadSyncPhase = resolveThreadSyncPhase({
-    detailExists: serverProjection !== null,
-    shellExists: serverThread !== null,
-    status: threadStatus,
-    hasError: threadSyncError !== null,
-  });
+  const threadSyncPhase =
+    cloudSend.isUnsent || (cloudSend.message !== null && serverProjection === null)
+      ? null
+      : resolveThreadSyncPhase({
+          detailExists: serverProjection !== null,
+          shellExists: serverThread !== null,
+          status: threadStatus,
+          hasError: threadSyncError !== null,
+        });
   const syncingPrimaryThread =
     environmentId === primaryEnvironment?.environmentId &&
     threadSyncError === null &&
@@ -856,7 +863,7 @@ export default function ChatView(props: ChatViewProps) {
     }
     return ids;
   })();
-  const settings = useEnvironmentSettings(environmentId);
+  const settings = useEnvironmentSettings(cloudSend.configEnvironmentId);
   const clientSettingsHydrated = useClientSettingsHydrated();
   const timestampFormat = settings.timestampFormat;
   const navigate = useNavigate();
@@ -951,7 +958,12 @@ export default function ChatView(props: ChatViewProps) {
     optimisticBlobPreviews.handOff(optimisticState);
     setHeldOptimisticUserMessages(optimisticState);
   }
-  const optimisticUserMessages = optimisticState.messages;
+  const optimisticUserMessages =
+    cloudSend.message !== null &&
+    optimisticState.messages.length === 0 &&
+    serverConversationRows.length === 0
+      ? [cloudSend.message]
+      : optimisticState.messages;
   const setOptimisticUserMessages = (action: SetStateAction<ChatMessage[]>) =>
     setHeldOptimisticUserMessages((state) =>
       applyOptimisticUserMessagesAction(state, threadId, action),
@@ -1118,7 +1130,7 @@ export default function ChatView(props: ChatViewProps) {
     : undefined;
   const isServerThread = serverThread !== null;
   const serverThreadProviders = serverThread
-    ? (providersByEnvironment.get(serverThread.environmentId) ?? [])
+    ? (providersByEnvironment.get(cloudSend.configEnvironmentId) ?? [])
     : [];
   const serverThreadModelSelection = serverThread
     ? resolveUnstartedThreadModelSelection(serverThread, serverThreadProviders, () =>
@@ -1574,7 +1586,11 @@ export default function ChatView(props: ChatViewProps) {
   const providerStatuses = resolveProvidersForCwd(
     (providerEnvironmentId === undefined
       ? undefined
-      : providersByEnvironment.get(providerEnvironmentId)) ?? EMPTY_PROVIDERS,
+      : providersByEnvironment.get(
+          providerEnvironmentId === environmentId
+            ? cloudSend.configEnvironmentId
+            : providerEnvironmentId,
+        )) ?? EMPTY_PROVIDERS,
     gitCwd,
   );
   const composerModelSelectionApplies = draftModelSelectionApplies(
@@ -2795,7 +2811,7 @@ export default function ChatView(props: ChatViewProps) {
   });
   const prepareWorktreeOnEdit = useStableCallback(() => {
     if (!isLocalDraftThread || sendEnvMode !== "worktree" || activeWorktreePath) return;
-    if (cloudDraft.pending) return;
+    if (cloudDraft.active) return;
     createWorktreeWhileTyping(
       appAtomRegistry,
       vcsEnvironment,
@@ -3302,8 +3318,9 @@ export default function ChatView(props: ChatViewProps) {
       freshSessionPending && activePendingApproval === null
         ? [freshSessionBannerItem(() => disarmFreshSession(routeThreadKey), messages)]
         : [];
-    const heldSendItems = cloudDraft.bannerItem
-      ? [cloudDraft.bannerItem]
+    const cloudBanner = cloudDraft.bannerItem ?? cloudSend.bannerItem;
+    const heldSendItems = cloudBanner
+      ? [cloudBanner]
       : composerSendHeld
         ? [
             heldComposerSendBannerItem(
@@ -3312,6 +3329,7 @@ export default function ChatView(props: ChatViewProps) {
             ),
           ]
         : [];
+    const systemItems = cloudSend.isUnsent ? [] : systemComposerBannerItems;
     if (!localCheckoutBranchMismatch || !showBranchMismatchBanner || !activeBranchMismatchKey) {
       return [
         ...feedbackBannerItems,
@@ -3322,7 +3340,7 @@ export default function ChatView(props: ChatViewProps) {
         ...projectCloneItems,
         ...freshSessionItems,
         ...heldSendItems,
-        ...systemComposerBannerItems,
+        ...systemItems,
         ...handoffItems,
       ];
     }
@@ -3335,7 +3353,7 @@ export default function ChatView(props: ChatViewProps) {
       ...projectCloneItems,
       ...freshSessionItems,
       ...heldSendItems,
-      ...systemComposerBannerItems,
+      ...systemItems,
       ...handoffItems,
       branchMismatchBannerItem(
         {
@@ -3692,6 +3710,7 @@ export default function ChatView(props: ChatViewProps) {
     scrollToEnd,
     setThreadError,
   });
+  const cloudBlockReason = cloudDraft.sendBlockReason ?? cloudSend.sendBlockReason;
   const { onSend, captureDetachedSend } = useComposerSend({
     environmentId,
     workspaceMissing: missingWorkspace !== null,
@@ -3712,7 +3731,8 @@ export default function ChatView(props: ChatViewProps) {
     knownIsGitRepo,
     phase,
     runtimeMode,
-    sendEnvMode,
+    // The VM makes the worktree, so the user's machine prepares none.
+    sendEnvMode: cloudDraft.active ? "local" : sendEnvMode,
     worktreeRepositories,
     startFromOrigin,
     localCheckoutBranchMismatch,
@@ -3727,7 +3747,7 @@ export default function ChatView(props: ChatViewProps) {
     feedbackUploadsInFlightRef,
     queuedRunEdit,
     isRevertingCheckpoint,
-    threadDetailLoading,
+    threadDetailLoading: threadDetailLoading || cloudBlockReason !== null,
     activeEnvironmentUnavailable: activeEnvironmentUnavailable && !sendWakesMachine,
     isSendBusy,
     sendQueuesBehindSetup,
@@ -3745,8 +3765,7 @@ export default function ChatView(props: ChatViewProps) {
     needsLoadBalancing,
     loadBalancing,
     refreshBeforeSend,
-    holdForCloud: cloudDraft.holdSend,
-    waitsForCloud: cloudDraft.pending,
+    cloudSend: cloudDraft.send,
     readPendingEnvironmentChange,
     pendingApprovals,
     respondingRequestIds,
@@ -3981,7 +4000,12 @@ export default function ChatView(props: ChatViewProps) {
     workLocallyResendReady,
   ]);
 
-  const shownThreadSyncPhase = activeEnvironmentUnavailable ? null : delayedThreadSyncPhase;
+  const isFirstConnection = useIsFirstConnection(activeEnvironment);
+  const shownThreadSyncPhase = isFirstConnection
+    ? threadSyncPhase
+    : activeEnvironmentUnavailable
+      ? null
+      : delayedThreadSyncPhase;
   const hasThreadNow = attentionNow !== null || workNow !== null || goalNow !== null;
   const queuedRunCount = serverProjection ? getUserQueuedThreadRuns(serverProjection).length : 0;
   // The queue control is mounted for every server thread but joins the footer only while it shows
@@ -4621,6 +4645,7 @@ export default function ChatView(props: ChatViewProps) {
                                     : ((missingWorkspace && !queuedRunEdit.isEditing
                                         ? gt`Workspace folder missing`
                                         : null) ??
+                                      cloudBlockReason ??
                                       threadHandoffSendBlockReason(activeThreadShell, messages) ??
                                       (isEnvironmentChanging
                                         ? gt`Preparing machine`
@@ -4658,7 +4683,7 @@ export default function ChatView(props: ChatViewProps) {
                                     : undefined
                                 }
                                 environmentUnavailable={
-                                  cloudDraft.pending || sendWakesMachine
+                                  cloudSend.isUnsent || sendWakesMachine
                                     ? null
                                     : activeEnvironmentUnavailableState
                                 }
@@ -4766,7 +4791,7 @@ export default function ChatView(props: ChatViewProps) {
                               <div className="pointer-events-auto">
                                 <BranchToolbar
                                   forceNewWorktree={
-                                    multipleModelSelections !== null || cloudDraft.pending
+                                    multipleModelSelections !== null || cloudDraft.active
                                   }
                                   ref={branchToolbarRef}
                                   environmentId={activeThread.environmentId}
@@ -4874,7 +4899,9 @@ export default function ChatView(props: ChatViewProps) {
                 <ThreadDetailsPanelHost
                   anchor={threadPanelPopoverAnchorRef}
                   handle={threadPanelPopoverHandle}
-                  forceNewWorktree={multipleModelSelections !== null || cloudDraft.pending}
+                  forceNewWorktree={
+                    multipleModelSelections !== null || cloudDraft.active || cloudSend.standsIn
+                  }
                   environmentId={detailsEnvironmentId}
                   threadId={detailsThreadId}
                   projectId={detailsProjectId}
@@ -4883,13 +4910,15 @@ export default function ChatView(props: ChatViewProps) {
                   {...(draftId ? { draftId } : {})}
                   composerDraftTarget={composerDraftTarget}
                   activeProjectName={activeProject?.title}
-                  activeProjectScripts={activeProject ? activeProjectScripts : undefined}
+                  activeProjectScripts={
+                    activeProject && !cloudSend.standsIn ? activeProjectScripts : undefined
+                  }
                   preferredScriptId={
                     activeProject ? (lastInvokedScriptByProjectId[activeProject.id] ?? null) : null
                   }
                   keybindings={keybindings}
                   availableEditors={availableEditors}
-                  showOpenInPicker={showOpenInPicker}
+                  showOpenInPicker={showOpenInPicker && !cloudSend.standsIn}
                   openInShortcutEnabled={
                     !(
                       rightPanelOpen &&

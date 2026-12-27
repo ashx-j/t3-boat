@@ -19,6 +19,7 @@ import {
   PROVIDER_SEND_TURN_MAX_FILE_BYTES,
   type ChatAttachment,
 } from "@t3tools/contracts/chatAttachment";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
 import { remapComposerContextAttachments } from "@t3tools/shared/composerContextReferences";
 import { isSvgAttachment } from "@t3tools/shared/image";
@@ -87,6 +88,8 @@ const UPLOAD_BYTES_PER_MINUTE = 15_000_000;
 
 type SendInput = BoatStartThreadVmInput & {
   readonly launch: BoatKeptLaunch;
+  /** For a launch without a model. It can change under a repeated call, which stays the same send. */
+  readonly defaultModel?: ModelSelection;
   readonly localWork?: BoatLocalWorkInput;
   /**
    * The base of the local work for a launch that names none. A repeated call may have another one,
@@ -613,6 +616,7 @@ const make = Effect.gen(function* () {
     const baseRef = workspaceStrategy.baseRef ?? input.localBase ?? ref ?? undefined;
     const launch = {
       ...input.launch,
+      modelSelection: input.launch.modelSelection ?? input.defaultModel ?? null,
       workspaceStrategy: { ...workspaceStrategy, ...(baseRef !== undefined && { baseRef }) },
       initialMessage: { ...input.launch.initialMessage, attachments },
     };
@@ -635,6 +639,8 @@ const make = Effect.gen(function* () {
       attachments: attachments.map(({ name, sizeBytes }) => ({ name, sizeBytes })),
       createdAt: DateTime.formatIso(yield* DateTime.now),
       modelSelection: launch.modelSelection,
+      runtimeMode: launch.runtimeMode,
+      group: launch.group ?? null,
       localWork: packed?.sent ?? null,
       state: { phase: "pending" },
       payload: {
@@ -797,12 +803,13 @@ const make = Effect.gen(function* () {
           yield* putBack(threadId, launch, discarded).pipe(
             Effect.mapError(() => failed("not-saved")),
           );
-          return { launch, mayHaveArrived, ...askedLocalWork(payload) };
+          return { launch, ref: payload.ref, mayHaveArrived, ...askedLocalWork(payload) };
         }
-        const { launch } = record.payload;
+        const { launch, ref } = record.payload;
         yield* putBack(threadId, launch).pipe(Effect.mapError(() => failed("not-saved")));
         return {
           launch,
+          ref,
           mayHaveArrived: record.state.mayHaveArrived,
           ...askedLocalWork(record.payload),
         };

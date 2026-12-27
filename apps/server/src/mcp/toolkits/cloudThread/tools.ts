@@ -20,6 +20,8 @@ import * as Toolkit from "effect/ai/Toolkit";
 import * as BoatTemplateVm from "../../../boat/BoatTemplateVm.ts";
 import * as BoatThreadSends from "../../../boat/BoatThreadSends.ts";
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
+import * as ProviderRegistry from "../../../provider/ProviderRegistry.ts";
+import * as ServerSettings from "../../../serverSettings.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 
 const CloudThreadStartTool = Tool.make("t3_cloud_thread_start", {
@@ -62,6 +64,8 @@ const CloudThreadStartTool = Tool.make("t3_cloud_thread_start", {
     McpInvocationContext.McpInvocationContext,
     ThreadManagementService.ThreadManagementService,
     BoatThreadSends.BoatThreadSends,
+    ProviderRegistry.ProviderRegistry,
+    ServerSettings.ServerSettingsService,
     Digest.Digest,
     SecureRandom.SecureRandom,
   ],
