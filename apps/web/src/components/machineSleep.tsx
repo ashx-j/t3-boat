@@ -1,0 +1,148 @@
+import { useAtomValue } from "@effect/atom-react";
+import type { MachineSleep } from "@t3tools/client-runtime/connection";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { T, useGT, useMessages } from "gt-react";
+import { CloudOffIcon, MoonIcon } from "lucide-react";
+import { useEffect, useRef } from "react";
+
+import { isPageInView, subscribePageInView } from "../lib/documentActivity";
+import { isElementOfAnyWindow, useOwnerWindow } from "../lib/ownerWindow";
+import type { EnvironmentPresentation } from "../state/environments";
+import { machineSleep } from "../state/machineSleep";
+import { environmentPresentations } from "../state/presentation";
+import { useAtomCommand } from "../state/use-atom-command";
+import type { ComposerBannerStackItem } from "./chat/ComposerBannerStack";
+import { Button } from "./ui/button";
+import { Spinner } from "./ui/spinner";
+
+const useWake = () =>
+  useAtomCommand(machineSleep.wake, { reportFailure: false, reportDefect: false });
+
+/** Whether the user's last request is on its way to a machine that is off or still starts. */
+const isWaking = ({ power, wakeRequest }: MachineSleep) =>
+  power === "waking" || power === "starting" || (wakeRequest !== null && power !== "gone");
+
+/** Wakes the machine when the user first looks at its thread or types in the composer. */
+export function useWakeForThread(threadKey: string, environment: EnvironmentPresentation | null) {
+  const wake = useWake();
+  const ownerWindow = useOwnerWindow();
+  const openedKeyRef = useRef<string | null>(null);
+  const environmentId = environment?.environmentId ?? null;
+  const sleep = environment?.connection.sleep;
+  const canSleep = sleep !== undefined;
+  const wakesByTyping =
+    environment?.connection.phase !== "connected" &&
+    sleep !== undefined &&
+    sleep.power !== "failed" &&
+    !isWaking(sleep) &&
+    sleep.problem === null &&
+    sleep.wakeProblem === null;
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- opening a thread has no single handler: a link, a shortcut and a page load all end here
+  useEffect(() => {
+    if (environmentId === null || !canSleep || openedKeyRef.current === threadKey) return;
+    const open = () => {
+      if (openedKeyRef.current === threadKey || !isPageInView(ownerWindow)) return;
+      openedKeyRef.current = threadKey;
+      void wake({ environmentId });
+    };
+    open();
+    return subscribePageInView(open, ownerWindow);
+  }, [canSleep, environmentId, ownerWindow, threadKey, wake]);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the draft also changes without the user, so only the browser's input events tell that someone types
+  useEffect(() => {
+    if (environmentId === null || !wakesByTyping) return;
+    const onInput = ({ target }: Event) => {
+      if (isElementOfAnyWindow(target) && target.closest("[data-chat-composer-form]")) {
+        void wake({ environmentId });
+      }
+    };
+    const view = ownerWindow.document;
+    const events = ["beforeinput", "paste", "drop", "change"] as const;
+    for (const event of events) view.addEventListener(event, onInput);
+    return () => {
+      for (const event of events) view.removeEventListener(event, onInput);
+    };
+  }, [environmentId, ownerWindow, wake, wakesByTyping]);
+}
+
+/** What a thread says about its sleeping machine. Undefined when the connection says it all. */
+export function useMachineSleepBanner(
+  environment: EnvironmentPresentation | null,
+): ComposerBannerStackItem | null | undefined {
+  const gt = useGT();
+  const messages = useMessages();
+  const wake = useWake();
+  const sleep = environment?.connection.sleep;
+  if (
+    environment === null ||
+    sleep === undefined ||
+    sleep.power === "awake" ||
+    environment.connection.phase === "connected"
+  ) {
+    return undefined;
+  }
+  const machine = environment.label;
+  const item = {
+    id: `machine-sleep:${environment.environmentId}`,
+    variant: "default",
+    group: "environment",
+  } as const;
+  if (sleep.power === "gone") {
+    return {
+      ...item,
+      icon: <CloudOffIcon />,
+      title: gt`The machine of this thread no longer exists`,
+    };
+  }
+  const { power } = sleep;
+  const problem = sleep.wakeProblem ?? sleep.problem;
+  if (power === "unknown" && problem === null) return null;
+  if (power === "starting" || (power !== "unknown" && problem === null && isWaking(sleep))) {
+    return {
+      ...item,
+      icon: <Spinner size="xs" aria-hidden="true" />,
+      title: <span aria-live="polite">{gt`Waking ${{ machine }}`}</span>,
+    };
+  }
+  const failed = power === "failed";
+  return {
+    ...item,
+    icon: power === "unknown" || failed ? <CloudOffIcon /> : <MoonIcon />,
+    title: failed
+      ? gt`${{ machine }} stopped unexpectedly`
+      : power === "unknown"
+        ? gt`${{ machine }} is not connected`
+        : gt`${{ machine }} is asleep`,
+    description:
+      problem?.(messages) ?? (failed ? gt`Waking it can lose its latest work.` : undefined),
+    actions: (
+      <Button
+        size="xs"
+        variant="ghost"
+        onClick={() => void wake({ environmentId: environment.environmentId, evenFailed: failed })}
+      >
+        {problem === null ? (
+          <T context="verb, starts a machine that sleeps">Wake</T>
+        ) : (
+          <T>Try again</T>
+        )}
+      </Button>
+    ),
+  };
+}
+
+/** What a thread's row says while its machine sleeps or wakes. */
+export function useMachineSleepLabel(environmentId: EnvironmentId): string | null {
+  const gt = useGT();
+  const power = useAtomValue(environmentPresentations.connectionAtom(environmentId), (connection) =>
+    connection?.phase === "connected" ? undefined : connection?.sleep?.power,
+  );
+  if (power === "asleep" || power === "stopping" || power === "failed") {
+    return gt({ context: "thread status: its machine sleeps" })`Asleep`;
+  }
+  return power === "waking" || power === "starting"
+    ? gt({ context: "thread status: its machine is starting again" })`Waking`
+    : null;
+}
