@@ -174,11 +174,18 @@ design.md has the decisions under "Sending a thread".
     its attachment, when it opens again.
 
 - [ ] **3.3 Local work travels along.** Unpushed commits, uncommitted changes and untracked files.
-  - `HandoffGit.pack` on the user's machine when the send is accepted, the bundle next to the
-    attachments, upload, `HandoffGit.apply` on the VM, then a launch with `existing_worktree`.
-  - `BoatThreadLaunch` allows only a new worktree today, and a branch that GitHub lacks is refused.
-    Both change here. A manifest that an older server wrote must still be read.
-  - The limit is 50 MiB. Ignored files and LFS contents stay behind.
+      design.md has the decisions under "Local work".
+  - [x] The server. `LocalWork.ts` reads and packs the checkout, `boat.readLocalWork` is the read for
+        the composer, and `localWork` in `boat.sendThread` takes it along.
+  - [ ] The app. Show a switch for the uncommitted changes in the composer, on by default, with the
+        numbers from `boat.readLocalWork`. The contract says when to call it. Send `localWork` with
+        `ref: null`, only to a server with the capability `boatLocalWork`.
+  - [ ] The app offers to go without the uncommitted changes, or without local work, after
+        `local-work-too-large`. It shows `untrackedPaths` before the send and what `leftBehind`
+        names. If `checkout` is null, only commits can go. It turns the switch back to
+        `localWork` of the answer when a message is taken back.
+  - [ ] During a merge with conflicts, the files travel with their conflict markers and the VM does not
+        know about the merge. Decide whether to refuse such a send.
 
 - [ ] **3.4 Check on real VMs.** Record a clip and write the timings into design.md. Then show the
       maintainer.
@@ -189,9 +196,79 @@ design.md has the decisions under "Sending a thread".
   - Start from a named branch, and from one that was pushed after the VM's clone. The fetch uses the
     GitHub sign-in that Boat gave the VM.
   - Upload a file of close to 50 MB through Boat's address.
+  - Send with unpushed commits and uncommitted changes, also from a branch that was merged and deleted
+    on GitHub. GitHub has to give the VM that branch's last commit by its id.
+  - Send with a changed Git LFS file, and see whether the VM has `git lfs` and still checks out.
   - `t3_cloud_thread_start` from an agent, with a message that holds quotes and line breaks.
   - The exec that creates the session puts its output in Boat's command history. Check that only the
     owner of the account can read it.
+
+## Milestone 5: agent files and tools
+
+The user's global instructions, skills, subagents, commands and T3's MCP servers are on every VM.
+design.md has the decisions under "Agent files and tools".
+
+- [x] **5.1 The source hands over.** `AgentFiles` in `apps/server/src/boat/` is the service.
+      `AgentFilesPack.ts` decides what travels, `applyAgentFiles.raw.mjs` writes it on the VM, and
+      `AgentSettings.ts` does the same for T3's settings. `boat.readAgentFiles` is the report,
+      `boat.setAgentSource` names this server as the source or ends that, and `agentSource` in the
+      template state says who it is.
+
+- [ ] **5.2 The Cloud page.** Only for a server with the capability `boatAgentFiles`.
+  - Show who the source is, a button to make it this machine and one to end it. Name the machine if
+    the client knows it. Say before the first click what goes along, from `boat.readAgentFiles`.
+  - Show what stays behind with a sentence for each reason. A reason, kind or agent from a newer
+    server arrives as `unknown` or `other`.
+  - "Set up cloud" offers to name this machine as the source.
+  - A start with `agentFilesMissing` says so in the thread.
+
+- [ ] **5.3 A copy in the template.** For threads that a machine other than the source starts.
+  - Boot the template, call the same `handOver`, stop it. Setting the template up includes it.
+  - Decide when it runs again. A boot costs a start and the template cannot be forked meanwhile.
+  - T3's settings with MCP secrets would then be on the template's disk. Decide whether they go there.
+
+- [ ] **5.4 Setup commands.** A list of commands that install the user's tools on the template, run at
+      each setup.
+
+- [ ] **5.5 The check.** A cheap agent thread on a fork walks every skill and MCP server and lists what
+      is missing.
+
+- [ ] **5.6 Check on real VMs.** Needs a dev server with a Boat key, `T3_BOAT_LABELS=t3boat=dev`,
+      `T3_BOAT_SERVER_VERSION`, and `T3_BOAT_AGENT_HOME` set to a fixture home such as the one that
+      `scripts/dev-boat.ts` makes. A release from before step 5.1 on the VM is the better test, because
+      older VMs have to work too.
+  - Set up the template and name the source, which needs no button:
+
+    ```sh
+    api=https://boat.dev/api/v1
+    boat() { curl -fsS -H "Authorization: Bearer $BOAT_KEY" -H 'Content-Type: application/json' "$@"; }
+    source=$(cat .t3/userdata/environment-id)
+    boat "$api/sandboxes/$template" |
+      jq --arg source "$source" '{labels: (.sandbox.labels + {"t3.agent-source": $source})}' |
+      boat -X PATCH "$api/sandboxes/$template" --data @-
+    ```
+
+  - Start a cloud thread. As soon as the project is ready, run this, again after 60 seconds, and again
+    after a resume with `freshMachine`:
+
+    ```sh
+    look='stat -c "%d %i" ~; cat /proc/uptime; cd ~ && find .claude .codex .agents .t3/boat/agent-files.json -type f \( -name "*.md" -o -name agent-files.json \) -exec sha256sum {} + | sort -k 2'
+    jq -n --arg command "$look" '{command: $command, timeoutSeconds: 30}' |
+      boat "$api/sandboxes/$vm/commands" --data @- | jq -r .stdout
+    ```
+
+    The first run has to be within 15 seconds of the start, by the uptime. The first line differs
+    after the swap, and every sum has to stay the same. If the first line never differs, the check
+    proves nothing about the swap.
+
+  - Ask the agent in the thread for its global instructions and skills. Do it with Claude and with
+    Codex.
+  - Change a file in the fixture home while the VM sleeps and wake it. The file is new within seconds.
+  - Look at the command history in Boat. It holds no name of a skill and no content.
+
+- [ ] **5.7 What the first version leaves behind.** Decide what is worth taking from Claude's
+      `settings.json`, starting with the permissions, and whether MCP servers from the agents' own
+      config become T3's.
 
 ## Later milestones
 
@@ -216,16 +293,6 @@ A finished cloud thread can be read while its VM is off.
   attachments stay on the VM. Say so at the milestone demo.
 - A wake that only collects must not resume a turn that was cut.
 - Settle when a thread's VM is deleted.
-
-### 5. Agent files and tools
-
-The user's global instructions, skills and tools are on every VM.
-
-- design.md has the proposal: one source machine, a fixed list per harness, a hash on the
-  template as a label, updates in the background, and a check thread that lists what is
-  missing.
-- Updating the template boots it. Step 1.6 keeps T3 from starting there.
-- A sleeping thread VM gets the new files when it next wakes.
 
 ### 6. More machines, manager and timers
 

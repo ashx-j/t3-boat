@@ -26,6 +26,7 @@ import * as BoatApi from "../boat/BoatApi.ts";
 import * as BoatTemplateVm from "../boat/BoatTemplateVm.ts";
 import * as BoatThreadSends from "../boat/BoatThreadSends.ts";
 import * as BoatThreadVms from "../boat/BoatThreadVms.ts";
+import * as BoatLocalWork from "../boat/LocalWork.ts";
 import * as CheckpointStore from "../checkpointing/CheckpointStore.ts";
 import * as CloudManagedEndpointRuntime from "../cloud/ManagedEndpointRuntime.ts";
 import * as ServerConfig from "../config.ts";
@@ -317,7 +318,7 @@ const layerAdvertisedTools = McpHttpServer.layerTools.pipe(
   Layer.provide(PullRequestSyncReactor.layer),
   Layer.provide(
     BoatThreadSends.layer.pipe(
-      Layer.provide(BoatThreadVms.layer),
+      Layer.provide(Layer.merge(BoatThreadVms.layer, BoatLocalWork.layer)),
       Layer.provide(AgentFiles.layer),
       Layer.provideMerge(BoatTemplateVm.layer),
       Layer.provide(BoatApi.layer),

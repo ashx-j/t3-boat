@@ -4,12 +4,16 @@ import { assert, it } from "@effect/vitest";
 import { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { DEFAULT_SERVER_SETTINGS, type ServerSettings } from "@t3tools/contracts/settings";
+import * as SecretResolver from "@t3tools/secret-provider-core/server/SecretResolver";
 import * as ConfigProvider from "effect/ConfigProvider";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
-import * as Stream from "effect/Stream";
+import * as Schema from "effect/Schema";
+import * as SecureRandom from "effect/crypto/SecureRandom";
+import * as HttpClient from "effect/http/HttpClient";
+import * as HttpClientResponse from "effect/http/HttpClientResponse";
 
 import * as ServerConfig from "../config.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
@@ -24,8 +28,11 @@ import * as BoatTemplateVm from "./BoatTemplateVm.ts";
 /** In everything that must stay behind. */
 const POISON = "must-stay-behind";
 // Put together here, so that no scanner takes this file for a leak.
-const GITHUB_TOKEN = `gh${"p"}_a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8`;
-const PRIVATE_KEY = `-----BEGIN ${"PRIVATE"} KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7\n`;
+const GITHUB_TOKEN = ["ghp", "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8"].join("_");
+const PRIVATE_KEY = [
+  "-----BEGIN",
+  "PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7\n",
+].join(" ");
 
 const layerNode = Layer.mergeAll(NodeServices.layer, NodeCrypto.layer);
 
@@ -201,73 +208,86 @@ const settingsWith = (settings: Partial<ServerSettings>): ServerSettings => ({
   ...settings,
 });
 
-/** A VM that is a folder of this machine, whose commands run here. */
+const decodeCommand = Schema.decodeUnknownSync(
+  Schema.Struct({
+    command: Schema.String,
+    env: Schema.Record(Schema.String, Schema.String),
+    stdin: Schema.optionalKey(Schema.String),
+  }),
+);
+
+/** A Boat account with a template, and a VM that is a folder of this machine. */
 const layerVm = (input: {
   readonly vmHome: string;
   readonly source: string | null;
-  readonly agentHome?: string;
+  readonly agentHome: string;
   readonly commands: Array<string>;
 }) => {
-  const unused = Effect.die("unused");
-  const layerBoat = Layer.effect(
-    BoatApi.BoatApi,
+  const template = {
+    id: "template",
+    state: "archived",
+    access: "owner",
+    environment: "base",
+    variables: [],
+    labels: {
+      "t3.role": "template",
+      ...(input.source === null ? {} : { "t3.agent-source": input.source }),
+    },
+  };
+  const layerHttp = Layer.effect(
+    HttpClient.HttpClient,
     Effect.map(ProcessRunner.ProcessRunner, (runner) =>
-      BoatApi.BoatApi.of({
-        limits: () => unused,
-        getSandbox: () => unused,
-        listSandboxes: () => unused,
-        createSandbox: () => unused,
-        forkSandbox: () => unused,
-        resumeSandbox: () => unused,
-        stopSandbox: () => unused,
-        updateSandbox: () => unused,
-        deleteSandbox: () => unused,
-        runCommand: ({ command, env, stdin }) =>
-          runner
+      HttpClient.make((request) =>
+        Effect.gen(function* () {
+          if (!request.url.endsWith("/sandboxes/box-1/commands")) {
+            return Response.json({ sandboxes: [template] });
+          }
+          const sent = request.body.toJSON() as { readonly body: string };
+          const { command, env, stdin } = decodeCommand(JSON.parse(sent.body));
+          const { stdout, stderr, code } = yield* runner
             .run({
               command: "bash",
               args: ["-c", command],
               env: { ...env, HOME: input.vmHome },
               ...(stdin === undefined ? {} : { stdin }),
             })
-            .pipe(
-              Effect.map(({ stdout, stderr, code }) => {
-                input.commands.push(`${command}\n${stdout}\n${stderr}`);
-                return { stdout, stderr, exitCode: Number(code), timedOut: false };
-              }),
-              Effect.orDie,
-            ),
-      }),
+            .pipe(Effect.orDie);
+          input.commands.push(`${command}\n${stdout}\n${stderr}`);
+          return Response.json({ stdout, stderr, exitCode: Number(code), timedOut: false });
+        }).pipe(Effect.map((answer) => HttpClientResponse.fromWeb(request, answer))),
+      ),
     ),
   );
   return AgentFiles.layer.pipe(
+    Layer.provide(BoatTemplateVm.layer),
+    Layer.provide(BoatApi.layer),
     Layer.provide(
       Layer.mergeAll(
-        layerBoat,
-        Layer.succeed(BoatTemplateVm.BoatTemplateVm, {
-          changes: Stream.empty,
-          read: unused,
-          setUp: () => unused,
-          find: unused,
-          agentSource: Effect.succeed(
-            input.source === null ? null : EnvironmentId.make(input.source),
-          ),
-          setAgentSource: () => unused,
-        }),
+        layerHttp,
+        Layer.succeed(
+          SecretResolver.SecretResolver,
+          SecretResolver.SecretResolver.of({
+            read: (references) => Effect.succeed(references.map(() => undefined)),
+            invalidate: () => Effect.void,
+            label: Effect.succeed,
+          }),
+        ),
         ServerSettingsService.layerTest({ boat: { apiKey: "boat_key" } }),
         ServerConfig.layerTest(process.cwd(), { prefix: "t3-agent-files-" }),
         Layer.succeed(
           ServerEnvironment.ServerEnvironment,
           ServerEnvironment.ServerEnvironment.of({
             getEnvironmentId: Effect.succeed(SERVER),
-            getDescriptor: unused,
+            getDescriptor: Effect.die("unused"),
           }),
         ),
         ConfigProvider.layer(
-          ConfigProvider.fromUnknown(
-            input.agentHome === undefined ? {} : { T3_BOAT_AGENT_HOME: input.agentHome },
-          ),
+          ConfigProvider.fromUnknown({
+            T3_BOAT_AGENT_HOME: input.agentHome,
+            T3_BOAT_SERVER_VERSION: "1.0.0",
+          }),
         ),
+        SecureRandom.layerWebCrypto,
       ),
     ),
     Layer.provide(ProcessRunner.layer),

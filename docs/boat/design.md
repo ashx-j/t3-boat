@@ -265,8 +265,8 @@ Proposed:
 - A cloud thread uses T3's normal worktree. That names the branch, runs the project's setup
   script and feeds the pull request flow without new code. The setup therefore starts with the
   send. Measure that delay before running setup earlier.
-- The bundle from T3's thread move carries what GitHub does not have: unpushed commits,
-  uncommitted changes and untracked files, up to 50 MB.
+- A Git bundle carries what GitHub does not have: unpushed commits, uncommitted changes and
+  untracked files, up to 50 MB. "Local work" below has the details.
 - Ignored files such as `.env` do not travel, as in a new worktree on the user's own machine.
   Their values belong in Boat's environment variables.
 
@@ -281,20 +281,55 @@ Decided:
 
 - One machine that the user names is the source for the global agent files. T3 never merges the
   files of two machines.
+- The label `t3.agent-source` on the template holds the environment id of that machine, so every
+  machine reads the same answer from Boat and changing it boots nothing. Without the label, nobody
+  hands over anything. "Set up cloud" does not name a source until the page says what goes along.
+- The source hands its files over through exec while a new VM clones the project, and the VM counts as
+  ready only after that. A VM that wakes gets newer ones in the background, so the wake does not wait.
+- What travels is a list of paths and of keys. A file or a key that T3 does not know stays behind, so
+  a new version of an agent cannot leak a new kind of file. A second scan holds back files that look
+  like secrets.
+- A config file of an agent never travels as a file. Neither does a sign-in, history, a session, a
+  memory or the value of an environment variable. Hooks, status lines, credential helpers, plugins and
+  MCP servers from an agent's own config stay behind in this version.
+- Everything that stays behind is in a report with its reason, for the Cloud page.
+- T3 keeps a list on the VM of what it wrote and changes nothing else. A file that the source no longer
+  has goes away, unless somebody on the VM changed it.
 
 Proposed:
 
-- A fixed list travels per harness: global instructions, skills, subagent and command definitions,
-  and T3's MCP server list. Sign-ins, history and sessions sit in the same folders and never
-  travel.
-- The files live in the template. T3 writes a hash of the set as a label on the template in Boat,
-  so a machine can compare without waking anything. A machine updates the template in the
-  background when the files change. A sleeping thread VM gets the new files when it next wakes.
+- The files are the global instructions with the files they import, rules, skills, subagents, commands,
+  output styles and workflows of Claude Code, and the instructions, skills, subagents, prompts and
+  command rules of Codex. A subagent travels with the keys that T3 knows, because its file can hold MCP
+  servers and hooks. The front matter of a skill travels as it is, with any hooks in it.
+- An import outside Claude's folder travels to the same place under the VM's home folder if it is a text
+  file. Other files that the instructions only mention stay behind.
+- Absolute paths of the source's home folder become those of the VM.
+- A folder of a skill that somebody else put on the VM stays whole. Boat has one of its own, and half a
+  skill from each side would be worse than either.
+- If the source and the VM both changed a file, the source wins. If only the VM did, the VM keeps it.
+- T3's own settings go over the connection that delivers the thread: the MCP servers with their secrets,
+  disabled skills and servers, the names of custom models, the instruction texts and the project's
+  override. No path of a program or a home folder goes along, no variable and no provider key. They are
+  those at the start of the thread, and a wake does not refresh them. MCP servers at a local or private
+  address stay behind. A sign-in to an MCP server through the browser does not travel either.
+- A hand-over that fails does not stop the thread. The start says `agentFilesMissing`, and the next wake
+  tries again. An agent without the user's files is more useful than none.
+- The list on the VM is written before the files and again after them. The version of the set goes in
+  last, so a hand-over that was cut short is repeated and still knows which files are T3's.
+- Boat swaps the file system of `/home` about 15 seconds after a VM starts. T3 trusts Boat's promise
+  that whatever was written before stays, and has no second look. The eighth and ninth round agree with
+  it: T3's identity and the clone were written before the swap and were there afterwards. If the swap
+  lost the files, it would lose T3's list with them, and the next wake would hand over everything.
+  Step 5.6 of the plan checks it file by file.
+- A command line and its output hold no name of a file, because Boat keeps both. Everything goes through
+  standard input.
+- A dev server packs only the folder in `T3_BOAT_AGENT_HOME`, and nothing without it.
+- The template gets a copy later, through the same script, for threads that another machine starts. It
+  needs no label with a hash, because the script on the VM says what it has.
 - Binaries are installed on the template once, by the user or by an agent.
 - Environment variables go into Boat's environment, which puts them on every VM. T3 never copies
   a variable from the user's machine by itself, because it cannot tell which ones are secrets.
-- An MCP server that is a URL or a command carries over. A server tied to the user's machine, such
-  as a browser or a simulator, cannot work in the cloud, and T3 says so.
 - A check runs a cheap agent thread on the template, walks every skill and MCP server, and lists
   what is missing.
 
@@ -307,12 +342,12 @@ Proposed:
   soon as that machine has accepted the send. The machine has to stay on until the VM has the
   message, or it goes on when it next starts.
 - The user's machine is an ordinary client of the VM. It uploads the attachments and launches the
-  thread with the calls that the app uses, so the VM needs no code for this. A peer link was
+  thread with the calls that the app uses. Only uncommitted changes need code on the VM. A peer link was
   rejected because it is a lasting connection with full access, and this takes one short visit.
   `t3 thread start` through exec was rejected because it takes no attachments, no modes and no ids
   to recognise a repeat by.
 - It gets in with a session that it creates through exec, with the right to read and run threads
-  and nothing else. The session stays in memory and is revoked after the delivery. If the machine
+  and nothing else. The source of the agent files also gets the right to change settings. The session stays in memory and is revoked after the delivery. If the machine
   dies in between, the session ends by itself, 5 minutes after it was made plus time for the
   uploads. Boat keeps what a command printed for 24 hours, so the short life matters.
 - A pending send is a folder with a manifest and copies of the attachments, not a table. A migration
@@ -340,8 +375,8 @@ Proposed:
   accepts any model and swaps a mode that it lacks. A thread never runs with a model that the user
   did not pick. A second account of an agent has no instance on the VM, so the thread uses the VM's
   instance of the same agent.
-- The base branch has to be on GitHub. A branch that was pushed after the VM's clone is fetched at the
-  delivery. A branch that only the user's checkout has fails the send until local work travels too.
+- A send without local work needs a base branch on GitHub. One that was pushed after the VM's clone is
+  fetched at the delivery.
 - Until the VM has the thread, the user's machine lists the send under the thread's final id. A sent
   one stays in the list, without its text, until Boat no longer has its VM. It shows the thread to a
   client that has not paired with the VM, also while the VM sleeps. The list keeps the newest 100 for
@@ -371,6 +406,43 @@ Proposed:
   be picked. If the VM lacks the exact model, the draft moves with the VM's default and a waiting
   send is cancelled. A message never goes to a model that the user did not see.
 - A message with a pasted key does not go to a VM. The key is saved on the machine it was pasted on.
+
+### Local work
+
+Proposed:
+
+- A send takes the unpushed commits of its base branch along, and the uncommitted and untracked files
+  if the user wants that. They are saved when the machine accepts the send, because the user goes on
+  working in that checkout.
+- The changes are those of the checkout that has the base branch checked out. If no checkout has it,
+  only the commits go, because the changes in the project's folder belong to another branch.
+- The thread then starts from the local branch, also when T3 is set to start new worktrees from
+  GitHub's version of it. Without anything local, that setting counts as before.
+- The bundle is made in a repository of its own in the send's folder, which reads the checkout's
+  objects. The user's checkout gets no ref, no object and no changed index, also when the machine dies
+  in the middle. T3's thread move could not be used for this. It always takes the uncommitted changes,
+  packs only the branch that is checked out, writes temporary refs into the checkout and refuses
+  changed files in Git LFS.
+- On the VM, one command through the session that already exists fetches the bundle and sets the base
+  branch, so the diff and the pull request compare with the branch the user works on. T3 then makes its
+  normal worktree and puts the uncommitted changes into it before the setup script runs. A launch into
+  an existing worktree was rejected, because T3 does not wait for the setup script there and does not
+  check out submodules.
+- The uncommitted changes stay on the VM under a ref named after the thread. A repeated delivery and a
+  setup that starts again both find them. All of them arrive unstaged.
+- "GitHub has it" means what the checkout knew at its last fetch, so a send does not wait for the
+  network. If a branch was deleted on GitHub since, the VM asks GitHub for the single commit. Only the
+  remote that is the project's repository on GitHub counts, whatever its name is.
+- Ignored files, the contents of changed Git LFS files, changed submodules and repositories inside the
+  project stay behind, and the send names them. It also names the first untracked files, because an
+  `.env.local` that Git does not ignore goes along.
+- The VM's branches outlive a message that was taken back. The next message to that VM first sets the
+  branches that the earlier one brought back to GitHub's version.
+- A VM whose T3 is older than this feature takes unpushed commits, but not uncommitted changes. Such a
+  send is refused, because the thread would start without them and nobody would notice.
+- An agent's `t3_cloud_thread_start` takes local work only when it asks for it. An agent often runs in
+  a checkout with half-finished work, and it can say which part it means. By default it takes the
+  branch of its own thread.
 
 ## Sleep and wake
 
