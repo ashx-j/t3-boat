@@ -316,7 +316,9 @@ const make = Effect.gen(function* () {
         find(cwd, ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]),
         find(cwd, ["rev-parse", "--show-toplevel"]),
       ]);
-      if (commit === null) return yield* failed({ reason: "no-commit-on-github" });
+      if (commit === null) {
+        return yield* failed({ reason: "no-commit-on-github", githubBranch: null });
+      }
       return { branch, commit, checkout };
     }
     const ref = `refs/heads/${baseRef}`;
@@ -365,34 +367,36 @@ const make = Effect.gen(function* () {
       .filter((line) => line !== "");
     const parents = lines.flatMap((line) => (line.startsWith("-") ? [line.slice(1)] : []));
     const count = lines.length - parents.length;
-    if (count > 0 && parents.length === 0) return yield* failed({ reason: "no-commit-on-github" });
+    if (count > 0 && parents.length === 0) {
+      return yield* failed({ reason: "no-commit-on-github", githubBranch: null });
+    }
     return { count, parents: count === 0 ? [commit] : parents };
   });
 
-  /** Lets a refusal say which branch of GitHub's the message can start from without local work. */
-  const namesGitHubBranch =
-    (cwd: string, remotes: ReadonlyArray<string>, branch: string | null) =>
-    <A, R>(effect: Effect.Effect<A, BoatThreadSendError, R>) =>
-      Effect.catch(
-        effect,
-        Effect.fnUntraced(function* (error) {
-          const { failure } = error;
-          if (
-            branch === null ||
-            (failure.reason !== "local-work-too-large" &&
-              failure.reason !== "local-work-unreadable")
-          ) {
-            return yield* error;
-          }
-          const refs = remotes.map((remote) => `refs/remotes/${remote}/${branch}`);
-          const found = yield* find(cwd, ["for-each-ref", "--format=%(refname)", ...refs]).pipe(
-            Effect.orElseSucceed(() => null),
-          );
-          // The pattern also matches `<ref>/...`.
-          const isOnGitHub = found?.split("\n").some((ref) => refs.includes(ref)) === true;
-          return yield* failed({ ...failure, githubBranch: isOnGitHub ? branch : null });
-        }),
-      );
+  /**
+   * The base's branch on GitHub, as of the last fetch. Null if there is none. A checkout that fetches
+   * no branches, such as a bare clone, cannot tell, so it names the branch that GitHub should have.
+   */
+  const findGitHubBranch = Effect.fnUntraced(function* (
+    cwd: string,
+    remotes: ReadonlyArray<string>,
+    branch: string | null,
+  ) {
+    if (branch === null) return null;
+    const refs = remotes.map((remote) => `refs/remotes/${remote}/${branch}`);
+    const found = yield* find(cwd, ["for-each-ref", "--format=%(refname)", ...refs]);
+    // The pattern also matches `<ref>/...`.
+    if (found?.split("\n").some((ref) => refs.includes(ref))) return branch;
+    const all = remotes.map((remote) => `refs/remotes/${remote}`);
+    const anyRef = yield* find(cwd, ["for-each-ref", "--count=1", "--format=%(refname)", ...all]);
+    return anyRef === null ? branch : null;
+  });
+
+  /** Lets a refusal say what the message can start from without local work. */
+  const namesGitHubBranch = (githubBranch: string | null) =>
+    Effect.mapError(({ failure }: BoatThreadSendError) =>
+      failed("githubBranch" in failure ? { ...failure, githubBranch } : failure),
+    );
 
   const inspect = Effect.fn("BoatLocalWork.inspect")(function* ({
     projectId,
@@ -404,13 +408,14 @@ const make = Effect.gen(function* () {
     if (base === null) {
       const remote = remotes.find((name) => baseRef?.startsWith(`${name}/`));
       const branch = remote === undefined ? baseRef : baseRef!.slice(remote.length + 1);
-      return { base, branch, folder, status: NO_STATUS };
+      return { base, branch, folder, githubBranch: null, status: NO_STATUS };
     }
+    const githubBranch = yield* findGitHubBranch(cwd, remotes, base.branch);
     const [commits, status] = yield* Effect.all(
       [readCommits(cwd, base.commit, remotes), readStatus(base.checkout, folder)],
       { concurrency: 2 },
-    ).pipe(namesGitHubBranch(cwd, remotes, base.branch));
-    return { base, branch: base.branch, commits, cwd, folder, remotes, status };
+    ).pipe(namesGitHubBranch(githubBranch));
+    return { base, branch: base.branch, commits, cwd, folder, githubBranch, remotes, status };
   });
 
   const describe = (
@@ -427,6 +432,7 @@ const make = Effect.gen(function* () {
       untrackedFiles: goesAlong ? untracked.length : 0,
       untrackedPaths: goesAlong ? firstPaths(untracked) : [],
       conflictedFiles: conflicts,
+      githubBranch: found.githubBranch,
       leftBehind: {
         ignoredFiles: ignoredFiles.length,
         ignoredPaths: firstPaths(ignoredFiles),
@@ -535,6 +541,11 @@ const make = Effect.gen(function* () {
         checkout,
         [
           ...readsFiles(store),
+          // Only the bundle has to be small, and Git compresses the files again for it.
+          "-c",
+          "core.looseCompression=0",
+          "-c",
+          "pack.compression=0",
           "add",
           "--all",
           ...(sparse ? ["--sparse"] : []),
@@ -614,7 +625,16 @@ const make = Effect.gen(function* () {
       ]);
       yield* execute(
         store,
-        [`--git-dir=${store}`, "bundle", "create", "--quiet", bundlePath, "--stdin"],
+        [
+          `--git-dir=${store}`,
+          "-c",
+          "pack.compression=1",
+          "bundle",
+          "create",
+          "--quiet",
+          bundlePath,
+          "--stdin",
+        ],
         { stdin: `${BUNDLE_REF}\n${onGitHub}` },
       );
       const bytes = yield* fs.stat(bundlePath).pipe(
@@ -655,10 +675,9 @@ const make = Effect.gen(function* () {
 
   const pack: LocalWork["Service"]["pack"] = Effect.fn("BoatLocalWork.pack")(function* (input) {
     const found = yield* inspect(input);
-    const packed = packFound(found, input.includeUncommitted);
-    return yield* found.base === null
-      ? packed
-      : packed.pipe(namesGitHubBranch(found.cwd, found.remotes, found.branch));
+    return yield* packFound(found, input.includeUncommitted).pipe(
+      namesGitHubBranch(found.githubBranch),
+    );
   });
 
   return LocalWork.of({

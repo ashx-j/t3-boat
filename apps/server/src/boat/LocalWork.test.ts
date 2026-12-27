@@ -142,6 +142,7 @@ it.effect(
         untrackedFiles: 2,
         untrackedPaths: ["new file", "out/new"],
         conflictedFiles: 0,
+        githubBranch: "main",
         leftBehind: { ignoredFiles: 1, ignoredPaths: [".env"], lfsPaths: [], submodulePaths: [] },
       });
 
@@ -228,6 +229,18 @@ it.effect("starts from a branch that GitHub lacks or has deleted, and needs a co
       "message",
       "This branch shares no commit with GitHub. Push it, then try again.",
     );
+    assert.propertyVal(refused.failure, "githubBranch", null);
+    // A bare clone fetches no branches, so nothing here says what GitHub has.
+    for (const ref of (yield* git(
+      mine,
+      "for-each-ref",
+      "--format=%(refname)",
+      "refs/remotes",
+    )).split("\n")) {
+      yield* git(mine, "update-ref", "--no-deref", "-d", ref);
+    }
+    const { failure } = yield* Effect.flip(pack("main"));
+    assert.deepStrictEqual(failure, { reason: "no-commit-on-github", githubBranch: "main" });
   }).pipe(Effect.provide(layerTest)),
 );
 

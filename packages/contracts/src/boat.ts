@@ -260,6 +260,11 @@ export const BoatLocalWork = Schema.Struct({
    * refused. An older server does not count them.
    */
   conflictedFiles: NonNegativeInt.pipe(Schema.withDecodingDefault(Effect.succeed(0))),
+  /**
+   * The base's branch on GitHub, which a send without `localWork` can start from. Null if GitHub has
+   * none, for a base that is not a local branch, and from an older server.
+   */
+  githubBranch: Schema.NullOr(Schema.String).pipe(Schema.withDecodingDefault(Effect.succeed(null))),
   /** What the VM does not get. */
   leftBehind: Schema.Struct({
     /** Does not count an ignored folder or what is in it. */
@@ -383,6 +388,11 @@ export type BoatThreadLaunch = typeof BoatThreadLaunch.Type;
 export const BoatLocalWorkInput = Schema.Struct({
   /** Also takes changed and untracked files. Commits that GitHub lacks always go along. */
   includeUncommitted: Schema.Boolean,
+  /**
+   * True when only a merge conflict keeps the uncommitted part here. A discard gives it back, so that
+   * the message takes that part along once the conflict is resolved.
+   */
+  wantsUncommitted: Schema.optionalKey(Schema.Boolean),
 });
 export type BoatLocalWorkInput = typeof BoatLocalWorkInput.Type;
 
@@ -444,10 +454,7 @@ export const BoatDiscardSendResult = Schema.Struct({
 });
 export type BoatDiscardSendResult = typeof BoatDiscardSendResult.Type;
 
-const GitHubBase = {
-  /** The base's branch on GitHub, for a send without `localWork`. Null if GitHub has none. */
-  githubBranch: Schema.NullOr(Schema.String).pipe(Schema.withDecodingDefault(Effect.succeed(null))),
-};
+const GitHubBase = { githubBranch: BoatLocalWork.fields.githubBranch };
 
 export class BoatThreadSendError extends Schema.TaggedError<BoatThreadSendError>()(
   "BoatThreadSendError",
@@ -473,8 +480,6 @@ export class BoatThreadSendError extends Schema.TaggedError<BoatThreadSendError>
         reason: Schema.Literals([
           "project-not-found",
           "project-not-on-github",
-          /** The base and GitHub's branches share no commit, as of the checkout's last fetch. */
-          "no-commit-on-github",
           /**
            * The files would travel with their conflict markers, and the VM would not know about the
            * merge. Only for `includeUncommitted`.
@@ -482,6 +487,8 @@ export class BoatThreadSendError extends Schema.TaggedError<BoatThreadSendError>
           "local-work-conflicts",
         ]),
       }),
+      /** The base and GitHub's branches share no commit, as of the checkout's last fetch. */
+      Schema.Struct({ reason: Schema.Literal("no-commit-on-github"), ...GitHubBase }),
       Schema.Struct({
         reason: Schema.Literal("local-work-too-large"),
         bytes: NonNegativeInt,
@@ -534,7 +541,7 @@ export class BoatThreadSendError extends Schema.TaggedError<BoatThreadSendError>
       case "no-commit-on-github":
         return "This branch shares no commit with GitHub. Push it, then try again.";
       case "local-work-conflicts":
-        return "The checkout has unresolved merge conflicts. Resolve them, or send without the uncommitted changes.";
+        return "The checkout has unresolved merge conflicts. Resolve them and stage the files, or send without the uncommitted changes.";
       case "local-work-too-large":
         return `The local work is ${megabytes(failure.bytes)} MB, and at most ${megabytes(failure.maxBytes)} MB can go to a cloud VM.`;
       case "local-work-unreadable":
