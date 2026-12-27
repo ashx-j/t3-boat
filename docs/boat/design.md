@@ -708,9 +708,13 @@ Decided:
   manifest of our own goes with it.
 - A copy counts as current only when the disk and Boat's own record of the stop agree that the VM did
   not run after it. Otherwise the client says when it was saved and that the thread may have gone on.
-- A current copy alone is no reason to delete a VM. A copy lacks what only the VM has and lists it, a
-  thread event in the last moment before the freeze can be absent, and the VM can have been woken
-  since Boat was last asked.
+- Nothing ever deletes a VM because of a copy. A VM goes only when the user deletes its thread, and T3
+  then says what exists only there. So "current" is one fact for the page, that this is how the thread
+  ended, and nothing destructive relies on it. A VM that lies about its own thread misleads only the
+  reader of that thread.
+- What must hold is that a copy cannot touch another thread, another machine or the health of the
+  user's server, that an honest VM is not called current wrongly in normal use, that a readable copy is
+  not lost, and that nothing wakes a VM. More proof than that is not worth its code.
 - Copies stay when Boat deletes the disk or someone deletes the VM. They go when the user deletes the
   thread through that server. Nothing else deletes them.
 - Moving a whole thread to one of the user's machines is an extra that runs in the background for
@@ -721,16 +725,15 @@ Decided:
 Proposed:
 
 - The manifest says that nothing ran after the copy. The VM takes that back when its stop fails, when
-  it wakes and when its server starts. During a stop it follows the thread's events and takes it back
-  at the first one, and it looks once more right before it asks Boat to stop. If the manifest cannot be
-  changed, as on a full disk, the VM deletes it.
-- One gap remains. An event that is stored just before Boat freezes the VM is missing from a copy that
-  counts as current, if the VM freezes before it has rewritten the manifest. That takes one small file
-  write, so usually a few milliseconds, and longer on a busy disk. The user's server cannot see it.
-- The user's server does not trust the manifest alone. Boat must report the stop as completed and not
-  forced, and the snapshot must be no older than the request for that stop. Both times come from Boat's
-  clock. The copy must also be at most 15 minutes older than the end of the stop, which finds a VM that
-  something else stopped later. Without a stop for this end the copy counts as unknown.
+  it wakes and when its server starts. It also looks at its threads once more right before it asks Boat
+  to stop, and every 2 seconds until Boat freezes it. An event in the last 2 seconds can be missing from
+  a copy that counts as current. If the manifest cannot be changed, as on a full disk, the VM deletes
+  it.
+- Boat must report the stop as completed and not forced, and the snapshot must be no older than the
+  request for that stop. Both times come from Boat's clock. The copy must also be from before the end of
+  the stop and at most 15 minutes older, which finds a VM that something else stopped later. Without a
+  stop for this end the copy counts as unknown. So does a copy from a VM whose clock is ahead.
+- The checksum of the conversation is the id of the copy, so a VM cannot give two conversations one id.
 - A server without an answer from Boat cannot know whether a VM woke. It sends clients the time of
   Boat's last list, and none after a restart until the next list.
 - Writing the copy takes at most 20 seconds of the stop. After 15 seconds it adds no more history, and
@@ -743,11 +746,18 @@ Proposed:
 - A VM can write anything into its copy, so the user's server reads all of it before it replaces an
   older one. It refuses a line above 8 MB before it parses it, because parsing blocks the server. A
   copy that it cannot show counts as unknown, and the older one stays.
+- If the server cannot read its own file of a copy, the row says so and the next look brings the file
+  again, as long as Boat has the disk. The server checks only the size at its start, not the content.
+- A record that a newer version of T3 Code wrote stays as it is. The server then refuses to delete that
+  thread, because it cannot tell which files belong to it.
 - A VM can also claim the id of any environment. A server collects nothing for its own id and nothing
   for an id that two VMs claim. If it has a link to the id, the link goes first. A copy answers only
   while the link reaches nobody and leads to the address that Boat gives for that VM. Otherwise the
   list leaves the copy out too. The label with the environment id proves nothing here, because a VM can
-  change its own labels. A server cannot notice this for an environment that it has no link to.
+  change its own labels. A server cannot notice this for an environment that it has no link to. It asks
+  again before each newer copy goes to an open page.
+- While the VM is on and its link does not answer yet, the page stays on the copy. The server tries the
+  link every 10 seconds, and the page goes on with the VM once it answers.
 - The server looks when Boat's list arrives, which is at its start and every 5 minutes, and at once
   when a client opens such a thread. It takes 3 at a time, first those whose disk Boat may delete
   within 4 days, then the newest. A restart does not repeat a look. A disk without a readable copy is

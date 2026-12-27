@@ -32,9 +32,11 @@ export const ThreadCopyRecord = Schema.Struct({
   copy: Schema.NullOr(
     Schema.Struct({
       ...CopyFields,
-      /** In `copy-<copyId>`. */
+      /** In `copy-<copyId>`. The id is the checksum of this file. */
       conversationFile: Schema.String,
       bytes: NonNegativeInt,
+      /** Off once this server could not read the file. A look at the VM's disk brings it again. */
+      isReadable: Schema.Boolean,
     }),
   ),
   /** The last look at the VM's disk. One that brought a copy is not repeated until the next stop. */
@@ -73,8 +75,6 @@ export const encodeThreadCopyRecord = Schema.encodeEffect(RecordJson);
  * and marks the copy.
  */
 const LONGEST_STOP_MS = Duration.toMillis("15 minutes");
-/** Between the clock of a VM and Boat's. */
-export const CLOCK_DIFFERENCE_MS = Duration.toMillis("2 minutes");
 
 /** Whether the VM ran on after a copy that this snapshot has. */
 export function freshnessOf(input: {
@@ -94,7 +94,7 @@ export function freshnessOf(input: {
   // Boat can fall back to a disk from before the stop, on which the copy is still the last one.
   // Both times are by Boat's clock. A missing one fails the comparison.
   const isOfThisStop = Date.parse(snapshot.createdAt) >= Date.parse(stop.requestedAt ?? "");
-  return isOfThisStop && age >= -CLOCK_DIFFERENCE_MS ? "current" : "unknown";
+  return isOfThisStop && age >= 0 ? "current" : "unknown";
 }
 
 /** Boat keeps a stopped disk for at least this long. */
@@ -113,13 +113,23 @@ const notFound = (unknownBecause: BoatThreadCopy["unknownBecause"]) => ({
   diskKeptUntil: null,
 });
 
+/** Whether nothing stopped the VM since the look. */
+export const isOfLastStop = (
+  look: ThreadCopyRecord["look"] | undefined,
+  { stop, stoppedAt }: BoatSandbox,
+) =>
+  look != null &&
+  look.stoppedAt === stoppedAt &&
+  (stop == null || look.stopId === null || look.stopId === stop.id);
+
 /** What Boat's list says about the VM of a copy. */
 export function seenOnBoat(
   {
+    copy,
     environmentId,
     look,
     sandboxId,
-  }: Pick<ThreadCopyRecord, "environmentId" | "look" | "sandboxId">,
+  }: Pick<ThreadCopyRecord, "copy" | "environmentId" | "look" | "sandboxId">,
   { environmentIds, sandboxes }: ThreadVmsOnBoat,
   /** Whether this server tried to look at the disk of the last stop and could not. */
   hasFailed: boolean,
@@ -138,10 +148,11 @@ export function seenOnBoat(
     disk,
     diskKeptUntil,
   });
+  if (copy?.isReadable === false) return unknown("not-readable");
   if (power === "failed") return unknown("vm-failed");
   // Boat can keep the time of the last stop while the VM is on again.
   if (power !== "asleep" && power !== "lost") return unknown("vm-on");
-  if (look?.stoppedAt == null || look.stoppedAt !== sandbox.stoppedAt) {
+  if (look?.stoppedAt == null || !isOfLastStop(look, sandbox)) {
     return unknown(hasFailed ? "look-failed" : "not-looked");
   }
   if (look.result === "damaged" || look.result === "not-readable") return unknown("not-readable");

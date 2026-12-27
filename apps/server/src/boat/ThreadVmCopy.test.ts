@@ -9,7 +9,6 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as PlatformError from "effect/PlatformError";
-import * as Queue from "effect/Queue";
 
 import { threadCreatedEvent } from "../../testkit/PersistenceFixtures.ts";
 import * as ProviderReplayHarness from "../../testkit/ProviderReplayHarness.ts";
@@ -96,14 +95,12 @@ const readDisk = Effect.gen(function* () {
   };
 });
 
-/** A disk that can be full, and that tells of each new manifest. */
+/** A disk that can be full. */
 const makeDisk = Effect.gen(function* () {
   const fs = yield* FileSystem.FileSystem;
-  const manifests = yield* Queue.unbounded<void>();
   const space = { isFull: false };
   return {
     space,
-    manifests,
     fileSystem: FileSystem.FileSystem.of({
       ...fs,
       open: (...input) =>
@@ -121,8 +118,6 @@ const makeDisk = Effect.gen(function* () {
           // The file has getters, which a copy of it would lose.
           return Object.assign(Object.create(file) as typeof file, { writeAll });
         }),
-      rename: (from, to) =>
-        fs.rename(from, to).pipe(Effect.tap(() => Queue.offer(manifests, undefined))),
     }),
   };
 });
@@ -153,9 +148,8 @@ it.layer(layerThreads)("the copy that a VM writes before it stops", (it) => {
         yield* sink.write({ events: [threadCreatedEvent("event:created", thread)] });
 
         const copy = yield* start;
-        yield* Effect.gen(function* () {
+        {
           yield* copy.write;
-          yield* Queue.take(disk.manifests);
           const { folder, manifest, names } = yield* readDisk;
           assert.isTrue(manifest?.isLast);
           assert.strictEqual(names.length, 2);
@@ -164,13 +158,25 @@ it.layer(layerThreads)("the copy that a VM writes before it stops", (it) => {
             threadId: THREAD,
             endsEarly: false,
           });
-          // Nothing asks for a check here: the event itself marks the copy.
+          yield* sink.write({
+            events: [
+              threadCreatedEvent("event:another", {
+                ...thread,
+                id: ThreadId.make("thread-2"),
+                createdAt: DateTime.addDuration(thread.createdAt, "1 minute"),
+              }),
+            ],
+          });
+          yield* copy.check;
+          const another = (yield* readDisk).manifest;
+          assert.isTrue(another?.isLast);
+          assert.include(another?.missing, "other-threads");
           yield* change("event:during-the-stop", "Fix that");
-          yield* Queue.take(disk.manifests);
+          yield* copy.check;
           assert.isFalse((yield* readDisk).manifest?.isLast);
-        }).pipe(Effect.scoped);
+        }
 
-        yield* Effect.scoped(copy.write);
+        yield* copy.write;
         const second = yield* readDisk;
         assert.isTrue(second.manifest?.isLast);
         assert.strictEqual(second.manifest?.thread?.title, "Fix that");
@@ -179,12 +185,12 @@ it.layer(layerThreads)("the copy that a VM writes before it stops", (it) => {
         assert.isFalse((yield* readDisk).manifest?.isLast);
 
         disk.space.isFull = true;
-        yield* Effect.scoped(restarted.write);
+        yield* restarted.write;
         const failed = yield* readDisk;
         assert.deepStrictEqual(failed.names, []);
 
         disk.space.isFull = false;
-        yield* Effect.scoped(restarted.write);
+        yield* restarted.write;
         disk.space.isFull = true;
         yield* restarted.wentOn;
         assert.isNull((yield* readDisk).manifest);

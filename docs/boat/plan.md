@@ -221,10 +221,14 @@ that never paired with the VM. design.md has the decisions under "Finished threa
   - Say when the copy was saved. With `freshness` other than `current`, say that the thread went on or
     may have gone on. `unknownBecause` has the reason. With `askedAt` null or old, a `current` copy may
     have become older too, so say when Boat was last asked.
+  - `modelSelection`, `archivedAt`, `settledAt`, `snoozedUntil`, `snoozedAt`, `lastVisitedAt`,
+    `pinnedAt` and `group` are the thread's own, so a client that never paired with the VM can show the
+    right icon and put the thread in the right place. An absent one is unknown.
   - `missing` names what only the VM has. Say so for `earlier-turns` and `other-threads`.
   - The snapshot of an open thread has the `copyId` of the entry it comes from. Show the state of the
     entry only while the two are the same. A snapshot without one came from the VM.
-  - `not_in_copy` means that only the VM has it, so offer to wake the VM instead of trying again.
+  - `onlyOnVm` on a read error means that only the VM has it, so offer to wake the VM instead of trying
+    again. The `reason` is `rejected`, because older apps cannot read an error with a new one.
   - "Continue in cloud" wakes the VM. It is not possible once `disk` is `expired` or `not-found`.
   - `problem` on the Cloud page names the action that the key lacks.
   - Deleting such a thread calls `boat.deleteThreadCopy`.
@@ -236,9 +240,9 @@ that never paired with the VM. design.md has the decisions under "Finished threa
 
 - [ ] **4.4 Threads and VMs go away.** Deleting a thread deletes its VM. The notes about deleted threads
       and other records that have expired go away. Work that the user adds to a deleted thread cannot
-      come home after 4.1, and that case is gone once its VM goes with it. Read Boat's list again right
-      before a VM is deleted, and never delete one because of a copy that is not `current`. `current`
-      alone is not enough either: check `missing`, and that no other thread of the VM would be lost.
+      come home after 4.1, and that case is gone once its VM goes with it. Nothing else deletes a VM,
+      and never a copy, also a `current` one. Before the user deletes a thread, say what exists only on
+      its VM. The copy names that in `missing`, with other threads too.
 
 - [ ] **4.5 Check on a real VM**, with a key that has `snapshot.read`.
   - A thread finishes, its VM sleeps, and the copy arrives without a wake.

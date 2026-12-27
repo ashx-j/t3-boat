@@ -307,7 +307,6 @@ export const sleepWhenDone = Effect.fn("ThreadVmSleep.sleepWhenDone")(function* 
       Effect.onExit((exit) =>
         Exit.isFailure(exit) && Cause.hasInterrupts(exit.cause) ? Effect.void : options.copy.wentOn,
       ),
-      Effect.scoped,
       Effect.ensuring(newWork.open),
     );
   });
@@ -406,7 +405,6 @@ export const layer = Layer.effectDiscard(
   Effect.gen(function* () {
     const request = yield* ThreadVm.ThreadVm;
     if (request === undefined) return;
-    const copy = yield* ThreadVmCopy.make(request);
     const policy = yield* BackgroundPolicy.BackgroundPolicy;
     // Someone who types or scrolls while a thread or a draft of this VM is open. Every client
     // watches the checkout's Git status then, and a sidebar row does so without the remote, which
@@ -434,7 +432,8 @@ export const layer = Layer.effectDiscard(
         limits,
         readWork: readThreadVmWork(),
         isUserActive,
-        copy,
+        // It writes to the disk, so a server that takes over waits until the old one is gone.
+        copy: yield* ThreadVmCopy.make(request),
       });
     }).pipe(
       Effect.provide(layerVmBoatApi),

@@ -4,6 +4,7 @@ import * as SchemaGetter from "effect/SchemaGetter";
 
 import {
   EnvironmentId,
+  ForwardCompatibleOptional,
   GitRefName,
   IsoDateTime,
   MessageId,
@@ -362,6 +363,18 @@ export const BoatThreadCopy = Schema.Struct({
   needsAnswer: Schema.Boolean,
   /** When the last run ended. Null when it did not end. */
   endedAt: Schema.NullOr(IsoDateTime),
+  /**
+   * The next eight are as in the thread's shell when the VM made the copy. One is absent when this
+   * version cannot read what the VM wrote. Null means that the thread is not archived, and so on.
+   */
+  modelSelection: ForwardCompatibleOptional(ModelSelection),
+  archivedAt: ForwardCompatibleOptional(Schema.NullOr(IsoDateTime)),
+  settledAt: ForwardCompatibleOptional(Schema.NullOr(IsoDateTime)),
+  snoozedUntil: ForwardCompatibleOptional(Schema.NullOr(IsoDateTime)),
+  snoozedAt: ForwardCompatibleOptional(Schema.NullOr(IsoDateTime)),
+  lastVisitedAt: ForwardCompatibleOptional(Schema.NullOr(IsoDateTime)),
+  pinnedAt: ForwardCompatibleOptional(Schema.NullOr(IsoDateTime)),
+  group: ForwardCompatibleOptional(Schema.NullOr(ThreadGroup)),
   savedAt: IsoDateTime,
   /**
    * What only the VM has. Always `tool-output`, `diffs`, `attachments` and `child-threads`. Also
@@ -370,11 +383,8 @@ export const BoatThreadCopy = Schema.Struct({
    */
   missing: Schema.Array(Schema.String),
   /**
-   * `current`: when this server last asked Boat (`askedAt`), the VM had not run since it made this.
-   * Work in the last moment before the VM stopped can still be absent. After `older` the VM ran on.
-   *
-   * `current` alone never permits a deletion of the VM. That also takes an `askedAt` of just now, and
-   * a `missing` without anything that the user would lose.
+   * `current`: this is how the thread ended, as far as Boat knew when this server last asked
+   * (`askedAt`). After `older` the VM ran on. No VM is ever deleted because of it.
    */
   freshness: readUnknownAs(Schema.Literals(["current", "older", "unknown"]), "unknown"),
   /** Null unless `freshness` is `unknown`. */
@@ -390,7 +400,10 @@ export const BoatThreadCopy = Schema.Struct({
         "not-looked",
         /** This server could not get what the VM left at its last stop. It tries again. */
         "look-failed",
-        /** What the VM left at its last stop is damaged, or needs another version of T3 Code here. */
+        /**
+         * What the VM left at its last stop is damaged, or needs another version of T3 Code here. Also
+         * when this server could not read its own copy. It gets that again if the VM's disk has it.
+         */
         "not-readable",
         /** The VM's disk or its last stop does not show whether the thread went on. */
         "not-proven",
@@ -439,7 +452,7 @@ export const BoatDeleteThreadCopyInput = Schema.Struct({
 });
 export type BoatDeleteThreadCopyInput = typeof BoatDeleteThreadCopyInput.Type;
 
-/** This server could not write to its disk. */
+/** This server could not write to its disk, or a newer version of T3 Code saved the copy. */
 export class BoatThreadCopyError extends Schema.TaggedError<BoatThreadCopyError>()(
   "BoatThreadCopyError",
   { environmentId: EnvironmentId, cause: Schema.Defect() },
