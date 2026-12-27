@@ -237,10 +237,19 @@ async function putInDraft(
     const ids = new Set([...(draft?.images ?? []), ...(draft?.files ?? [])].map(({ id }) => id));
     if (message.attachments.every(({ id }) => ids.has(id))) return true;
   }
+  const restoredAt = new Date().toISOString();
   const { error } = await rewindToMessage({
     ...NO_REWIND,
     isTakenBack: true,
-    message,
+    message: {
+      ...message,
+      id: message.messageId,
+      role: "user",
+      runId: null,
+      streaming: false,
+      createdAt: restoredAt,
+      updatedAt: restoredAt,
+    },
     environmentId: hostId,
     routeThreadRef: { environmentId: hostId, threadId },
     threadId,

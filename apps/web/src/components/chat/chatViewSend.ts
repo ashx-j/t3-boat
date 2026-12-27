@@ -184,7 +184,7 @@ export async function startFanoutThread(input: {
  * error to show; on error the draft is untouched.
  */
 export async function rewindToMessage(input: {
-  readonly message: Pick<ChatMessage, "text" | "attachments" | "context">;
+  readonly message: ChatMessage;
   /**
    * For a message that no thread has any more. Its text is in the composer, only the chips still name
    * the old attachments, and each attachment keeps its id, so that a repeat can tell what is back.
