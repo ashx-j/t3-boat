@@ -285,7 +285,7 @@ export const isCopyOnlyAtom = Atom.family((environmentId: EnvironmentId) =>
 );
 
 /** Whether Boat no longer has the thread's VM, so that the thread can only be read. */
-export const isMachineGoneAtom = Atom.family((environmentId: EnvironmentId) =>
+const isMachineGoneAtom = Atom.family((environmentId: EnvironmentId) =>
   Atom.make((get) => {
     const { phase, sleep } = AsyncResult.getOrElse(
       get(threadSends.connectionStateAtom(environmentId)),
