@@ -265,8 +265,8 @@ Proposed:
 - A cloud thread uses T3's normal worktree. That names the branch, runs the project's setup
   script and feeds the pull request flow without new code. The setup therefore starts with the
   send. Measure that delay before running setup earlier.
-- The bundle from T3's thread move carries what GitHub does not have: unpushed commits,
-  uncommitted changes and untracked files, up to 50 MB.
+- A Git bundle carries what GitHub does not have: unpushed commits, uncommitted changes and
+  untracked files, up to 50 MB. "Local work" below has the details.
 - Ignored files such as `.env` do not travel, as in a new worktree on the user's own machine.
   Their values belong in Boat's environment variables.
 
@@ -307,7 +307,7 @@ Proposed:
   soon as that machine has accepted the send. The machine has to stay on until the VM has the
   message, or it goes on when it next starts.
 - The user's machine is an ordinary client of the VM. It uploads the attachments and launches the
-  thread with the calls that the app uses, so the VM needs no code for this. A peer link was
+  thread with the calls that the app uses. Only uncommitted changes need code on the VM. A peer link was
   rejected because it is a lasting connection with full access, and this takes one short visit.
   `t3 thread start` through exec was rejected because it takes no attachments, no modes and no ids
   to recognise a repeat by.
@@ -340,8 +340,8 @@ Proposed:
   accepts any model and swaps a mode that it lacks. A thread never runs with a model that the user
   did not pick. A second account of an agent has no instance on the VM, so the thread uses the VM's
   instance of the same agent.
-- The base branch has to be on GitHub. A branch that was pushed after the VM's clone is fetched at the
-  delivery. A branch that only the user's checkout has fails the send until local work travels too.
+- A send without local work needs a base branch on GitHub. One that was pushed after the VM's clone is
+  fetched at the delivery.
 - Until the VM has the thread, the user's machine lists the send under the thread's final id. A sent
   one stays in the list, without its text, until Boat no longer has its VM. It shows the thread to a
   client that has not paired with the VM, also while the VM sleeps. The list keeps the newest 100 for
@@ -371,6 +371,43 @@ Proposed:
   be picked. If the VM lacks the exact model, the draft moves with the VM's default and a waiting
   send is cancelled. A message never goes to a model that the user did not see.
 - A message with a pasted key does not go to a VM. The key is saved on the machine it was pasted on.
+
+### Local work
+
+Proposed:
+
+- A send takes the unpushed commits of its base branch along, and the uncommitted and untracked files
+  if the user wants that. They are saved when the machine accepts the send, because the user goes on
+  working in that checkout.
+- The changes are those of the checkout that has the base branch checked out. If no checkout has it,
+  only the commits go, because the changes in the project's folder belong to another branch.
+- The thread then starts from the local branch, also when T3 is set to start new worktrees from
+  GitHub's version of it. Without anything local, that setting counts as before.
+- The bundle is made in a repository of its own in the send's folder, which reads the checkout's
+  objects. The user's checkout gets no ref, no object and no changed index, also when the machine dies
+  in the middle. T3's thread move could not be used for this. It always takes the uncommitted changes,
+  packs only the branch that is checked out, writes temporary refs into the checkout and refuses
+  changed files in Git LFS.
+- On the VM, one command through the session that already exists fetches the bundle and sets the base
+  branch, so the diff and the pull request compare with the branch the user works on. T3 then makes its
+  normal worktree and puts the uncommitted changes into it before the setup script runs. A launch into
+  an existing worktree was rejected, because T3 does not wait for the setup script there and does not
+  check out submodules.
+- The uncommitted changes stay on the VM under a ref named after the thread. A repeated delivery and a
+  setup that starts again both find them. All of them arrive unstaged.
+- "GitHub has it" means what the checkout knew at its last fetch, so a send does not wait for the
+  network. If a branch was deleted on GitHub since, the VM asks GitHub for the single commit. Only the
+  remote that is the project's repository on GitHub counts, whatever its name is.
+- Ignored files, the contents of changed Git LFS files, changed submodules and repositories inside the
+  project stay behind, and the send names them. It also names the first untracked files, because an
+  `.env.local` that Git does not ignore goes along.
+- The VM's branches outlive a message that was taken back. The next message to that VM first sets the
+  branches that the earlier one brought back to GitHub's version.
+- A VM whose T3 is older than this feature takes unpushed commits, but not uncommitted changes. Such a
+  send is refused, because the thread would start without them and nobody would notice.
+- An agent's `t3_cloud_thread_start` takes local work only when it asks for it. An agent often runs in
+  a checkout with half-finished work, and it can say which part it means. By default it takes the
+  branch of its own thread.
 
 ## Sleep and wake
 

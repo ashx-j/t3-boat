@@ -75,6 +75,11 @@ export function createBoatEnvironmentAtoms<R, E>(
       label: "environment-data:boat:read-thread-vms",
       tag: WS_METHODS.boatReadThreadVms,
     }),
+    /** What GitHub lacks of a draft's base. Runs Git, so only for a draft that goes to Cloud. */
+    localWork: createEnvironmentRpcQueryAtomFamily(runtime, {
+      label: "environment-data:boat:local-work",
+      tag: WS_METHODS.boatReadLocalWork,
+    }),
   };
 }
 

@@ -214,6 +214,48 @@ export type BoatThreadSendFailure = typeof BoatThreadSendFailure.Type;
 
 export const BOAT_SEND_TEXT_START_MAX_CHARS = 300;
 
+/** How many paths each list of `BoatLocalWork` names. The likely secrets, such as `.env`, come first. */
+export const BOAT_LOCAL_WORK_MAX_PATHS = 20;
+
+export const BoatReadLocalWorkInput = Schema.Struct({
+  projectId: ProjectId,
+  /** The draft's base branch, or null for what the project's folder has checked out. */
+  baseRef: Schema.NullOr(GitRefName),
+});
+export type BoatReadLocalWorkInput = typeof BoatReadLocalWorkInput.Type;
+
+/**
+ * What the base has and GitHub lacks, as of the checkout's last fetch, or what a send took of it.
+ * Nothing for a base that is not a local branch, such as `origin/main`.
+ */
+export const BoatLocalWork = Schema.Struct({
+  commits: NonNegativeInt,
+  /**
+   * The folder that has the base checked out, whose files the rest is about. Null when none has, and
+   * then only commits can go along.
+   */
+  checkout: Schema.NullOr(Schema.String),
+  /** For a send 0 also when it was asked to leave the uncommitted part. The same for untracked ones. */
+  changedFiles: NonNegativeInt,
+  untrackedFiles: NonNegativeInt,
+  /** The first of the untracked files, to show that one like `.env.local` goes along. */
+  untrackedPaths: Schema.Array(Schema.String),
+  /** What the VM does not get. */
+  leftBehind: Schema.Struct({
+    /** Does not count an ignored folder or what is in it. */
+    ignoredFiles: NonNegativeInt,
+    ignoredPaths: Schema.Array(Schema.String),
+    /**
+     * Changed Git LFS files, for a send only. The VM has their pointers, and their contents if
+     * those were pushed.
+     */
+    lfsPaths: Schema.Array(Schema.String),
+    /** Changed submodules, and repositories inside this one that it does not track. */
+    submodulePaths: Schema.Array(Schema.String),
+  }),
+});
+export type BoatLocalWork = typeof BoatLocalWork.Type;
+
 /** The first message of a cloud thread, which this server keeps until the VM has it. */
 export const BoatThreadSend = Schema.Struct({
   /** The VM's environment. */
@@ -229,6 +271,8 @@ export const BoatThreadSend = Schema.Struct({
   createdAt: IsoDateTime,
   /** Null for the VM's default model, which only an agent can ask for. */
   modelSelection: Schema.NullOr(ModelSelection),
+  /** Null when the send did not ask for it. */
+  localWork: Schema.NullOr(BoatLocalWork).pipe(Schema.withDecodingDefault(Effect.succeed(null))),
   state: readUnknownAs(
     Schema.Union([
       Schema.Struct({
@@ -291,7 +335,10 @@ export const BoatThreadLaunch = Schema.Struct({
   threadId: ThreadId,
   workspaceStrategy: Schema.Struct({
     type: Schema.Literal("worktree"),
-    /** A branch on GitHub, with or without `origin/`. Without it, the branch that the VM checked out. */
+    /**
+     * A branch on GitHub, with or without `origin/`, or the branch that the VM checked out. With
+     * `localWork` a local branch, or what the project's folder has checked out.
+     */
     baseRef: Schema.optional(GitRefName),
     branch: Schema.optional(GitRefName),
     /** Without it, the VM's own setting. */
@@ -304,8 +351,21 @@ export const BoatThreadLaunch = Schema.Struct({
 });
 export type BoatThreadLaunch = typeof BoatThreadLaunch.Type;
 
+export const BoatLocalWorkInput = Schema.Struct({
+  /** Also takes changed and untracked files. Commits that GitHub lacks always go along. */
+  includeUncommitted: Schema.Boolean,
+});
+export type BoatLocalWorkInput = typeof BoatLocalWorkInput.Type;
+
 export const BoatSendThreadInput = Schema.Struct({
   ...BoatStartThreadVmInput.fields,
+  /**
+   * Takes along what GitHub lacks of the launch's `baseRef`, or without one of what the project's
+   * folder has checked out, as it is before the call returns. If there is any, the thread starts from
+   * the local branch, whatever `startFromOrigin` says. `ref` then has to be null, here and in
+   * `boat.startThreadVm`, as a VM cannot start with a branch that GitHub lacks. Default: none.
+   */
+  localWork: Schema.optionalKey(BoatLocalWorkInput),
   /**
    * Its command and message id name this send. A repeated call has to be equal to the first, and
    * joins it. After a discard the message needs a new command id.
@@ -348,6 +408,8 @@ export const BoatDiscardSendResult = Schema.Struct({
    * thread's and the VM's ids, and the message needs new ones.
    */
   mayHaveArrived: Schema.Boolean,
+  /** As it was asked for. Sending the message again takes the local work of that moment. */
+  localWork: Schema.optionalKey(BoatLocalWorkInput),
 });
 export type BoatDiscardSendResult = typeof BoatDiscardSendResult.Type;
 
@@ -370,6 +432,23 @@ export class BoatThreadSendError extends Schema.TaggedError<BoatThreadSendError>
           "discarded",
         ]),
       }),
+      /** The rest is about local work, for `localWork` and `boat.readLocalWork` only. */
+      Schema.Struct({
+        reason: Schema.Literals([
+          "project-not-found",
+          "project-not-on-github",
+          /** The base and GitHub's branches share no commit, as of the checkout's last fetch. */
+          "no-commit-on-github",
+        ]),
+      }),
+      /** Leaving the uncommitted part or all local work behind can help. */
+      Schema.Struct({
+        reason: Schema.Literal("local-work-too-large"),
+        bytes: NonNegativeInt,
+        maxBytes: NonNegativeInt,
+      }),
+      /** `message` is Git's reason, in English. */
+      Schema.Struct({ reason: Schema.Literal("local-work-unreadable"), message: Schema.String }),
       Schema.Struct({
         reason: Schema.Literals([
           /** This server no longer has the file, or a VM cannot take its type. */
@@ -382,7 +461,20 @@ export class BoatThreadSendError extends Schema.TaggedError<BoatThreadSendError>
   },
 ) {
   override get message(): string {
-    return `The cloud thread's message was not accepted (${this.failure.reason}).`;
+    const { failure } = this;
+    const megabytes = (bytes: number) => Math.ceil(bytes / 1024 / 1024);
+    switch (failure.reason) {
+      case "project-not-on-github":
+        return "The project's `origin` remote is not on GitHub, so a cloud VM cannot clone it.";
+      case "no-commit-on-github":
+        return "This branch shares no commit with GitHub. Push it, then try again.";
+      case "local-work-too-large":
+        return `The local work is ${megabytes(failure.bytes)} MB, and at most ${megabytes(failure.maxBytes)} MB can go to a cloud VM.`;
+      case "local-work-unreadable":
+        return `Git could not read the local work. ${failure.message}`;
+      default:
+        return `The cloud thread's message was not accepted (${failure.reason}).`;
+    }
   }
 }
 

@@ -62,6 +62,8 @@ const LABEL_GRACE_MS = Duration.toMillis("10 minutes");
 /** A sleeping VM lets a request hang. */
 const PROBE_TIMEOUT = "5 seconds";
 const COMMAND_TIMEOUT_SECONDS = 30;
+/** For a command of a sign-in, which may take 50 MB into the checkout. */
+const SESSION_COMMAND_TIMEOUT_SECONDS = 180;
 /** How long a running VM may stay silent before T3 Code's port, then its service, gets a push. */
 const HOST_GRACE_MS = 15_000;
 const SERVICE_GRACE_MS = 40_000;
@@ -83,7 +85,7 @@ const START_SERVICE = `XDG_RUNTIME_DIR="\${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
 /** Only for a VM without a project, which has no turns to cut. */
 const RESTART_SERVICE = `${T3} service restart`;
 
-const quote = (value: string) => `'${value.replaceAll("'", `'\\''`)}'`;
+export const quote = (value: string) => `'${value.replaceAll("'", `'\\''`)}'`;
 
 /** A short sign-in of this server on a VM, as an ordinary client. */
 export interface BoatVmSession {
@@ -91,6 +93,8 @@ export interface BoatVmSession {
   readonly token: Redacted.Redacted;
   /** The branch that was asked for, as the VM's checkout names it. Null when it has none such. */
   readonly branch: string | null;
+  /** Runs a command in the project's folder. */
+  readonly run: (command: string) => Effect.Effect<BoatApi.BoatCommandResult, BoatThreadVmError>;
 }
 
 /** The VMs this server starts for threads. `ThreadVm.ts` is the other side, on such a VM. */
@@ -187,7 +191,7 @@ function wakesAt({ labels, stoppedAt }: BoatApi.BoatSandbox): string | null {
  * `<owner>/<repository>` that a VM can clone, or null. A checkout of a fork has the fork as
  * `origin`, while its identity is the repository it came from.
  */
-function gitHubRepository(identity: RepositoryIdentity | null) {
+export function gitHubRepository(identity: RepositoryIdentity | null) {
   const { canonicalKey, displayName } = identity?.origin ?? identity ?? {};
   // GitHub also serves SSH at ssh.github.com, for networks that block port 22.
   const [, path] = /^(?:ssh\.)?github\.com\/([^/]+\/[^/]+)$/.exec(canonicalKey ?? "") ?? [];
@@ -312,13 +316,8 @@ const make = Effect.gen(function* () {
     return sandbox;
   });
 
-  const run = (sandboxId: string, command: string, stdin?: string) =>
-    boat.runCommand({
-      sandboxId,
-      command,
-      timeoutSeconds: COMMAND_TIMEOUT_SECONDS,
-      ...(stdin === undefined ? {} : { stdin }),
-    });
+  const run = (sandboxId: string, command: string, timeoutSeconds = COMMAND_TIMEOUT_SECONDS) =>
+    boat.runCommand({ sandboxId, command, timeoutSeconds });
 
   /** The project's folder in its checkout, with `/` between the parts, or null for the root. */
   const subdirectoryOf = Effect.fnUntraced(function* (workspaceRoot: string, rootPath?: string) {
@@ -746,10 +745,11 @@ const make = Effect.gen(function* () {
     { branch, ttlMinutes }: SignInInput,
   ) {
     if (earlier?.workspacePath == null) return yield* failed("vm-failed");
+    const enterProject = `cd ${quote(earlier.workspacePath)}`;
     const { stdout, timedOut } = yield* run(
       sandboxId,
       [
-        `cd ${quote(earlier.workspacePath)}`,
+        enterProject,
         findBranch(branch),
         `${T3} auth session issue --scope orchestration:read --scope orchestration:operate --ttl ${ttlMinutes}m --label 'T3 Code send' --json`,
       ].join(" && "),
@@ -766,6 +766,10 @@ const make = Effect.gen(function* () {
       address,
       branch: stdout.slice(0, lineEnd).trim() || null,
       token: Redacted.make(token),
+      run: (command: string) =>
+        run(sandboxId, `${enterProject} || exit\n${command}`, SESSION_COMMAND_TIMEOUT_SECONDS).pipe(
+          Effect.mapError(fromBoat),
+        ),
     };
   });
 

@@ -34,8 +34,11 @@ import * as RpcClient from "effect/rpc/RpcClient";
 import * as RpcSerialization from "effect/rpc/RpcSerialization";
 import * as Socket from "effect/socket/Socket";
 
+import { attachmentRelativePath } from "../attachmentStore.ts";
 import * as OrchestratorMcp from "../mcp/OrchestratorMcpService.ts";
 import type { BoatVmSession } from "./BoatThreadVms.ts";
+import { COMMIT_MISSING, GITHUB_SILENT, takeLocalWork } from "./LocalWork.ts";
+import type { LocalWorkStart } from "./ThreadVmLocalWork.ts";
 import { uploadOf } from "./ThreadSendRecord.ts";
 
 const CALL_TIMEOUT = "30 seconds";
@@ -229,8 +232,37 @@ const upload = Effect.fn("ThreadDelivery.upload")(
   Effect.provideService(FetchHttpClient.RequestInit, { redirect: "error" }),
 );
 
+/** The local work of a message, as `takeLocalWork` needs it. */
+interface DeliveryLocalWork {
+  readonly branch: string | null;
+  readonly start: LocalWorkStart | null;
+  readonly bundle: DeliveryFile | null;
+  /** Null unless the VM can have local work of an earlier message, also when this one has none. */
+  readonly formerBranches: ReadonlyArray<string> | null;
+}
+
 /** 507 is a full disk. Any other 5xx can come from Boat's proxy while the VM is away. */
 const refusesUpload = (status: number) => (status >= 400 && status < 500) || status === 507;
+
+const takeOnVm = Effect.fn("ThreadDelivery.takeOnVm")(function* (
+  session: BoatVmSession,
+  input: Parameters<typeof takeLocalWork>[0],
+) {
+  const { exitCode, stderr, timedOut } = yield* session
+    .run(takeLocalWork(input))
+    .pipe(Effect.mapError(({ failure }) => new ThreadDeliveryError({ failure })));
+  if (timedOut) return yield* new ThreadDeliveryError({ failure: { reason: "timed-out" } });
+  if (exitCode === 0) return;
+  yield* Effect.logWarning("A cloud VM did not take the local work", { exitCode });
+  if (exitCode === GITHUB_SILENT) {
+    return yield* new ThreadDeliveryError({ failure: { reason: "timed-out" } });
+  }
+  return yield* refused(
+    exitCode === COMMIT_MISSING
+      ? "GitHub did not give the cloud VM a commit that this branch builds on. Push the branch, then try again."
+      : `The cloud VM could not take the local work. ${stderr.trim().split("\n").at(-1)}`,
+  );
+});
 
 /**
  * Gives the VM the thread, as the app does on any machine: uploads first, then the launch. Returns
@@ -243,18 +275,21 @@ export const deliver = Effect.fn("ThreadDelivery.deliver")(
     readonly launch: BoatKeptLaunch;
     readonly driver: string | null;
     readonly files: ReadonlyArray<DeliveryFile>;
+    readonly localWork: DeliveryLocalWork;
     /** Runs just before the launch leaves, after which the VM may have it. */
     readonly beforeLaunch: Effect.Effect<void, ThreadDeliveryError>;
   }) {
-    const { launch, projectId, session } = input;
+    const { launch, localWork, projectId, session } = input;
     const client = yield* connect(session);
     if (yield* clientHasThread(client, launch.threadId)) return;
     const { workspaceStrategy } = launch;
-    if (session.branch === null) {
+    const baseRef = localWork.start ? (localWork.branch ?? localWork.start.commit) : session.branch;
+    if (baseRef === null) {
+      const asked = workspaceStrategy.baseRef ?? localWork.branch;
       return yield* refused(
-        workspaceStrategy.baseRef === undefined
+        asked === null
           ? "The project on the cloud VM has no branch checked out."
-          : `The branch ${workspaceStrategy.baseRef} is not on GitHub.`,
+          : `The branch ${asked} is not on GitHub.`,
       );
     }
     const readConfig = client[WS_METHODS.serverGetConfig]({}).pipe(
@@ -270,7 +305,12 @@ export const deliver = Effect.fn("ThreadDelivery.deliver")(
         while: ({ failure }) => failure.reason !== "no-answer",
       }),
     );
-    const attachments = yield* Effect.forEach(input.files, (file) =>
+    if (localWork.start?.hasUncommitted && config.environment.capabilities.boatLocalWork !== true) {
+      return yield* refused(
+        "This cloud VM has an older T3 Code, which cannot take uncommitted changes. Send again on a new cloud VM or without them.",
+      );
+    }
+    const send = (file: DeliveryFile) =>
       upload(client, session.address, file).pipe(
         Effect.flatMap(({ attachment, status }) => {
           if (status >= 200 && status < 300) return Effect.succeed(attachment);
@@ -278,8 +318,17 @@ export const deliver = Effect.fn("ThreadDelivery.deliver")(
             ? Effect.fail(refused(`The cloud VM did not take the file ${attachment.name}.`))
             : noAnswer({ _tag: `HTTP ${status}` });
         }),
-      ),
-    );
+      );
+    const attachments = yield* Effect.forEach(input.files, send);
+    if (localWork.start !== null || localWork.formerBranches !== null) {
+      const bundle = localWork.bundle && (yield* send(localWork.bundle));
+      yield* takeOnVm(session, {
+        ...localWork,
+        formerBranches: localWork.formerBranches ?? [],
+        threadId: launch.threadId,
+        bundleFile: bundle && attachmentRelativePath(bundle),
+      });
+    }
     const { context, ...message } = launch.initialMessage;
     const onVm = remapComposerContextAttachments(context, message.attachments, attachments);
     yield* input.beforeLaunch;
@@ -289,9 +338,11 @@ export const deliver = Effect.fn("ThreadDelivery.deliver")(
       projectId,
       workspaceStrategy: {
         ...workspaceStrategy,
-        baseRef: session.branch,
+        baseRef,
+        // The local base has commits that GitHub's branch of the same name lacks.
         startFromOrigin:
-          workspaceStrategy.startFromOrigin ?? config.settings.newWorktreesStartFromOrigin,
+          localWork.start === null &&
+          (workspaceStrategy.startFromOrigin ?? config.settings.newWorktreesStartFromOrigin),
       },
       initialMessage: { ...message, attachments, ...(onVm && { context: onVm }) },
     }).pipe(

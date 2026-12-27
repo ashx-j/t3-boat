@@ -6,6 +6,8 @@ import {
   type BoatDiscardSendInput,
   type BoatDiscardSendResult,
   type BoatKeptLaunch,
+  type BoatLocalWork,
+  type BoatLocalWorkInput,
   type BoatRetrySendInput,
   type BoatStartThreadVmInput,
   type BoatThreadSend,
@@ -53,19 +55,21 @@ import * as ServerConfig from "../config.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import { forkParked } from "../serverActivation.ts";
 import * as BoatThreadVms from "./BoatThreadVms.ts";
+import * as LocalWork from "./LocalWork.ts";
 import * as ThreadDelivery from "./ThreadDelivery.ts";
 import {
   decodeThreadSendRecord,
   encodeKeptLaunch,
   encodeThreadSendRecord,
+  SENDS_FOLDER,
+  UNFINISHED_PREFIX,
   uploadOf,
   type ThreadSendRecord,
 } from "./ThreadSendRecord.ts";
 
-const FOLDER = "boat-sends";
-const NEW_PREFIX = "new-";
 const RECORD_FILE = "send.json";
 const ATTACHMENTS = "attachments";
+const BUNDLE_FILE = "local-work.bundle";
 
 /** How many sent ones clients see. */
 const MAX_LISTED_SENT = 100;
@@ -80,7 +84,15 @@ const MAX_PAUSE_SECONDS = 30;
 const SIGN_IN_MINUTES = 5;
 const UPLOAD_BYTES_PER_MINUTE = 15_000_000;
 
-type SendInput = BoatStartThreadVmInput & { readonly launch: BoatKeptLaunch };
+type SendInput = BoatStartThreadVmInput & {
+  readonly launch: BoatKeptLaunch;
+  readonly localWork?: BoatLocalWorkInput;
+  /**
+   * The base of the local work for a launch that names none. A repeated call may have another one,
+   * as T3 Code renames a thread's branch.
+   */
+  readonly localBase?: string | undefined;
+};
 type Payload = NonNullable<ThreadSendRecord["payload"]>;
 
 interface Send {
@@ -108,10 +120,12 @@ export class BoatThreadSends extends Context.Service<
     readonly deliver: (
       input: SendInput,
     ) => Effect.Effect<BoatThreadSendFailure | null, BoatThreadSendError>;
+    /** What an accepted send took along, or null when it did not ask for that. */
+    readonly localWorkOf: (threadId: ThreadId) => Effect.Effect<BoatLocalWork | null>;
   }
 >()("t3/boat/BoatThreadSends") {}
 
-type PlainReason = Exclude<BoatThreadSendError["failure"], { readonly name: string }>["reason"];
+type PlainReason = "discarded" | "may-be-sent" | "not-found" | "not-saved" | "other-send" | "sent";
 const failed = (reason: PlainReason) => new BoatThreadSendError({ failure: { reason } });
 
 /** Whether the same call can work a little later, without the user doing something. */
@@ -120,6 +134,9 @@ const isPassing = (failure: BoatThreadSendFailure) =>
   failure.reason === "timed-out" ||
   (failure.reason === "boat" &&
     ["unreachable", "unexpected-answer", "limit-reached"].includes(failure.problem.reason));
+
+const askedLocalWork = ({ localWork }: Payload) =>
+  localWork && { localWork: { includeUncommitted: localWork.includeUncommitted } };
 
 /** As the server stores an upload, which gives an SVG its suffix. */
 const withStoredName = (attachment: ChatAttachment): ChatAttachment =>
@@ -193,6 +210,7 @@ function shown(
 
 const make = Effect.gen(function* () {
   const vms = yield* BoatThreadVms.BoatThreadVms;
+  const localWork = yield* LocalWork.LocalWork;
   const providers = yield* ProviderRegistry.ProviderRegistry;
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -210,7 +228,7 @@ const make = Effect.gen(function* () {
   const loaded = yield* Deferred.make<void>();
   const sends = yield* SubscriptionRef.make<ReadonlyMap<ThreadId, Send>>(new Map());
 
-  const root = path.join(stateDir, FOLDER);
+  const root = path.join(stateDir, SENDS_FOLDER);
   const hash = (text: string) =>
     digest
       .digest(Digest.sha256, new TextEncoder().encode(text))
@@ -273,20 +291,37 @@ const make = Effect.gen(function* () {
 
   const signIn = (
     { environmentId }: ThreadSendRecord,
-    { ref, launch }: Payload,
+    { ref, launch, localWork }: Payload,
     repairs: boolean,
+    bundleBytes = 0,
   ) => {
-    const bytes = launch.initialMessage.attachments.reduce((sum, file) => sum + file.sizeBytes, 0);
+    const bytes = launch.initialMessage.attachments.reduce(
+      (sum, file) => sum + file.sizeBytes,
+      bundleBytes,
+    );
     return vms.signIn({
       environmentId,
       repairs,
       ttlMinutes: SIGN_IN_MINUTES + Math.ceil(bytes / UPLOAD_BYTES_PER_MINUTE),
-      branch: launch.workspaceStrategy.baseRef?.replace(/^origin\//, "") ?? ref,
+      branch:
+        localWork?.branch ?? launch.workspaceStrategy.baseRef?.replace(/^origin\//, "") ?? ref,
     });
   };
 
   const current = (threadId: ThreadId) =>
     SubscriptionRef.get(sends).pipe(Effect.map((all) => all.get(threadId)?.record));
+
+  const readBundle = (file: string) =>
+    fs.stat(file).pipe(
+      Effect.map(({ size }) => ({ sizeBytes: Number(size), read: fs.readFile(file) })),
+      Effect.tapError((cause) => Effect.logError("Could not read saved local work", { cause })),
+      Effect.mapError(
+        () =>
+          new ThreadDelivery.ThreadDeliveryError({
+            failure: { reason: "refused", message: "The saved local work can no longer be read." },
+          }),
+      ),
+    );
 
   const attempt = Effect.fn("BoatThreadSends.attempt")(function* (
     record: ThreadSendRecord,
@@ -298,10 +333,13 @@ const make = Effect.gen(function* () {
     // A VM that may have the message is only woken. A start could fork a second one.
     if (!launched) yield* vms.ready({ environmentId, projectId, ref });
     yield* put(threadId, (send) => ({ ...send, delivering: true }));
+    const folder = yield* folderOf(threadId);
+    const bundle = payload.localWork?.start?.hasBundle
+      ? yield* readBundle(path.join(folder, ATTACHMENTS, BUNDLE_FILE))
+      : null;
     // A repair can lose the thread's work, so only the user decides on one. A VM without a thread
     // has none.
-    const session = yield* signIn(record, payload, asked || !launched);
-    const folder = yield* folderOf(threadId);
+    const session = yield* signIn(record, payload, asked || !launched, bundle?.sizeBytes);
     yield* ThreadDelivery.deliver({
       session,
       projectId,
@@ -311,6 +349,21 @@ const make = Effect.gen(function* () {
         attachment,
         read: fs.readFile(path.join(folder, ATTACHMENTS, String(index))),
       })),
+      localWork: {
+        branch: payload.localWork?.branch ?? null,
+        start: payload.localWork?.start ?? null,
+        bundle: bundle && {
+          attachment: {
+            type: "file",
+            id: ChatAttachmentId.make("local-work"),
+            name: BUNDLE_FILE,
+            mimeType: "application/octet-stream",
+            sizeBytes: bundle.sizeBytes,
+          },
+          read: bundle.read,
+        },
+        formerBranches: payload.followsDiscarded?.branches ?? null,
+      },
       beforeLaunch: save({ ...record, payload: { ...payload, launched: true } }).pipe(
         Effect.tapError((cause) => Effect.logError("Could not save a send", { cause })),
         Effect.mapError(
@@ -407,21 +460,32 @@ const make = Effect.gen(function* () {
     return file;
   });
 
+  const syncFile = (file: string) =>
+    fs.open(file, { flag: "r+" }).pipe(
+      Effect.flatMap((open) => open.sync),
+      Effect.scoped,
+    );
+
   /** Fills a folder under another name and renames it, so a folder with a record is complete. */
   const store = Effect.fn("BoatThreadSends.store")(function* (
     record: ThreadSendRecord,
     files: ReadonlyArray<string>,
+    bundle: string | null,
   ) {
-    const folder = path.join(root, `${NEW_PREFIX}${yield* random.uuidV4()}`);
+    const folder = path.join(root, `${UNFINISHED_PREFIX}${yield* random.uuidV4()}`);
     yield* Effect.gen(function* () {
       yield* fs.makeDirectory(path.join(folder, ATTACHMENTS), { recursive: true, mode: 0o700 });
       yield* Effect.forEach(files, (file, index) =>
         Effect.gen(function* () {
           const copy = path.join(folder, ATTACHMENTS, String(index));
           yield* fs.copyFile(file, copy);
-          yield* (yield* fs.open(copy, { flag: "r+" })).sync;
-        }).pipe(Effect.scoped),
+          yield* syncFile(copy);
+        }),
       );
+      if (bundle !== null) {
+        yield* syncFile(bundle);
+        yield* fs.rename(bundle, path.join(folder, ATTACHMENTS, BUNDLE_FILE));
+      }
       yield* write(folder, record);
       const target = yield* folderOf(record.threadId);
       // An earlier message of this thread, which was discarded.
@@ -462,23 +526,56 @@ const make = Effect.gen(function* () {
     ),
   );
 
-  const accept = Effect.fn("BoatThreadSends.accept")(function* (input: SendInput) {
-    const { environmentId, projectId, ref } = input;
-    const { threadId } = input.launch;
-    const fingerprint = yield* encodeKeptLaunch(input.launch).pipe(
-      Effect.flatMap((text) => hash([environmentId, projectId, ref ?? "", text].join("\n"))),
-      Effect.mapError(() => failed("not-saved")),
-    );
+  /** Whether the same send is there already. Fails for ids that another one has. */
+  const isAccepted = Effect.fnUntraced(function* (
+    { environmentId, launch: { threadId } }: SendInput,
+    fingerprint: string,
+  ) {
     for (const { record } of (yield* SubscriptionRef.get(sends)).values()) {
       if (record.threadId !== threadId && record.environmentId !== environmentId) continue;
       const isSame = record.fingerprint === fingerprint;
       if (record.state.phase !== "discarded") {
-        if (isSame) return;
+        if (isSame) return true;
         return yield* failed("other-send");
       }
       if (isSame) return yield* failed("discarded");
       if (record.state.mayHaveArrived) return yield* failed("may-be-sent");
     }
+    return false;
+  });
+
+  const accept = Effect.fn("BoatThreadSends.accept")(function* (input: SendInput) {
+    const { environmentId, projectId, ref } = input;
+    const fingerprint = yield* encodeKeptLaunch(input.launch).pipe(
+      Effect.flatMap((text) => {
+        const parts = [environmentId, projectId, ref ?? "", text];
+        const { localWork } = input;
+        if (localWork !== undefined) parts.push(`local-work:${localWork.includeUncommitted}`);
+        return hash(parts.join("\n"));
+      }),
+      Effect.mapError(() => failed("not-saved")),
+    );
+    if (yield* isAccepted(input, fingerprint)) return;
+    // Can take a minute, so other threads' sends do not wait for it.
+    const packed =
+      input.localWork === undefined
+        ? null
+        : yield* localWork.pack({
+            projectId,
+            baseRef: input.launch.workspaceStrategy.baseRef ?? input.localBase ?? null,
+            includeUncommitted: input.localWork.includeUncommitted,
+          });
+    yield* accepting.withPermit(finishAccept(input, fingerprint, packed));
+  }, Effect.scoped);
+
+  const finishAccept = Effect.fn("BoatThreadSends.finishAccept")(function* (
+    input: SendInput,
+    fingerprint: string,
+    packed: Effect.Success<ReturnType<LocalWork.LocalWork["Service"]["pack"]>> | null,
+  ) {
+    if (yield* isAccepted(input, fingerprint)) return;
+    const { environmentId, projectId, ref } = input;
+    const { threadId } = input.launch;
     const { text } = input.launch.initialMessage;
     const attachments = input.launch.initialMessage.attachments.map(withStoredName);
     const launch = {
@@ -490,6 +587,8 @@ const make = Effect.gen(function* () {
     const driver =
       (yield* providers.getProviders).find((provider) => provider.instanceId === instanceId)
         ?.driver ?? null;
+    const previous = yield* current(threadId);
+    const discarded = previous?.payload;
     const record: ThreadSendRecord = {
       version: 1,
       fingerprint,
@@ -502,10 +601,30 @@ const make = Effect.gen(function* () {
       attachments: attachments.map(({ name, sizeBytes }) => ({ name, sizeBytes })),
       createdAt: DateTime.formatIso(yield* DateTime.now),
       modelSelection: launch.modelSelection,
+      localWork: packed?.sent ?? null,
       state: { phase: "pending" },
-      payload: { ref, launch, driver, launched: false },
+      payload: {
+        ref,
+        launch,
+        driver,
+        launched: false,
+        ...(packed &&
+          input.localWork && {
+            localWork: { ...input.localWork, branch: packed.branch, start: packed.start },
+          }),
+        ...(previous && {
+          followsDiscarded: {
+            branches: [
+              ...(discarded?.followsDiscarded?.branches ?? []),
+              ...(discarded?.localWork?.start && discarded.localWork.branch !== null
+                ? [discarded.localWork.branch]
+                : []),
+            ],
+          },
+        }),
+      },
     };
-    yield* store(record, files).pipe(
+    yield* store(record, files, packed?.start?.hasBundle ? packed.bundlePath : null).pipe(
       Effect.tapError((cause) =>
         Effect.logError("Could not save a cloud thread's message", { cause }),
       ),
@@ -520,9 +639,7 @@ const make = Effect.gen(function* () {
   const send = Effect.fn("BoatThreadSends.send")(function* (input: SendInput) {
     yield* Deferred.await(loaded);
     // A client that leaves cancels its call, and must not leave half a send behind.
-    yield* accepting
-      .withPermit(accept(input))
-      .pipe((effect) => locks.withLock(input.launch.threadId, effect), Effect.uninterruptible);
+    yield* locks.withLock(input.launch.threadId, accept(input)).pipe(Effect.uninterruptible);
   });
 
   /** Runs `use` on the send of a VM that is not sent, with no other change to it. */
@@ -646,11 +763,15 @@ const make = Effect.gen(function* () {
           yield* putBack(threadId, launch, discarded).pipe(
             Effect.mapError(() => failed("not-saved")),
           );
-          return { launch, mayHaveArrived };
+          return { launch, mayHaveArrived, ...askedLocalWork(payload) };
         }
         const { launch } = record.payload;
         yield* putBack(threadId, launch).pipe(Effect.mapError(() => failed("not-saved")));
-        return { launch, mayHaveArrived: record.state.mayHaveArrived };
+        return {
+          launch,
+          mayHaveArrived: record.state.mayHaveArrived,
+          ...askedLocalWork(record.payload),
+        };
       }).pipe(
         Effect.ensuring(
           current(threadId).pipe(
@@ -687,7 +808,7 @@ const make = Effect.gen(function* () {
       const folder = path.join(root, name);
       if ((yield* fs.stat(folder)).type !== "Directory") return Option.none();
       const recordFile = path.join(folder, RECORD_FILE);
-      if (name.startsWith(NEW_PREFIX) || !(yield* fs.exists(recordFile))) {
+      if (name.startsWith(UNFINISHED_PREFIX) || !(yield* fs.exists(recordFile))) {
         yield* fs.remove(folder, { recursive: true, force: true });
         return Option.none();
       }
@@ -752,6 +873,9 @@ const make = Effect.gen(function* () {
     retry,
     discard,
     deliver,
+    localWorkOf: Effect.fn("BoatThreadSends.localWorkOf")(function* (threadId) {
+      return (yield* current(threadId))?.localWork ?? null;
+    }),
   });
 });
 
