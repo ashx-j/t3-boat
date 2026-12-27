@@ -37,7 +37,7 @@ import * as Socket from "effect/socket/Socket";
 import { attachmentRelativePath } from "../attachmentStore.ts";
 import * as OrchestratorMcp from "../mcp/OrchestratorMcpService.ts";
 import type { BoatVmSession } from "./BoatThreadVms.ts";
-import { COMMIT_MISSING, GITHUB_SILENT, takeLocalWork } from "./LocalWork.ts";
+import { BASE_MISSING, COMMIT_MISSING, GITHUB_SILENT, takeLocalWork } from "./LocalWork.ts";
 import type { LocalWorkStart } from "./ThreadVmLocalWork.ts";
 import { uploadOf } from "./ThreadSendRecord.ts";
 
@@ -50,7 +50,11 @@ const MAX_MESSAGE_CHARS = 500;
 /** Has no cause, because the errors of these calls can hold the sign-in or an upload address. */
 export class ThreadDeliveryError extends Schema.TaggedError<ThreadDeliveryError>()(
   "ThreadDeliveryError",
-  { failure: BoatThreadSendFailure },
+  {
+    failure: BoatThreadSendFailure,
+    /** For a `refused` that can end without the user, so the delivery tries again. */
+    canPass: Schema.optionalKey(Schema.Boolean),
+  },
 ) {
   override get message(): string {
     return `The cloud VM did not take the message (${this.failure.reason}).`;
@@ -70,10 +74,12 @@ const noAnswer = Effect.fnUntraced(function* (error: unknown) {
   yield* Effect.logWarning("A call to a cloud VM got no answer", { error: names.join(" > ") });
   return yield* new ThreadDeliveryError({ failure: { reason: "no-answer" } });
 });
-const refused = (message: string) =>
+const refused = (message: string, canPass = false) =>
   new ThreadDeliveryError({
     failure: { reason: "refused", message: message.slice(0, MAX_MESSAGE_CHARS) },
+    canPass,
   });
+const notOnGitHub = (branch: string) => refused(`The branch ${branch} is not on GitHub.`);
 
 /** A launch error's own message often says only that it failed. The one that says why is inside. */
 function launchErrorText(error: OrchestrationV2ThreadLaunchError): string {
@@ -255,8 +261,12 @@ const takeOnVm = Effect.fn("ThreadDelivery.takeOnVm")(function* (
   if (exitCode === 0) return;
   yield* Effect.logWarning("A cloud VM did not take the local work", { exitCode });
   if (exitCode === GITHUB_SILENT) {
-    return yield* new ThreadDeliveryError({ failure: { reason: "timed-out" } });
+    return yield* refused(
+      "The cloud VM cannot reach GitHub, and needs it for this branch. Try again later.",
+      true,
+    );
   }
+  if (exitCode === BASE_MISSING) return yield* notOnGitHub(input.base);
   return yield* refused(
     exitCode === COMMIT_MISSING
       ? "GitHub did not give the cloud VM a commit that this branch builds on. Push the branch, then try again."
@@ -286,11 +296,9 @@ export const deliver = Effect.fn("ThreadDelivery.deliver")(
     const baseRef = localWork.start ? (localWork.branch ?? localWork.start.commit) : session.branch;
     if (baseRef === null) {
       const asked = workspaceStrategy.baseRef ?? localWork.branch;
-      return yield* refused(
-        asked === null
-          ? "The project on the cloud VM has no branch checked out."
-          : `The branch ${asked} is not on GitHub.`,
-      );
+      return yield* asked === null
+        ? refused("The project on the cloud VM has no branch checked out.")
+        : notOnGitHub(asked);
     }
     const readConfig = client[WS_METHODS.serverGetConfig]({}).pipe(
       Effect.timeout(CALL_TIMEOUT),
@@ -326,6 +334,7 @@ export const deliver = Effect.fn("ThreadDelivery.deliver")(
         ...localWork,
         formerBranches: localWork.formerBranches ?? [],
         threadId: launch.threadId,
+        base: baseRef,
         bundleFile: bundle && attachmentRelativePath(bundle),
       });
     }

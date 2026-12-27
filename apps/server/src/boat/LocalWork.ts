@@ -68,9 +68,10 @@ export class LocalWork extends Context.Service<
 const failed = (failure: BoatThreadSendError["failure"]) => new BoatThreadSendError({ failure });
 const unreadable = (message: string) => failed({ reason: "local-work-unreadable", message });
 
-/** `takeLocalWork`'s exit codes when a commit is not on GitHub, and when GitHub does not answer. */
+/** `takeLocalWork`'s exit codes when GitHub lacks a commit, does not answer, or lacks the base. */
 export const COMMIT_MISSING = 3;
 export const GITHUB_SILENT = 4;
+export const BASE_MISSING = 5;
 
 /** T3 Code on the VM can hold a lock of the same checkout for a moment. */
 const SHELL_FUNCTIONS = `again() {
@@ -81,7 +82,11 @@ move() {
   if [ "$(git symbolic-ref --quiet --short HEAD)" = "$1" ]; then again git reset --quiet --keep "$2"
   else again git branch --quiet --force --no-track "$1" "$2"; fi
 }
+need_github() {
+  git ls-remote origin HEAD >/dev/null 2>&1 || exit ${GITHUB_SILENT}
+}
 drop() {
+  git fetch --quiet --no-tags origin "+refs/heads/$1:refs/remotes/origin/$1" 2>/dev/null || need_github
   if git rev-parse --verify --quiet "refs/remotes/origin/$1" >/dev/null; then move "$1" "refs/remotes/origin/$1"
   elif git rev-parse --verify --quiet "refs/heads/$1" >/dev/null; then again git branch --quiet -D "$1"; fi
 }`;
@@ -99,31 +104,45 @@ export function takeLocalWork(input: {
   readonly bundleFile: string | null;
   /** Branches that an earlier message of the thread brought. They go back to GitHub's state. */
   readonly formerBranches: ReadonlyArray<string>;
+  /** What the thread starts from. T3 Code would take the default branch if it is gone. */
+  readonly base: string;
 }): string {
-  const { branch, bundleFile, formerBranches, start, threadId } = input;
+  const { base, branch, bundleFile, formerBranches, start, threadId } = input;
   const ref = uncommittedRef(threadId);
   const lines = [
     "set -e",
     "export GIT_TERMINAL_PROMPT=0",
     SHELL_FUNCTIONS,
-    ...formerBranches.map((former) => `drop ${quote(former)}`),
+    ...(bundleFile === null
+      ? []
+      : [
+          `bundle="$HOME/.t3/userdata/attachments/"${quote(bundleFile)}`,
+          // Every try uploads another one.
+          `trap 'rm -f "$bundle"' EXIT`,
+        ]),
+    ...[...new Set(formerBranches)]
+      .filter((former) => start === null || former !== branch)
+      .map((former) => `drop ${quote(former)}`),
     ...(start?.hasUncommitted ? [] : [`again git update-ref -d ${ref}`]),
   ];
-  if (start === null) return lines.join("\n");
+  if (start === null) {
+    lines.push(
+      `git rev-parse --verify --quiet ${quote(`${base}^{commit}`)} >/dev/null || exit ${BASE_MISSING}`,
+    );
+    return lines.join("\n");
+  }
   // A checkout does not notice a branch that was deleted on GitHub, whose commits a clone lacks.
   lines.push(
     `for commit in ${start.parents.join(" ")}; do`,
     '  git cat-file -e "$commit^{commit}" 2>/dev/null && continue',
     '  git fetch --quiet --no-tags origin "$commit" && continue',
-    `  git ls-remote origin HEAD >/dev/null 2>&1 && exit ${COMMIT_MISSING}`,
-    `  exit ${GITHUB_SILENT}`,
+    "  need_github",
+    `  exit ${COMMIT_MISSING}`,
     "done",
   );
   if (bundleFile !== null) {
     lines.push(
-      `bundle="$HOME/.t3/userdata/attachments/"${quote(bundleFile)}`,
       `git fetch --quiet --no-tags "$bundle" ${start.hasUncommitted ? `+${BUNDLE_REF}:${ref}` : BUNDLE_REF}`,
-      'rm -f "$bundle"',
     );
   }
   // Without it, a checkout fails on a file whose contents were never pushed.
