@@ -1,11 +1,13 @@
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
+import * as SchemaGetter from "effect/SchemaGetter";
 
 import {
   EnvironmentId,
   GitRefName,
   IsoDateTime,
   MessageId,
+  NonNegativeInt,
   ProjectId,
   ThreadId,
   TrimmedNonEmptyString,
@@ -36,6 +38,21 @@ export const BoatApiKey = TrimmedNonEmptyString.check(
   Schema.isPattern(/^boat_[!-~]+$/),
 );
 
+/**
+ * Reads what only a newer server sends as `fallback`. `boat.subscribe` sends everything at once, so
+ * one new reason or state would otherwise take all of it away from an older client.
+ */
+const readUnknownAs = <S extends Schema.Top>(schema: S, fallback: S["Type"]) =>
+  Schema.Union([
+    schema,
+    Schema.Unknown.pipe(
+      Schema.decodeTo(Schema.toType(schema), {
+        decode: SchemaGetter.succeed(fallback),
+        encode: SchemaGetter.forbidden(() => "Only a known value is sent."),
+      }),
+    ),
+  ]);
+
 /** The account behind a Boat key, as Boat's `GET /limits` reports it. */
 export const BoatAccount = Schema.Struct({
   /** Null when Boat names no plan this build knows how to show. */
@@ -58,7 +75,7 @@ export const BoatAccount = Schema.Struct({
 export type BoatAccount = typeof BoatAccount.Type;
 
 /** Why a call to Boat failed, for any call. */
-export const BoatProblem = Schema.Union([
+const KnownBoatProblem = Schema.Union([
   Schema.Struct({
     reason: Schema.Literals([
       "key-missing",
@@ -82,6 +99,7 @@ export const BoatProblem = Schema.Union([
     retryAfterSeconds: Schema.NullOr(Schema.Number),
   }),
 ]);
+export const BoatProblem = readUnknownAs(KnownBoatProblem, { reason: "unexpected-answer" });
 export type BoatProblem = typeof BoatProblem.Type;
 
 export const BoatAccountStatus = Schema.Union([
@@ -103,10 +121,7 @@ export const BoatSetUpTemplateInput = Schema.Struct({
 });
 export type BoatSetUpTemplateInput = typeof BoatSetUpTemplateInput.Type;
 
-/**
- * The template is a stopped VM with T3 Code and the user's tools. Every thread VM is a fork of it.
- */
-export const BoatTemplate = Schema.Union([
+const KnownBoatTemplate = Schema.Union([
   /** No key is saved, or Boat has not been asked yet. */
   Schema.Struct({ status: Schema.Literals(["no-key", "checking", "missing"]) }),
   Schema.Struct({ status: Schema.Literal("unavailable"), problem: BoatProblem }),
@@ -137,9 +152,13 @@ export const BoatTemplate = Schema.Union([
     ]),
   }),
 ]);
+/**
+ * The template is a stopped VM with T3 Code and the user's tools. Every thread VM is a fork of it.
+ */
+export const BoatTemplate = readUnknownAs(KnownBoatTemplate, { status: "checking" });
 export type BoatTemplate = typeof BoatTemplate.Type;
 
-export const BoatThreadVmFailure = Schema.Union([
+const KnownBoatThreadVmFailure = Schema.Union([
   Schema.Struct({ reason: Schema.Literal("boat"), problem: BoatProblem }),
   Schema.Struct({
     reason: Schema.Literals([
@@ -155,29 +174,42 @@ export const BoatThreadVmFailure = Schema.Union([
   /** The VM could not get the project. `message` is its sentence for the user, in English. */
   Schema.Struct({ reason: Schema.Literal("project-failed"), message: Schema.String }),
 ]);
+export const BoatThreadVmFailure = readUnknownAs(KnownBoatThreadVmFailure, { reason: "vm-failed" });
 export type BoatThreadVmFailure = typeof BoatThreadVmFailure.Type;
 
 /** A VM that this server started for a thread since the server itself started. */
 export const BoatThreadVm = Schema.Struct({
   environmentId: EnvironmentId,
   projectId: ProjectId,
-  state: Schema.Union([
-    Schema.Struct({ phase: Schema.Literals(["starting", "booting", "cloning", "ready"]) }),
-    Schema.Struct({ phase: Schema.Literal("failed"), failure: BoatThreadVmFailure }),
-  ]),
+  state: readUnknownAs(
+    Schema.Union([
+      Schema.Struct({ phase: Schema.Literals(["starting", "booting", "cloning", "ready"]) }),
+      Schema.Struct({ phase: Schema.Literal("failed"), failure: BoatThreadVmFailure }),
+    ]),
+    { phase: "booting" },
+  ),
 });
 export type BoatThreadVm = typeof BoatThreadVm.Type;
 
-export const BoatThreadSendFailure = Schema.Union([
-  /** The VM did not start or cannot be reached. */
-  BoatThreadVmFailure,
-  /** The VM has no agent that offers this model. The message was not sent. */
-  Schema.Struct({ reason: Schema.Literal("model-unavailable"), model: Schema.String }),
-  /** The VM does not have the thread and said why, in English. */
-  Schema.Struct({ reason: Schema.Literal("refused"), message: Schema.String }),
-  /** The VM stopped answering, so it may have the message. Another try cannot send it twice. */
-  Schema.Struct({ reason: Schema.Literal("no-answer") }),
-]);
+export const BoatThreadSendFailure = readUnknownAs(
+  Schema.Union([
+    /** The VM did not start or cannot be reached. */
+    KnownBoatThreadVmFailure,
+    /** The VM has no agent that offers this model. The message was not sent. */
+    Schema.Struct({ reason: Schema.Literal("model-unavailable"), model: Schema.String }),
+    /** The VM does not have the thread and said why, in English. */
+    Schema.Struct({ reason: Schema.Literal("refused"), message: Schema.String }),
+    Schema.Struct({
+      reason: Schema.Literals([
+        /** The VM stopped answering, so it may have the message. Another try cannot send it twice. */
+        "no-answer",
+        /** Only a newer server knows this one. */
+        "unknown",
+      ]),
+    }),
+  ]),
+  { reason: "unknown" },
+);
 export type BoatThreadSendFailure = typeof BoatThreadSendFailure.Type;
 
 export const BOAT_SEND_TEXT_START_MAX_CHARS = 300;
@@ -190,23 +222,30 @@ export const BoatThreadSend = Schema.Struct({
   /** The id that the thread has on the VM. */
   threadId: ThreadId,
   title: Schema.String,
-  /** At most `BOAT_SEND_TEXT_START_MAX_CHARS` of the message. */
-  textStart: Schema.String,
+  /** At most `BOAT_SEND_TEXT_START_MAX_CHARS` of the message. Null once it is sent. */
+  textStart: Schema.NullOr(Schema.String),
+  /** Empty once it is sent. */
+  attachments: Schema.Array(Schema.Struct({ name: Schema.String, sizeBytes: NonNegativeInt })),
   createdAt: IsoDateTime,
   /** Null for the VM's default model, which only an agent can ask for. */
   modelSelection: Schema.NullOr(ModelSelection),
-  state: Schema.Union([
-    Schema.Struct({
-      phase: Schema.Literal("waiting"),
-      /** How far the VM is. */
-      vm: Schema.Literals(["starting", "booting", "cloning"]),
-    }),
-    /** The VM is ready, or wakes, and gets the attachments and the message. */
-    Schema.Struct({ phase: Schema.Literal("delivering") }),
-    /** The VM has confirmed that it has the thread. */
-    Schema.Struct({ phase: Schema.Literal("sent") }),
-    Schema.Struct({ phase: Schema.Literal("failed"), failure: BoatThreadSendFailure }),
-  ]),
+  state: readUnknownAs(
+    Schema.Union([
+      Schema.Struct({
+        phase: Schema.Literal("waiting"),
+        /** How far the VM is. */
+        vm: Schema.Literals(["starting", "booting", "cloning"]),
+      }),
+      /** The VM is ready, or wakes, and gets the attachments and the message. */
+      Schema.Struct({ phase: Schema.Literal("delivering") }),
+      /** The VM has confirmed that it has the thread. */
+      Schema.Struct({ phase: Schema.Literal("sent"), sentAt: IsoDateTime }),
+      Schema.Struct({ phase: Schema.Literal("failed"), failure: BoatThreadSendFailure }),
+      /** Only a newer server knows this one. */
+      Schema.Struct({ phase: Schema.Literal("unknown") }),
+    ]),
+    { phase: "unknown" },
+  ),
 });
 export type BoatThreadSend = typeof BoatThreadSend.Type;
 
@@ -215,10 +254,9 @@ export const BoatCloudState = Schema.Struct({
   template: BoatTemplate,
   threadVms: Schema.Array(BoatThreadVm),
   /**
-   * Show each one as its thread, under `environmentId` and `threadId`, until the VM's own list has
-   * that thread. The VM's row then takes over under the same ids, so nothing flickers. A send stays
-   * here as `sent` for an hour, because a client may still have to pair with the VM. One that
-   * disappears without having been `sent` was discarded. Older servers send no list.
+   * Show each as its thread, under the same ids, until the VM's own list has that thread. The newest
+   * 100 sent ones stay for 30 days or until Boat no longer has the VM, for a client that has not
+   * paired with it. One that disappears without having been `sent` was discarded.
    */
   sends: Schema.Array(BoatThreadSend).pipe(Schema.withDecodingDefault(Effect.succeed([]))),
 });
@@ -270,12 +308,16 @@ export const BoatSendThreadInput = Schema.Struct({
   ...BoatStartThreadVmInput.fields,
   /**
    * Its command and message id name this send. A repeated call has to be equal to the first, and
-   * joins it.
+   * joins it. After a discard the message needs a new command id.
    */
   launch: BoatThreadLaunch,
 });
 export type BoatSendThreadInput = typeof BoatSendThreadInput.Type;
 
+/**
+ * Tries a failed send again. This also repairs a VM whose power is `failed`, which can lose what the
+ * VM wrote since Boat's last snapshot.
+ */
 export const BoatRetrySendInput = Schema.Struct({
   environmentId: EnvironmentId,
   /**
@@ -289,9 +331,23 @@ export type BoatRetrySendInput = typeof BoatRetrySendInput.Type;
 export const BoatDiscardSendInput = Schema.Struct({ environmentId: EnvironmentId });
 export type BoatDiscardSendInput = typeof BoatDiscardSendInput.Type;
 
-/** The message, so the client can put it back into a draft. */
+/** Null leaves the choice to the VM, for an agent that named none. */
+export const BoatKeptLaunch = BoatThreadLaunch.mapFields((fields) => ({
+  ...fields,
+  modelSelection: Schema.NullOr(fields.modelSelection),
+  runtimeMode: Schema.NullOr(fields.runtimeMode),
+}));
+export type BoatKeptLaunch = typeof BoatKeptLaunch.Type;
+
+/** Everything to put back into a draft. A repeated call within a day gives the same. */
 export const BoatDiscardSendResult = Schema.Struct({
-  message: BoatThreadLaunch.fields.initialMessage,
+  /** Its attachments are new uploads on this server, which last a day as any upload does. */
+  launch: BoatKeptLaunch,
+  /**
+   * The VM could not be asked, so the thread may still turn up there. `sendThread` then refuses the
+   * thread's and the VM's ids, and the message needs new ones.
+   */
+  mayHaveArrived: Schema.Boolean,
 });
 export type BoatDiscardSendResult = typeof BoatDiscardSendResult.Type;
 
@@ -308,8 +364,10 @@ export class BoatThreadSendError extends Schema.TaggedError<BoatThreadSendError>
           "not-found",
           /** The VM has the message. */
           "sent",
-          /** The first VM may have the message, so it cannot go to another one. */
+          /** A VM may have this message or one that was discarded, so these ids cannot be used again. */
           "may-be-sent",
+          /** This very send was taken back. */
+          "discarded",
         ]),
       }),
       Schema.Struct({
@@ -327,6 +385,7 @@ export class BoatThreadSendError extends Schema.TaggedError<BoatThreadSendError>
     return `The cloud thread's message was not accepted (${this.failure.reason}).`;
   }
 }
+
 /** A thread VM on the Boat account, whichever machine started it. Boat says this, not the VM. */
 export const BoatThreadVmPower = Schema.Struct({
   environmentId: EnvironmentId,

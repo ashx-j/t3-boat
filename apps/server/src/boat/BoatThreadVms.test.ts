@@ -75,6 +75,8 @@ interface FakeVm {
   record: Partial<ThreadVmRecord>;
   /** In place of the address that a pairing link was asked for. */
   linkOrigin?: string;
+  /** Runs a sign-in as the VM's shell would, in place of a fixed answer. */
+  shell?: (command: string) => Effect.Effect<string>;
   /** What the VM itself set. */
   labels?: Readonly<Record<string, string>>;
   isDeleted?: boolean;
@@ -172,7 +174,7 @@ const fakeBoat = (options: {
         startServer(input.sandboxId);
       }),
     runCommand: ({ sandboxId, command }) =>
-      Effect.sync(() => {
+      Effect.gen(function* () {
         const sandbox = sandboxes.get(sandboxId)!;
         const answer = (stdout: string) => ({ stdout, stderr: "", exitCode: 0, timedOut: false });
         if (command.startsWith("cat ")) {
@@ -199,6 +201,7 @@ const fakeBoat = (options: {
           return answer(JSON.stringify({ pairUrl: `${baseUrl}/pair#token=${PAIRING_CODE}` }));
         }
         if (command.includes("auth session issue")) {
+          if (sandbox.shell !== undefined) return answer(yield* sandbox.shell(command));
           return answer(`main\n${JSON.stringify({ sessionId: "session-1", token: TOKEN })}`);
         }
         return answer("");
@@ -446,7 +449,7 @@ it.layer(layerProject)("BoatThreadVms", (it) => {
 
         sandbox.state = "archived";
         const signIn = BoatThreadVms.BoatThreadVms.use(({ signIn }) =>
-          signIn({ environmentId: vm("vm-1"), ttlMinutes: 5, branch: null }),
+          signIn({ environmentId: vm("vm-1"), repairs: false, ttlMinutes: 5, branch: null }),
         ).pipe(Effect.scoped);
         const { token } = yield* within(1, signIn).pipe(Effect.provide(layer));
         assert.strictEqual(Redacted.value(token), TOKEN);
@@ -465,6 +468,59 @@ it.layer(layerProject)("BoatThreadVms", (it) => {
       }).pipe(Effect.withTracer(tracer), Effect.provide(Logger.layer([logger])));
     },
   );
+
+  it.effect("signs in with each kind of branch, and leaves a VM that broke alone", () => {
+    const { sandboxes, calls, layer } = fakeBoat({ onServerStart: becomesReady });
+    return Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const runner = yield* ProcessRunner.ProcessRunner;
+      const home = yield* fs.makeTempDirectoryScoped({ prefix: "t3-boat-sign-in-" });
+      const origin = path.join(home, "origin");
+      const checkout = path.join(home, "it's a checkout");
+      const git = (...args: ReadonlyArray<string>) => runner.run({ command: "git", args });
+      yield* git("init", "--quiet", "--initial-branch", "main", origin);
+      const commit = ["commit", "--quiet", "--allow-empty", "--message", "first"];
+      yield* git("-C", origin, "-c", "user.name=t", "-c", "user.email=t@t.test", ...commit);
+      yield* git("-C", origin, "branch", "started-from");
+      yield* git("-C", origin, "branch", "on-github");
+      yield* git("clone", "--quiet", origin, checkout);
+      yield* git("-C", checkout, "switch", "--quiet", "started-from");
+      yield* git("-C", origin, "branch", "pushed-later");
+      const session = JSON.stringify({ sessionId: "session-1", token: TOKEN }, null, 2);
+      yield* fs.makeDirectory(path.join(home, ".local/bin"), { recursive: true });
+      const t3 = path.join(home, ".local/bin/t3");
+      yield* fs.writeFileString(t3, `#!/bin/sh\necho '${session}'\n`, { mode: 0o755 });
+
+      const threadVms = yield* BoatThreadVms.BoatThreadVms;
+      yield* threadVms.start(input("vm-1"));
+      yield* awaitProjectRead("vm-1");
+      yield* within(1, awaitPhase("vm-1", "ready"));
+      const sandbox = sandboxes.get("box-1")!;
+      sandbox.record = { ...sandbox.record, workspacePath: checkout };
+      sandbox.shell = (command) =>
+        runner.run({ command: "bash", args: ["-c", command], env: { HOME: home } }).pipe(
+          Effect.map(({ stdout }) => stdout),
+          Effect.orDie,
+        );
+      const signIn = (branch: string | null) =>
+        threadVms
+          .signIn({ environmentId: vm("vm-1"), repairs: false, ttlMinutes: 5, branch })
+          .pipe(Effect.scoped);
+      const branches = [null, "started-from", "on-github", "pushed-later", "nowhere"];
+      const sessions = yield* Effect.forEach(branches, signIn);
+      assert.deepStrictEqual(
+        sessions.map(({ branch }) => branch),
+        ["started-from", "started-from", "origin/on-github", "origin/pushed-later", null],
+      );
+      const revoked = sandbox.commands.filter((command) => command.includes("session revoke"));
+      assert.lengthOf(revoked, branches.length);
+
+      sandbox.state = "error";
+      assert.strictEqual((yield* Effect.flip(signIn(null))).failure.reason, "vm-failed");
+      assert.deepStrictEqual(calls.resumes, []);
+    }).pipe(Effect.provide(Layer.merge(layer, ProcessRunner.layer)));
+  });
 
   it.effect("gives no link that a VM points elsewhere or that two VMs could have written", () => {
     const { sandboxes, layer } = fakeBoat({ onServerStart: becomesReady });

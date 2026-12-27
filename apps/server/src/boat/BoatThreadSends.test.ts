@@ -68,6 +68,9 @@ const fakeVms = Effect.gen(function* () {
       Layer.provide(
         Layer.succeed(BoatThreadVms.BoatThreadVms, {
           changes: Stream.make([]).pipe(Stream.concat(Stream.never)),
+          onBoat: Stream.make(null).pipe(Stream.concat(Stream.never)),
+          read: Effect.never,
+          wake: () => Effect.never,
           start: () => Effect.void,
           pair: () => Effect.never,
           ready: () => Effect.andThen(Queue.offer(calls, "start"), outcome),
@@ -120,10 +123,11 @@ const layerServerDisk = Layer.fresh(
   ).pipe(Layer.provideMerge(NodeServices.layer)),
 );
 
-it.effect("keeps an accepted message and its files through a restart, a failure and a repeat", () =>
+it.effect("keeps an accepted message through a restart, a failure, a repeat and a discard", () =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
+    const { attachmentsDir } = yield* ServerConfig.ServerConfig;
     const notes = yield* saveNotes;
     const { calls, server } = yield* fakeVms;
 
@@ -132,6 +136,11 @@ it.effect("keeps an accepted message and its files through a restart, a failure 
       Effect.provide(server(Effect.never)),
     );
     yield* fs.remove(notes);
+    // Neither is a whole send, and neither may keep the real one from loading.
+    const root = path.dirname(yield* folder);
+    yield* fs.writeFileString(path.join(root, ".DS_Store"), "");
+    yield* fs.makeDirectory(path.join(root, "broken"));
+    yield* fs.writeFileString(path.join(root, "broken", "send.json"), "{");
 
     yield* Effect.gen(function* () {
       const sends = yield* BoatThreadSends.BoatThreadSends;
@@ -148,17 +157,26 @@ it.effect("keeps an accepted message and its files through a restart, a failure 
       yield* sends.retry({ environmentId: ENVIRONMENT });
       assert.strictEqual(yield* Queue.take(calls), "start");
       yield* awaitSend("failed");
-      assert.strictEqual(
-        yield* fs.readFileString(path.join(yield* folder, "attachments/0")),
-        "notes",
-      );
-      const { message } = yield* sends.discard({ environmentId: ENVIRONMENT });
-      assert.deepStrictEqual(message, input().launch.initialMessage);
+      const discard = sends.discard({ environmentId: ENVIRONMENT });
+      const taken = yield* discard;
+      assert.isFalse(taken.mayHaveArrived);
+      assert.strictEqual(taken.launch.initialMessage.text, "Read the notes");
+      const [attachment] = taken.launch.initialMessage.attachments;
+      const file = resolveAttachmentPath({ attachmentsDir, attachment: attachment! })!;
+      assert.strictEqual(yield* fs.readFileString(file), "notes");
+      // The answer got lost, and the upload was swept since.
+      yield* fs.remove(file);
+      assert.deepStrictEqual(yield* discard, taken);
+      assert.strictEqual(yield* fs.readFileString(file), "notes");
+
+      assert.strictEqual(yield* reasonOf(sends.send(input())), "discarded");
+      yield* saveNotes;
+      yield* sends.send(input("Edited"));
     }).pipe(Effect.provide(server(templateMissing)));
   }).pipe(Effect.provide(layerServerDisk)),
 );
 
-it.effect("starts no other VM for a message that a VM may already have", () =>
+it.effect("starts no other VM for a message that a VM may have, and reuses no id of it", () =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
@@ -180,7 +198,14 @@ it.effect("starts no other VM for a message that a VM may already have", () =>
         yield* reasonOf(sends.retry({ environmentId: ENVIRONMENT, newEnvironmentId })),
         "may-be-sent",
       );
-      assert.deepStrictEqual(yield* Queue.clear(calls), ["sign in"]);
+      assert.isTrue((yield* sends.discard({ environmentId: ENVIRONMENT })).mayHaveArrived);
+      assert.deepStrictEqual(yield* Queue.clear(calls), ["sign in", "sign in"]);
     }).pipe(Effect.provide(server(templateMissing)));
+    // The VM's thread would pass for a delivery of the edited message, also after a restart.
+    const edited = BoatThreadSends.BoatThreadSends.use(({ send }) => send(input("Edited")));
+    assert.strictEqual(
+      yield* reasonOf(edited).pipe(Effect.provide(server(templateMissing))),
+      "may-be-sent",
+    );
   }).pipe(Effect.provide(layerServerDisk)),
 );

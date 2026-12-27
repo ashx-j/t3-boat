@@ -1,7 +1,7 @@
 import * as NodeWS from "@effect/platform-node/NodeWS";
 import type { ProjectId } from "@t3tools/contracts/baseSchemas";
 import { ATTACHMENT_UPLOAD_URL_TTL_MS } from "@t3tools/contracts/assets";
-import { BoatThreadSendFailure } from "@t3tools/contracts/boat";
+import { BoatThreadSendFailure, type BoatKeptLaunch } from "@t3tools/contracts/boat";
 import { ChatAttachmentId, type ChatAttachment } from "@t3tools/contracts/chatAttachment";
 import {
   ORCHESTRATION_PROTOCOL_QUERY_PARAM,
@@ -36,7 +36,7 @@ import * as Socket from "effect/socket/Socket";
 
 import * as OrchestratorMcp from "../mcp/OrchestratorMcpService.ts";
 import type { BoatVmSession } from "./BoatThreadVms.ts";
-import { uploadOf, type StoredLaunch } from "./ThreadSendRecord.ts";
+import { uploadOf } from "./ThreadSendRecord.ts";
 
 const CALL_TIMEOUT = "30 seconds";
 const LAUNCH_TIMEOUT = "2 minutes";
@@ -54,7 +54,19 @@ export class ThreadDeliveryError extends Schema.TaggedError<ThreadDeliveryError>
   }
 }
 
-const noAnswer = () => new ThreadDeliveryError({ failure: { reason: "no-answer" } });
+/** Says what broke and no more, because the error itself can hold the sign-in. */
+const noAnswer = Effect.fnUntraced(function* (error: unknown) {
+  const names: Array<string> = [];
+  let current = error;
+  while (Predicate.isObject(current) && names.length < 4) {
+    names.push(
+      Predicate.hasProperty(current, "_tag") ? String(current._tag) : current.constructor.name,
+    );
+    current = Predicate.hasProperty(current, "reason") ? current.reason : undefined;
+  }
+  yield* Effect.logWarning("A call to a cloud VM got no answer", { error: names.join(" > ") });
+  return yield* new ThreadDeliveryError({ failure: { reason: "no-answer" } });
+});
 const refused = (message: string) =>
   new ThreadDeliveryError({
     failure: { reason: "refused", message: message.slice(0, MAX_MESSAGE_CHARS) },
@@ -99,7 +111,7 @@ export const resolveOnVm = Effect.fn("ThreadDelivery.resolveOnVm")(function* (
   config: VmConfig,
   input: {
     readonly projectId: ProjectId;
-    readonly launch: Pick<StoredLaunch, "modelSelection" | "runtimeMode" | "interactionMode">;
+    readonly launch: Pick<BoatKeptLaunch, "modelSelection" | "runtimeMode" | "interactionMode">;
     /** The kind of agent behind the selection on this server. */
     readonly driver: string | null;
   },
@@ -176,20 +188,20 @@ const connect = Effect.fnUntraced(function* (session: BoatVmSession) {
 });
 type VmClient = Effect.Success<ReturnType<typeof connect>>;
 
-const clientHasThread = (client: VmClient, threadId: StoredLaunch["threadId"]) =>
+const clientHasThread = (client: VmClient, threadId: BoatKeptLaunch["threadId"]) =>
   client[ORCHESTRATION_V2_WS_METHODS.getThreadTitles]({ threadIds: [threadId] }).pipe(
     Effect.timeout(CALL_TIMEOUT),
     Effect.map((titles) => titles[threadId] !== undefined),
-    Effect.mapError(noAnswer),
+    Effect.catch(noAnswer),
   );
 
 /** Whether the VM has the thread. A new thread carries its first message from the start. */
 export const hasThread = Effect.fn("ThreadDelivery.hasThread")(
-  function* (session: BoatVmSession, threadId: StoredLaunch["threadId"]) {
+  function* (session: BoatVmSession, threadId: BoatKeptLaunch["threadId"]) {
     return yield* clientHasThread(yield* connect(session), threadId);
   },
   Effect.scoped,
-  Effect.catchDefect(() => Effect.fail(noAnswer())),
+  Effect.catchDefect(noAnswer),
 );
 
 interface DeliveryFile {
@@ -211,7 +223,7 @@ const upload = Effect.fn("ThreadDelivery.upload")(
     );
     return { attachment: { ...attachment, id: ChatAttachmentId.make(attachmentId) }, status };
   },
-  Effect.mapError(noAnswer),
+  Effect.catch(noAnswer),
   // The address holds a signature that lets anyone upload.
   Effect.provideService(HttpClient.TracerDisabledWhen, () => true),
   Effect.provideService(FetchHttpClient.RequestInit, { redirect: "error" }),
@@ -228,7 +240,7 @@ export const deliver = Effect.fn("ThreadDelivery.deliver")(
   function* (input: {
     readonly session: BoatVmSession;
     readonly projectId: ProjectId;
-    readonly launch: StoredLaunch;
+    readonly launch: BoatKeptLaunch;
     readonly driver: string | null;
     readonly files: ReadonlyArray<DeliveryFile>;
     /** Runs just before the launch leaves, after which the VM may have it. */
@@ -247,7 +259,7 @@ export const deliver = Effect.fn("ThreadDelivery.deliver")(
     }
     const readConfig = client[WS_METHODS.serverGetConfig]({}).pipe(
       Effect.timeout(CALL_TIMEOUT),
-      Effect.mapError(noAnswer),
+      Effect.catch(noAnswer),
     );
     const { config, choice } = yield* readConfig.pipe(
       Effect.flatMap((config) =>
@@ -262,11 +274,9 @@ export const deliver = Effect.fn("ThreadDelivery.deliver")(
       upload(client, session.address, file).pipe(
         Effect.flatMap(({ attachment, status }) => {
           if (status >= 200 && status < 300) return Effect.succeed(attachment);
-          return Effect.fail(
-            refusesUpload(status)
-              ? refused(`The cloud VM did not take the file ${attachment.name}.`)
-              : noAnswer(),
-          );
+          return refusesUpload(status)
+            ? Effect.fail(refused(`The cloud VM did not take the file ${attachment.name}.`))
+            : noAnswer({ _tag: `HTTP ${status}` });
         }),
       ),
     );
@@ -293,12 +303,12 @@ export const deliver = Effect.fn("ThreadDelivery.deliver")(
           return yield* refused(launchErrorText(error));
         }),
         EnvironmentAuthorizationError: ({ message }) => Effect.fail(refused(message)),
-        RpcClientError: () => Effect.fail(noAnswer()),
-        TimeoutError: () => Effect.fail(noAnswer()),
+        RpcClientError: noAnswer,
+        TimeoutError: noAnswer,
       }),
     );
   },
   Effect.scoped,
   // A lost connection reaches some calls as a defect.
-  Effect.catchDefect(() => Effect.fail(noAnswer())),
+  Effect.catchDefect(noAnswer),
 );

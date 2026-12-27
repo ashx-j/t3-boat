@@ -201,10 +201,14 @@ design.md has the decisions under "Sending a thread".
     background, or the user cannot open the thread.
   - Show each entry of `sends` as a thread that is still sending, on every client of that server.
     Keep showing it until the VM's own list has the thread. The comment on `sends` in the contract
-    says how to avoid a gap.
+    says how to avoid a gap. A `sent` one can stand for a thread whose VM sleeps and that this client
+    has not paired with yet.
+  - Hand over a send only to a server with the capability `boatSends`.
   - A failed send says why and offers "Try again" and taking the message back. `may-be-sent`
     means that a new VM could send the message twice, so offer only the same VM. After
     `refused` or `model-unavailable`, taking it back lets the user pick another model or branch.
+  - A message that was taken back gets a new command id when it is sent again. After
+    `mayHaveArrived` it also needs a new thread id and a new VM.
   - `sends` also lists the threads that an agent started.
   - Done with the fake Boat when the app closes right after the send and the thread is there, with
     its attachment, when it opens again.
@@ -222,6 +226,8 @@ design.md has the decisions under "Sending a thread".
     `t3 auth session list` on the VM shows no session named "T3 Code send".
   - Restart the user's server during the start. The message arrives once.
   - Send to a VM that sleeps, with a `freshMachine` resume and without.
+  - Start from a named branch, and from one that was pushed after the VM's clone. The fetch uses the
+    GitHub sign-in that Boat gave the VM.
   - Upload a file of close to 50 MB through Boat's address.
   - `t3_cloud_thread_start` from an agent, with a message that holds quotes and line breaks.
   - The exec that creates the session puts its output in Boat's command history. Check that only the

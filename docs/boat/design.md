@@ -320,18 +320,29 @@ Proposed:
   and never starts another, and "Try again" cannot move the send to a new one. Before that it can,
   for a VM that is broken or deleted.
 - A VM or a Boat that does not answer gets repeated tries for 10 minutes. Then the send fails and
-  waits for "Try again" or for the user to take the message back. Every other failure shows at once.
+  waits for "Try again" or for the user to take the message back. The 10 minutes start at the first
+  failure, because a start alone can take longer. Every other failure shows at once.
+- A delivery does not repair a VM that Boat reports as broken when the VM may have the thread. A
+  repair goes back to Boat's last snapshot and can lose the thread's work. The user's "Try again"
+  does repair it.
 - The machine checks the model, its options and the mode against what the VM lists, because the VM
   accepts any model and swaps a mode that it lacks. A thread never runs with a model that the user
   did not pick. A second account of an agent has no instance on the VM, so the thread uses the VM's
   instance of the same agent.
-- The base branch has to be on the VM. A branch that only the user's checkout has fails the send
-  until local work travels too.
+- The base branch has to be on GitHub. A branch that was pushed after the VM's clone is fetched at the
+  delivery. A branch that only the user's checkout has fails the send until local work travels too.
 - Until the VM has the thread, the user's machine lists the send under the thread's final id. A sent
-  one stays in the list for 1 hour as sent, because an app that was closed still has to pair with
-  the VM before it sees the thread there. One that disappears without that was taken back.
+  one stays in the list, without its text, until Boat no longer has its VM. It shows the thread to a
+  client that has not paired with the VM, also while the VM sleeps. The list keeps the newest 100 for
+  at most 30 days. A send that disappears without having been sent was taken back.
 - Taking back a send whose launch may have left asks the VM first. If the VM cannot be asked, the
-  user gets the message back anyway, and the thread may still turn up on that VM.
+  user gets the message back anyway, and the thread may still turn up on that VM. The ids of that
+  thread and VM are then refused for 30 days. An edited message under the same ids would find the old
+  thread there and pass for delivered.
+- A message that was taken back stays on the machine for a day, so a lost answer does not lose the
+  message. Its attachments come back as new uploads, because the first ones last only a day.
+- `boat.subscribe` sends everything at once. A reason or a state that only a newer server knows
+  therefore reads as a general one, and does not take the whole list from an older app.
 
 ## Sleep and wake
 

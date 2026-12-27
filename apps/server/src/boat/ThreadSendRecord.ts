@@ -1,20 +1,12 @@
 import { AttachmentCreateUploadUrlInput } from "@t3tools/contracts/assets";
 import {
+  BoatKeptLaunch,
   BoatStartThreadVmInput,
-  BoatThreadLaunch,
   BoatThreadSend,
   BoatThreadSendFailure,
 } from "@t3tools/contracts/boat";
 import type { ChatAttachment } from "@t3tools/contracts/chatAttachment";
 import * as Schema from "effect/Schema";
-
-/** Null leaves the choice to the VM, for an agent that named none. */
-const StoredLaunch = BoatThreadLaunch.mapFields((fields) => ({
-  ...fields,
-  modelSelection: Schema.NullOr(fields.modelSelection),
-  runtimeMode: Schema.NullOr(fields.runtimeMode),
-}));
-export type StoredLaunch = typeof StoredLaunch.Type;
 
 const { state: _state, ...ListedFields } = BoatThreadSend.fields;
 
@@ -31,12 +23,17 @@ export const ThreadSendRecord = Schema.Struct({
     Schema.Struct({ phase: Schema.Literal("pending") }),
     Schema.Struct({ phase: Schema.Literal("failed"), failure: BoatThreadSendFailure }),
     Schema.Struct({ phase: Schema.Literal("sent"), at: Schema.Number }),
+    Schema.Struct({
+      phase: Schema.Literal("discarded"),
+      at: Schema.Number,
+      mayHaveArrived: Schema.Boolean,
+    }),
   ]),
-  /** Null once the VM has the thread. */
+  /** Null once the VM has the thread, and a day after a discard. */
   payload: Schema.NullOr(
     Schema.Struct({
       ref: BoatStartThreadVmInput.fields.ref,
-      launch: StoredLaunch,
+      launch: BoatKeptLaunch,
       /** The kind of agent behind the launch's model on this server, or null when it is unknown. */
       driver: Schema.NullOr(Schema.String),
       /** Whether the launch has left for the VM, which may have it since. */
@@ -49,7 +46,7 @@ export type ThreadSendRecord = typeof ThreadSendRecord.Type;
 const RecordJson = Schema.fromJsonString(ThreadSendRecord);
 export const decodeThreadSendRecord = Schema.decodeUnknownEffect(RecordJson);
 export const encodeThreadSendRecord = Schema.encodeEffect(RecordJson);
-export const encodeStoredLaunch = Schema.encodeEffect(Schema.fromJsonString(StoredLaunch));
+export const encodeKeptLaunch = Schema.encodeEffect(Schema.fromJsonString(BoatKeptLaunch));
 
 const decodeUpload = Schema.decodeUnknownOption(AttachmentCreateUploadUrlInput);
 /** What a VM needs to know before it takes the file, or none for a file that it does not take. */

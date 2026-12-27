@@ -30,6 +30,7 @@ function failureText(failure: BoatThreadSendFailure): string {
       return failure.message;
     case "model-unavailable":
       return `The cloud VM does not offer the model ${failure.model}.`;
+    case "unknown":
     case "no-answer":
       return "The cloud VM stopped answering, so it may have the message. Another try does not send it twice.";
     case "project-not-found":
@@ -110,15 +111,24 @@ const handlers = {
         })
         .pipe(
           Effect.timeoutOption(MAX_WAIT_TIMEOUT_MS),
-          Effect.mapError(({ failure, message }) =>
-            failure.reason === "other-send"
-              ? new OrchestratorMcpFailure({
+          Effect.mapError(({ failure, message }) => {
+            switch (failure.reason) {
+              case "other-send":
+                return new OrchestratorMcpFailure({
                   code: "invalid_request",
                   message:
                     "This clientRequestId was already used for another message. Use a new one for a new thread.",
-                })
-              : failed(message),
-          ),
+                });
+              case "discarded":
+              case "may-be-sent":
+                return new OrchestratorMcpFailure({
+                  code: "invalid_request",
+                  message: "The user took this message back. Ask before you send it again.",
+                });
+              default:
+                return failed(message);
+            }
+          }),
         );
       const failure = Option.getOrNull(ended);
       if (failure !== null) return yield* failed(failureText(failure));
