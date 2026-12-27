@@ -440,6 +440,7 @@ import { useThreadLinkedPullRequest } from "./pullRequest/useThreadLinkedPullReq
 import { useProactivePanels } from "../hooks/useProactivePanels";
 import { useIncrementalTimelineEntries } from "../hooks/useIncrementalTimelineEntries";
 import { useRightPanelSurfaceClose } from "../hooks/useRightPanelSurfaceClose";
+import { canSendToMachine, useWakeForThread } from "./machineSleep";
 import { ComposerBannerStack, type ComposerBannerStackItem } from "./chat/ComposerBannerStack";
 import { modelFallbackBannerItem } from "./chat/ComposerUsageLimits";
 import { ComposerSurface } from "./chat/ComposerSurface";
@@ -1494,6 +1495,8 @@ export default function ChatView(props: ChatViewProps) {
     activeThread == null ? null : (environmentById.get(activeThread.environmentId) ?? null);
   const activeEnvironmentUnavailable =
     activeEnvironment !== null && activeEnvironment.connection.phase !== "connected";
+  const sendWakesMachine = canSendToMachine(activeEnvironment);
+  useWakeForThread(routeThreadKey, activeEnvironment);
   const activeEnvironmentUnavailableLabel = activeEnvironment?.label ?? null;
   const activeEnvironmentUnavailableState = (() => {
     if (!activeEnvironmentUnavailable || !activeEnvironmentUnavailableLabel || !activeEnvironment) {
@@ -3721,7 +3724,7 @@ export default function ChatView(props: ChatViewProps) {
     queuedRunEdit,
     isRevertingCheckpoint,
     threadDetailLoading,
-    activeEnvironmentUnavailable,
+    activeEnvironmentUnavailable: activeEnvironmentUnavailable && !sendWakesMachine,
     isSendBusy,
     sendQueuesBehindSetup,
     isDraftHeroState,
@@ -4651,7 +4654,9 @@ export default function ChatView(props: ChatViewProps) {
                                     : undefined
                                 }
                                 environmentUnavailable={
-                                  cloudDraft.pending ? null : activeEnvironmentUnavailableState
+                                  cloudDraft.pending || sendWakesMachine
+                                    ? null
+                                    : activeEnvironmentUnavailableState
                                 }
                                 activePendingApproval={activePendingApproval}
                                 pendingApprovals={pendingApprovals}
