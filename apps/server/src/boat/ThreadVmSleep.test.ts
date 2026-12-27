@@ -85,6 +85,9 @@ const makeVm = Effect.gen(function* () {
         dataExpiredAt: null,
         error: null,
         stop: vm.stop,
+        access: null,
+        environment: null,
+        variables: null,
       })),
     updateSandbox: ({ labels, ttlSeconds }) => {
       if (labels === undefined) {

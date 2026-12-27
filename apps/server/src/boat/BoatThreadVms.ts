@@ -347,27 +347,37 @@ const make = Effect.gen(function* () {
         ),
       ),
     );
-    const { id } = yield* boat
-      .forkSandbox({
-        sourceId: template.sandboxId,
-        idempotencyKey: input.environmentId,
-        env: { [THREAD_VM_REQUEST_VARIABLE]: request },
-        labels: {
-          ...labels,
-          [BOAT_LABEL.role]: "thread",
-          [BOAT_LABEL.environment]: input.environmentId,
-          [BOAT_LABEL.repository]: repository,
-          [BOAT_LABEL.version]: version,
-          ...(input.ref === null ? {} : { [BOAT_LABEL.branch]: input.ref }),
-        },
-        size: "small",
-        ttlSeconds,
-      })
-      .pipe(
-        Effect.mapError((error) =>
-          error._tag === "BoatNotFoundError" ? failed("template-missing") : fromBoat(error),
-        ),
-      );
+    const newVm = {
+      sourceId: template.sandboxId,
+      idempotencyKey: input.environmentId,
+      env: { [THREAD_VM_REQUEST_VARIABLE]: request },
+      labels: {
+        ...labels,
+        [BOAT_LABEL.role]: "thread",
+        [BOAT_LABEL.environment]: input.environmentId,
+        [BOAT_LABEL.repository]: repository,
+        [BOAT_LABEL.version]: version,
+        ...(input.ref === null ? {} : { [BOAT_LABEL.branch]: input.ref }),
+      },
+      size: "small",
+      ttlSeconds,
+    } as const;
+    const { id } = yield* (
+      template.environment === null
+        ? boat.forkSandbox(newVm)
+        : boat.forkSandbox({ ...newVm, environment: template.environment })
+    ).pipe(
+      // The user renamed or deleted it since. Another key, because Boat binds one to its request.
+      Effect.catchIf(
+        (error) =>
+          error._tag === "BoatRequestRejectedError" && error.code === "unknown_environment",
+        () =>
+          boat.forkSandbox({ ...newVm, idempotencyKey: `${input.environmentId}:own-environment` }),
+      ),
+      Effect.mapError((error) =>
+        error._tag === "BoatNotFoundError" ? failed("template-missing") : fromBoat(error),
+      ),
+    );
     yield* forgetList;
     // A fork request takes no name, and a VM works without one.
     yield* boat

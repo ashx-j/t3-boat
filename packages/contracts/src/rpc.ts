@@ -115,6 +115,7 @@ import {
   BoatPairThreadVmInput,
   BoatPairThreadVmResult,
   BoatReadThreadVmsResult,
+  BoatSetUpTemplateInput,
   BoatStartThreadVmInput,
   BoatThreadVmError,
   BoatWakeThreadVmInput,
@@ -1256,7 +1257,7 @@ const WsBoatSubscribeRpc = Rpc.make(WS_METHODS.boatSubscribe, {
 // Both return once the work has started, and join work that already runs. `boat.subscribe` has the
 // progress and the failures.
 const WsBoatSetUpTemplateRpc = Rpc.make(WS_METHODS.boatSetUpTemplate, {
-  payload: Schema.Struct({}),
+  payload: BoatSetUpTemplateInput,
   error: EnvironmentAuthorizationError,
 });
 

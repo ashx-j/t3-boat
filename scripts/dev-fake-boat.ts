@@ -36,6 +36,7 @@ import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
+import { fakeVmCommands } from "./lib/fake-boat-vm.ts";
 import { run, ScenarioError } from "./scenarios/shell.ts";
 
 const KEYS = {
@@ -49,6 +50,8 @@ type FakeKey = keyof typeof KEYS;
 
 const MAX_RUNNING = 10;
 const DEFAULT_TTL_SECONDS = 3600;
+/** Boat's name for an account's default environment. */
+const ENVIRONMENT = "base";
 const BOOT_FILE = ".boat-fake/boot";
 const BOOT_LOG = ".boat-fake/boot.log";
 /** Where Boat puts a key on a VM. The real one works for that VM only. */
@@ -64,7 +67,10 @@ const NewSandboxFields = {
   type: Schema.optionalKey(Schema.Literals(["small", "default", "large", "xlarge"])),
   ttlSeconds: Schema.optionalKey(Ttl),
 };
-const ForkBody = Schema.Struct(NewSandboxFields);
+const ForkBody = Schema.Struct({
+  ...NewSandboxFields,
+  environment: Schema.optionalKey(Schema.String),
+});
 const CreateBody = Schema.Struct({ ...NewSandboxFields, name: Schema.optionalKey(Schema.String) });
 const ResumeBody = Schema.Struct({ ttlSeconds: Schema.optionalKey(Ttl) });
 const StopBody = Schema.Struct({
@@ -190,6 +196,7 @@ const answerError = ({ status, code, message, retryAfterSeconds }: FakeBoatError
 
 const makeFakeBoat = Effect.fn("devFakeBoat.make")(function* (options: {
   readonly stateDirectory: string;
+  readonly apiUrl: string;
   readonly startSeconds: number;
   readonly stopSeconds: number;
 }) {
@@ -198,12 +205,14 @@ const makeFakeBoat = Effect.fn("devFakeBoat.make")(function* (options: {
   const net = yield* NetService.NetService;
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const hostEnvironment = yield* HostProcess.Environment;
-  const nodeDirectory = path.dirname(yield* HostProcess.ExecutablePath);
+  const node = yield* HostProcess.ExecutablePath;
+  const nodeDirectory = path.dirname(node);
   const root = yield* Scope.Scope;
   const lock = yield* Semaphore.make(1);
 
   const directory = path.resolve(options.stateDirectory);
   const homes = path.join(directory, "sandboxes");
+  const commands = path.join(directory, "commands");
   const stateFile = path.join(directory, "state.json");
   const homeOf = (id: string) => path.join(homes, id);
 
@@ -212,6 +221,11 @@ const makeFakeBoat = Effect.fn("devFakeBoat.make")(function* (options: {
     return yield* new ScenarioError({ message: `${directory} holds something else` });
   }
   yield* fs.makeDirectory(homes, { recursive: true });
+  yield* fs.makeDirectory(commands, { recursive: true });
+  const serverEntry = path.resolve(import.meta.dirname, "../apps/server/src/bin.ts");
+  for (const [name, script] of Object.entries(fakeVmCommands(node, serverEntry))) {
+    yield* fs.writeFileString(path.join(commands, name), script, { mode: 0o755 });
+  }
   const saved = isOurs
     ? yield* decodeState(yield* fs.readFileString(stateFile))
     : { sandboxes: [], idempotency: {} };
@@ -241,11 +255,18 @@ const makeFakeBoat = Effect.fn("devFakeBoat.make")(function* (options: {
       LANG: "C.UTF-8",
       ...variables,
       BOAT_ID: sandbox.id,
+      // A T3 server on a sandbox stops it through Boat, and must not ask the real one.
+      T3CODE_BOAT_API_URL: options.apiUrl,
       HOME: home,
-      PATH: [path.join(home, ".local/bin"), nodeDirectory, hostEnvironment.PATH ?? ""].join(":"),
+      // Keeps commands that have no stand-in away from this machine's session bus.
+      XDG_RUNTIME_DIR: path.join(home, ".boat-fake"),
+      PATH: [
+        commands,
+        path.join(home, ".local/bin"),
+        nodeDirectory,
+        hostEnvironment.PATH ?? "",
+      ].join(":"),
       PORT: String(sandbox.port),
-      // Without it, `systemctl --user` in a sandbox reaches the services of this machine.
-      XDG_RUNTIME_DIR: path.join(home, ".boat-fake/run"),
     };
   };
 
@@ -268,6 +289,8 @@ const makeFakeBoat = Effect.fn("devFakeBoat.make")(function* (options: {
       createdAt: isoTime(sandbox.createdAt),
       archiveAfter: sandbox.archiveAfter === null ? null : isoTime(sandbox.archiveAfter),
       dataExpiredAt: null,
+      access: "owner",
+      environment: ENVIRONMENT,
       error: null,
       stop: state === "archiving" ? { id: sandbox.stop?.id, status: "pending" } : sandbox.stop,
     };
@@ -436,7 +459,7 @@ const makeFakeBoat = Effect.fn("devFakeBoat.make")(function* (options: {
     const { url } = yield* HttpServerRequest.HttpServerRequest;
     const query = new URL(url, "http://localhost").searchParams;
     for (const name of query.keys()) {
-      if (!["limit", "label", "cursor"].includes(name)) {
+      if (!["limit", "label", "cursor", "include"].includes(name)) {
         return yield* refuse(400, "invalid_query", `Unknown query parameter ${name}.`);
       }
     }
@@ -451,7 +474,13 @@ const makeFakeBoat = Effect.fn("devFakeBoat.make")(function* (options: {
     const from = Number(query.get("cursor") ?? 0);
     const hasMore = matching.length > from + limit;
     return answer("sandbox.list", {
-      sandboxes: yield* Effect.forEach(matching.slice(from, from + limit), view),
+      sandboxes: yield* Effect.forEach(matching.slice(from, from + limit), (sandbox) =>
+        Effect.map(view(sandbox), (seen) =>
+          query.get("include") === "variables"
+            ? { ...seen, variables: Object.keys(sandbox.env).sort() }
+            : seen,
+        ),
+      ),
       pageInfo: { hasMore, nextCursor: hasMore ? String(from + limit) : null, limit },
     });
   });
@@ -464,11 +493,12 @@ const makeFakeBoat = Effect.fn("devFakeBoat.make")(function* (options: {
         yield* requireRoom;
         const { env = {}, labels = {}, type = "default", name = null } = body;
         const fresh = yield* newSandbox({ name, type, labels, env });
-        yield* fs.makeDirectory(homeOf(fresh.id));
-        // A login shell can set PATH anew, as /etc/profile does on Debian.
+        yield* fs.makeDirectory(path.join(homeOf(fresh.id), ".boat-fake"), { recursive: true });
+        // A login shell can set PATH anew, as /etc/profile does on Debian. The `host` command needs
+        // ASCII_API_URL, which a service on a VM does not have.
         yield* fs.writeFileString(
           path.join(homeOf(fresh.id), ".profile"),
-          `export PATH="$HOME/.local/bin:${nodeDirectory}:$PATH"\n`,
+          `export ASCII_API_URL=http://boat.test PATH="${commands}:$HOME/.local/bin:${nodeDirectory}:$PATH"\n`,
         );
         return yield* start(fresh, ttlSecondsOf(body));
       }),
@@ -487,7 +517,10 @@ const makeFakeBoat = Effect.fn("devFakeBoat.make")(function* (options: {
     const sandbox = yield* once(
       Effect.gen(function* () {
         yield* requireRoom;
-        const { env = source.env, labels = {}, type = source.type } = body;
+        const { env = source.env, labels = {}, type = source.type, environment } = body;
+        if (environment !== undefined && environment !== ENVIRONMENT) {
+          return yield* refuse(400, "unknown_environment", `No environment ${environment}.`);
+        }
         const fresh = yield* newSandbox({ name: null, type, labels, env });
         // Node's copy rewrites relative links to point into the source.
         yield* run("cp", ["-a", homeOf(source.id), homeOf(fresh.id)]);
@@ -679,7 +712,8 @@ export const serveFakeBoat = Effect.fn("devFakeBoat.serve")(
     readonly startSeconds: number;
     readonly stopSeconds: number;
   }) {
-    const routes = yield* makeFakeBoat(input);
+    const apiUrl = `http://127.0.0.1:${input.port}/api/v1`;
+    const routes = yield* makeFakeBoat({ ...input, apiUrl });
     yield* Layer.build(
       HttpRouter.serve(routes, { disableListenLog: true, disableLogger: true }).pipe(
         Layer.provide(
@@ -689,7 +723,7 @@ export const serveFakeBoat = Effect.fn("devFakeBoat.serve")(
     );
     yield* Console.log(
       [
-        `Fake Boat is up. In another shell: export T3CODE_BOAT_API_URL=http://127.0.0.1:${input.port}/api/v1`,
+        `Fake Boat is up. In another shell: export T3CODE_BOAT_API_URL=${apiUrl}`,
         `then vp run dev, and save one of these keys in Settings > Cloud:`,
         ...Object.entries(KEYS).map(([key, effect]) => `  ${key}  ${effect}`),
       ].join("\n"),

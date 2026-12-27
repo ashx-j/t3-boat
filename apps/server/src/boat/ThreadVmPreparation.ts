@@ -155,9 +155,10 @@ export const prepare = Effect.fn("ThreadVmPreparation.prepare")(function* (
     environment[HOST_COMMAND_VARIABLE]?.trim() ||
     path.join(yield* HostProcess.HomeDirectory, ".ascii", "host");
   const host = Effect.gen(function* () {
+    // Boat's command needs variables that a VM only has in a login shell.
     const result = yield* runner.run({
-      command: hostCommand,
-      args: [String(config.port), "--public"],
+      command: "bash",
+      args: ["-lc", '"$0" "$@"', hostCommand, String(config.port), "--public"],
       timeout: HOST_TIMEOUT,
     });
     if (result.code !== 0) {

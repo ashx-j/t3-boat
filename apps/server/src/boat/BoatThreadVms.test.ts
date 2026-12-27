@@ -87,6 +87,8 @@ interface FakeVm {
  */
 const fakeBoat = (options: {
   readonly onServerStart: (sandbox: FakeVm, starts: number) => void;
+  /** The Boat environment of the template. Boat no longer knows `deleted`. */
+  readonly environment?: string;
 }) => {
   const sandboxes = new Map<string, FakeVm>();
   const calls = { lists: 0, resumes: new Array<ResumeInput>() };
@@ -107,6 +109,9 @@ const fakeBoat = (options: {
     dataExpiredAt: sandboxes.get(id)!.isDeleted ? "2026-01-01T00:00:00.000Z" : null,
     error: null,
     stop: null,
+    access: "owner",
+    environment: "base",
+    variables: null,
   });
   const boat = BoatApi.BoatApi.of({
     limits: () => Effect.fail(new BoatApi.BoatKeyMissingError()),
@@ -127,7 +132,14 @@ const fakeBoat = (options: {
       }),
     getSandbox: (id) => Effect.sync(() => describeVm(id)),
     forkSandbox: (fork) =>
-      Effect.sync(() => {
+      Effect.gen(function* () {
+        if (fork.environment === "deleted") {
+          return yield* new BoatApi.BoatRequestRejectedError({
+            operation: "forkSandbox",
+            status: 400,
+            code: "unknown_environment",
+          });
+        }
         const id = `box-${sandboxes.size + 1}`;
         sandboxes.set(id, {
           fork,
@@ -216,8 +228,12 @@ const fakeBoat = (options: {
         Layer.succeed(HttpClient.HttpClient, http),
         Layer.succeed(BoatTemplateVm.BoatTemplateVm, {
           changes: Stream.empty,
-          setUp: Effect.void,
-          find: Effect.succeed({ sandboxId: "box-template" }),
+          read: Effect.succeed({ status: "checking" as const }),
+          setUp: () => Effect.void,
+          find: Effect.succeed({
+            sandboxId: "box-template",
+            environment: options.environment ?? "base",
+          }),
         }),
         ConfigProvider.layer(ConfigProvider.fromUnknown({ T3_BOAT_LABELS: "t3boat=dev" })),
       ),
@@ -256,6 +272,17 @@ const within = <A, E, R>(minutes: number, effect: Effect.Effect<A, E, R>) =>
   });
 
 it.layer(layerProject)("BoatThreadVms", (it) => {
+  it.effect("starts a VM when the template's Boat environment was deleted", () => {
+    const { sandboxes, layer } = fakeBoat({ onServerStart: becomesReady, environment: "deleted" });
+    return Effect.gen(function* () {
+      const threadVms = yield* BoatThreadVms.BoatThreadVms;
+      yield* threadVms.start(input("vm-1"));
+      yield* awaitProjectRead("vm-1");
+      yield* within(1, awaitPhase("vm-1", "ready"));
+      assert.strictEqual(sandboxes.size, 1);
+    }).pipe(Effect.provide(layer));
+  });
+
   it.effect(
     "forks one VM for repeated starts, for the repository that this checkout pushes to",
     () => {
@@ -285,6 +312,7 @@ it.layer(layerProject)("BoatThreadVms", (it) => {
           { ...fork, labels },
           {
             sourceId: "box-template",
+            environment: "base",
             idempotencyKey: "vm-1",
             size: "small",
             ttlSeconds: 3600,
