@@ -205,10 +205,9 @@ Proposed:
   also when an agent or another client started it. Pairing wakes a VM, so a client pairs only with
   one that is awake, or a new device would start every VM the user has. It asks once a minute while
   the app is visible. A VM that sleeps when a client first sees it still has its thread there, from
-  the list of sends that the user's machine keeps. Opening that thread pairs and wakes the VM, and so
-  does changing it, for example Archive or Rename. `useOrchestrationCommand` waits for the VM for all
-  of them. Settle and Snooze only need the pairing, because the client keeps those until later. After
-  30 days or 100 newer sends the thread shows only once the VM is awake.
+  the list of sends that the user's machine keeps, and later from its copy. Changing that thread, for
+  example with Archive or Rename, pairs and wakes the VM. `useOrchestrationCommand` waits for the VM for
+  all of them. Settle and Snooze only need the pairing, because the client keeps those until later.
 - An agent that starts a cloud thread gets the thread, never the pairing code. A pairing code
   gives its holder a terminal on the VM.
 - Only an agent with full access can start a cloud thread, also when an administrator allows less
@@ -602,7 +601,11 @@ Proposed:
 - A sleeping VM does not answer, so a client asks a machine with the key, and that machine asks
   Boat. One list of all thread VMs answers for every VM, and calls within 3 seconds share it. When
   Boat cannot be asked, the call fails, so nobody takes that for a sleeping VM.
-- The app wakes a VM only for something the user did: opening its thread on a visible page, typing
+- Opening a thread wakes its VM only if there is nothing to read without it. The app shows the messages
+  it has saved or the copy on the user's machine, and typing wakes the VM. Before there were copies,
+  opening a thread always woke its VM. A user who only looks through finished threads would start one VM
+  after the other.
+- The app wakes a VM only for something the user did: opening a thread that it cannot show, typing
   in the composer, sending, answering, or the Wake button. An open tab, a reconnect or a timer would
   start the VM again after every idle stop.
 - A VM in `failed` wakes only from the Wake button, after the thread has said what that can lose. A
@@ -717,6 +720,15 @@ Decided:
   not lost, and that nothing wakes a VM. More proof than that is not worth its code.
 - Copies stay when Boat deletes the disk or someone deletes the VM. They go when the user deletes the
   thread through that server. Nothing else deletes them.
+- A thread is one row in the app, whether the client knows it from the VM, from the list of sends or
+  from a copy. The VM's data wins while the client is connected to it. Without a connection the newer of
+  the client's saved data and the copy counts. For the messages the thread's last event decides, and for
+  the row the time of the copy.
+- The page of such a thread is the normal one with its composer. It says nothing about the copy unless
+  the copy may be old or lacks something that the reader would look for. What only the VM has says so
+  where it would be, with the way to wake the VM.
+- Without a VM the thread can only be read, deleted or marked as unread. In place of the composer the
+  page offers a new thread in the same project.
 - Moving a whole thread to one of the user's machines is an extra that runs in the background for
   users with an always-on machine. It is not the default.
 - There is no guarantee for work on a VM when none of the user's machines is online for 14 days.
@@ -771,7 +783,14 @@ Proposed:
   as Boat asks. Without a client the pause grows to 6 hours.
 - Without `snapshot.read` it asks once and then again after an hour or with another key. The Cloud page
   gets the missing action, and the key does not count as broken.
-- Each machine with the key keeps its own copies. They do not know of each other.
+- Each machine with the key keeps its own copies. They do not know of each other. The app deletes a
+  thread on every machine it is connected to. It also remembers the thread, because a machine that was
+  away still lists it later.
+- While a VM is away, the client itself remembers what the user has read there. The VM keeps the last
+  visit of its threads otherwise, and telling it would wake it. The client starts with the visit that the
+  VM or the copy knew, and tells the VM once it is connected again.
+- A client says that a thread may have gone on when the machine's last answer from Boat is over 15
+  minutes old, which is 3 looks. For a VM that Boat no longer lists it says only that.
 - A VM that Boat no longer lists was deleted, or the key belongs to another account now. T3 cannot
   tell which, so it only says that the VM was not found.
 - After the user deleted a thread, the server keeps a note with its id, so the next look does not

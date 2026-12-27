@@ -3678,6 +3678,7 @@
   "84d2e00915e85ac4": "Kunde inte skapa miljöns auktoriseringsbevis.",
   "bb92b468263bf828": "Kunde inte läsa in miljöns auktoriseringsnyckel.",
   "10a08bee0ec77b65": "Tidsgränsen nåddes när miljöns autentiseringsuppgift skulle förnyas.",
+  "903bb6fd89b585eb": "Den sparade kopian har inga tidigare omgångar.",
   "bca7b5c9233e65cf": "Utan lokalt arbete",
   "d5eb42e68839af77": [["commits", "plural", { "one": ["Med ", ["commits"], " commit"], "other": ["Med ", ["commits"], " commits"] }]],
   "c121eef95558e9fe": [["changes", "plural", { "one": ["Med ", ["changes"], " ändring"], "other": ["Med ", ["changes"], " ändringar"] }]],

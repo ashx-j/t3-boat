@@ -3677,6 +3677,7 @@
   "84d2e00915e85ac4": "Impossible de créer la preuve d’autorisation de l’environnement.",
   "bb92b468263bf828": "Impossible de charger la clé d’autorisation de l’environnement.",
   "10a08bee0ec77b65": "Délai dépassé lors du renouvellement des identifiants de l’environnement.",
+  "903bb6fd89b585eb": "La copie enregistrée ne contient pas les tours précédents.",
   "bca7b5c9233e65cf": "Sans travail local",
   "d5eb42e68839af77": [["commits", "plural", { "one": ["Avec ", ["commits"], " commit"], "other": ["Avec ", ["commits"], " commits"] }]],
   "c121eef95558e9fe": [["changes", "plural", { "one": ["Avec ", ["changes"], " modification"], "other": ["Avec ", ["changes"], " modifications"] }]],

@@ -209,30 +209,13 @@ that never paired with the VM. design.md has the decisions under "Finished threa
       stops. `BoatThreadCopies.ts` collects it, and `BoatThreadCopyRelay.ts` answers the `peerLinks.`
       reads from it when no link does. `boat.subscribeThreadCopies` is the list.
 
-- [ ] **4.2 The app shows them.**
-  - Show each entry of `copies` as a thread, only with a server that has the capability
-    `boatThreadCopies`. A thread that the client also knows from the VM or from `sends` stays one row,
-    matched by environment id and thread id.
-  - A second home server can still list a thread that the user deleted on the first one.
-  - A client that never paired with the VM already shows the thread from `sends`, without its messages.
-    That entry ends after 30 days, and the copy takes its place.
-  - Opening one wakes nothing. Read it with `peerLinks.subscribeThread` and the history call, as the
-    page of a linked thread does. The stream stays open and sends a newer copy as another snapshot.
-  - Say when the copy was saved. With `freshness` other than `current`, say that the thread went on or
-    may have gone on. `unknownBecause` has the reason. With `askedAt` null or old, a `current` copy may
-    have become older too, so say when Boat was last asked.
-  - `modelSelection`, `archivedAt`, `settledAt`, `snoozedUntil`, `snoozedAt`, `lastVisitedAt`,
-    `pinnedAt` and `group` are the thread's own, so a client that never paired with the VM can show the
-    right icon and put the thread in the right place. An absent one is unknown.
-  - `missing` names what only the VM has. Say so for `earlier-turns` and `other-threads`.
-  - The snapshot of an open thread has the `copyId` of the entry it comes from. Show the state of the
-    entry only while the two are the same. A snapshot without one came from the VM.
-  - `onlyOnVm` on a read error means that only the VM has it, so offer to wake the VM instead of trying
-    again. The `reason` is `rejected`, because older apps cannot read an error with a new one.
-  - "Continue in cloud" wakes the VM. It is not possible once `disk` is `expired` or `not-found`.
-  - `problem` on the Cloud page names the action that the key lacks.
-  - Deleting such a thread calls `boat.deleteThreadCopy`.
-  - `boat.subscribeThreadCopies` has the newest 100 and `copyCount`. `boat.readThreadCopies` has all.
+- [x] **4.2 The app shows them.** `threadCopies.ts` in client-runtime makes the row, `copiedThreads.ts`
+      decides between the client's own messages and the copy, and `threadSends.ts` puts both into the
+      lists. On the web `threadCopyNotice.tsx` says what is wrong with a copy, `VmOnly.tsx` what only the
+      VM has, and `GoneThreadBar.tsx` takes the composer's place once the VM is gone.
+  - Not there yet: archived threads whose VM is away are missing in Settings, because that page asks
+    each connected machine. Deleting several threads at once leaves out those without a VM.
+  - 4.3 has its place under the last message, in `timelineFooter` of `ChatView.tsx`.
 
 - [ ] **4.3 The work that GitHub lacks.** Unpushed commits and uncommitted changes come home too, as
       another file next to the conversation, with a summary for the list. The user can get them as a

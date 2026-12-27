@@ -53,7 +53,7 @@ export function GoneThreadBar(props: {
         </span>
       </ReadOnlyComposerLead>
       <ReadOnlyComposerStatus role="status">
-        {[gt`Its cloud machine is gone`, notice?.title]
+        {[gt`Boat no longer has its machine`, notice?.title]
           .filter((part) => part !== undefined)
           .join(" · ")}
       </ReadOnlyComposerStatus>

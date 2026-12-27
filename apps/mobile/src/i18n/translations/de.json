@@ -3712,6 +3712,7 @@
   "84d2e00915e85ac4": "Der Autorisierungsnachweis für die Umgebung konnte nicht erstellt werden.",
   "bb92b468263bf828": "Der Autorisierungsschlüssel der Umgebung konnte nicht geladen werden.",
   "10a08bee0ec77b65": "Zeitüberschreitung beim Erneuern der Zugangsdaten der Umgebung.",
+  "903bb6fd89b585eb": "Die gespeicherte Kopie enthält keine früheren Runden.",
   "bca7b5c9233e65cf": "Ohne lokale Arbeit",
   "d5eb42e68839af77": [["commits", "plural", { "one": ["Mit ", ["commits"], " Commit"], "other": ["Mit ", ["commits"], " Commits"] }]],
   "c121eef95558e9fe": [["changes", "plural", { "one": ["Mit ", ["changes"], " Änderung"], "other": ["Mit ", ["changes"], " Änderungen"] }]],

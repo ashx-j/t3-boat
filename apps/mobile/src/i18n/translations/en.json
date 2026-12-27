@@ -3675,6 +3675,7 @@
   "84d2e00915e85ac4": "Could not create the environment authorization proof.",
   "bb92b468263bf828": "Could not load the environment authorization key.",
   "10a08bee0ec77b65": "Timed out renewing the environment credential.",
+  "903bb6fd89b585eb": "The saved copy has no earlier turns.",
   "bca7b5c9233e65cf": "Without local work",
   "d5eb42e68839af77": [["commits", "plural", { "one": ["With ", ["commits"], " commit"], "other": ["With ", ["commits"], " commits"] }]],
   "c121eef95558e9fe": [["changes", "plural", { "one": ["With ", ["changes"], " change"], "other": ["With ", ["changes"], " changes"] }]],

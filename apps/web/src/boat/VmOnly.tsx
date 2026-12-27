@@ -46,7 +46,7 @@ export function OnlyOnVm(props: {
       className={cn("inline-flex flex-wrap gap-x-2 text-xs text-muted-foreground", props.className)}
     >
       {power === "gone"
-        ? gt`Was only on the cloud machine, which no longer exists`
+        ? gt`Was only on the cloud machine, which Boat no longer has`
         : gt`Only on the cloud machine`}
       {/* A machine that failed can lose work, which the banner above the composer says first. */}
       {power === "gone" || power === "failed" ? null : (

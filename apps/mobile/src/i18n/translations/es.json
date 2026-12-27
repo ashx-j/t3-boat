@@ -3674,6 +3674,7 @@
   "84d2e00915e85ac4": "No se pudo crear la prueba de autorización del entorno.",
   "bb92b468263bf828": "No se pudo cargar la clave de autorización del entorno.",
   "10a08bee0ec77b65": "Se agotó el tiempo al renovar la credencial del entorno.",
+  "903bb6fd89b585eb": "La copia guardada no tiene turnos anteriores.",
   "bca7b5c9233e65cf": "Sin trabajo local",
   "d5eb42e68839af77": [["commits", "plural", { "one": ["Con ", ["commits"], " commit"], "other": ["Con ", ["commits"], " commits"] }]],
   "c121eef95558e9fe": [["changes", "plural", { "one": ["Con ", ["changes"], " cambio"], "other": ["Con ", ["changes"], " cambios"] }]],

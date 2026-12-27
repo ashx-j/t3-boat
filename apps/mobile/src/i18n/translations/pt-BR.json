@@ -3684,6 +3684,7 @@
   "84d2e00915e85ac4": "Não foi possível criar a prova de autorização do ambiente.",
   "bb92b468263bf828": "Não foi possível carregar a chave de autorização do ambiente.",
   "10a08bee0ec77b65": "Tempo esgotado ao renovar a credencial do ambiente.",
+  "903bb6fd89b585eb": "A cópia salva não tem turnos anteriores.",
   "bca7b5c9233e65cf": "Sem trabalho local",
   "d5eb42e68839af77": [["commits", "plural", { "one": ["Com ", ["commits"], " commit"], "other": ["Com ", ["commits"], " commits"] }]],
   "c121eef95558e9fe": [["changes", "plural", { "one": ["Com ", ["changes"], " alteração"], "other": ["Com ", ["changes"], " alterações"] }]],
