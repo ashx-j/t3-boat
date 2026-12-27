@@ -409,7 +409,8 @@ const keepAsking = (supervisor: Supervisor) =>
 const unsentMessageLimit = (supervisor: Supervisor) =>
   SubscriptionRef.changes(supervisor.state).pipe(
     Stream.map(({ sleep }) => {
-      if (sleep?.power !== "starting" && !isMachineResting(sleep)) return "wait";
+      if (sleep?.power === "starting") return "waking";
+      if (!isMachineResting(sleep)) return "wait";
       return sleep?.power === "failed" || sleep?.problem || sleep?.wakeProblem
         ? "failed"
         : "waking";

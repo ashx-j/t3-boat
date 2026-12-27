@@ -176,7 +176,10 @@ export const watch = Effect.gen(function* () {
       }
       const connects = now - (wokeAt.get(environmentId) ?? Number.NEGATIVE_INFINITY) < CONNECT_MS;
       yield* update(environmentId, (current) => ({
-        power: power === "awake" && connects ? "starting" : (power ?? current.power),
+        power:
+          power === "awake" && connects
+            ? "starting"
+            : (power ?? (current.power === "starting" && !connects ? "unknown" : current.power)),
         problem: answer.problem,
         // A wake that failed stays the news while the machine is off.
         wakeProblem: power === "awake" || power === "gone" ? null : current.wakeProblem,

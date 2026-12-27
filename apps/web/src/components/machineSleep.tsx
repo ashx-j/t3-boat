@@ -33,6 +33,7 @@ export function useWakeForThread(threadKey: string, environment: EnvironmentPres
   const wakesByTyping =
     environment?.connection.phase !== "connected" &&
     sleep !== undefined &&
+    sleep.power !== "failed" &&
     !isWaking(sleep) &&
     sleep.problem === null &&
     sleep.wakeProblem === null;
@@ -98,7 +99,7 @@ export function useMachineSleepBanner(
   const { power } = sleep;
   const problem = sleep.wakeProblem ?? sleep.problem;
   if (power === "unknown" && problem === null) return null;
-  if (power !== "unknown" && problem === null && isWaking(sleep)) {
+  if (power === "starting" || (power !== "unknown" && problem === null && isWaking(sleep))) {
     return {
       ...item,
       icon: <Spinner size="xs" aria-hidden="true" />,

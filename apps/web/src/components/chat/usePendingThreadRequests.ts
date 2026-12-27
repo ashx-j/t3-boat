@@ -304,12 +304,16 @@ export function usePendingThreadRequests(input: {
     composerRef,
     setThreadError,
   } = input;
-  const respondToThreadApproval = useOrchestrationCommand(threadEnvironment.respondToApproval, {
-    reportFailure: false,
-  });
-  const respondToThreadUserInput = useOrchestrationCommand(threadEnvironment.respondToUserInput, {
-    reportFailure: false,
-  });
+  const respondToThreadApproval = useOrchestrationCommand(
+    threadEnvironment.respondToApproval,
+    { reportFailure: false },
+    readCanOperateThreads,
+  );
+  const respondToThreadUserInput = useOrchestrationCommand(
+    threadEnvironment.respondToUserInput,
+    { reportFailure: false },
+    readCanOperateThreads,
+  );
   const dismissThreadUserInput = useAtomCommand(threadEnvironment.dismissUserInput, {
     reportFailure: false,
   });
