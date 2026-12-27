@@ -1,6 +1,7 @@
 import { useAtomValue } from "@effect/atom-react";
 import {
   cloudDraftEnvironmentId,
+  isCloudSetUp,
   isOnGitHub,
   selectCloudHost,
 } from "@t3tools/client-runtime/boat/cloud-draft";
@@ -44,7 +45,7 @@ export function useCloudMachine(input: {
   const templates = useAtomValue(
     templatesAtom(JSON.stringify(canOffer ? machines.map((machine) => machine.environmentId) : [])),
   );
-  const isSetUp = templates.some((template) => template?.status === "ready");
+  const isSetUp = templates.some(isCloudSetUp);
   const offered = useComposerDraftStore(
     (store) =>
       isSetUp &&
@@ -66,8 +67,7 @@ export function useCloudMachine(input: {
                     environmentId: machine.environmentId,
                     projectId,
                     isPrimary: machine.isPrimary,
-                    template: template?.status ?? null,
-                    outdated: template?.status === "ready" && template.outdated,
+                    template,
                   },
                 ];
           }),

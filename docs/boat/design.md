@@ -417,7 +417,39 @@ Proposed:
   desktop app in development does.
 - The template gets a copy later, through the same script, for threads that another machine starts. It
   needs no label with a hash, because the script on the VM says what it has.
-- Binaries are installed on the template once, by the user or by an agent.
+- Setup commands install the user's tools on the template. They are part of the machine's settings, one
+  command per line. T3 runs them at each setup, after its own installation and before it stops the VM,
+  as the user that agents run as. They never run on the user's machine. Threads that exist keep what they
+  have.
+- A command runs in an interactive login shell, because that is how T3 on a VM reads the `PATH` that
+  agents get. Installers add their folder to `~/.bashrc` or `~/.profile`, and the first of the two does
+  nothing in any other shell. Only the `PATH` gets through this way. Other variables belong in the Boat
+  environment. Each command has a shell of its own, so a `cd` does not reach the next one.
+- T3 stops at the first command that fails, and then deletes the new VM and keeps the template from
+  before. A typo so never takes cloud threads away. The page shows the command and its last lines. One
+  command gets 4 minutes, because Boat answers only at its end and Node's fetch gives up after 5.
+  All of them together get 20 minutes. They are the ones from the click on "Set up", not what the user
+  types while the VM starts.
+- The commands run as the user that T3 runs as, so they can break it. A line in `~/.profile` can end every
+  login shell, and then the commands after it end at once with a code that looks like success. A
+  command therefore counts only once its shell said that it ran. After the last one, T3 checks that such
+  a shell still works and has Boat's variables, that T3 and its service are there, and that T3 has no
+  identity, which every fork would share.
+- A new template also needs a stop that Boat completed without force. After a forced one, the disk is
+  from before the setup. If Boat does not say who the source of the agent files is, the setup fails
+  too, because a guess could end the sharing.
+- The template has a label with a checksum of the commands and the machine that ran them, so the page can
+  say that they changed since. A machine without commands says nothing about a template that another
+  one built. If that one sets up again, the tools are gone, because the commands are in the
+  settings of one machine. That is open until several machines share the setup in milestone 6.
+- Setup commands are no place for a secret. Boat keeps the output of a command for 24 hours, and also the
+  command line of each process that wrote something. T3 sends the user's command through standard
+  input, which Boat does not keep, but a program that the command starts can still show up there with its
+  arguments. Everybody with access to the Boat account can read that. The commands are also plain text
+  in T3's settings.
+- The text and the output of a command that failed go only to clients that may change settings, and never
+  to an agent. An installer can print a variable of the Boat environment that no command names. All others
+  see the exit code.
 - Environment variables go into Boat's environment, which puts them on every VM. T3 never copies
   a variable from the user's machine by itself, because it cannot tell which ones are secrets.
 - A check runs a cheap agent thread on the template, walks every skill and MCP server, and lists

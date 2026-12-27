@@ -1530,8 +1530,12 @@ export const CloudSpeechCredentials = Schema.Struct({
   elevenlabs: CloudSpeechCredential,
 });
 
+const BoatSetupCommands = TrimmedString.check(Schema.isMaxLength(20_000));
+
 export const BoatSettings = Schema.Struct({
   apiKey: SettingsSecretValue.pipe(Schema.withDecodingDefault(Effect.succeed(""))),
+  /** One shell command per line. They install the user's tools on the template at each setup. */
+  setupCommands: BoatSetupCommands.pipe(Schema.withDecodingDefault(Effect.succeed(""))),
 });
 
 export const CodexMcpToolApproval = Schema.Struct({
@@ -1598,7 +1602,7 @@ export const ServerSettings = Schema.Struct({
     ),
   ),
   /** The user's account on boat.dev, where cloud threads run. */
-  boat: BoatSettings.pipe(Schema.withDecodingDefault(Effect.succeed({ apiKey: "" }))),
+  boat: BoatSettings.pipe(Schema.withDecodingDefault(Effect.succeed({}))),
   speechModelId: Schema.String.pipe(
     Schema.withDecodingDefault(Effect.succeed("handy-computer/parakeet-unified-en-0.6b-gguf")),
   ),
@@ -2415,7 +2419,12 @@ export const ServerSettingsPatch = Schema.Struct({
       elevenlabs: Schema.optionalKey(SettingsSecretValue),
     }),
   ),
-  boat: Schema.optionalKey(Schema.Struct({ apiKey: Schema.optionalKey(SettingsSecretValue) })),
+  boat: Schema.optionalKey(
+    Schema.Struct({
+      apiKey: Schema.optionalKey(SettingsSecretValue),
+      setupCommands: Schema.optionalKey(BoatSetupCommands),
+    }),
+  ),
   speechModelId: Schema.optionalKey(Schema.String),
   speechAcceleration: Schema.optionalKey(SpeechAcceleration),
   speechModelUnloadTimeout: Schema.optionalKey(SpeechModelUnloadTimeout),

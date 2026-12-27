@@ -275,8 +275,9 @@ design.md has the decisions under "Agent files and tools".
 
 - **5.3** moved to milestone 6.
 
-- [ ] **5.4 Setup commands.** A list of commands that install the user's tools on the template, run at
-      each setup.
+- [x] **5.4 Setup commands.** `BoatTemplateVm.ts` runs the commands from `boat.setupCommands` at each
+      setup, and `setupCommands.ts` has the shell and the checksum. `SetupCommands.tsx` in
+      `apps/web/src/boat/` has the field and shows a command that failed.
 
 - [ ] **5.5 The check.** A cheap agent thread on a fork walks every skill and MCP server and lists what
       is missing.

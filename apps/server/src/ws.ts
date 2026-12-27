@@ -4505,7 +4505,9 @@ const layerWsRpc = (
           [WS_METHODS.boatAccount]: (input) => boatAccount.read(input),
           [WS_METHODS.boatSubscribe]: () =>
             Stream.zipLatestAll(
-              boatTemplateVm.changes,
+              currentSession.scopes.includes(AuthSettingsWriteScope)
+                ? boatTemplateVm.changesWithCommands
+                : boatTemplateVm.changes,
               boatThreadSends.changes,
               agentFiles.problems,
             ).pipe(
