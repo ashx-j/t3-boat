@@ -119,7 +119,7 @@ function ThreadWorkLine(props: {
   );
   // A machine that failed can lose work, which the banner above the composer says first.
   const canWake = action === "wake" && sleep?.power !== "failed" && !(sleep && isWaking(sleep));
-  const hasDetails = work.state === "none" && work.leftOut.some(({ paths }) => paths.length > 0);
+  const hasDetails = work.leftOut.some(({ paths }) => paths.length > 0);
   const amount = threadWorkAmount(work, m);
   const label =
     action === "lost"

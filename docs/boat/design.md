@@ -841,8 +841,8 @@ Decided:
 - Settling, snoozing or undoing it wakes no VM. The change waits on the client and shows at once, also when
   the client knows the thread only from its copy. The VM gets it at its next connection, unless the
   thread did something after the time of the copy. A thread with an open question wakes its VM for it,
-  because only the VM can close the question. A snooze right after an unsettle wakes it too, because only
-  one change can wait.
+  because only the VM can close the question. Only one change can wait, so a second one that cannot take
+  its place, such as a snooze after an unsettle, wakes the VM. The VM then gets both in order.
 - The page of such a thread is the normal one with its composer. It says nothing about the copy unless
   the copy may be old or lacks something that the reader would look for. What only the VM has says so
   where it would be, with the way to wake the VM.
@@ -966,8 +966,11 @@ Proposed:
   the VM's T3 Code is too old to tell. The line hides while the VM is connected, because the numbers are
   from its last stop.
 - The button makes the branch in the project that the thread was sent from. With other checkouts of the
-  same repository on connected machines, the user can pick one. The panel shows the repository, because
+  same repository on connected machines, the user can pick one. The panel names the project and its
+  machine. It shows the repository too, because
   the VM names it, and says that nobody checked the work.
+- After that the line names the branch, on the client that made it, until newer work arrives. T3 does not
+  look whether the user pushed it.
 - When only the VM has the work, the line offers to wake it instead. A failed VM can lose work on a wake,
   so there the notice above the message box offers the restart. When the VM is gone, the line says what
   was only there.
