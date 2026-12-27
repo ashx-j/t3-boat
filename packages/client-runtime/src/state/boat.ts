@@ -109,6 +109,22 @@ export function createBoatEnvironmentAtoms<R, E>(
       label: "environment-data:boat:read-thread-vms",
       tag: WS_METHODS.boatReadThreadVms,
     }),
+    /** The newest finished threads whose text this environment keeps, and how much Boat said about them. */
+    threadCopies: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
+      label: "environment-data:boat:thread-copies",
+      tag: WS_METHODS.boatSubscribeThreadCopies,
+      idleTtlMs: 0,
+    }),
+    /** All of them, for an environment that has more than `threadCopies` lists. */
+    allThreadCopies: createEnvironmentRpcQueryAtomFamily(runtime, {
+      label: "environment-data:boat:all-thread-copies",
+      tag: WS_METHODS.boatReadThreadCopies,
+      staleTimeMs: Number.POSITIVE_INFINITY,
+    }),
+    deleteThreadCopy: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:boat:delete-thread-copy",
+      tag: WS_METHODS.boatDeleteThreadCopy,
+    }),
     /** What GitHub lacks of a draft's base. Runs Git, so only for a draft that goes to Cloud, on each mount. */
     localWork: createEnvironmentRpcQueryAtomFamily(runtime, {
       label: "environment-data:boat:local-work",

@@ -10,6 +10,7 @@ import {
 import { useContext } from "react";
 
 import { type ComposerThreadTarget, useComposerDraftStore } from "../../composerDraftStore";
+import { isCopyOnlyAtom } from "../../boat/threadSends";
 import { awaitSleepingMachine } from "../../state/machineSleep";
 import { environmentThreadShells, sentThreads, threadEnvironment } from "../../state/threads";
 import { useOrchestrationCommand } from "../../state/use-orchestration-command";
@@ -35,6 +36,7 @@ export function useApplyThreadModelPick() {
     if (pick.instanceId !== thread.modelSelection.instanceId) return;
     // The next message takes the pick along if the machine cannot be woken now, or has no thread yet.
     if (registry.get(sentThreads.standsInAtom(target.environmentId)) !== null) return;
+    if (registry.get(isCopyOnlyAtom(target.environmentId))) return;
     if ((await awaitSleepingMachine(target.environmentId)) !== null) return;
     const result = await setModelSelection({
       environmentId: target.environmentId,

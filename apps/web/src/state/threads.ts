@@ -4,8 +4,10 @@ import {
   type EnvironmentCatalogState,
   enabledEnvironmentIds,
 } from "@t3tools/client-runtime/state/connections";
+import { createCopiedThreadAtoms } from "@t3tools/client-runtime/boat/copied-threads";
 import { createSentThreadAtoms } from "@t3tools/client-runtime/boat/thread-sends";
 import { arrayElementsEqual } from "@t3tools/client-runtime/state/entities";
+import { createPeerLinkEnvironmentAtoms } from "@t3tools/client-runtime/state/peerLinks";
 import {
   createEnvironmentThreadDetailAtoms,
   createEnvironmentThreadShellAtoms,
@@ -46,12 +48,22 @@ export const olderSettledThreads = createOlderSettledThreadAtoms(
   connectionAtomRuntime,
   environmentShell.stateAtom,
 );
-export const threadEnvironment = createThreadEnvironmentAtoms(
+const threadCommands = createThreadEnvironmentAtoms(
   connectionAtomRuntime,
   threadFamilies.snapshotAtom,
   environmentShell.commandHistoryAtom,
 );
-const environmentThreads = createEnvironmentThreadStateAtoms(connectionAtomRuntime);
+const environmentThreads = createCopiedThreadAtoms({
+  copyAtom: threadSends.copyAtom,
+  connectionStateAtom: threadSends.connectionStateAtom,
+  stateAtom: createEnvironmentThreadStateAtoms(connectionAtomRuntime).stateAtom,
+  peerLinks: createPeerLinkEnvironmentAtoms(connectionAtomRuntime),
+});
+export const openThreadCopyAtom = environmentThreads.openCopyAtom;
+export const threadEnvironment = {
+  ...threadCommands,
+  loadEarlierHistory: environmentThreads.loadsEarlierHistory(threadCommands.loadEarlierHistory),
+};
 export const environmentThreadStateAtom = environmentThreads.stateAtom;
 export const environmentThreadDetails = createEnvironmentThreadDetailAtoms(
   environmentThreads.stateAtom,

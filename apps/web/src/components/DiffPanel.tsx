@@ -82,6 +82,7 @@ import {
   withNewFilesFolded,
 } from "../lib/diffCollapse";
 import { LIVE_REFRESH_MIN_INTERVAL_MS, useLiveRefresh } from "../hooks/useLiveRefresh";
+import { OnlyOnVm, useIsOnlyOnVm } from "../boat/VmOnly";
 import {
   useProject,
   useThreadCheckpointSummaries,
@@ -335,6 +336,7 @@ export default function DiffPanel({
   const panelThreadRef =
     threadRef ??
     (draftThread ? scopeThreadRef(draftThread.environmentId, draftThread.threadId) : null);
+  const isOnlyOnVm = useIsOnlyOnVm(activeThread?.environmentId ?? null);
   const fileAccess = useFilesystemReadAccess(activeThread?.environmentId ?? null, messages);
   const { canReadFiles } = fileAccess;
   const activeProjectId = activeThread?.projectId ?? null;
@@ -1960,6 +1962,10 @@ export default function DiffPanel({
       {!activeThread ? (
         <div className="flex flex-1 items-center justify-center px-5 text-center text-xs text-muted-foreground/70">
           <T>Select a thread to inspect turn diffs.</T>
+        </div>
+      ) : isOnlyOnVm && !renderablePatch ? (
+        <div className="flex flex-1 items-center justify-center px-5 text-center">
+          <OnlyOnVm environmentId={activeThread.environmentId} />
         </div>
       ) : !isGitRepo && !hasRepositoryChanges && !toolCallSelection ? (
         <div className="flex flex-1 items-center justify-center px-5 text-center text-xs text-muted-foreground/70">

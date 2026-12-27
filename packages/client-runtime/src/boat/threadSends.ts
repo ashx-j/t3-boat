@@ -10,8 +10,6 @@ import type {
   OrchestrationV2ThreadFamily,
   OrchestrationV2ThreadShell,
 } from "@t3tools/contracts/orchestrationV2";
-import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
-import { DEFAULT_RUNTIME_MODE } from "@t3tools/contracts/providerPolicy";
 import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
@@ -32,6 +30,14 @@ import { boatProblemText } from "../state/boat.ts";
 import { type EnvironmentCatalogState, enabledEnvironmentIds } from "../state/connections.ts";
 import { sameData } from "../state/sameData.ts";
 import type { EnvironmentShellState } from "../state/shell.ts";
+import { NO_MODEL, standInShell } from "./standInShell.ts";
+import {
+  type CloudThreadCopies,
+  isNewerThanCopy,
+  projectOfCopy,
+  sleepOfCopy,
+  withThreadCopy,
+} from "./threadCopies.ts";
 import { isThreadMachine } from "./threadMachines.ts";
 
 export interface CloudThreadSend {
@@ -47,10 +53,6 @@ interface MessageStart extends Pick<BoatThreadSend, "threadId" | "attachments" |
 const isThreadVmError = Schema.is(BoatThreadVmError);
 const NO_SENDS: ReadonlyMap<EnvironmentId, CloudThreadSend> = new Map();
 const LABEL = "Cloud";
-const NO_MODEL: ModelSelection = {
-  instanceId: ProviderInstanceId.make("unknown"),
-  model: "unknown",
-};
 const EMPTY_SNAPSHOT: OrchestrationV2ShellSnapshot = {
   schemaVersion: 1,
   snapshotSequence: 0,
@@ -85,61 +87,43 @@ function unpairedEntry(environmentId: EnvironmentId): ConnectionCatalogEntry {
   return entry;
 }
 
+/** The connection to a VM that Boat no longer has, whatever this client knew of it before. */
+const withoutMachine = (state: SupervisorConnectionState): SupervisorConnectionState =>
+  state.phase === "connected" || state.sleep?.power === "gone"
+    ? state
+    : {
+        ...state,
+        sleep: { power: "gone", problem: null, wakeProblem: null, wakeRequest: null },
+      };
+
 /** The thread before its VM lists it, as the VM will. */
 function threadShellOf(
-  { group, projectId, state, threadId, title, ...send }: BoatThreadSend,
+  send: BoatThreadSend,
   isBusy: boolean,
   modelSelection: ModelSelection,
 ): OrchestrationV2ThreadShell {
   const createdAt = DateTime.makeUnsafe(send.createdAt);
-  const failed = state.phase === "failed";
+  const failed = send.state.phase === "failed";
   return {
-    createdBy: "user",
-    creationSource: "web",
-    id: threadId,
-    projectId,
-    title,
-    providerInstanceId: modelSelection.instanceId,
-    modelSelection,
-    runtimeMode: send.runtimeMode ?? DEFAULT_RUNTIME_MODE,
-    interactionMode: "default",
-    branch: null,
-    worktreePath: null,
-    ...(group === null ? {} : { group }),
-    lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: threadId },
-    forkedFrom: null,
-    activeProviderThreadId: null,
+    ...standInShell({ ...send, createdAt, modelSelection }),
     // Only a run can show as failed. Without a time it stays so after the user has seen it.
-    latestRunId: failed ? RunId.make(`boat-send:${threadId}`) : null,
-    latestRunCompletedAt: null,
-    activeRunId: null,
+    latestRunId: failed ? RunId.make(`boat-send:${send.threadId}`) : null,
     ...(isBusy ? { activityRunStatus: "preparing" as const, activityRunStartedAt: createdAt } : {}),
     status: failed ? "failed" : isBusy ? "preparing" : "idle",
-    pendingRuntimeRequest: null,
-    latestVisibleMessage: null,
-    latestUserMessageAt: createdAt,
-    hasActionableProposedPlan: false,
-    pendingBackgroundTasks: [],
-    providerInstanceHistory: [],
-    itemCount: 0,
-    visibleItemCount: 0,
-    createdAt,
-    updatedAt: createdAt,
-    archivedAt: null,
-    settledOverride: null,
-    settledAt: null,
-    deletedAt: null,
   };
 }
 
 /**
  * The first messages that the user's machines keep for VMs, and the given catalog, connections and
- * snapshots with those VMs added. A VM that this client has not paired with is then in every list
- * like one that is not connected.
+ * snapshots with those VMs and the VMs of finished threads added. A VM that this client has not
+ * paired with is then in every list like one that is not connected.
  */
 export function createThreadSendAtoms<E>(input: {
   readonly catalogValueAtom: Atom.Atom<EnvironmentCatalogState>;
   readonly sendsAtom: (hostId: EnvironmentId) => Atom.Atom<ReadonlyArray<BoatThreadSend>>;
+  readonly copiesAtom: Atom.Atom<CloudThreadCopies>;
+  /** The threads that the user deleted here. A machine that was not connected then still lists them. */
+  readonly deletedAtom: Atom.Atom<ReadonlyArray<ThreadId>>;
   readonly snapshotAtom: (
     environmentId: EnvironmentId,
   ) => Atom.Atom<OrchestrationV2ShellSnapshot | null>;
@@ -153,10 +137,12 @@ export function createThreadSendAtoms<E>(input: {
     const previous =
       Option.getOrNull(get.self<ReadonlyMap<EnvironmentId, CloudThreadSend>>()) ?? NO_SENDS;
     const catalog = get(input.catalogValueAtom);
+    const deleted = get(input.deletedAtom);
     const next = new Map<EnvironmentId, CloudThreadSend>();
     for (const hostId of enabledEnvironmentIds(catalog)) {
       if (isThreadMachine(catalog.entries.get(hostId))) continue;
       for (const send of get(input.sendsAtom(hostId))) {
+        if (deleted.includes(send.threadId)) continue;
         const before = previous.get(send.environmentId);
         next.set(
           send.environmentId,
@@ -173,6 +159,35 @@ export function createThreadSendAtoms<E>(input: {
     Atom.make((get) => get(sendsAtom).get(environmentId) ?? null),
   );
 
+  const copiesAtom = Atom.make((get): CloudThreadCopies => {
+    const copies = get(input.copiesAtom);
+    const deleted = get(input.deletedAtom);
+    const kept = [...copies].filter(([, { copy }]) => !deleted.includes(copy.threadId));
+    return kept.length === copies.size ? copies : new Map(kept);
+  }).pipe(Atom.withLabel("boat-listed-copies"));
+
+  /** The copy of the VM's thread on one of the user's machines. */
+  const copyAtom = Atom.family((environmentId: EnvironmentId) =>
+    Atom.make((get) => get(copiesAtom).get(environmentId) ?? null),
+  );
+
+  /** The user's machine that takes care of the VM. */
+  const hostAtom = Atom.family((environmentId: EnvironmentId) =>
+    Atom.make(
+      (get) => (get(sendAtom(environmentId)) ?? get(copyAtom(environmentId)))?.hostId ?? null,
+    ),
+  );
+
+  /** The machine to pair with the VM through. Null while the VM has no thread, or never comes back. */
+  const pairingHostAtom = Atom.family((environmentId: EnvironmentId) =>
+    Atom.make((get) => {
+      const phase = get(sendAtom(environmentId))?.send.state.phase;
+      const disk = get(copyAtom(environmentId))?.copy.disk ?? null;
+      const canWake = phase === undefined || phase === "sent";
+      return canWake && (disk === null || disk === "kept") ? get(hostAtom(environmentId)) : null;
+    }),
+  );
+
   /** The VM that has the thread or will get it. Another one than before after a retry on a new VM. */
   const vmOfThreadAtom = Atom.family((threadId: ThreadId) =>
     Atom.make((get) => {
@@ -185,7 +200,9 @@ export function createThreadSendAtoms<E>(input: {
 
   const catalogValueAtom = Atom.make((get): EnvironmentCatalogState => {
     const catalog = get(input.catalogValueAtom);
-    const unpaired = [...get(sendsAtom).keys()].filter((id) => !catalog.entries.has(id));
+    const unpaired = [...get(sendsAtom).keys(), ...get(copiesAtom).keys()].filter(
+      (id) => !catalog.entries.has(id),
+    );
     if (unpaired.length === 0) return catalog;
     const entries = new Map(catalog.entries);
     for (const environmentId of unpaired) entries.set(environmentId, unpairedEntry(environmentId));
@@ -198,28 +215,44 @@ export function createThreadSendAtoms<E>(input: {
   const connectionStateAtom = Atom.family((environmentId: EnvironmentId) =>
     Atom.make((get): AsyncResult.AsyncResult<SupervisorConnectionState, E> => {
       const phase = get(sendAtom(environmentId))?.send.state.phase;
-      if (phase === undefined || get(isPairedAtom(environmentId))) {
-        return get(input.connectionStateAtom(environmentId));
+      const copy = get(copyAtom(environmentId))?.copy;
+      const isGone = copy !== undefined && copy.disk !== "kept";
+      if ((phase === undefined && copy === undefined) || get(isPairedAtom(environmentId))) {
+        const state = get(input.connectionStateAtom(environmentId));
+        return isGone && AsyncResult.isSuccess(state)
+          ? AsyncResult.success(withoutMachine(state.value))
+          : state;
       }
-      return AsyncResult.success({
+      const state = {
         ...AVAILABLE_CONNECTION_STATE,
         desired: true,
         phase: "connecting",
-        // Until the VM has the thread, there is nothing to wake it for.
-        ...(phase === "sent" ? { sleep: get(input.sleepAtom(environmentId)) } : {}),
+      } satisfies SupervisorConnectionState;
+      if (isGone) return AsyncResult.success(withoutMachine(state));
+      // Until the VM has the thread, there is nothing to wake it for.
+      if (phase !== undefined && phase !== "sent") return AsyncResult.success(state);
+      const sleep = get(input.sleepAtom(environmentId));
+      return AsyncResult.success({
+        ...state,
+        sleep:
+          sleep.power === "unknown" && copy !== undefined
+            ? { ...sleep, power: sleepOfCopy(copy) }
+            : sleep,
       });
     }).pipe(Atom.withLabel(`boat-sends-connection:${environmentId}`)),
   );
 
-  /** The project on the machine that keeps the message. It has the same id on the VM. */
+  /** The project on the machine that keeps the thread. It has the same id on the VM. */
   const projectAtom = Atom.family((environmentId: EnvironmentId) =>
     Atom.make((get) => {
-      const entry = get(sendAtom(environmentId));
-      return entry === null
-        ? null
-        : (get(input.snapshotAtom(entry.hostId))?.projects.find(
-            ({ id }) => id === entry.send.projectId,
-          ) ?? null);
+      const hostId = get(hostAtom(environmentId));
+      const copy = get(copyAtom(environmentId))?.copy;
+      const projectId = get(sendAtom(environmentId))?.send.projectId ?? copy?.projectId;
+      if (hostId === null || projectId === undefined) return null;
+      return (
+        get(input.snapshotAtom(hostId))?.projects.find(({ id }) => id === projectId) ??
+        (copy === undefined || copy.archivedAt ? null : projectOfCopy(copy))
+      );
     }),
   );
 
@@ -237,6 +270,10 @@ export function createThreadSendAtoms<E>(input: {
   return {
     sendsAtom,
     sendAtom,
+    copiesAtom,
+    copyAtom,
+    hostAtom,
+    pairingHostAtom,
     vmOfThreadAtom,
     catalogValueAtom,
     connectionStateAtom,
@@ -245,7 +282,10 @@ export function createThreadSendAtoms<E>(input: {
   };
 }
 
-/** Shows each first message as its thread, until the VM's own list has that thread. */
+/**
+ * Shows each first message as its thread, until the VM's own list has that thread, and each finished
+ * thread with what its copy knows, unless its VM is connected or this client saw it later.
+ */
 export function createSentThreadAtoms<E>(input: {
   readonly sends: ReturnType<typeof createThreadSendAtoms<E>>;
   readonly snapshotAtom: (
@@ -295,11 +335,12 @@ export function createSentThreadAtoms<E>(input: {
     }),
   );
 
-  /** Whether the VM has the thread and this client was never connected to it. */
+  /** Whether the VM has the thread, and this client has neither been connected to it nor a copy. */
   const isFirstConnectionAtom = Atom.family((environmentId: EnvironmentId) =>
     Atom.make(
       (get) =>
         get(sends.sendAtom(environmentId))?.send.state.phase === "sent" &&
+        get(sends.copyAtom(environmentId)) === null &&
         get(input.snapshotAtom(environmentId)) === null,
     ),
   );
@@ -320,12 +361,22 @@ export function createSentThreadAtoms<E>(input: {
     }).pipe(Atom.withLabel(`boat-send-message:${environmentId}`)),
   );
 
+  const isListedAtom = Atom.family((environmentId: EnvironmentId) =>
+    Atom.make((get) => {
+      const threadId = get(sends.copyAtom(environmentId))?.copy.threadId;
+      return get(input.snapshotAtom(environmentId))?.threads.some(({ id }) => id === threadId);
+    }),
+  );
+
   /** The threads that their VMs list or have listed. */
-  const arrivedIdsAtom = Atom.make((get) =>
-    [...get(sends.sendsAtom).values()].flatMap(({ send }) =>
+  const arrivedIdsAtom = Atom.make((get) => [
+    ...[...get(sends.sendsAtom).values()].flatMap(({ send }) =>
       get(standInAtom(send.environmentId)) === "arrived" ? [send.threadId] : [],
     ),
-  );
+    ...[...get(sends.copiesAtom).values()].flatMap(({ copy }) =>
+      get(isListedAtom(copy.environmentId)) ? [copy.threadId] : [],
+    ),
+  ]);
 
   const threadShellAtom = Atom.family((environmentId: EnvironmentId) =>
     Atom.make((get) => {
@@ -353,18 +404,87 @@ export function createSentThreadAtoms<E>(input: {
     }),
   );
 
+  /** The thread's row with its copy. Null when no copy counts, `archived` when it has no row. */
+  const copiedShellAtom = Atom.family((environmentId: EnvironmentId) =>
+    Atom.make((get) => {
+      const copy = get(sends.copyAtom(environmentId))?.copy;
+      if (copy === undefined) return null;
+      const snapshot = get(input.snapshotAtom(environmentId));
+      const row =
+        snapshot?.threads.find(({ id }) => id === copy.threadId) ??
+        get(threadShellAtom(environmentId));
+      if (row !== null && row.id !== copy.threadId) return null;
+      if (copy.archivedAt && (row === null || !isNewerThanCopy(row, copy))) return "archived";
+      // The VM once listed it, and then the user archived, settled or deleted it there.
+      const isPutAway =
+        row === null && snapshot !== null && get(input.arrivedAtom).includes(copy.threadId);
+      return isPutAway
+        ? null
+        : withThreadCopy(
+            row,
+            copy,
+            get(sends.projectAtom(environmentId))?.defaultModelSelection ?? undefined,
+          );
+    }),
+  );
+
+  /** Whether this client shows a VM's threads without the VM, so that it alone knows what the user reads. */
+  const isAwayAtom = Atom.family((environmentId: EnvironmentId) =>
+    Atom.make(
+      (get) =>
+        isThreadMachine(get(sends.catalogValueAtom).entries.get(environmentId)) &&
+        get(input.shellStatusAtom(environmentId)) !== "live",
+    ),
+  );
+
   const snapshotAtom = Atom.family((environmentId: EnvironmentId) =>
     Atom.make((get): OrchestrationV2ShellSnapshot | null => {
       const snapshot = get(input.snapshotAtom(environmentId));
-      const thread = get(threadShellAtom(environmentId));
-      if (thread === null) return snapshot;
+      const isAway = get(isAwayAtom(environmentId));
+      const copied = isAway ? get(copiedShellAtom(environmentId)) : null;
+      const thread =
+        copied === null || copied === "archived" ? get(threadShellAtom(environmentId)) : copied;
+      if (!isAway && thread === null) return snapshot;
+      const copiedId = get(sends.copyAtom(environmentId))?.copy.threadId;
+      const threads = [
+        ...(snapshot?.threads.filter(({ id }) => id !== thread?.id) ?? []),
+        ...(thread === null ? [] : [thread]),
+      ].filter(({ id }) => copied !== "archived" || id !== copiedId);
+      if (snapshot === null && threads.length === 0) return null;
       return {
         ...EMPTY_SNAPSHOT,
         ...snapshot,
-        threads: [...(snapshot?.threads ?? []), thread],
+        // Where the last visit is absent, the client keeps its own, so reading here marks as read.
+        threads: isAway ? threads.map(({ lastVisitedAt: _, ...shell }) => shell) : threads,
       };
     }).pipe(Atom.withLabel(`boat-sent-threads:${environmentId}`)),
   );
+
+  /** The last visits that the rows of VMs without a connection leave out. */
+  const visitsAtom = Atom.make((get) =>
+    [...get(sends.catalogValueAtom).entries.keys()].flatMap((environmentId) => {
+      if (!get(isAwayAtom(environmentId))) return [];
+      const copy = get(sends.copyAtom(environmentId))?.copy;
+      return [
+        ...(get(input.snapshotAtom(environmentId))?.threads ?? []).map((row) => ({
+          threadId: row.id,
+          visitedAt: row.lastVisitedAt ? DateTime.formatIso(row.lastVisitedAt) : null,
+          endedAt: row.latestRunCompletedAt ? DateTime.formatIso(row.latestRunCompletedAt) : null,
+        })),
+        ...(copy === undefined
+          ? []
+          : [
+              {
+                threadId: copy.threadId,
+                visitedAt: copy.lastVisitedAt ?? null,
+                endedAt: copy.endedAt,
+              },
+            ]),
+      ].flatMap(({ visitedAt, ...visit }) =>
+        visitedAt === null ? [] : [{ environmentId, visitedAt, ...visit }],
+      );
+    }),
+  ).pipe(Atom.withLabel("boat-thread-visits"));
 
   /** A thread that still starts says so, and not how the connection to its new VM is. */
   const withoutStartingVms = (
@@ -386,6 +506,7 @@ export function createSentThreadAtoms<E>(input: {
     messageStartAtom,
     arrivedIdsAtom,
     snapshotAtom,
+    visitsAtom,
     withoutStartingVms,
   };
 }

@@ -28,7 +28,8 @@ import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { type M, getMessages, useMessages, msg, part, plural } from "gt-react";
 import { useRouter } from "@tanstack/react-router";
 
-import { isOnThreadVm, readUnsentSend } from "../boat/threadSends";
+import { deleteThreadCopies, forgetThreadVm } from "../boat/deleteCloudThread";
+import { isMachineGone, isOnThreadVm, readUnsentSend } from "../boat/threadSends";
 import { getFallbackThreadIdAfterDelete, pinOrderKeyBetween } from "../components/Sidebar.logic";
 import { useComposerDraftStore } from "../composerDraftStore";
 import { environmentSession, readEnvironmentScope } from "../state/session";
@@ -562,7 +563,36 @@ export function useThreadActions() {
     return archiveResult;
   };
 
+  /** Its VM is gone, so only the user's own machines still have the thread. */
+  const deleteGoneThread = async (target: ScopedThreadRef) => {
+    const deleted = await deleteThreadCopies(target);
+    if (deleted._tag === "Failure") return deleted;
+    const openThread = getCurrentRouteThreadRef();
+    if (openThread !== null && scopedThreadKey(openThread) === scopedThreadKey(target)) {
+      await navigateAfterThreadDeletion(() => router.navigate({ to: "/", replace: true }));
+    }
+    await forgetThreadVm(target);
+    expireThreadUndos(target, [...LIST_PLACEMENT_UNDO_KINDS, "archive"]);
+    releaseComposerDraftUploads(target);
+    clearComposerDraftForThread(target);
+    clearTerminalUiState(target);
+    clearDeletedThreadPanelState(target);
+    return deleted;
+  };
+
   const deleteThread = async (
+    target: ScopedThreadRef,
+    opts: { deletedThreadKeys?: ReadonlySet<string> } = {},
+  ) => {
+    if (isMachineGone(target.environmentId)) return deleteGoneThread(target);
+    const result = await deleteFromMachine(target, opts);
+    if (result._tag === "Success" && isOnThreadVm(target.environmentId)) {
+      await deleteThreadCopies(target);
+    }
+    return result;
+  };
+
+  const deleteFromMachine = async (
     target: ScopedThreadRef,
     opts: { deletedThreadKeys?: ReadonlySet<string> } = {},
   ) => {
@@ -1281,7 +1311,9 @@ export function useThreadActions() {
   };
 
   const confirmAndDeleteThread = async (target: ScopedThreadRef, knownTitle?: string) => {
-    const permissionFailure = threadOperationFailure(target, m);
+    const permissionFailure = isMachineGone(target.environmentId)
+      ? null
+      : threadOperationFailure(target, m);
     if (permissionFailure) return permissionFailure;
     const localApi = readLocalApi();
     const resolved = resolveThreadTarget(target);

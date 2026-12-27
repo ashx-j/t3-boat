@@ -1,11 +1,12 @@
 import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
-import type { BoatThreadSend } from "@t3tools/contracts/boat";
+import type { BoatThreadCopy, BoatThreadSend } from "@t3tools/contracts/boat";
 import type {
   OrchestrationV2ShellSnapshot,
   OrchestrationV2ThreadFamily,
   OrchestrationV2ThreadShell,
 } from "@t3tools/contracts/orchestrationV2";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
@@ -21,6 +22,8 @@ import {
 } from "../connection/model.ts";
 import type { EnvironmentCatalogState } from "../state/connections.ts";
 import type { EnvironmentShellState } from "../state/shell.ts";
+import { v2ThreadShell } from "../state/orchestrationV2TestFixtures.ts";
+import type { CloudThreadCopies } from "./threadCopies.ts";
 import { createSentThreadAtoms, createThreadSendAtoms } from "./threadSends.ts";
 import { isThreadMachine } from "./threadMachines.ts";
 
@@ -59,7 +62,32 @@ const send = (state: BoatThreadSend["state"]): BoatThreadSend => ({
 const sent = send({ phase: "sent", sentAt: "2026-01-01T00:01:00.000Z" });
 const delivering = send({ phase: "delivering" });
 
-const listOf = (...threads: ReadonlyArray<Pick<OrchestrationV2ThreadShell, "id">>) =>
+const copy: BoatThreadCopy = {
+  environmentId: vmId,
+  threadId,
+  copyId: "copy-1",
+  title: "Fix the build",
+  projectId,
+  projectTitle: "App",
+  repository: "me/app",
+  outcome: "completed",
+  needsAnswer: false,
+  endedAt: "2026-01-01T01:00:00.000Z",
+  savedAt: "2026-01-01T01:10:00.000Z",
+  missing: [],
+  freshness: "current",
+  unknownBecause: null,
+  disk: "kept",
+  diskKeptUntil: null,
+};
+const copiesOf = (change: Partial<BoatThreadCopy> = {}): CloudThreadCopies =>
+  new Map([[vmId, { hostId, copy: { ...copy, ...change }, askedAt: copy.savedAt }]]);
+
+const listOf = (
+  ...threads: ReadonlyArray<
+    Pick<OrchestrationV2ThreadShell, "id"> & Partial<OrchestrationV2ThreadShell>
+  >
+) =>
   ({
     schemaVersion: 1,
     snapshotSequence: 1,
@@ -77,6 +105,8 @@ function setUp() {
   const sendsAtom = Atom.make<ReadonlyArray<BoatThreadSend>>([]);
   const listAtom = Atom.make<OrchestrationV2ShellSnapshot | null>(null);
   const statusAtom = Atom.make<EnvironmentShellState["status"]>("empty");
+  const copiesAtom = Atom.make<CloudThreadCopies>(new Map());
+  const deletedAtom = Atom.make<ReadonlyArray<ThreadId>>([]);
   const familyAtom = Atom.make<AsyncResult.AsyncResult<OrchestrationV2ThreadFamily>>(
     AsyncResult.initial(true),
   );
@@ -95,6 +125,8 @@ function setUp() {
   const sends = createThreadSendAtoms({
     catalogValueAtom: catalogAtom,
     sendsAtom: () => sendsAtom,
+    copiesAtom,
+    deletedAtom,
     snapshotAtom,
     connectionStateAtom: () => connectionAtom,
     sleepAtom: () => sleepAtom,
@@ -112,7 +144,22 @@ function setUp() {
     registry,
     sends,
     set: registry.set.bind(registry),
-    atoms: { catalogAtom, sendsAtom, listAtom, statusAtom, familyAtom, arrivedAtom, sleepAtom },
+    atoms: {
+      catalogAtom,
+      sendsAtom,
+      copiesAtom,
+      deletedAtom,
+      listAtom,
+      statusAtom,
+      familyAtom,
+      arrivedAtom,
+      sleepAtom,
+    },
+    threads: () => registry.get(threads.snapshotAtom(vmId))?.threads ?? [],
+    power: () => {
+      const state = registry.get(sends.connectionStateAtom(vmId));
+      return AsyncResult.isSuccess(state) ? state.value.sleep?.power : undefined;
+    },
     rows: () =>
       (registry.get(threads.snapshotAtom(vmId))?.threads ?? []).map(({ id, title }) => ({
         id,
@@ -157,13 +204,12 @@ describe("a thread that its machine still sends", () => {
   });
 
   it("shows on a client that never paired, where its VM can sleep and be woken", () => {
-    const { atoms, registry, rows, sends, set } = setUp();
+    const { atoms, power, registry, rows, sends, set } = setUp();
     set(atoms.sendsAtom, [sent]);
     set(atoms.sleepAtom, { ...registry.get(atoms.sleepAtom), power: "asleep" });
     expect(rows()).toEqual(standIn);
     expect(isThreadMachine(registry.get(sends.catalogValueAtom).entries.get(vmId))).toBe(true);
-    const state = registry.get(sends.connectionStateAtom(vmId));
-    expect(AsyncResult.isSuccess(state) && state.value.sleep?.power).toBe("asleep");
+    expect(power()).toBe("asleep");
   });
 
   it("does not come back once the user archived the real one", () => {
@@ -187,5 +233,73 @@ describe("a thread that its machine still sends", () => {
     expect(rows()).toEqual(standIn);
     set(atoms.familyAtom, AsyncResult.success({ snapshotSequence: 2, threads: [] }));
     expect(rows()).toEqual([]);
+  });
+});
+
+describe("a finished thread with a copy", () => {
+  const row = {
+    ...v2ThreadShell,
+    id: threadId,
+    title: "Before the rename",
+    updatedAt: DateTime.makeUnsafe("2026-01-01T00:30:00.000Z"),
+    lastVisitedAt: DateTime.makeUnsafe("2026-01-01T00:30:00.000Z"),
+  };
+
+  it("has one row, from the VM while it is connected, else from what is newer", () => {
+    const { atoms, set, threads } = setUp();
+    const titles = () => threads().map(({ title }) => title);
+    set(atoms.sendsAtom, [{ ...sent, title: "The message" }]);
+    set(atoms.copiesAtom, copiesOf({ title: "The copy" }));
+    expect(titles()).toEqual(["The copy"]);
+    set(atoms.listAtom, listOf(row));
+    expect(titles()).toEqual(["The copy"]);
+    set(atoms.listAtom, listOf({ ...row, updatedAt: DateTime.makeUnsafe(copy.savedAt) }));
+    expect(titles()).toEqual(["Before the rename"]);
+    set(atoms.listAtom, listOf(row));
+    set(atoms.statusAtom, "live");
+    expect(titles()).toEqual(["Before the rename"]);
+  });
+
+  it("is where the user put it on the VM", () => {
+    const { atoms, set, threads } = setUp();
+    set(atoms.listAtom, listOf({ ...row, pinnedAt: row.updatedAt }));
+    set(atoms.copiesAtom, copiesOf({ settledAt: copy.savedAt }));
+    // An absent field is unknown, so the pin stays.
+    expect(threads()).toMatchObject([{ settledOverride: "settled", pinnedAt: row.updatedAt }]);
+    set(atoms.copiesAtom, copiesOf({ settledAt: null, pinnedAt: null }));
+    expect(threads()).toMatchObject([{ settledOverride: null, pinnedAt: null }]);
+    set(atoms.copiesAtom, copiesOf({ archivedAt: copy.savedAt }));
+    expect(threads()).toEqual([]);
+  });
+
+  it("can be marked as read without the VM", () => {
+    const { atoms, pair, set, threads } = setUp();
+    set(atoms.copiesAtom, copiesOf());
+    set(atoms.listAtom, listOf(row));
+    expect(threads()[0]).not.toHaveProperty("lastVisitedAt");
+    pair();
+    set(atoms.statusAtom, "live");
+    expect(threads()[0]).toHaveProperty("lastVisitedAt");
+  });
+
+  it("can only be read once Boat has deleted its disk", () => {
+    const { atoms, pair, power, registry, sends, set } = setUp();
+    set(atoms.copiesAtom, copiesOf());
+    expect(power()).toBe("asleep");
+    expect(registry.get(sends.pairingHostAtom(vmId))).toBe(hostId);
+    set(atoms.copiesAtom, copiesOf({ disk: "expired" }));
+    expect(power()).toBe("gone");
+    expect(registry.get(sends.pairingHostAtom(vmId))).toBeNull();
+    pair();
+    expect(power()).toBe("gone");
+  });
+
+  it("goes when the user deletes it, also while another machine still lists it", () => {
+    const { atoms, registry, sends, set, threads } = setUp();
+    set(atoms.sendsAtom, [sent]);
+    set(atoms.copiesAtom, copiesOf());
+    set(atoms.deletedAtom, [threadId]);
+    expect(threads()).toEqual([]);
+    expect(registry.get(sends.catalogValueAtom).entries.has(vmId)).toBe(false);
   });
 });

@@ -71,6 +71,10 @@ const unpairedVmsAtom = Atom.make((get): ReadonlyArray<ThreadVmHost> => {
       if (state.phase === "sent") hosts.set(environmentId, hostId);
     }
   }
+  // The copies tell by themselves which VM is on, so the others need no question.
+  for (const [environmentId, { copy, hostId }] of get(threadSends.copiesAtom)) {
+    if (copy.unknownBecause === "vm-on") hosts.set(environmentId, hostId);
+  }
   return [...hosts].flatMap(([environmentId, hostId]) =>
     entries.has(environmentId) ? [] : [{ environmentId, hostId }],
   );
@@ -138,15 +142,23 @@ export function openThreadVm(input: {
   readonly evenFailed?: boolean;
 }): ReturnType<typeof openVm> | null {
   const { environmentId, evenFailed = false } = input;
-  const entry = appAtomRegistry.get(threadSends.sendAtom(environmentId));
-  if (entry?.send.state.phase !== "sent" || isPaired(environmentId)) return null;
+  const hostId = appAtomRegistry.get(threadSends.pairingHostAtom(environmentId));
+  if (hostId === null || isPaired(environmentId)) return null;
   const running = opening.get(environmentId);
   if (running !== undefined) return running;
-  const next = openVm({ environmentId, hostId: entry.hostId }, evenFailed).finally(() =>
+  const next = openVm({ environmentId, hostId }, evenFailed).finally(() =>
     opening.delete(environmentId),
   );
   opening.set(environmentId, next);
   return next;
+}
+
+/** Pairs with the VM of a thread that the user reads, but only if the VM is on. */
+export async function connectAwakeThreadVm(environmentId: EnvironmentId) {
+  const hostId = appAtomRegistry.get(threadSends.pairingHostAtom(environmentId));
+  if (hostId === null || isPaired(environmentId) || opening.has(environmentId)) return;
+  const vm = { environmentId, hostId };
+  if ((await readPower([vm])).get(environmentId) === "awake") await pairWithThreadVm(vm);
 }
 
 /** Connects to the VMs that run, so their threads are up to date here before the user opens one. */

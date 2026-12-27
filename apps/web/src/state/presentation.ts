@@ -29,9 +29,7 @@ const presentationConfigAtom = Atom.family((environmentId: EnvironmentId) =>
     const config =
       get(serverEnvironment.configValueAtom(environmentId)) ??
       // A VM without an answer runs what the machine that started it set up.
-      get(
-        serverEnvironment.configValueAtom(get(threadSends.sendAtom(environmentId))?.hostId ?? null),
-      );
+      get(serverEnvironment.configValueAtom(get(threadSends.hostAtom(environmentId))));
     if (config === null) return null;
     const { hostPressure: _hostPressure, ...presentation } = config;
     const previous = Option.getOrNull(get.self<Omit<ServerConfig, "hostPressure"> | null>());

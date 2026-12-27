@@ -183,7 +183,7 @@ import { readCanChangeThread, readSupportsThreadActions } from "../state/threadW
 import { threadTriagePermitted, useOrchestrationCommand } from "../state/use-orchestration-command";
 import { readEnvironmentScope, useEnvironmentsWithScope } from "../state/session";
 import { appAtomRegistry } from "../rpc/atomRegistry";
-import { readUnsentThreadMenu } from "../boat/unsentThreadMenu";
+import { readCloudThreadMenu } from "../boat/cloudThreadMenu";
 import { canShareWithGuestAtom } from "./chat/guestShareAvailability";
 import { openGuestShareDialog } from "./chat/guestShareDialogState";
 import { threadCanStartHandoff } from "@t3tools/client-runtime/state/peerLinks";
@@ -1054,6 +1054,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     markThreadUnread,
     archiveThread,
     deleteThread,
+    confirmAndDeleteThread,
   } = useThreadActions();
   const updateThreadMetadata = useOrchestrationCommand(threadEnvironment.updateMetadata, {
     reportFailure: false,
@@ -3408,12 +3409,15 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
           threadByKeyRef.current.get(threadKey) ??
           searchableThreads.find((candidate) => threadShellKey(candidate) === threadKey);
         if (!thread) return;
-        const unsentMenu = readUnsentThreadMenu(threadRef, messages);
-        if (unsentMenu !== null) {
+        const cloudMenu = readCloudThreadMenu(threadRef, messages, {
+          confirmAndDeleteThread,
+          markThreadUnread,
+        });
+        if (cloudMenu !== null) {
           const picked = await settlePromise(() =>
-            api.contextMenu.show(unsentMenu.items, position, source),
+            api.contextMenu.show(cloudMenu.items, position, source),
           );
-          if (picked._tag === "Success" && picked.value !== null) void unsentMenu.run();
+          if (picked._tag === "Success" && picked.value !== null) void cloudMenu.run(picked.value);
           return;
         }
         const threadWorkspacePath =

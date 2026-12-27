@@ -4,12 +4,14 @@ import * as Option from "effect/Option";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 
 import { openThreadVm } from "../boat/connectThreadVms";
-import { threadSends } from "../boat/threadSends";
+import { isMachineGone, threadSends } from "../boat/threadSends";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { readEnvironmentServerConfigLoaded } from "./entities";
 import { awaitSleepingMachine } from "./machineSleep";
 import { readEnvironmentScope, readEnvironmentScopeDenied } from "./session";
 import { canSendToMachine } from "./threadPermission";
+
+export { isMachineGone };
 
 /** Also true for a VM that this client has not paired with, once the VM has its thread. */
 const canWake = (environmentId: EnvironmentId) =>
@@ -20,9 +22,10 @@ const canWake = (environmentId: EnvironmentId) =>
 
 /** Whether to offer the user a change of this thread, which wakes its machine. */
 export const readCanChangeThread = (environmentId: EnvironmentId) =>
-  readEnvironmentScope(environmentId, AuthOrchestrationOperateScope) ||
-  (canWake(environmentId) &&
-    !readEnvironmentScopeDenied(environmentId, AuthOrchestrationOperateScope));
+  !isMachineGone(environmentId) &&
+  (readEnvironmentScope(environmentId, AuthOrchestrationOperateScope) ||
+    (canWake(environmentId) &&
+      !readEnvironmentScopeDenied(environmentId, AuthOrchestrationOperateScope)));
 
 /** Whether to offer what the server has to know, such as Settle. A machine that sleeps knows it. */
 export const readSupportsThreadActions = (environmentId: EnvironmentId) =>

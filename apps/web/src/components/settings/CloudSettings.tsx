@@ -218,6 +218,12 @@ function BoatAccountRows({ environment }: { readonly environment: EnvironmentPre
     hasKey && canRead ? boatEnvironment.account({ environmentId, input: {} }) : null,
     m,
   );
+  const copies = useEnvironmentQuery(
+    hasKey && serverConfig?.environment.capabilities.boatThreadCopies === true
+      ? boatEnvironment.threadCopies({ environmentId, input: {} })
+      : null,
+    m,
+  );
   const status = account.data;
   const problem =
     status?.status === "unavailable" ? boatProblemText(status.problem, m) : account.error;
@@ -225,6 +231,16 @@ function BoatAccountRows({ environment }: { readonly environment: EnvironmentPre
   return (
     <>
       <BoatKeyRow environment={environment} saved={saved} />
+      {copies.data?.problem?.reason === "key-not-allowed" ? (
+        <SettingsRow
+          title={gt`Finished threads are not copied`}
+          status={
+            <span role="alert" className="text-warning-foreground">
+              {`${boatProblemText(copies.data.problem, m)} ${gt`Replace it with a new one.`}`}
+            </span>
+          }
+        />
+      ) : null}
       {!hasKey || !canRead ? null : problem !== null ? (
         <SettingsRow
           title={gt`Account not loaded`}
