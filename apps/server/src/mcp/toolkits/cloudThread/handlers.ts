@@ -25,7 +25,7 @@ import {
 import { CloudThreadToolkit } from "./tools.ts";
 
 const RUNS_ON =
-  "A new VM in the user's Boat account, not this machine. It has its own checkout from GitHub and its own T3 Code server.";
+  "A new VM in the user's Boat account, not this machine. It has its own checkout and its own T3 Code server.";
 
 function failureText(failure: BoatThreadSendFailure): string {
   switch (failure.reason) {
@@ -93,6 +93,16 @@ const handlers = {
       }
       const clientRequestId =
         input.clientRequestId ?? (yield* (yield* SecureRandom.SecureRandom).uuidV4());
+      // Without a worktree of its own, the caller works in the project's folder, the default.
+      const inWorktree =
+        caller.caller?.projectId === projectId && caller.caller.worktreePath !== null;
+      const ownBranch = (inWorktree ? caller.caller?.branch : null) ?? undefined;
+      if (input.localWork && input.branch === undefined && ownBranch === undefined && inWorktree) {
+        return yield* new OrchestratorMcpFailure({
+          code: "invalid_request",
+          message: "Your checkout has no branch. Create one, or name one in `branch`.",
+        });
+      }
       const launch = yield* launchCommandId(
         caller.scope.requestNamespace,
         [clientRequestId, projectId, input.branch ?? ""].join("\n"),
@@ -115,8 +125,12 @@ const handlers = {
         .deliver({
           environmentId,
           projectId,
-          ref: input.branch ?? null,
           defaultModel: model,
+          ref: input.localWork ? null : (input.branch ?? null),
+          ...(input.localWork && {
+            localWork: { includeUncommitted: input.localWork === "all" },
+            localBase: ownBranch,
+          }),
           launch: {
             commandId: launch,
             creationSource: "mcp",
@@ -125,7 +139,10 @@ const handlers = {
             modelSelection: input.modelSelection ?? null,
             runtimeMode: null,
             interactionMode: "default",
-            workspaceStrategy: { type: "worktree" },
+            workspaceStrategy: {
+              type: "worktree",
+              ...(input.localWork && input.branch !== undefined && { baseRef: input.branch }),
+            },
             initialMessage: {
               messageId: MessageId.make(`${launch}:message`),
               text: input.message,
@@ -156,7 +173,13 @@ const handlers = {
         );
       const failure = Option.getOrNull(ended);
       if (failure !== null) return yield* failed(failureText(failure));
+      const localWork = yield* sends.localWorkOf(threadId);
+      const hint =
+        input.localWork === "all" && localWork?.checkout === null
+          ? " No uncommitted files went along, because no checkout here has that branch open."
+          : "";
       return {
+        ...(localWork && { localWork }),
         environmentId,
         clientRequestId,
         threadId,
@@ -165,11 +188,11 @@ const handlers = {
         ...(Option.isNone(ended)
           ? {
               status: "starting" as const,
-              next: "The VM still starts, and the thread starts on it without you. Repeat this call with the same clientRequestId to see whether it did.",
+              next: `The VM still starts, and the thread starts on it without you. Repeat this call with the same clientRequestId to see whether it did.${hint}`,
             }
           : {
               status: "started" as const,
-              next: "Tell the user it runs in the cloud. The T3 tools here cannot read, message or stop it.",
+              next: `Tell the user it runs in the cloud. The T3 tools here cannot read, message or stop it.${hint}`,
             }),
       };
     }),

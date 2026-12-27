@@ -99,6 +99,11 @@ export function createBoatEnvironmentAtoms<R, E>(
       label: "environment-data:boat:read-thread-vms",
       tag: WS_METHODS.boatReadThreadVms,
     }),
+    /** What GitHub lacks of a draft's base. Runs Git, so only for a draft that goes to Cloud. */
+    localWork: createEnvironmentRpcQueryAtomFamily(runtime, {
+      label: "environment-data:boat:local-work",
+      tag: WS_METHODS.boatReadLocalWork,
+    }),
   };
 }
 
@@ -162,6 +167,16 @@ function threadSendErrorText({ failure }: BoatThreadSendError): Marked {
       return msg`${{ name: failure.name }} cannot go to Cloud. Attach it again or remove it.`;
     case "attachment-too-large":
       return msg`${{ name: failure.name }} is too large for Cloud. Remove it first.`;
+    case "project-not-found":
+      return msg("This project is no longer on your machine.");
+    case "project-not-on-github":
+      return msg("This project has no GitHub repository.");
+    case "no-commit-on-github":
+      return msg("This branch shares no commit with GitHub. Push it, then try again.");
+    case "local-work-too-large":
+      return msg`Your local work is too large for Cloud. The limit is ${{ megabytes: Math.floor(failure.maxBytes / 1024 / 1024) }} MB.`;
+    case "local-work-unreadable":
+      return msg`Git could not read your local work. ${{ reason: failure.message }}`;
   }
 }
 

@@ -159,11 +159,18 @@ design.md has the decisions under "Sending a thread".
       do not read `sends`.
 
 - [ ] **3.3 Local work travels along.** Unpushed commits, uncommitted changes and untracked files.
-  - `HandoffGit.pack` on the user's machine when the send is accepted, the bundle next to the
-    attachments, upload, `HandoffGit.apply` on the VM, then a launch with `existing_worktree`.
-  - `BoatThreadLaunch` allows only a new worktree today, and a branch that GitHub lacks is refused.
-    Both change here. A manifest that an older server wrote must still be read.
-  - The limit is 50 MiB. Ignored files and LFS contents stay behind.
+      design.md has the decisions under "Local work".
+  - [x] The server. `LocalWork.ts` reads and packs the checkout, `boat.readLocalWork` is the read for
+        the composer, and `localWork` in `boat.sendThread` takes it along.
+  - [ ] The app. Show a switch for the uncommitted changes in the composer, on by default, with the
+        numbers from `boat.readLocalWork`. The contract says when to call it. Send `localWork` with
+        `ref: null`, only to a server with the capability `boatLocalWork`.
+  - [ ] The app offers to go without the uncommitted changes, or without local work, after
+        `local-work-too-large`. It shows `untrackedPaths` before the send and what `leftBehind`
+        names. If `checkout` is null, only commits can go. It turns the switch back to
+        `localWork` of the answer when a message is taken back.
+  - [ ] During a merge with conflicts, the files travel with their conflict markers and the VM does not
+        know about the merge. Decide whether to refuse such a send.
 
 - [ ] **3.4 Check on real VMs.** Record a clip and write the timings into design.md. Then show the
       maintainer.
@@ -174,6 +181,9 @@ design.md has the decisions under "Sending a thread".
   - Start from a named branch, and from one that was pushed after the VM's clone. The fetch uses the
     GitHub sign-in that Boat gave the VM.
   - Upload a file of close to 50 MB through Boat's address.
+  - Send with unpushed commits and uncommitted changes, also from a branch that was merged and deleted
+    on GitHub. GitHub has to give the VM that branch's last commit by its id.
+  - Send with a changed Git LFS file, and see whether the VM has `git lfs` and still checks out.
   - `t3_cloud_thread_start` from an agent, with a message that holds quotes and line breaks.
   - The exec that creates the session puts its output in Boat's command history. Check that only the
     owner of the account can read it.

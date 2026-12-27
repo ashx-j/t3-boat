@@ -4,7 +4,7 @@ import {
   ThreadId,
   TrimmedNonEmptyString,
 } from "@t3tools/contracts/baseSchemas";
-import { BoatTemplate } from "@t3tools/contracts/boat";
+import { BoatLocalWork, BoatTemplate } from "@t3tools/contracts/boat";
 import {
   OrchestratorMcpClientRequestId,
   OrchestratorMcpEnvironmentTarget,
@@ -26,14 +26,21 @@ import * as McpInvocationContext from "../../McpInvocationContext.ts";
 
 const CloudThreadStartTool = Tool.make("t3_cloud_thread_start", {
   description:
-    "Top-level thread on a new cloud VM, only when the user asks for a cloud thread. Task in `message`. The VM clones the project from GitHub; local and unpushed work stays here.",
+    "Top-level thread on a new cloud VM, only when the user asks for a cloud thread. Task in `message`. The VM clones the project from GitHub; local work stays here unless `localWork` names it, ignored files always.",
   parameters: Schema.Struct({
     projectId: Schema.optional(ProjectId),
     message: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(120_000)),
     title: Schema.optional(TrimmedNonEmptyString),
     branch: Schema.optional(
       TrimmedNonEmptyString.annotate({
-        description: "On GitHub, without `origin/`. Default: its default branch.",
+        description:
+          "On GitHub, without `origin/`; with `localWork` a local one. Default: GitHub's default branch, with `localWork` yours.",
+      }),
+    ),
+    localWork: Schema.optional(
+      Schema.Literals(["commits", "all"]).annotate({
+        description:
+          "Take the branch's unpushed commits, with `all` also its uncommitted and untracked files.",
       }),
     ),
     modelSelection: Schema.optional(OrchestratorMcpModelSelection),
@@ -46,6 +53,8 @@ const CloudThreadStartTool = Tool.make("t3_cloud_thread_start", {
     /** The VM's own environment. This server has no link to it. */
     environmentId: EnvironmentId,
     clientRequestId: Schema.String,
+    /** What went along, if `localWork` asked for it. */
+    localWork: Schema.optionalKey(BoatLocalWork),
     runsOn: Schema.String,
     next: Schema.String,
   }),
