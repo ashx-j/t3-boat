@@ -71,6 +71,10 @@ const skillKey = (agent: string, name: string) => `${agent}/${name.split("/", 1)
 
 const isT3Setting = ({ agent, kind }: BoatAgentFile) => agent === "t3" && kind === "setting";
 
+/** Whether Claude on this machine has `deny` or `ask` rules that go along. */
+export const hasClaudeRules = ({ files }: BoatAgentFiles) =>
+  files.some(({ agent, name }) => agent === "claude" && /^permissions\.(?:deny|ask)$/.test(name));
+
 /** The report of a machine, as its page shows it. */
 export function agentFilesOverview({ files, leftBehind }: BoatAgentFiles): AgentFilesOverview {
   const without = new Map<string, Array<BoatAgentFileLeft>>();
@@ -137,6 +141,8 @@ export function agentFileReasonTitle(reason: Reason, resolve: M = mSource): stri
       return resolve(msg("Settings with a wrong value"));
     case "not-in-t3":
       return resolve(msg("MCP servers that only your agents know"));
+    case "not-in-cloud":
+      return resolve(msg("Rules that match nothing in Cloud"));
     case "too-large":
       return resolve(msg("Too large"));
     case "outside-home":
@@ -191,6 +197,12 @@ export function agentFileReasonHelp(reason: Reason, resolve: M = mSource): strin
       );
     case "not-in-t3":
       return resolve(msg("Add them in Settings → Tools to use them in Cloud."));
+    case "not-in-cloud":
+      return resolve(
+        msg(
+          "They are for a path or a tool that cloud machines don’t have. A project is in another folder there.",
+        ),
+      );
     case "agent-data":
       return resolve(msg("Such as sessions and memory."));
     case "hidden":
@@ -228,7 +240,7 @@ export function agentSourceEndText(end: BoatAgentSourceEnd, resolve: M = mSource
 
 /** For a thread whose cloud machine lacks something, or has what the user took back. */
 export function agentFilesProblemText(
-  { files, settings }: Pick<BoatAgentFilesProblem, "files" | "settings">,
+  { files, rules, settings }: Pick<BoatAgentFilesProblem, "files" | "rules" | "settings">,
   /** The one that found the problem. */
   machine: string,
   resolve: M = mSource,
@@ -251,18 +263,24 @@ export function agentFilesProblemText(
       ),
     };
   }
-  // Before what did not arrive, because the user may count on a rule.
-  if (files === "own-claude-settings") {
+  // Before everything else that did not arrive, because the user counts on them.
+  if (rules !== undefined) {
     return {
       isWarning: true,
-      title: resolve(
-        msg("Your Claude settings and permission rules don’t apply on this cloud machine"),
-      ),
-      description: resolve(
-        msg(
-          "It has a ~/.claude/settings.json of its own. Delete that file there, and yours arrives the next time this thread wakes.",
+      title: {
+        missing: resolve(msg("Your latest Claude permission rules did not reach this thread")),
+        unreadable: resolve(msg("This thread runs without your Claude permission rules")),
+        incomplete: resolve(msg("Some of your Claude permission rules don’t apply in this thread")),
+      }[rules],
+      description: {
+        missing: resolve(
+          msg`Claude can do here what they forbid. T3 Code tries again when this thread wakes while ${{ machine }} is connected.`,
         ),
-      ),
+        unreadable: resolve(
+          msg`T3 Code can’t read ~/.claude/settings.json on ${{ machine }}. Repair the file, then let this thread sleep and wake.`,
+        ),
+        incomplete: resolve(msg`Settings → Cloud on ${{ machine }} shows which ones stay there.`),
+      }[rules],
     };
   }
   return {

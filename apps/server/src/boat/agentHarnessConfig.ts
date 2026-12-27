@@ -5,6 +5,7 @@ import * as Schema from "effect/Schema";
 import { parse as parseToml, stringify as stringifyToml } from "smol-toml";
 
 import { hasSecret } from "./agentFileSecrets.ts";
+import type { ClaudeRules } from "./claudeRules.ts";
 
 type Left = Pick<BoatAgentFileLeft, "kind" | "name" | "reason">;
 type Fields = Readonly<Record<string, unknown>>;
@@ -67,9 +68,7 @@ export const leftInClaudeSettings = (text: string): LeftInFile => {
   return fields && Object.entries(fields).flatMap(leftClaudeSetting);
 };
 
-/** The lists of rules that take something away from Claude, in every permission mode. */
-const CLAUDE_GUARDS: ReadonlySet<string> = new Set(["deny", "ask"]);
-/** The other settings that travel. A decoder drops what it does not know in an object. */
+/** The settings that travel in a new file. A decoder drops what it does not know in an object. */
 const CLAUDE_SETTINGS = new Map<string, (value: unknown) => Option.Option<unknown>>([
   ["outputStyle", Schema.decodeUnknownOption(Schema.String)],
   ["language", Schema.decodeUnknownOption(Schema.String)],
@@ -96,56 +95,82 @@ const decodeRule = Schema.decodeUnknownOption(Schema.String);
 const textsIn = (value: unknown) =>
   (Predicate.isObject(value) ? Object.values(value) : [value]).filter(Predicate.isString);
 
+/** A path that starts at the folder of its settings file. The VM gets the rules without that file. */
+const fromSettingsFolder = (rule: string) =>
+  rule.replace(/^(Read|Edit|Write|NotebookEdit|Glob|Grep)\((!?)\/(?!\/)/, "$1($2~/.claude/");
+
+interface ClaudeSettings extends Definition {
+  /** What travels, with the lists of rules. */
+  readonly names: ReadonlyArray<string>;
+  readonly rules: ClaudeRules;
+  /** Whether a rule cannot go along. */
+  readonly dropsRules: boolean;
+}
+
 /**
- * A new `settings.json` with only the settings above, and the names of those. A rule that cannot go
- * along is in `left` with its place in the list, because its text can be the secret.
+ * A new `settings.json` with only the settings above, or an empty text without any, and the `deny`
+ * and `ask` rules. A rule that cannot go along is in `left` with its place in the list, because its
+ * text can be the secret.
  */
 export function claudeSettings(
   text: string,
-): (Definition & { readonly names: ReadonlyArray<string> }) | undefined {
+  /** Such a rule travels, and is in `left` as well. */
+  matchesNothingOnVm: (rule: string) => boolean = () => false,
+): ClaudeSettings | undefined {
   const fields = readJson(text);
   if (fields === undefined) return undefined;
   const settings: Record<string, unknown> = {};
-  const permissions: Record<string, unknown> = {};
+  const rules: Record<keyof ClaudeRules, Array<string>> = { deny: [], ask: [] };
   const names: Array<string> = [];
   const dropped: Array<Left> = [];
-  const accept = (kind: Left["kind"], name: string, value: Option.Option<unknown>) => {
-    if (Option.isSome(value) && !textsIn(value.value).some(hasSecret)) return [value.value];
-    dropped.push(
-      ...left(kind, [name], Option.isNone(value) ? "invalid-value" : "looks-like-secret"),
-    );
-    return [];
+  let dropsRules = false;
+  const reasonAgainst = (value: Option.Option<unknown>) => {
+    if (Option.isNone(value)) return "invalid-value";
+    return textsIn(value.value).some(hasSecret) ? "looks-like-secret" : null;
+  };
+  const dropRule = (name: string, reason: Left["reason"]) => {
+    dropsRules = true;
+    dropped.push(...left("permission", [name], reason));
+  };
+  const addRules = (list: keyof ClaudeRules, written: ReadonlyArray<unknown>) => {
+    for (const [at, rule] of written.entries()) {
+      const name = `permissions.${list}[${at}]`;
+      const reason = reasonAgainst(decodeRule(rule));
+      if (reason !== null || !Predicate.isString(rule)) {
+        dropRule(name, reason ?? "invalid-value");
+        continue;
+      }
+      if (matchesNothingOnVm(rule)) dropped.push(...left("permission", [name], "not-in-cloud"));
+      rules[list].push(fromSettingsFolder(rule));
+    }
+    if (rules[list].length > 0) names.push(`permissions.${list}`);
   };
   for (const [key, value] of Object.entries(fields)) {
-    const decode = CLAUDE_SETTINGS.get(key);
-    if (decode !== undefined) {
-      for (const accepted of accept("setting", key, decode(value))) {
-        settings[key] = accepted;
+    const decoded = CLAUDE_SETTINGS.get(key)?.(value);
+    if (decoded !== undefined) {
+      const reason = reasonAgainst(decoded);
+      if (reason === null) {
+        settings[key] = Option.getOrUndefined(decoded);
         names.push(key);
-      }
+      } else dropped.push(...left("setting", [key], reason));
     } else if (key !== "permissions") {
       dropped.push(...leftClaudeSetting([key, value]));
-    } else if (!Predicate.isObject(value)) {
-      dropped.push(...left("permission", [key], "invalid-value"));
-    } else {
-      for (const [list, rules] of Object.entries(value)) {
-        const name = `${key}.${list}`;
-        if (!CLAUDE_GUARDS.has(list)) dropped.push(...left("permission", [name]));
-        else if (!Array.isArray(rules))
-          dropped.push(...left("permission", [name], "invalid-value"));
-        else {
-          const accepted = rules.flatMap((rule: unknown, at) =>
-            accept("permission", `${name}[${at}]`, decodeRule(rule)),
-          );
-          if (accepted.length === 0) continue;
-          permissions[list] = accepted;
-          settings[key] = permissions;
-          names.push(name);
-        }
+    } else if (Predicate.isObject(value)) {
+      for (const [list, written] of Object.entries(value)) {
+        if (list !== "deny" && list !== "ask") {
+          dropped.push(...left("permission", [`permissions.${list}`]));
+        } else if (Array.isArray(written)) addRules(list, written);
+        else dropRule(`permissions.${list}`, "invalid-value");
       }
-    }
+    } else dropRule(key, "invalid-value");
   }
-  return { text: `${JSON.stringify(settings, null, 2)}\n`, left: dropped, names };
+  return {
+    text: Object.keys(settings).length === 0 ? "" : `${JSON.stringify(settings, null, 2)}\n`,
+    left: dropped,
+    names,
+    rules,
+    dropsRules,
+  };
 }
 
 /**

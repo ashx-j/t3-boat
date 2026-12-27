@@ -367,11 +367,10 @@ export type BoatThreadSend = typeof BoatThreadSend.Type;
 
 /**
  * `missing` means that the source could not give the VM its latest version. `not-removed` means that
- * no server is the source any more, and what one brought is still there. `own-claude-settings` means that
- * the VM has a `settings.json` of its own, so that the user's permission rules do not count there.
+ * no server is the source any more, and what one brought is still there.
  */
 export const BoatAgentFilesProblemKind = readUnknownAs(
-  Schema.Literals(["missing", "not-removed", "own-claude-settings"]),
+  Schema.Literals(["missing", "not-removed"]),
   "missing",
 );
 export type BoatAgentFilesProblemKind = typeof BoatAgentFilesProblemKind.Type;
@@ -383,7 +382,14 @@ export const BoatAgentFilesProblem = Schema.Struct({
   files: Schema.optionalKey(BoatAgentFilesProblemKind),
   /** T3 Code's settings, such as the MCP servers. */
   settings: Schema.optionalKey(BoatAgentFilesProblemKind),
-  /** When the newest of the two began. A repeat that fails in the same way does not change it. */
+  /**
+   * The `deny` and `ask` rules of the user's Claude, which count in full access too. They are `missing`,
+   * or were `unreadable` when the VM had none, or `incomplete` because one of them cannot go along.
+   */
+  rules: Schema.optionalKey(
+    readUnknownAs(Schema.Literals(["missing", "unreadable", "incomplete"]), "missing"),
+  ),
+  /** When the newest of them began. A repeat that fails in the same way does not change it. */
   since: IsoDateTime,
 });
 export type BoatAgentFilesProblem = typeof BoatAgentFilesProblem.Type;
@@ -1167,6 +1173,8 @@ export const BoatAgentFileLeft = Schema.Struct({
       "invalid-value",
       /** An MCP server that only an agent's own settings name. T3 Code hands over those of its list. */
       "not-in-t3",
+      /** A permission rule that goes along and matches nothing there, such as one for a Windows drive. */
+      "not-in-cloud",
       "too-large",
       /** Not under the home folder, so it has no place on a VM. */
       "outside-home",

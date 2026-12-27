@@ -10,12 +10,14 @@ import {
   type ServerSettingsPatch,
 } from "@t3tools/contracts/settings";
 import * as SecretResolver from "@t3tools/secret-provider-core/server/SecretResolver";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import { mcpServerStartsEagerly } from "@t3tools/shared/agentTools";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import { applyServerSettingsPatch } from "@t3tools/shared/serverSettings";
 import * as ConfigProvider from "effect/ConfigProvider";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
@@ -33,11 +35,14 @@ import * as ProcessRunner from "../processRunner.ts";
 import * as ServerSettingsService from "../serverSettings.ts";
 import { hasSecret, isLocalData, isLocalDataName, isSecretFileName } from "./agentFileSecrets.ts";
 import * as AgentFiles from "./AgentFiles.ts";
-import { packAgentFiles, toVmPaths } from "./AgentFilesPack.ts";
+import { packAgentFiles, toVmPaths, type AgentHomes } from "./AgentFilesPack.ts";
 import { AGENT_SOURCE_CONSENT_FILE } from "./agentSourceConsent.ts";
 import { agentSettingsPatch, reportAgentSettings, withoutServersInT3 } from "./AgentSettings.ts";
 import * as BoatApi from "./BoatApi.ts";
 import * as BoatTemplateVm from "./BoatTemplateVm.ts";
+import { makeClaudeRulesFromHome, makeMatchesNothingOnVm } from "./claudeRules.ts";
+import { ThreadVm } from "./ThreadVm.ts";
+import type { ThreadVmRequest } from "./ThreadVmRequest.ts";
 import type { VmClient } from "./VmClient.ts";
 
 /** In everything that must stay behind. */
@@ -224,7 +229,7 @@ it.effect("takes the user's own files and nothing else out of the agents' folder
       ".agents/skills/plan/SKILL.md": "Plan",
     });
 
-    const { files, report } = yield* packAgentFiles(homesIn(home));
+    const { files, report, rules, dropsRules } = yield* packAgentFiles(homesIn(home));
 
     assert.deepStrictEqual(
       files.map(({ path }) => path),
@@ -258,10 +263,11 @@ it.effect("takes the user's own files and nothing else out of the agents' folder
     assert.include(text, "tools:\n- Read\nmodel: haiku");
     const settings = files.find(({ path }) => path === ".claude/settings.json");
     assert.deepStrictEqual(JSON.parse(new TextDecoder().decode(settings?.content)), {
-      permissions: { deny: ["Read(~/.ssh/**)", "mcp__crm"] },
       language: "german",
       attribution: { commit: "" },
     });
+    assert.deepStrictEqual(rules, { deny: ["Read(~/.ssh/**)", "mcp__crm"], ask: [] });
+    assert.isTrue(dropsRules);
     assert.deepStrictEqual(
       report.files.filter(({ kind }) => kind === "setting").map(({ name }) => name),
       ["permissions.deny", "language", "attribution"],
@@ -391,6 +397,8 @@ const layerVm = (input: {
   readonly templateLabels: Record<string, string>;
   /** Boat refuses to answer when this is false. */
   readonly onLook?: () => boolean;
+  /** Commands on the VM fail when this is false. */
+  readonly answers?: () => boolean;
 }) => {
   const readTemplate = () => ({
     id: "template",
@@ -416,6 +424,7 @@ const layerVm = (input: {
             if (input.onLook?.() === false) return Response.json({}, { status: 403 });
             return Response.json({ sandboxes: [readTemplate()] });
           }
+          if (input.answers?.() === false) return Response.json({}, { status: 403 });
           const { command, env, stdin } = decodeCommand(JSON.parse(sent.body));
           const { stdout, stderr, code } = yield* runner
             .run({
@@ -582,44 +591,106 @@ it.live("keeps a VM's files in step with the source, and leaves what somebody el
   }).pipe(Effect.scoped, Effect.provide(layerNode)),
 );
 
-it.live("keeps the user's Claude rules on a VM, and says so when they do not count there", () =>
+it.live("gives Claude on a VM the rules from home, and says so when it cannot", () =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
     const agentHome = yield* makeHome({});
     const vmHome = yield* makeHome({ ".claude/settings.json": '{ "theme": "dark" }' });
+    const commands: Array<string> = [];
+    let isUp = true;
     const context = yield* Layer.build(
-      layerVm({ vmHome, agentHome, commands: [], templateLabels: { "t3.role": "template" } }),
+      layerVm({
+        vmHome,
+        agentHome,
+        commands,
+        templateLabels: { "t3.role": "template" },
+        answers: () => isUp,
+      }),
     );
     const agentFiles = Context.get(context, AgentFiles.AgentFiles);
-    yield* Context.get(context, BoatTemplateVm.BoatTemplateVm).setAgentSource({ enabled: true });
+    const templates = Context.get(context, BoatTemplateVm.BoatTemplateVm);
+    yield* templates.setAgentSource({ enabled: true });
     const environmentId = EnvironmentId.make("cloud-1");
-    /** What the VM denies after a wake, and what the thread says about it. */
+    const addRules = yield* makeClaudeRulesFromHome({ fileSystem: fs, path }).pipe(
+      Effect.provideService(HostProcess.HomeDirectory, vmHome),
+      Effect.provideService(ThreadVm, {} as ThreadVmRequest),
+    );
+    /** What a session of Claude gets there after a wake, and what the thread says about it. */
     const wake = Effect.gen(function* () {
       yield* agentFiles.handOver({ sandboxId: "box-1", environmentId, isNew: false });
       const problems = Option.getOrThrow(yield* Stream.runHead(agentFiles.problems));
-      const text = yield* fs
-        .readFileString(`${vmHome}/.claude/settings.json`)
-        .pipe(Effect.orElseSucceed(() => "{}"));
-      return [JSON.parse(text).permissions?.deny, problems[0]?.files];
+      const { sdkSettings } = yield* addRules({});
+      return [sdkSettings?.permissions, problems[0]?.rules];
     });
     const setAtHome = (text: string) => writeTree(agentHome, { ".claude/settings.json": text });
-    const deny = (...rules: ReadonlyArray<string>) =>
-      setAtHome(JSON.stringify({ permissions: { deny: rules } }));
+    const setRules = (permissions: object) => setAtHome(JSON.stringify({ permissions }));
+    const push = "Bash(git push *)";
 
-    yield* deny(`Read(/${agentHome}/private/**)`);
-    assert.deepStrictEqual(yield* wake, [undefined, "own-claude-settings"]);
-    assert.deepStrictEqual(yield* wake, [undefined, "own-claude-settings"]);
-    yield* fs.remove(`${vmHome}/.claude/settings.json`);
-    assert.deepStrictEqual(yield* wake, [[`Read(/${vmHome}/private/**)`], undefined]);
-    yield* deny("Bash(git push *)");
-    assert.deepStrictEqual(yield* wake, [["Bash(git push *)"], undefined]);
-    // While it is broken at home, nobody knows that the rule should go.
     yield* setAtHome("{");
-    assert.deepStrictEqual(yield* wake, [["Bash(git push *)"], undefined]);
-    yield* setAtHome("{}");
+    assert.deepStrictEqual(yield* wake, [undefined, "unreadable"]);
+    yield* setRules({ deny: [`Read(/${agentHome}/x/**)`, "Read(/x)"], ask: [push] });
+    isUp = false;
+    assert.deepStrictEqual(yield* wake, [undefined, "missing"]);
+    isUp = true;
+    const rules = { deny: [`Read(/${vmHome}/x/**)`, "Read(~/.claude/x)"], ask: [push] };
+    assert.deepStrictEqual(yield* wake, [rules, undefined]);
+    // The VM's own file stays, and a broken one at home takes no rule away.
+    assert.include(yield* fs.readFileString(`${vmHome}/.claude/settings.json`), "dark");
+    yield* setAtHome("{");
+    assert.deepStrictEqual(yield* wake, [rules, undefined]);
+    // An agent there can only do without them until the next wake.
+    yield* setRules({ deny: [push, `Bash(x ${GITHUB_TOKEN})`] });
+    assert.deepStrictEqual(yield* wake, [{ deny: [push], ask: [] }, "incomplete"]);
+    yield* writeTree(vmHome, { ".t3/boat/claude-rules.json": '{"deny":[],"ask":[]}' });
+    assert.deepStrictEqual(yield* wake, [{ deny: [push], ask: [] }, "incomplete"]);
+    yield* writeTree(vmHome, { ".t3/boat/claude-rules.json": "{" });
+    assert.isTrue(Exit.isFailure(yield* Effect.exit(addRules({}))));
+    yield* templates.setAgentSource({ enabled: false });
     assert.deepStrictEqual(yield* wake, [undefined, undefined]);
+    assert.notInclude(commands.join("\n"), "git push");
   }).pipe(Effect.scoped, Effect.provide(layerNode)),
 );
+
+it("knows the rules that match nothing on a VM", () => {
+  const nothing = (homes: AgentHomes, projects: ReadonlyArray<string>) => {
+    const matchesNothing = makeMatchesNothingOnVm(homes, projects);
+    return (rules: ReadonlyArray<string>) => rules.filter(matchesNothing);
+  };
+  const works = [
+    "Read(~/.ssh/**)",
+    "Read(//home/me/private/**)",
+    "Read(//home/**/.env)",
+    "Read(//**/.env)",
+    "Edit(//etc/hosts)",
+    "Read(~/**)",
+    "Read(.env)",
+    "Bash(cat /data/x)",
+    "mcp__crm",
+  ];
+  const elsewhere = [
+    "Read(//data/**)",
+    "Read(//home/meg/**)",
+    "Read(//c/**/.env)",
+    "PowerShell(git push *)",
+    "Edit(//home/me/code/app/migrations/**)",
+    "Read(~/code/app/.env)",
+    "Read(~/code/**/.env)",
+  ];
+  const onLinux = nothing(homesIn("/home/me"), ["/home/me/code/app", "/home/me"]);
+  assert.deepStrictEqual(onLinux([...works, ...elsewhere]), elsewhere);
+  const home = String.raw`C:\Users\me`;
+  const windows = { home, claude: String.raw`${home}\.claude`, codex: String.raw`${home}\.codex` };
+  assert.deepStrictEqual(
+    nothing(windows, [String.raw`${home}\app`])([
+      "Read(//c/Users/me/private/**)",
+      "Read(//c/Users/me/app/.env)",
+      "Read(~/app/.env)",
+      "Read(//d/**)",
+    ]),
+    ["Read(//c/Users/me/app/.env)", "Read(~/app/.env)", "Read(//d/**)"],
+  );
+});
 
 it.live("changes a VM's settings one after the other, and takes back what it brought", () =>
   Effect.gen(function* () {
@@ -943,6 +1014,8 @@ it("fits every way to write a Windows home folder to the VM", () => {
   ] as const) {
     assert.strictEqual(toVm(written), onVm);
   }
+  const linked = toVmPaths({ ...homesIn("/home/me"), realHome: "/data/me" }, "/home/user");
+  assert.strictEqual(linked("//data/me/x //home/me/x"), "//home/user/x //home/user/x");
   assert.throws(() => toVmPaths(homesIn("/home/me"), `/${"x".repeat(1024)}`));
 });
 

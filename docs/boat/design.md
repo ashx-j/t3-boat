@@ -327,16 +327,26 @@ Decided:
   promise. Holding back a harmless file is cheap, and a leaked secret is not.
 - An agent's own config file never travels. Neither do its sign-ins, history, sessions, memories and
   the variables in its config.
-- From Claude's `settings.json` T3 writes a new file with the `deny` and `ask` rules and a few plain
-  settings, such as the language and the attribution of commits. Those two lists count in every
-  permission mode, and cloud threads run with full access. Without them, a rule such as "never push"
-  would be gone there and nobody would notice. The file is like the others, so a new rule reaches a VM
-  with its next wake, and Claude reads it again without a restart.
-- A rule with something like a secret or of a wrong type stays behind alone. The report names its place in
-  the list and not its text. If a VM has a `settings.json` that T3 did not write, T3 leaves it alone and
-  the thread says that the user's rules do not count there. Every wake looks again.
-- In a rule, the user's home folder becomes that of the VM. Any other absolute path of the user's machine
-  stays as it is and matches nothing there, which is fine for a folder that a VM does not have.
+- From Claude's `settings.json` a few plain settings go into a new file, such as the language and the
+  attribution of commits. That file is like every other one, so a file that a VM has already wins.
+- Its `deny` and `ask` rules count in every permission mode, and cloud threads run with full access.
+  Without them, a rule such as "never push" would be gone there and nobody would notice. So they do not go
+  into that file, which an installer or the agent itself can replace. The hand-over writes them to
+  `claude-rules.json` in T3's folder, and T3 on the VM passes them to each session of Claude. Every
+  wake compares that file. A Claude that somebody starts in a terminal there has no such rules.
+- The rules go through the SDK's `settings`, not its `managedSettings`. Claude drops the latter without a
+  word if the user's organization has settings of its own. An organization that allows only its own rules
+  switches the user's off in both cases, as it does at home. The rules are in the command line of Claude,
+  which Boat's process records can have for up to 7 days.
+- Changed rules start Claude again at the next turn, like changed skills. The running process does not
+  take them.
+- The thread warns when the rules did not arrive, when the source cannot read its file and the VM has none
+  from before, and when a rule stays behind. That one has something like a secret in it or a wrong type.
+  The report names its place in the list and not its text.
+- In a rule, the user's home folder becomes that of the VM. A rule for a path that a VM cannot have, or for
+  a project's own folder, goes along and matches nothing. The report names those too. T3 does not translate
+  the project's folder.
+- `deny` and `ask` in a project's `settings.local.json` stay behind, and the report names the file.
 - The rest stays out for good. `allow` rules do nothing with full access and can hold a command with a
   password in it, like Codex's `rules`. Variables and credential helpers are secrets, and hooks, plugins,
   status lines and the sandbox count on programs and paths of the user's machine. T3 sets what matters of

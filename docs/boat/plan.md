@@ -300,7 +300,8 @@ design.md has the decisions under "Agent files and tools".
   - [x] When T3 takes back an imported file, its empty folder goes too.
 
 - [x] **5.7 What the first version leaves behind.** `claudeSettings` in `agentHarnessConfig.ts` has the
-      list of what travels from Claude's `settings.json`. MCP servers from the agents' own config stay,
+      list of what travels from Claude's `settings.json`, and `claudeRules.ts` gives the `deny` and
+      `ask` rules to Claude on the VM. MCP servers from the agents' own config stay,
       and the report says how to add them to T3's list.
   - [ ] Check on a real VM that a `deny` rule stops Claude in a thread with full access.
 
@@ -321,6 +322,8 @@ Each gets its steps when its turn comes. This is what is known now.
   - Boot the template, call the same `handOver`, stop it. Setting the template up includes it.
   - Decide when it runs again. A boot costs a start and the template cannot be forked meanwhile.
   - T3's settings with MCP secrets would then be on the template's disk. Decide whether they go there.
+  - A new thread of another machine has none of the user's `deny` and `ask` rules until that copy exists,
+    and nothing says so. Warn in the thread if the copy comes later than such threads.
 - **The manager.** Setup asks whether the user has an always-on machine, wants one from Boat,
   or neither. An always-on VM costs money while it runs, so ask before starting one for a test.
 - **Timers.** A scheduled run at a fixed time is skipped when it is more than 10 minutes late,

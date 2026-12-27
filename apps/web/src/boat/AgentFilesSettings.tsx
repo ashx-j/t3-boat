@@ -7,6 +7,7 @@ import {
   type AgentFilesByReason,
   agentFilesOverview,
   agentSourceEndText,
+  hasClaudeRules,
 } from "@t3tools/client-runtime/boat/agent-files";
 import { isAtomCommandInterrupted } from "@t3tools/client-runtime/state/runtime";
 import { AuthSettingsWriteScope } from "@t3tools/contracts/auth";
@@ -101,6 +102,13 @@ export function AgentFilesSettings({
     </>
   ) : null;
 
+  const withoutRules =
+    !isOn && shownReport !== null && hasClaudeRules(shownReport) ? (
+      <span className="text-warning-foreground">
+        {gt`While this is off, cloud threads ignore your Claude rules that deny or ask.`}
+      </span>
+    ) : null;
+
   return (
     <SettingsSection
       {...setting("cloud-agent-files")}
@@ -129,11 +137,15 @@ export function AgentFilesSettings({
         title={gt`Share with cloud agents`}
         description={gt`Every agent on a cloud machine can read all of it, including the secrets of your MCP servers.`}
         status={
-          canChange ? (
-            state
+          canChange && state === null ? (
+            withoutRules
+          ) : canChange ? (
+            <>
+              {state} {withoutRules}
+            </>
           ) : (
             <>
-              {state} {lacksPermission}
+              {state} {withoutRules} {lacksPermission}
             </>
           )
         }

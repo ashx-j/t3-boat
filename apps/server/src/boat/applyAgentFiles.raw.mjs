@@ -11,8 +11,8 @@ const folder = NodePath.join(home, ".t3", "boat");
 const manifestFile = NodePath.join(folder, "agent-files.json");
 const settingsFile = NodePath.join(folder, "agent-settings.json");
 const TEMPORARY_PREFIX = "agent-files-";
-/** Holds permission rules, which the user must not miss without a word. */
-const CLAUDE_SETTINGS = ".claude/settings.json";
+/** Of the user's Claude. T3 Code here reads them, see claudeRules.ts. */
+const rulesFile = NodePath.join(folder, "claude-rules.json");
 
 const readFile = (file) => {
   try {
@@ -90,6 +90,12 @@ const removeEmptyFolders = (file) => {
   }
 };
 
+/** Null takes them back, and without any the VM keeps those it has. */
+const applyRules = (rules) => {
+  if (rules === null) NodeFS.rmSync(rulesFile, { force: true });
+  else if (rules !== undefined) write(rulesFile, rules, 0o600);
+};
+
 const apply = ({ hash, files, keeps }) => {
   const before = readManifest().files;
   const wanted = new Set(files.map((file) => file.path));
@@ -120,7 +126,6 @@ const apply = ({ hash, files, keeps }) => {
 
   const after = Object.fromEntries(unwanted.filter(([name]) => isKept(name, keeps)));
   const writes = [];
-  let hasOwnClaudeSettings = false;
   for (const { path: name, text, base64, executable } of files) {
     if (foreignSkills.has(skillOf(name))) continue;
     const content = text === undefined ? Buffer.from(base64, "base64") : Buffer.from(text);
@@ -128,11 +133,7 @@ const apply = ({ hash, files, keeps }) => {
     const known = before[name];
     const target = NodePath.join(home, name);
     const current = readTarget(target);
-    const isForeign = known === undefined && current !== null;
-    if (name === CLAUDE_SETTINGS && (isForeign || current === undefined)) {
-      hasOwnClaudeSettings = !current || sumOf(current) !== sum;
-    }
-    if (isForeign) continue;
+    if (known === undefined && current !== null) continue;
     if (current === undefined) {
       after[name] = known;
       continue;
@@ -154,9 +155,7 @@ const apply = ({ hash, files, keeps }) => {
 
   writeManifest({ hash: null, files: during });
   for (const run of writes) run();
-  // Without the hash, the next hand-over looks again.
-  writeManifest({ hash: hasOwnClaudeSettings ? null : hash, files: after });
-  return { hasOwnClaudeSettings };
+  writeManifest({ hash, files: after });
 };
 
 /**
@@ -202,12 +201,16 @@ try {
     if (name.startsWith(TEMPORARY_PREFIX)) NodeFS.rmSync(NodePath.join(folder, name));
   }
   if (process.env.T3_AGENT_FILES === "apply") {
-    console.log(JSON.stringify(apply(readInput())));
+    const input = readInput();
+    applyRules(input.rules);
+    apply(input);
   } else if (process.env.T3_AGENT_FILES === "settings") {
     console.log(JSON.stringify(keepSettings(readInput())));
   } else {
     const { hash, files } = readManifest();
-    console.log(JSON.stringify({ home, hash, files: Object.keys(files).length }));
+    const rules = readFile(rulesFile);
+    const found = { home, hash, files: Object.keys(files).length, rules: rules && sumOf(rules) };
+    console.log(JSON.stringify(found));
   }
 } catch (error) {
   console.error(`${error.syscall ?? error.name} ${error.code ?? ""}`);

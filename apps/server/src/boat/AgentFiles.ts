@@ -2,6 +2,7 @@ import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
 import {
   BoatThreadVmError,
   type BoatAgentFiles,
+  type BoatAgentFileLeft,
   type BoatAgentFilesProblem,
   type BoatAgentFilesProblemKind,
 } from "@t3tools/contracts/boat";
@@ -48,6 +49,7 @@ import {
   encodeScriptInput,
   KEEPS_NOTHING,
   packAgentFiles,
+  readClaudeSettings,
   toVmPaths,
   type AgentHomes,
 } from "./AgentFilesPack.ts";
@@ -66,6 +68,7 @@ import {
   type ThreadDeliveryError,
   type VmClient,
 } from "./VmClient.ts";
+import { encodeClaudeRules, makeMatchesNothingOnVm } from "./claudeRules.ts";
 
 /** A thread does not wait longer for either. It then starts without them. */
 const FILES_LIMIT = "90 seconds";
@@ -93,11 +96,9 @@ const decodeOnVm = Schema.decodeUnknownEffect(
       home: Schema.String,
       hash: Schema.NullOr(Schema.String),
       files: Schema.Number,
+      rules: Schema.NullOr(Schema.String),
     }),
   ),
-);
-const decodeApplied = Schema.decodeUnknownEffect(
-  Schema.fromJsonString(Schema.Struct({ hasOwnClaudeSettings: Schema.Boolean })),
 );
 const decodeIsCurrent = Schema.decodeUnknownEffect(
   Schema.fromJsonString(Schema.Struct({ isCurrent: Schema.Boolean })),
@@ -137,6 +138,7 @@ class UnconfirmedProjectError extends Schema.TaggedError<UnconfirmedProjectError
 const DEFAULT_CODEX_SETTINGS = Schema.decodeSync(CodexSettings)({});
 
 type Part = "files" | "settings";
+type RulesProblem = NonNullable<BoatAgentFilesProblem["rules"]>;
 interface VmToChange {
   readonly sandboxId: string;
   readonly environmentId: EnvironmentId;
@@ -147,7 +149,10 @@ export class AgentFiles extends Context.Service<
   AgentFiles,
   {
     /** What would travel from this server and what would stay, whether or not it is the source. */
-    readonly report: Effect.Effect<BoatAgentFiles, BoatThreadVmError>;
+    readonly report: (
+      /** The folders of the user's projects. */
+      projectFolders: ReadonlyArray<string>,
+    ) => Effect.Effect<BoatAgentFiles, BoatThreadVmError>;
     /**
      * Brings the files of a running VM up to date. Takes them back when no server is the source, and
      * does nothing when it is another one. The log and `problems` say when it did not work.
@@ -206,7 +211,7 @@ const make = Effect.gen(function* () {
   );
 
   /** Null on a development server, which must not take anything of the person who runs it. */
-  const findHomes = Effect.fn("AgentFiles.findHomes")(function* (
+  const findOwnHomes = Effect.fn("AgentFiles.findOwnHomes")(function* (
     current: ServerSettingsValue,
   ): Effect.fn.Return<AgentHomes | null, never, Path.Path> {
     if (Option.isSome(homeOverride)) {
@@ -215,7 +220,8 @@ const make = Effect.gen(function* () {
     }
     // The desktop app runs a built server in development too.
     if (runsFromSource || devUrl !== undefined) return null;
-    const home = yield* HostProcess.HomeDirectory;
+    // A slash at its end would keep it from matching the start of a path.
+    const home = path.resolve(yield* HostProcess.HomeDirectory);
     const environment = yield* HostProcess.Environment;
     /** The user's first account of an agent, and a variable as that account sees it. */
     const accountOf = (driver: string) => {
@@ -247,6 +253,13 @@ const make = Effect.gen(function* () {
         (codexSettings.setupMode === "managed" ? "" : (codex.variable("CODEX_HOME")?.trim() ?? "")),
     });
     return { home, claude: claudeHome, codex: sharedHomePath };
+  });
+  const findHomes = Effect.fn("AgentFiles.findHomes")(function* (current: ServerSettingsValue) {
+    const homes = yield* findOwnHomes(current);
+    if (homes === null) return null;
+    const fs = yield* FileSystem.FileSystem;
+    const realHome = yield* fs.realPath(homes.home).pipe(Effect.orElseSucceed(() => homes.home));
+    return realHome === homes.home ? homes : { ...homes, realHome };
   }, Effect.provide(context));
 
   /**
@@ -276,8 +289,8 @@ const make = Effect.gen(function* () {
   const forgotten = new Set<EnvironmentId>();
   const noteProblem = Effect.fn("AgentFiles.noteProblem")(function* (
     environmentId: EnvironmentId,
-    part: Part,
-    problem: BoatAgentFilesProblemKind | null,
+    part: Part | "rules",
+    problem: BoatAgentFilesProblemKind | RulesProblem | null,
   ) {
     const now = DateTime.formatIso(yield* DateTime.now);
     yield* SubscriptionRef.update(problems, (current) => {
@@ -305,6 +318,20 @@ const make = Effect.gen(function* () {
       return last === "ended" && !clean.has(cleanKey(environmentId, part)) ? "not-removed" : null;
     });
 
+  /** Whether somebody would miss Claude rules on a VM, which is so until it is clear that nobody has any. */
+  const mayHaveRules = Effect.gen(function* () {
+    const homes = yield* findHomes(yield* readSettings);
+    if (homes === null) return false;
+    const found = yield* readClaudeSettings(path.join(homes.claude, "settings.json"));
+    if (found === undefined) return false;
+    return (
+      found === null || found.dropsRules || found.rules.deny.length + found.rules.ask.length > 0
+    );
+  }).pipe(
+    Effect.provide(context),
+    Effect.orElseSucceed(() => true),
+  );
+
   /**
    * The only way to change a VM. One change runs after the other, and each asks for the source when
    * its turn comes, so the last one to run follows the user's last decision.
@@ -313,37 +340,69 @@ const make = Effect.gen(function* () {
     { sandboxId, environmentId }: VmToChange,
     part: Part,
     limit: Duration.Input,
-    /** Null if the VM is up to date. */
-    run: (from: "this" | "none") => Effect.Effect<BoatAgentFilesProblemKind | null, E>,
+    /** With what is wrong with the user's Claude rules on a VM that is up to date. */
+    run: (from: "this" | "none") => Effect.Effect<RulesProblem | null, E>,
   ) =>
     locks.withLock(
       sandboxId,
       Effect.gen(function* () {
         const key = cleanKey(environmentId, part);
+        const note = Effect.fnUntraced(function* (
+          problem: BoatAgentFilesProblemKind | null,
+          rules: RulesProblem | null = null,
+        ) {
+          yield* noteProblem(environmentId, part, problem);
+          if (part === "settings") return;
+          const isWithout = problem === "missing" && (yield* mayHaveRules);
+          yield* noteProblem(environmentId, "rules", isWithout ? "missing" : rules);
+        });
         const from = yield* source;
         if (from === "unknown") {
           const problem = yield* problemWhileUnclear(environmentId, part);
-          if (problem !== null) yield* noteProblem(environmentId, part, problem);
+          if (problem !== null) yield* note(problem);
           return;
         }
-        if (from === "other") return yield* noteProblem(environmentId, part, null);
-        const problem = yield* run(from).pipe(
+        if (from === "other") return yield* note(null);
+        yield* run(from).pipe(
           Effect.timeout(limit),
+          Effect.tap(() => (from === "none" ? Effect.sync(() => clean.add(key)) : Effect.void)),
+          Effect.flatMap((rules) => note(null, rules)),
           Effect.catchCause((cause) =>
             Effect.logWarning("A cloud VM does not have what its source has", {
               sandboxId,
               part,
               source: from,
               cause,
-            }).pipe(Effect.as(from === "this" ? ("missing" as const) : ("not-removed" as const))),
+            }).pipe(Effect.andThen(note(from === "this" ? "missing" : "not-removed"))),
           ),
         );
-        if (problem === null && from === "none") clean.add(key);
-        yield* noteProblem(environmentId, part, problem);
       }),
     );
 
-  const report = Effect.gen(function* () {
+  /** Names the projects whose own rules for Claude are in a file that Git usually ignores. */
+  const reportProjectRules = Effect.fn("AgentFiles.reportProjectRules")(function* (
+    homes: AgentHomes,
+    folders: ReadonlyArray<string>,
+  ) {
+    const left: Array<BoatAgentFileLeft> = [];
+    for (const folder of folders) {
+      const file = path.join(folder, ".claude", "settings.local.json");
+      const found = yield* readClaudeSettings(file);
+      if (!found?.names.some((name) => name.startsWith("permissions."))) continue;
+      const inHome = path.relative(homes.home, file).split(path.sep).join("/");
+      left.push({
+        agent: "claude",
+        kind: "permission",
+        name: inHome.startsWith("../") || path.isAbsolute(inHome) ? file : `~/${inHome}`,
+        reason: "not-supported",
+      });
+    }
+    return left;
+  });
+
+  const report = Effect.fn("AgentFiles.report")(function* (
+    projectFolders: Parameters<AgentFiles["Service"]["report"]>[0],
+  ) {
     const current = yield* readSettings;
     if (!current.boat.apiKey) {
       return yield* new BoatThreadVmError({
@@ -353,12 +412,20 @@ const make = Effect.gen(function* () {
     const homes = yield* findHomes(current);
     if (homes === null) return { files: [], leftBehind: [] };
     const fromSettings = reportAgentSettings(current);
-    const { report } = yield* packAgentFiles(homes).pipe(Effect.provide(context));
+    // A development server must not look into the projects of the person who runs it.
+    const folders = projectFolders.filter(
+      (folder) => Option.isNone(homeOverride) || folder.startsWith(`${homes.home}${path.sep}`),
+    );
+    const { report } = yield* packAgentFiles(homes, makeMatchesNothingOnVm(homes, folders));
     return {
       files: [...report.files, ...fromSettings.files],
-      leftBehind: [...withoutServersInT3(report.leftBehind, current), ...fromSettings.leftBehind],
+      leftBehind: [
+        ...withoutServersInT3(report.leftBehind, current),
+        ...(yield* reportProjectRules(homes, folders)),
+        ...fromSettings.leftBehind,
+      ],
     };
-  }).pipe(Effect.withSpan("AgentFiles.report"));
+  }, Effect.provide(context));
 
   const run = Effect.fn("AgentFiles.run")(function* (
     sandboxId: string,
@@ -388,21 +455,33 @@ const make = Effect.gen(function* () {
     const homes = yield* findHomes(yield* readSettings);
     if (homes === null) return null;
     const pack =
-      from === "this"
-        ? yield* packAgentFiles(homes).pipe(Effect.provide(context))
-        : { files: [], hash: "", keeps: KEEPS_NOTHING };
+      from === "this" ? yield* packAgentFiles(homes).pipe(Effect.provide(context)) : null;
     const onVm = yield* run(sandboxId, "read").pipe(Effect.flatMap(decodeOnVm));
-    if (from === "none" ? onVm.files === 0 : onVm.hash === pack.hash) return null;
-    const input = yield* encodeAgentFiles(pack, toVmPaths(homes, onVm.home));
-    const { hasOwnClaudeSettings } = yield* run(sandboxId, "apply", input).pipe(
-      Effect.flatMap(decodeApplied),
-    );
-    yield* Effect.logInfo("A cloud VM has new agent files", {
-      sandboxId,
-      files: pack.files.length,
-      hasOwnClaudeSettings,
-    });
-    return hasOwnClaudeSettings ? "own-claude-settings" : null;
+    const fitText = toVmPaths(homes, onVm.home);
+    if (pack === null) {
+      if (onVm.files === 0 && onVm.rules === null) return null;
+      const nothing = { files: [], hash: "", keeps: KEEPS_NOTHING, rules: null };
+      yield* run(sandboxId, "apply", yield* encodeAgentFiles(nothing));
+      yield* Effect.logInfo("A cloud VM lost its agent files", { sandboxId });
+      return null;
+    }
+    // Also without any rule, so that the VM shows that it has the answer.
+    const rules = pack.rules === null ? undefined : fitText(encodeClaudeRules(pack.rules));
+    const sum =
+      rules === undefined
+        ? onVm.rules
+        : Hex.encode(
+            yield* digest.digest(Digest.sha256, new TextEncoder().encode(rules)).pipe(Effect.orDie),
+          );
+    if (onVm.hash !== pack.hash || onVm.rules !== sum) {
+      yield* run(sandboxId, "apply", yield* encodeAgentFiles({ ...pack, rules }, fitText));
+      yield* Effect.logInfo("A cloud VM has new agent files", {
+        sandboxId,
+        files: pack.files.length,
+      });
+    }
+    if (rules === undefined && onVm.rules === null) return "unreadable";
+    return pack.dropsRules ? "incomplete" : null;
   });
 
   const keepSettings = Effect.fn("AgentFiles.keepSettings")(function* (
