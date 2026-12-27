@@ -205,16 +205,21 @@ export async function isLastOnVm(target: ScopedThreadRef) {
   );
 }
 
-/** Without this, a machine that still has a thread which is gone from the VM keeps the VM for that one. */
+/**
+ * Without this, a machine that still has a thread which is gone from the VM keeps the VM for that one.
+ * Its work only goes when the question named it.
+ */
 async function forgetOldOwners(
   hostId: EnvironmentId,
   { environmentId, threadId }: ScopedThreadRef,
+  losses: Losses,
 ) {
   // The copy and the message can be of 2 threads.
   for (let count = 0; count < 2; count++) {
     const owner = await readOwner(hostId, { environmentId, oldestThreadId: threadId });
     if (owner === null || owner === threadId) return;
-    await copiesOf({ environmentId, threadId: owner }).deleteCopy(hostId);
+    const keepsWork = owner !== losses?.deletedWorkOf;
+    await copiesOf({ environmentId, threadId: owner }, () => ({ keepsWork })).deleteCopy(hostId);
   }
 }
 
@@ -407,7 +412,8 @@ export async function deleteWithVm(target: ScopedThreadRef, input: VmDelete) {
   const hosts = vmHosts(environmentId);
   const startsOn = readUnsentSend(environmentId)?.hostId ?? null;
   await whileDeleting({ ...target, takesVm }, async () => {
-    if (isLast) await Promise.all(hosts.map((hostId) => forgetOldOwners(hostId, target)));
+    if (isLast)
+      await Promise.all(hosts.map((hostId) => forgetOldOwners(hostId, target, input.losses)));
     const failure = await (keepsVm
       ? deleteInT3(target, takesVm)
       : deleteThroughBoat(target, title, hosts, startsOn));
