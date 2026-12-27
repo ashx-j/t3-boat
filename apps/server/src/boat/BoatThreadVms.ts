@@ -41,6 +41,7 @@ import * as ProjectEnrichmentService from "../project/ProjectEnrichmentService.t
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
+import * as AgentFiles from "./AgentFiles.ts";
 import * as BoatApi from "./BoatApi.ts";
 import { BOAT_LABEL, boatServerVersion, extraLabels } from "./boatLabels.ts";
 import * as BoatTemplateVm from "./BoatTemplateVm.ts";
@@ -84,6 +85,9 @@ const HOST_PORT = `"$HOME/.ascii/host" ${DEFAULT_PORT} --public`;
 const START_SERVICE = `XDG_RUNTIME_DIR="\${XDG_RUNTIME_DIR:-/run/user/$(id -u)}" systemctl --user start --no-block ${BOOT_SERVICE_UNIT_FILE}`;
 /** Only for a VM without a project, which has no turns to cut. */
 const RESTART_SERVICE = `${T3} service restart`;
+
+/** `server.updateSettings` asks for the second one when a change names an MCP server. */
+const CHANGE_SETTINGS = " --scope settings:write --scope providers:manage";
 
 export const quote = (value: string) => `'${value.replaceAll("'", `'\\''`)}'`;
 
@@ -137,6 +141,8 @@ export class BoatThreadVms extends Context.Service<
       readonly ttlMinutes: number;
       /** A branch on GitHub, or null for the one that is checked out. */
       readonly branch: string | null;
+      /** Whether the sign-in may also change the settings of the VM's T3 Code. */
+      readonly changesSettings?: boolean;
     }) => Effect.Effect<BoatVmSession, BoatThreadVmError, Scope.Scope>;
   }
 >()("t3/boat/BoatThreadVms") {}
@@ -250,6 +256,7 @@ const findBranch = (branch: string | null) => {
 const make = Effect.gen(function* () {
   const boat = yield* BoatApi.BoatApi;
   const templates = yield* BoatTemplateVm.BoatTemplateVm;
+  const agentFiles = yield* AgentFiles.AgentFiles;
   const projects = yield* ProjectService.ProjectService;
   const enrichment = yield* ProjectEnrichmentService.ProjectEnrichmentService;
   const settings = yield* ServerSettings.ServerSettingsService;
@@ -612,12 +619,17 @@ const make = Effect.gen(function* () {
     }),
   );
 
-  const report = (input: BoatStartThreadVmInput, state: BoatThreadVm["state"]) =>
+  const report = (
+    input: BoatStartThreadVmInput,
+    state: BoatThreadVm["state"],
+    agentFilesMissing = false,
+  ) =>
     SubscriptionRef.update(vms, (current) =>
       new Map(current).set(input.environmentId, {
         environmentId: input.environmentId,
         projectId: input.projectId,
         state,
+        ...(agentFilesMissing ? { agentFilesMissing } : {}),
       }),
     );
 
@@ -632,8 +644,12 @@ const make = Effect.gen(function* () {
       const existed = existing !== undefined;
       const vm = yield* reach({ sandboxId, environmentId, existed, repairs: true });
       yield* report(input, { phase: "cloning" });
-      yield* awaitProject(vm, input.projectId);
-      yield* report(input, { phase: "ready" });
+      // An agent reads its instructions when it starts, so they have to be there before a thread is.
+      const [, hasAgentFiles] = yield* Effect.all(
+        [awaitProject(vm, input.projectId), agentFiles.handOver(sandboxId)],
+        { concurrency: "unbounded" },
+      );
+      yield* report(input, { phase: "ready" }, !hasAgentFiles);
     },
     (effect, input) =>
       effect.pipe(
@@ -685,9 +701,16 @@ const make = Effect.gen(function* () {
       Effect.gen(function* () {
         const sandbox = yield* find(environmentId);
         if (sandbox === undefined) return yield* failed("vm-failed");
-        return yield* use(
-          yield* reach({ sandboxId: sandbox.id, environmentId, existed: true, repairs }),
-        );
+        const reached = yield* reach({
+          sandboxId: sandbox.id,
+          environmentId,
+          existed: true,
+          repairs,
+        });
+        if (powerOf(sandbox) !== "awake") {
+          yield* agentFiles.handOver(sandbox.id).pipe(Effect.forkIn(scope));
+        }
+        return yield* use(reached);
       }),
     );
 
@@ -742,7 +765,7 @@ const make = Effect.gen(function* () {
   type SignInInput = Parameters<BoatThreadVms["Service"]["signIn"]>[0];
   const issueSession = Effect.fn("BoatThreadVms.issueSession")(function* (
     { sandboxId, address, earlier }: Effect.Success<ReturnType<typeof reach>>,
-    { branch, ttlMinutes }: SignInInput,
+    { branch, changesSettings = false, ttlMinutes }: SignInInput,
   ) {
     if (earlier?.workspacePath == null) return yield* failed("vm-failed");
     const enterProject = `cd ${quote(earlier.workspacePath)}`;
@@ -751,7 +774,7 @@ const make = Effect.gen(function* () {
       [
         enterProject,
         findBranch(branch),
-        `${T3} auth session issue --scope orchestration:read --scope orchestration:operate --ttl ${ttlMinutes}m --label 'T3 Code send' --json`,
+        `${T3} auth session issue --scope orchestration:read --scope orchestration:operate${changesSettings ? CHANGE_SETTINGS : ""} --ttl ${ttlMinutes}m --label 'T3 Code send' --json`,
       ].join(" && "),
     ).pipe(Effect.mapError(fromBoat));
     if (timedOut) return yield* failed("timed-out");

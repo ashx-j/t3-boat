@@ -55,6 +55,7 @@ import {
 import * as ServerConfig from "../config.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import { forkParked } from "../serverActivation.ts";
+import * as AgentFiles from "./AgentFiles.ts";
 import * as BoatThreadVms from "./BoatThreadVms.ts";
 import * as LocalWork from "./LocalWork.ts";
 import * as ThreadDelivery from "./ThreadDelivery.ts";
@@ -213,6 +214,7 @@ function shown(
 
 const make = Effect.gen(function* () {
   const vms = yield* BoatThreadVms.BoatThreadVms;
+  const agentFiles = yield* AgentFiles.AgentFiles;
   const localWork = yield* LocalWork.LocalWork;
   const providers = yield* ProviderRegistry.ProviderRegistry;
   const fs = yield* FileSystem.FileSystem;
@@ -297,6 +299,7 @@ const make = Effect.gen(function* () {
     { ref, launch, localWork }: Payload,
     repairs: boolean,
     bundleBytes = 0,
+    changesSettings = false,
   ) => {
     const bytes = launch.initialMessage.attachments.reduce(
       (sum, file) => sum + file.sizeBytes,
@@ -308,6 +311,7 @@ const make = Effect.gen(function* () {
       ttlMinutes: SIGN_IN_MINUTES + Math.ceil(bytes / UPLOAD_BYTES_PER_MINUTE),
       branch:
         localWork?.branch ?? launch.workspaceStrategy.baseRef?.replace(/^origin\//, "") ?? ref,
+      changesSettings,
     });
   };
 
@@ -342,9 +346,27 @@ const make = Effect.gen(function* () {
       : null;
     // A repair can lose the thread's work, so only the user decides on one. A VM without a thread
     // has none.
-    const session = yield* signIn(record, payload, asked || !launched, bundle?.sizeBytes);
+    const { settingsPatch, settingsMissing } = launched
+      ? { settingsPatch: null, settingsMissing: record.agentSettingsMissing ?? false }
+      : yield* agentFiles.settingsFor(projectId).pipe(
+          Effect.map((settingsPatch) => ({ settingsPatch, settingsMissing: false })),
+          Effect.catch(({ failure }) =>
+            Effect.logWarning("A cloud thread starts without the user's settings", {
+              threadId,
+              reason: failure.reason,
+            }).pipe(Effect.as({ settingsPatch: null, settingsMissing: true })),
+          ),
+        );
+    const session = yield* signIn(
+      record,
+      payload,
+      asked || !launched,
+      bundle?.sizeBytes,
+      settingsPatch !== null,
+    );
     yield* ThreadDelivery.deliver({
       session,
+      settingsPatch,
       projectId,
       launch,
       driver,
@@ -367,15 +389,20 @@ const make = Effect.gen(function* () {
         },
         formerBranches: payload.followsDiscarded?.branches ?? null,
       },
-      beforeLaunch: save({ ...record, payload: { ...payload, launched: true } }).pipe(
-        Effect.tapError((cause) => Effect.logError("Could not save a send", { cause })),
-        Effect.mapError(
-          () => new ThreadDelivery.ThreadDeliveryError({ failure: { reason: "no-answer" } }),
+      beforeLaunch: ({ settingsRefused }) =>
+        save({
+          ...record,
+          agentSettingsMissing: settingsMissing || settingsRefused,
+          payload: { ...payload, launched: true },
+        }).pipe(
+          Effect.tapError((cause) => Effect.logError("Could not save a send", { cause })),
+          Effect.mapError(
+            () => new ThreadDelivery.ThreadDeliveryError({ failure: { reason: "no-answer" } }),
+          ),
         ),
-      ),
     });
     // Before the sign-in ends, which takes another command on the VM.
-    yield* markSent(record).pipe(Effect.orDie);
+    yield* markSent((yield* current(threadId)) ?? record).pipe(Effect.orDie);
   }, Effect.scoped);
 
   const fail = Effect.fn("BoatThreadSends.fail")(function* (

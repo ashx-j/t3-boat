@@ -284,20 +284,95 @@ Decided:
 
 - One machine that the user names is the source for the global agent files. T3 never merges the
   files of two machines.
+- The label `t3.agent-source` on the template holds the environment id of that machine, so every
+  machine reads the same answer from Boat and changing it boots nothing. Without the label, nobody
+  hands over anything. "Set up cloud" does not name a source until the page says what goes along.
+- The label alone is not enough, because everybody with access to the Boat account can set it. The
+  machine also keeps its own user's agreement on its disk. The agreement ends with another Boat key,
+  also when the key is a reference to a secret store and only the secret behind it changed. It also ends
+  once another machine became the source, even if the label names this one again by the time this one
+  looks. A random value for each agreement, in a second label and in the file, tells those apart.
+- The source hands its files over through exec while a new VM clones the project, and the VM counts as
+  ready only after that. A VM that wakes gets newer ones in the background, so the wake does not wait.
+- **Every agent on a VM can read everything that was handed over, MCP secrets included.** The page has
+  to say so before the user names a source.
+- What travels is a list of folders in the agents' homes and of keys. Whatever else is there stays
+  behind, also a kind of file that a later version of an agent adds. A skill is a folder with anything
+  in it, so in a skill everything goes except what looks private. That is a guess from names and text, and no
+  promise. Holding back a harmless file is cheap, and a leaked secret is not.
+- An agent's own config file never travels. Neither do its sign-ins, history, sessions, memories and
+  the variables in its config. Hooks, status lines, credential helpers, plugins, permissions and MCP
+  servers from its config stay behind in this version.
+- What the user could expect on a VM and does not get is in a report with its reason, for the Cloud
+  page. What an agent writes for itself in its own folder is not in it.
+- T3 keeps a list on the VM of what it wrote and changes nothing else. A file that the source no longer
+  has goes away, unless somebody on the VM changed it.
 
 Proposed:
 
-- A fixed list travels per harness: global instructions, skills, subagent and command definitions,
-  and T3's MCP server list. Sign-ins, history and sessions sit in the same folders and never
-  travel.
-- The files live in the template. T3 writes a hash of the set as a label on the template in Boat,
-  so a machine can compare without waking anything. A machine updates the template in the
-  background when the files change. A sleeping thread VM gets the new files when it next wakes.
+- In skills and in the other folders, every file and folder whose name starts with a dot stays behind,
+  also below a link. That covers `.claude`, `.mcp.json`, `.aws` and the ones that nobody thought of. So
+  do files and folders with the usual names of secrets, databases, logs, `.jsonl`, histories, cookies
+  and a copy of an agent's home folder. Code and Markdown can have a word such as `token` in their name.
+- Those rules count for what a link leads to as well, because the name of a link can hide it. Inside a
+  skill or a linked folder they count for every part of the target below that folder. Outside of them
+  only the last part counts, or a skill in `~/.dotfiles` would never travel, and any part with the name
+  of a secret.
+- People keep their agents' files in a dotfiles folder and link them one by one. So T3 looks where the
+  links in an agent's home lead, and what is not the user's own there is the agent's at the other end too.
+- A scan of the content holds back a file with something like a key, a token or a password, a database
+  and exported cookies. It cannot know every kind, such as a password in a sentence. For each skill the
+  report names some of its files and says where a link leads, so that the user can spot what does not belong.
+- A skill whose `SKILL.md` stays behind does so as a whole. One that loses another file travels, and the
+  report counts what is missing.
+- A link in a skill is followed only within that skill and to other skills. In the other folders a link
+  can lead anywhere except to a folder that holds the home folder, and below it only links that stay
+  inside count. A link to a folder with more than 300 files stays behind, without the user's other files.
+- What cannot be read at home, such as a dead link, stays on the VM as it is. Only what is gone at home
+  goes away on the VM.
+- Codex's `rules` stay behind. Codex writes each command into them that the user allows, with any
+  password in it.
+- The files are the global instructions with the files they import, rules, skills, subagents, commands,
+  output styles and workflows of Claude Code, and the instructions, skills, subagents and prompts of
+  Codex. A subagent travels with the keys that T3 knows, because its file can hold MCP
+  servers and hooks. The front matter of a skill travels as it is, with any hooks in it.
+- An import outside Claude's folder travels to the same place under the VM's home folder if it is a text
+  file. Other files that the instructions only mention stay behind.
+- Absolute paths of the source's home folder become those of the VM. On Windows that covers both
+  separators and the `/c/Users` of Git Bash.
+- A skill that somebody else put on the VM stays whole. Boat has one of its own, and half a skill from
+  each side would be worse than either. A folder without a `SKILL.md` is what a deleted skill left behind.
+- If the source and the VM both changed a file, the source wins. If only the VM did, the VM keeps it. A
+  deletion on the VM counts as a change.
+- A file that was on the VM before is never T3's, also when the source has the same one.
+- T3's own settings go over the connection that delivers the thread: the MCP servers with their secrets,
+  disabled skills and servers, the names of custom models, the instruction texts and the project's
+  override. An MCP server that is a command goes with its command, arguments and variables. Nothing of
+  the agents' own settings goes except the custom models: no program path, home folder, variable or key. The VM
+  gets the servers that count for the thread's project as its own, and loses those that an earlier
+  delivery of the same thread brought and that no longer count. They are
+  those at the start of the thread, and a wake does not refresh them. MCP servers at a local or private
+  address stay behind. A sign-in to an MCP server through the browser does not travel either.
+- A hand-over that fails does not stop the thread. The start says `agentFilesMissing`, and the next wake
+  tries again. The send says `agentSettingsMissing` if the settings did not arrive, which nothing repeats. An agent without the user's files is more useful than none.
+- The list on the VM is written before the files and again after them. The version of the set goes in
+  last, so a hand-over that was cut short is repeated. Until then the list keeps the last finished
+  checksum of a file apart from the pending one, or a repeat could not tell whose change is newer.
+- Boat swaps the file system of `/home` about 15 seconds after a VM starts. T3 trusts Boat's promise
+  that whatever was written before stays, and has no second look. The eighth and ninth round agree with
+  it: T3's identity and the clone were written before the swap and were there afterwards. If the swap
+  lost the files, it would lose T3's list with them, and the next wake would hand over everything.
+  Step 5.6 of the plan checks it file by file.
+- A command line and its output hold no name of a file, because Boat keeps both. Everything goes through
+  standard input.
+- A development server takes files only from the folder in `T3_BOAT_AGENT_HOME`. Without that it hands
+  over nothing, T3's settings included. It is one if it runs from a checkout or has a Vite server, as the
+  desktop app in development does.
+- The template gets a copy later, through the same script, for threads that another machine starts. It
+  needs no label with a hash, because the script on the VM says what it has.
 - Binaries are installed on the template once, by the user or by an agent.
 - Environment variables go into Boat's environment, which puts them on every VM. T3 never copies
   a variable from the user's machine by itself, because it cannot tell which ones are secrets.
-- An MCP server that is a URL or a command carries over. A server tied to the user's machine, such
-  as a browser or a simulator, cannot work in the cloud, and T3 says so.
 - A check runs a cheap agent thread on the template, walks every skill and MCP server, and lists
   what is missing.
 
@@ -315,7 +390,7 @@ Proposed:
   `t3 thread start` through exec was rejected because it takes no attachments, no modes and no ids
   to recognise a repeat by.
 - It gets in with a session that it creates through exec, with the right to read and run threads
-  and nothing else. The session stays in memory and is revoked after the delivery. If the machine
+  and nothing else. The source of the agent files also gets the right to change settings. The session stays in memory and is revoked after the delivery. If the machine
   dies in between, the session ends by itself, 5 minutes after it was made plus time for the
   uploads. Boat keeps what a command printed for 24 hours, so the short life matters.
 - A pending send is a folder with a manifest and copies of the attachments, not a table. A migration

@@ -136,6 +136,8 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   boat: Schema.optionalKey(Schema.Boolean),
   /** Serves `boat.sendThread`, `boat.retrySend` and `boat.discardSend`. */
   boatSends: Schema.optionalKey(Schema.Boolean),
+  /** Serves `boat.readAgentFiles` and `boat.setAgentSource`. */
+  boatAgentFiles: Schema.optionalKey(Schema.Boolean),
   /** Serves `boat.readLocalWork` and takes `localWork` in `boat.sendThread`. */
   boatLocalWork: Schema.optionalKey(Schema.Boolean),
   projectWorktreeCleanup: Schema.optionalKey(Schema.Boolean),

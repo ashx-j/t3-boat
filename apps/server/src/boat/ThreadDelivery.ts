@@ -36,6 +36,7 @@ import * as Socket from "effect/socket/Socket";
 
 import { attachmentRelativePath } from "../attachmentStore.ts";
 import * as OrchestratorMcp from "../mcp/OrchestratorMcpService.ts";
+import type * as AgentFiles from "./AgentFiles.ts";
 import type { BoatVmSession } from "./BoatThreadVms.ts";
 import { BASE_MISSING, COMMIT_MISSING, GITHUB_SILENT, takeLocalWork } from "./LocalWork.ts";
 import type { LocalWorkStart } from "./ThreadVmLocalWork.ts";
@@ -214,6 +215,32 @@ export const hasThread = Effect.fn("ThreadDelivery.hasThread")(
   Effect.catchDefect(noAnswer),
 );
 
+/** The change to a VM's settings, or null when this server has none to make. */
+type SettingsPatch = Effect.Success<ReturnType<AgentFiles.AgentFiles["Service"]["settingsFor"]>>;
+
+/** Gives the VM the user's settings, or returns false when it refuses them. */
+const handOverSettings = Effect.fn("ThreadDelivery.handOverSettings")(function* (
+  client: VmClient,
+  settingsPatch: NonNullable<SettingsPatch>,
+) {
+  const config = yield* client[WS_METHODS.serverGetConfig]({}).pipe(
+    Effect.timeout(CALL_TIMEOUT),
+    Effect.catch(noAnswer),
+  );
+  return yield* client[WS_METHODS.serverUpdateSettings]({ patch: settingsPatch(config) }).pipe(
+    Effect.timeout(CALL_TIMEOUT),
+    Effect.as(true),
+    Effect.catchTags({ RpcClientError: noAnswer, TimeoutError: noAnswer }),
+    Effect.catchIf(
+      (error) => error._tag !== "ThreadDeliveryError",
+      ({ _tag }) =>
+        Effect.logWarning("A cloud VM refused the user's settings", { error: _tag }).pipe(
+          Effect.as(false),
+        ),
+    ),
+  );
+});
+
 interface DeliveryFile {
   readonly attachment: ChatAttachment;
   readonly read: Effect.Effect<Uint8Array, PlatformError.PlatformError>;
@@ -286,9 +313,12 @@ export const deliver = Effect.fn("ThreadDelivery.deliver")(
     readonly launch: BoatKeptLaunch;
     readonly driver: string | null;
     readonly files: ReadonlyArray<DeliveryFile>;
+    readonly settingsPatch: SettingsPatch;
     readonly localWork: DeliveryLocalWork;
     /** Runs just before the launch leaves, after which the VM may have it. */
-    readonly beforeLaunch: Effect.Effect<void, ThreadDeliveryError>;
+    readonly beforeLaunch: (outcome: {
+      readonly settingsRefused: boolean;
+    }) => Effect.Effect<void, ThreadDeliveryError>;
   }) {
     const { launch, localWork, projectId, session } = input;
     const client = yield* connect(session);
@@ -301,6 +331,9 @@ export const deliver = Effect.fn("ThreadDelivery.deliver")(
         ? refused("The project on the cloud VM has no branch checked out.")
         : notOnGitHub(asked);
     }
+    // First, because the thread can need a model that only they name.
+    const settingsRefused =
+      input.settingsPatch !== null && !(yield* handOverSettings(client, input.settingsPatch));
     const readConfig = client[WS_METHODS.serverGetConfig]({}).pipe(
       Effect.timeout(CALL_TIMEOUT),
       Effect.catch(noAnswer),
@@ -341,7 +374,7 @@ export const deliver = Effect.fn("ThreadDelivery.deliver")(
     }
     const { context, ...message } = launch.initialMessage;
     const onVm = remapComposerContextAttachments(context, message.attachments, attachments);
-    yield* input.beforeLaunch;
+    yield* input.beforeLaunch({ settingsRefused });
     yield* client[ORCHESTRATION_V2_WS_METHODS.launchThread]({
       ...launch,
       ...choice,

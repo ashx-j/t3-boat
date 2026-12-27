@@ -271,6 +271,8 @@ export const RPC_REQUIRED_SCOPES = {
   [WS_METHODS.deviceEasAccount]: AuthSettingsWriteScope,
   // Billing state of the account whose key only settings writers may change.
   [WS_METHODS.boatAccount]: AuthSettingsWriteScope,
+  // Names the files in this machine's home folder that would travel.
+  [WS_METHODS.boatReadAgentFiles]: AuthSettingsWriteScope,
   [WS_METHODS.deviceSimlockIdentity]: AuthSettingsWriteScope,
   [WS_METHODS.deviceList]: AuthOrchestrationReadScope,
   [WS_METHODS.deviceOpen]: AuthOrchestrationOperateScope,

@@ -2,8 +2,13 @@
 // template in it, and a dev server that has its key and a GitHub project. Every VM is a second T3
 // server from this checkout. Usage: node scripts/dev-boat.ts <new folder>. Ctrl-C stops all of it. The same
 // folder goes on where it stopped; delete it when done.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Effect has no function for a UUID.
+import * as NodeCrypto from "node:crypto";
+
+import * as NodeCryptoLayer from "@effect/platform-node/NodeCrypto";
 import * as NodeRuntime from "@effect/platform-node/NodeRuntime";
 import * as NodeServices from "@effect/platform-node/NodeServices";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as NetService from "@t3tools/shared/Net";
 import * as Console from "effect/Console";
@@ -22,6 +27,10 @@ import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import serverPackage from "../apps/server/package.json" with { type: "json" };
+import {
+  AGENT_SOURCE_CONSENT_FILE,
+  agentSourceConsent,
+} from "../apps/server/src/boat/agentSourceConsent.ts";
 import { BOAT_LABEL } from "../apps/server/src/boat/boatLabels.ts";
 import { serveFakeBoat } from "./dev-fake-boat.ts";
 import { findFirstAvailableOffset } from "./dev-runner.ts";
@@ -51,12 +60,34 @@ const REPLAY_ONLY_SETTINGS = {
   ),
 };
 
+/** Stands in for the home folder of the person who runs this. The last two must stay behind. */
+const AGENT_HOME = {
+  ".claude/CLAUDE.md": "Answer in one sentence. Follow @~/notes/style.md too.\n",
+  "notes/style.md": "Write plain English.\n",
+  ".claude/skills/greet/SKILL.md":
+    "---\nname: greet\ndescription: Greets the user.\n---\nRun scripts/greet.sh.\n",
+  ".claude/skills/greet/scripts/greet.sh": "#!/bin/sh\necho Hello\n",
+  ".claude/agents/reviewer.md":
+    "---\nname: reviewer\ndescription: Reviews a change.\n---\nReview the change.\n",
+  ".claude/commands/ship.md": "Commit and push.\n",
+  ".codex/AGENTS.md": "Answer in one sentence.\n",
+  ".agents/skills/plan/SKILL.md":
+    "---\nname: plan\ndescription: Makes a plan.\n---\nMake a plan.\n",
+  ".claude/skills/greet/.env": "TOKEN=fixture\n",
+  ".claude/settings.json":
+    '{ "env": { "FIXTURE_KEY": "x" }, "hooks": { "Stop": [{ "hooks": [] }] }, "model": "haiku" }\n',
+};
+
 class DevBoatError extends Schema.TaggedError<DevBoatError>()("DevBoatError", {
   message: Schema.String,
 }) {}
 
 const encodeJson = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
-const Sandbox = Schema.Struct({ id: Schema.String, state: Schema.String });
+const Sandbox = Schema.Struct({
+  id: Schema.String,
+  state: Schema.String,
+  labels: Schema.Record(Schema.String, Schema.String),
+});
 const decodeSandbox = Schema.decodeUnknownEffect(Schema.Struct({ sandbox: Sandbox }));
 const decodeSandboxes = Schema.decodeUnknownEffect(
   Schema.Struct({ sandboxes: Schema.Array(Sandbox) }),
@@ -68,6 +99,7 @@ const prepareTemplate = Effect.fn("devBoat.prepareTemplate")(function* (input: {
   readonly homes: string;
   readonly webUrl: string;
   readonly version: string;
+  readonly agentSource: string;
   readonly idleSeconds: number;
   readonly waitingSeconds: number;
 }) {
@@ -94,9 +126,15 @@ const prepareTemplate = Effect.fn("devBoat.prepareTemplate")(function* (input: {
   );
   const template =
     existing.sandboxes[0] ??
-    (yield* call("POST", "/sandboxes", { name: "T3 Code template", labels, type: "small" }).pipe(
-      Effect.flatMap(decodeSandbox),
-    )).sandbox;
+    (yield* call("POST", "/sandboxes", {
+      name: "T3 Code template",
+      labels: {
+        ...labels,
+        [BOAT_LABEL.agentSource]: input.agentSource,
+        [BOAT_LABEL.agentSourceId]: input.agentSource,
+      },
+      type: "small",
+    }).pipe(Effect.flatMap(decodeSandbox))).sandbox;
   const home = path.join(input.homes, template.id);
   const write = Effect.fnUntraced(function* (file: string, contents: string, mode: number) {
     yield* fs.makeDirectory(path.dirname(path.join(home, file)), { recursive: true });
@@ -114,7 +152,9 @@ T3_BOAT_WAITING_STOP_SECONDS=${input.waitingSeconds}
     0o600,
   );
   yield* write(".t3/userdata/settings.json", yield* encodeJson(REPLAY_ONLY_SETTINGS), 0o600);
-  yield* call("PATCH", `/sandboxes/${template.id}`, { labels });
+  yield* call("PATCH", `/sandboxes/${template.id}`, {
+    labels: { ...template.labels, ...labels },
+  });
   yield* call("POST", `/sandboxes/${template.id}/stop`, { exact: true });
 });
 
@@ -159,7 +199,25 @@ const startDevBoat = Effect.fn("devBoat.start")(function* (input: {
       message: `Port ${input.port} is taken, probably by another fake Boat. Stop that one or pass --port.`,
     });
   }
-  yield* fs.makeDirectory(directory, { recursive: true });
+  yield* fs.makeDirectory(path.join(t3Home, "userdata"), { recursive: true });
+  const environmentIdFile = path.join(t3Home, "userdata", "environment-id");
+  if (!(yield* fs.exists(environmentIdFile))) {
+    const environmentId = EnvironmentId.make(NodeCrypto.randomUUID());
+    yield* fs.writeFileString(environmentIdFile, `${environmentId}\n`);
+    // As if the user had made this server the source, which needs more than the template's label.
+    yield* fs.writeFileString(
+      path.join(t3Home, "userdata", AGENT_SOURCE_CONSENT_FILE),
+      yield* agentSourceConsent(environmentId, KEY, environmentId),
+    );
+  }
+  const agentHome = path.join(directory, "agent-home");
+  if (!(yield* fs.exists(agentHome))) {
+    for (const [file, contents] of Object.entries(AGENT_HOME)) {
+      const target = path.join(agentHome, file);
+      yield* fs.makeDirectory(path.dirname(target), { recursive: true });
+      yield* fs.writeFileString(target, contents, { mode: file.endsWith(".sh") ? 0o755 : 0o644 });
+    }
+  }
   yield* serveFakeBoat({
     stateDirectory: boatDirectory,
     port: input.port,
@@ -172,6 +230,7 @@ const startDevBoat = Effect.fn("devBoat.start")(function* (input: {
       homes: path.join(boatDirectory, "sandboxes"),
       webUrl,
       version: input.templateVersion,
+      agentSource: (yield* fs.readFileString(environmentIdFile)).trim(),
       idleSeconds: input.idleSeconds,
       waitingSeconds: input.waitingSeconds,
     });
@@ -182,7 +241,6 @@ const startDevBoat = Effect.fn("devBoat.start")(function* (input: {
   }
   const settings = path.join(t3Home, "userdata", "settings.json");
   if (!(yield* fs.exists(settings))) {
-    yield* fs.makeDirectory(path.dirname(settings), { recursive: true });
     // The server moves the key into its secret store when it starts.
     const contents = yield* encodeJson({
       ...REPLAY_ONLY_SETTINGS,
@@ -211,6 +269,7 @@ const startDevBoat = Effect.fn("devBoat.start")(function* (input: {
           T3CODE_PORT_OFFSET: String(offset),
           T3CODE_BOAT_API_URL: apiUrl,
           T3_BOAT_LABELS: "t3boat=dev",
+          T3_BOAT_AGENT_HOME: agentHome,
         },
         extendEnv: false,
         stdin: "ignore",
@@ -224,6 +283,7 @@ const startDevBoat = Effect.fn("devBoat.start")(function* (input: {
     [
       `Web client: ${webUrl}. Open the pairing URL below, on this machine.`,
       `Sandboxes: ${path.join(boatDirectory, "sandboxes")}. The server's log is .boat-fake/boot.log in each.`,
+      `Agent files that go to each VM: ${agentHome}.`,
     ].join("\n"),
   );
   yield* Console.log(`The dev server exited with code ${yield* dev.exitCode}.`);
@@ -271,7 +331,12 @@ const command = Command.make(
 
 if (import.meta.main) {
   Command.run(command, { version: "0.0.0" }).pipe(
-    Effect.provide([NodeServices.layer, NetService.layer, FetchHttpClient.layer]),
+    Effect.provide([
+      NodeServices.layer,
+      NodeCryptoLayer.layer,
+      NetService.layer,
+      FetchHttpClient.layer,
+    ]),
     NodeRuntime.runMain,
   );
 }
