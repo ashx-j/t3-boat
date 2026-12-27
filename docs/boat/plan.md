@@ -341,14 +341,18 @@ Each gets its steps when its turn comes. This is what is known now.
 - **Timers.** A scheduled run at a fixed time is skipped when it is more than 10 minutes late,
   and schedules use the server's time zone. A VM needs the user's time zone and a wake before
   the time. Claude's own timers live in the Claude process and are gone after a cold stop.
+- **Cloud threads on the official phone app.** The home machine serves one extra environment "Cloud",
+  with its own id, the label "Cloud" and the machine kind `cloud`. It lists all cloud threads from their
+  copies and wakes a VM when the phone sends a message. It needs a T3 Connect link of its own. Until
+  then the app shows what design.md says under "The official phone app".
 - **The template's disk.** A machine wakes the template at least every two weeks.
 
 ### 7. Ship it
 
 - A desktop build needs the fork's own name and icons. Ask the maintainer.
 - A fork server refuses the version that a stock app's Update button asks for, and says why. The
-  app compares only `X.Y.Z`, so it shows no update between two fork builds of the same upstream
-  version. Decide whether the app should.
+  app then hides the button for that version. It compares only `X.Y.Z`, so it shows no update
+  between two fork builds of the same upstream version. Decide whether the app should.
 - Other code still points at upstream: the model manifest
   (`apps/server/src/provider/ModelManifest.ts`), the desktop update links, the install commands the
   web app shows (`apps/web/src/components/InstallT3Commands.tsx`) and the one in the SSH error

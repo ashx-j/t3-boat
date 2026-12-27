@@ -94,6 +94,13 @@ jobs:
           mkdir -p "$RUNNER_TEMP/cli-resource-monitor/linux-x64"
           cp native/resource-monitor/target/x86_64-unknown-linux-gnu/release/t3-resource-monitor "$RUNNER_TEMP/cli-resource-monitor/linux-x64/"
 
+      # A home server keeps its T3 Connect link with these. A cloud thread's VM ignores them.
+      - name: Read the public T3 Connect values
+        run: |
+          for name in CLERK_PUBLISHABLE_KEY CLERK_JWT_TEMPLATE CLERK_CLI_OAUTH_CLIENT_ID RELAY_URL; do
+            grep "^T3CODE_$name=." .env.example >> "$GITHUB_ENV"
+          done
+
       - name: Build server and web client
         run: vp run --filter t3 build
 

@@ -4,11 +4,12 @@ import * as NodeCrypto from "node:crypto";
 import * as NodeCryptoLayer from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
-import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { AuthAccessWriteScope, AuthStandardClientScopes } from "@t3tools/contracts/auth";
+import { AuthSessionId, EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { BoatThreadCopy } from "@t3tools/contracts/boat";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { OrchestrationV2ThreadStreamItem } from "@t3tools/contracts/orchestrationV2";
-import { PeerLinkThreadReadError } from "@t3tools/contracts/peerLink";
+import { PeerLinkError, PeerLinkThreadReadError } from "@t3tools/contracts/peerLink";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -26,6 +27,7 @@ import * as TestClock from "effect/testing/TestClock";
 import * as ServerConfig from "../config.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import { idleThreadProjection, liveThreadShell } from "../mcp/McpToolAccess.testkit.ts";
+import * as PeerClientPairing from "../peer/PeerClientPairing.ts";
 import * as PeerLinks from "../peer/PeerLinks.ts";
 import * as PeerThreadRelay from "../peer/PeerThreadRelay.ts";
 import * as ServerSettings from "../serverSettings.ts";
@@ -34,6 +36,7 @@ import * as BoatThreadCopies from "./BoatThreadCopies.ts";
 import * as BoatThreadCopyRelay from "./BoatThreadCopyRelay.ts";
 import * as BoatThreadDeletes from "./BoatThreadDeletes.ts";
 import * as BoatThreadSends from "./BoatThreadSends.ts";
+import * as BoatThreadVmLinks from "./BoatThreadVmLinks.ts";
 import * as BoatThreadVms from "./BoatThreadVms.ts";
 import {
   decodeSnapshotLine,
@@ -368,7 +371,7 @@ const makeWorld = Effect.gen(function* () {
     ),
     Layer.provideMerge(layerServer),
   );
-  return { world, onBoat, stop, wake, layerServer, layerDeletes, readFolder };
+  return { world, onBoat, stop, wake, links, vms, layerServer, layerDeletes, readFolder };
 });
 
 const awaitCopy = (matches: (copy: BoatThreadCopy) => boolean) =>
@@ -764,6 +767,59 @@ it.layer(Layer.merge(NodeServices.layer, NodeCryptoLayer.layer))("BoatThreadCopi
         ),
       );
     }),
+  );
+
+  it.effect(
+    "names a VM as a link would, and gives its code only to a client that has the same",
+    () =>
+      Effect.gen(function* () {
+        const { layerServer, links, stop, vms } = yield* makeWorld;
+        const laptop = { environmentId: EnvironmentId.make("laptop"), label: "Laptop" };
+        const throughLink = () =>
+          Effect.fail(new PeerLinkError({ reason: "unknown_link", message: "Asked the link." }));
+        const layer = BoatThreadVmLinks.layer.pipe(
+          Layer.provide(
+            Layer.succeed(PeerLinks.PeerLinks, { ...links, names: Effect.succeed([laptop]) }),
+          ),
+          Layer.provide(
+            Layer.succeed(PeerClientPairing.PeerClientPairing, {
+              request: throughLink,
+              requestForLink: throughLink,
+            }),
+          ),
+          Layer.provide(
+            Layer.succeed(BoatThreadVms.BoatThreadVms, {
+              ...vms,
+              changes: Stream.make([]),
+              pair: () => Effect.succeed({ pairingUrl: "https://vm.example/pair#token=CODE" }),
+            }),
+          ),
+          Layer.provideMerge(layerServer),
+        );
+        yield* Effect.gen(function* () {
+          yield* stop("vm-1", "text");
+          yield* awaitCopy(isCurrent);
+          assert.deepStrictEqual(yield* (yield* PeerLinks.PeerLinks).names, [
+            laptop,
+            { environmentId: ENVIRONMENT, label: "Cloud", threadMachine: true },
+          ]);
+          const pairing = yield* PeerClientPairing.PeerClientPairing;
+          const ask = (
+            environmentId: EnvironmentId,
+            scopes: typeof AuthStandardClientScopes | readonly [],
+          ) =>
+            pairing.request(
+              { environmentId },
+              { sessionId: AuthSessionId.make("phone"), scopes: [AuthAccessWriteScope, ...scopes] },
+            );
+          const given = yield* ask(ENVIRONMENT, AuthStandardClientScopes);
+          assert.strictEqual(given.type === "credential" ? given.credential : null, "CODE");
+          assert.deepStrictEqual(given.urls, ["https://vm.example"]);
+          assert.strictEqual((yield* ask(ENVIRONMENT, [])).type, "unsupported");
+          const other = yield* Effect.flip(ask(laptop.environmentId, AuthStandardClientScopes));
+          assert.strictEqual(other.reason, "unknown_link");
+        }).pipe(Effect.provide(layer));
+      }),
   );
 
   it.effect("does not call a copy current after its VM woke, also when the disk is full", () =>

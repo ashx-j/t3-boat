@@ -8,6 +8,7 @@ import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
   ManagedPolicyLimits,
   ManagedProviderInstance,
@@ -19,6 +20,8 @@ import { DEFAULT_SERVER_SETTINGS, ServerSettings } from "@t3tools/contracts/sett
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { ManagedPolicyFileError } from "@t3tools/shared/managedPolicyFile";
 
+import * as ThreadVm from "../boat/ThreadVm.ts";
+import type { ThreadVmRequest } from "../boat/ThreadVmRequest.ts";
 import { BUILT_IN_DRIVERS } from "../provider/builtInDrivers.ts";
 import * as ManagedPolicy from "./ManagedPolicy.ts";
 import { disallowedDriverReason, providerHostEnvironment } from "./managedProviders.ts";
@@ -42,6 +45,26 @@ it.layer(layerPolicy)("ManagedPolicy.load", (it) => {
       const policy = yield* loadFrom(undefined);
       assert.isUndefined(policy.summary);
     }),
+  );
+
+  it.effect(
+    "turns T3 Connect off on the VM of a cloud thread, next to an organization's policy",
+    () =>
+      Effect.gen(function* () {
+        const policy = yield* loadFrom(
+          JSON.stringify({
+            schemaVersion: 1,
+            organization: "Example Corp",
+            limits: { webhookTasks: false },
+          }),
+        );
+        assert.deepEqual(policy.summary?.limits, { webhookTasks: false, connect: false });
+        assert.deepEqual((yield* loadFrom(undefined)).summary?.limits, { connect: false });
+      }).pipe(
+        Effect.provideService(ThreadVm.ThreadVm, {
+          environmentId: EnvironmentId.make("vm"),
+        } as ThreadVmRequest),
+      ),
   );
 
   it.effect("summarizes locked settings for clients", () =>

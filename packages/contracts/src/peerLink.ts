@@ -39,6 +39,8 @@ export type PeerLinkSummary = typeof PeerLinkSummary.Type;
 export const PeerLinkName = Schema.Struct({
   environmentId: EnvironmentId,
   label: Schema.String,
+  /** A cloud VM, which nobody linked. This environment can only show its threads and pair a client. */
+  threadMachine: Schema.optionalKey(Schema.Boolean),
 });
 export type PeerLinkName = typeof PeerLinkName.Type;
 

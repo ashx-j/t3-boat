@@ -88,7 +88,7 @@ const RESUME_GRACE_MS = 10_000;
 const ACCEPTS_COMMANDS: ReadonlySet<string> = new Set(["ready", "idle", "running"]);
 
 /** A client redeems the link at once. Boat keeps what a command printed for a day. */
-const PAIRING_TTL = "1m";
+export const PAIRING_MINUTES = 1;
 /** For a VM that woke and gets newer settings. */
 const SETTINGS_SESSION_MINUTES = 5;
 const REVOKE_TIMEOUT = "20 seconds";
@@ -1015,7 +1015,7 @@ const make = Effect.gen(function* () {
     const create = ({ sandboxId, address }: ReachedVm) =>
       run(
         sandboxId,
-        `${T3} auth pairing create --base-url ${quote(address)} --ttl ${PAIRING_TTL} --json`,
+        `${T3} auth pairing create --base-url ${quote(address)} --ttl ${PAIRING_MINUTES}m --json`,
       ).pipe(
         Effect.mapError(fromBoat),
         // The output holds the code, so nothing of it goes into the error.
