@@ -9,6 +9,7 @@
 #   T3_CHECKSUMS_URL   a file that exists only when the release does
 #   T3_INSTALL_URL     the installer of that release
 #   T3_RELEASES_URL    where the installer finds releases, instead of upstream's
+#   T3_TEXT_MODEL      the model for titles and branch names, as JSON
 set -euo pipefail
 
 fail() {
@@ -110,8 +111,7 @@ WRAPPER
   chmod 700 "$boat_dir/$agent"
 done
 
-# T3 writes titles and branch names with Codex unless told otherwise. It turns to another agent when Claude
-# has no sign-in, but not when Codex has one that expired.
+# T3's default for titles and branch names is Codex, and T3 does not fall back when a sign-in has expired.
 cat >"$state_dir/settings.json" <<SETTINGS
 {
   "textGenerationModelSelection": $T3_TEXT_MODEL,
