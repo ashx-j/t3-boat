@@ -30,7 +30,6 @@ const now = Date.parse(savedAt) + 60_000;
 
 const entry = {
   hostId,
-  askedAt: savedAt,
   copy: {
     environmentId,
     threadId: v2ThreadId,
@@ -109,7 +108,7 @@ function setUp() {
     notice: (change: Partial<BoatThreadCopy> = {}, at = now) => {
       const open = registry.get(threads.openCopyAtom(ref));
       if (open === null) throw new Error("The copy is not open.");
-      return threadCopyNotice({ ...entry, copy: { ...entry.copy, ...change } }, open, at);
+      return threadCopyNotice({ ...entry.copy, ...change }, savedAt, open, at);
     },
     reads: () => reads,
   };
@@ -127,6 +126,19 @@ describe("the page of a thread whose VM sleeps", () => {
     expect(state().sequence).toBe(9);
     setOwn({ ...cached(8), status: "live" });
     expect(state()).toMatchObject({ status: "live", sequence: 8 });
+  });
+
+  it("shows the copy where the client saved only the last turns of the same thread", () => {
+    const { setOwn, show, state } = setUp();
+    const last = cached(5);
+    show(viewOf(5, { thread: { ...viewOf(5).thread, historyCursor: "from-the-copy" } }));
+    setOwn(last);
+    expect(state().history.historyCursor).toBeNull();
+    setOwn({
+      ...last,
+      history: { ...last.history, hasMoreHistory: true, historyCursor: "from-the-vm" },
+    });
+    expect(state().history.historyCursor).toBe("from-the-copy");
   });
 
   it("asks for no copy while the VM is connected", () => {

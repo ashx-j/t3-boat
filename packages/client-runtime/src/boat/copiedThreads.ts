@@ -41,6 +41,14 @@ const holds = (projection: OrchestrationV2ThreadProjection | null, entryId: stri
     ({ item }) => item.id === entryId || ("messageId" in item && item.messageId === entryId),
   ) === true;
 
+/** Whether this client saved only a part of the thread, and the rest is somewhere else. */
+const isPartial = ({ data, history }: EnvironmentThreadState) =>
+  history.hasMoreHistory ||
+  (history.gaps ?? []).length > 0 ||
+  Option.exists(data, ({ visibleTurnItems }) =>
+    visibleTurnItems.some(({ item }) => item.deferredWork !== undefined),
+  );
+
 /**
  * The open threads of VMs that sleep or are gone. Without a connection a thread shows the newer of
  * what this client saved of it and the copy on the user's machine, and nothing wakes for that.
@@ -95,7 +103,11 @@ export function createCopiedThreadAtoms<E, E2, E3>(input: {
         view: isRead ? view : null,
         historyError: historyError(entry.copy),
         threadId,
-        isShown: isRead && (Option.isNone(own.data) || view.thread.sequence > own.sequence),
+        isShown:
+          isRead &&
+          (Option.isNone(own.data) ||
+            view.thread.sequence > own.sequence ||
+            (view.thread.sequence === own.sequence && isPartial(own))),
         isOutdated: isRead && Option.isSome(own.data) && view.thread.sequence < own.sequence,
         copyId: view?.snapshot?.copyId ?? null,
         error:

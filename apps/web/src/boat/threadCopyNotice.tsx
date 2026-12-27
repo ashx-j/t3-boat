@@ -13,7 +13,7 @@ import { useNowAfter } from "../hooks/useDeadline";
 import { useClientSettings } from "../hooks/useSettings";
 import { environmentThreadStateAtom, openThreadCopyAtom } from "../state/threads";
 import { formatDayAwareTimestamp } from "../timestampFormat";
-import { awaitsCopiesAtom, threadSends } from "./threadSends";
+import { awaitsCopiesAtom, copyAskedAtAtom, threadSends } from "./threadSends";
 
 /** Whether a thread has something to read without its VM. Null while that is not known yet. */
 export const isReadableAtom = Atom.family((threadKey: string) => {
@@ -47,13 +47,13 @@ export function useThreadCopyNotice(
   const timestampFormat = useClientSettings((settings) => settings.timestampFormat);
   const entry = useAtomValue(ref === null ? NO_COPY_ATOM : threadSends.copyAtom(ref.environmentId));
   const open = useAtomValue(ref === null ? NO_COPY_ATOM : openThreadCopyAtom(ref));
-  const askedAt = entry?.askedAt ?? null;
+  const askedAt = useAtomValue(ref === null ? NO_COPY_ATOM : copyAskedAtAtom(ref.environmentId));
   const now = useNowAfter(askedAt === null ? null : askedLongAgoAt(askedAt));
   if (entry === null || open === null || open.isOutdated) return undefined;
   const at = (time: string) =>
     formatDayAwareTimestamp(time, timestampFormat, undefined, undefined, m);
   const savedAt = gt`Saved ${{ time: at(entry.copy.savedAt) }}`;
-  switch (threadCopyNotice(entry, open, now)) {
+  switch (threadCopyNotice(entry.copy, askedAt, open, now)) {
     case null:
       return null;
     case "unreadable":

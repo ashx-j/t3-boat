@@ -127,6 +127,7 @@ import {
   BoatSetUpTemplateInput,
   BoatStartThreadVmInput,
   BoatThreadCopies,
+  BoatThreadCopiesUpdate,
   BoatThreadCopyError,
   BoatThreadSendError,
   BoatThreadVmError,
@@ -1350,7 +1351,7 @@ const WsBoatWakeThreadVmRpc = Rpc.make(WS_METHODS.boatWakeThreadVm, {
 // Apart from `boat.subscribe`, which changes with every step of a message.
 const WsBoatSubscribeThreadCopiesRpc = Rpc.make(WS_METHODS.boatSubscribeThreadCopies, {
   payload: Schema.Struct({}),
-  success: BoatThreadCopies,
+  success: BoatThreadCopiesUpdate,
   error: EnvironmentAuthorizationError,
   stream: true,
 });

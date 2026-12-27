@@ -28,7 +28,7 @@ import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { type M, getMessages, useMessages, msg, part, plural } from "gt-react";
 import { useRouter } from "@tanstack/react-router";
 
-import { deleteThreadCopies, forgetThreadVm } from "../boat/deleteCloudThread";
+import { deleteCopiesAfterVm, deleteThreadCopies, forgetThreadVm } from "../boat/deleteCloudThread";
 import { isMachineGone, isOnThreadVm, readUnsentSend } from "../boat/threadSends";
 import { getFallbackThreadIdAfterDelete, pinOrderKeyBetween } from "../components/Sidebar.logic";
 import { useComposerDraftStore } from "../composerDraftStore";
@@ -587,7 +587,7 @@ export function useThreadActions() {
     if (isMachineGone(target.environmentId)) return deleteGoneThread(target);
     const result = await deleteFromMachine(target, opts);
     if (result._tag === "Success" && isOnThreadVm(target.environmentId)) {
-      await deleteThreadCopies(target);
+      await deleteCopiesAfterVm(target);
     }
     return result;
   };

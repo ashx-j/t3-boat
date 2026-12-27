@@ -13,9 +13,10 @@ import * as Atom from "effect/reactivity/Atom";
 import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import { describe, expect, it } from "vite-plus/test";
 
-import type { ConnectionCatalogEntry } from "../connection/catalog.ts";
+import { BearerConnectionProfile, type ConnectionCatalogEntry } from "../connection/catalog.ts";
 import {
   AVAILABLE_CONNECTION_STATE,
+  BearerConnectionTarget,
   type MachineSleep,
   PrimaryConnectionTarget,
   type SupervisorConnectionState,
@@ -44,6 +45,21 @@ const entryOf = (environmentId: EnvironmentId): ConnectionCatalogEntry => ({
   profile: Option.none(),
   enabled: true,
 });
+
+const vmEntry: ConnectionCatalogEntry = {
+  target: new BearerConnectionTarget({ environmentId: vmId, label: "Cloud", connectionId: "vm" }),
+  enabled: true,
+  profile: Option.some(
+    new BearerConnectionProfile({
+      connectionId: "vm",
+      environmentId: vmId,
+      label: "Cloud",
+      httpBaseUrl: "https://vm.test",
+      wsBaseUrl: "wss://vm.test",
+      threadMachine: true,
+    }),
+  ),
+};
 
 const send = (state: BoatThreadSend["state"]): BoatThreadSend => ({
   environmentId: vmId,
@@ -81,7 +97,7 @@ const copy: BoatThreadCopy = {
   diskKeptUntil: null,
 };
 const copiesOf = (change: Partial<BoatThreadCopy> = {}): CloudThreadCopies =>
-  new Map([[vmId, { hostId, copy: { ...copy, ...change }, askedAt: copy.savedAt }]]);
+  new Map([[vmId, { hostId, copy: { ...copy, ...change } }]]);
 
 const listOf = (
   ...threads: ReadonlyArray<
@@ -172,7 +188,7 @@ function setUp() {
         ...registry.get(catalogAtom),
         entries: new Map([
           [hostId, entryOf(hostId)],
-          [vmId, entryOf(vmId)],
+          [vmId, vmEntry],
         ]),
       }),
   };
@@ -272,6 +288,17 @@ describe("a finished thread with a copy", () => {
     expect(threads()).toEqual([]);
   });
 
+  it("is where the user puts it while the VM sleeps", () => {
+    const { atoms, set, threads } = setUp();
+    const since = DateTime.makeUnsafe("2026-01-01T02:00:00.000Z");
+    const until = DateTime.makeUnsafe("2026-01-02T00:00:00.000Z");
+    set(atoms.copiesAtom, copiesOf({ settledAt: null, snoozedAt: null, snoozedUntil: null }));
+    set(atoms.listAtom, listOf({ ...row, settledOverride: "settled", settledAt: since }));
+    expect(threads()).toMatchObject([{ settledOverride: "settled", settledAt: since }]);
+    set(atoms.listAtom, listOf({ ...row, snoozedAt: since, snoozedUntil: until }));
+    expect(threads()).toMatchObject([{ settledAt: null, snoozedUntil: until }]);
+  });
+
   it("can be marked as read without the VM", () => {
     const { atoms, pair, set, threads } = setUp();
     set(atoms.copiesAtom, copiesOf());
@@ -295,11 +322,14 @@ describe("a finished thread with a copy", () => {
   });
 
   it("goes when the user deletes it, also while another machine still lists it", () => {
-    const { atoms, registry, sends, set, threads } = setUp();
+    const { atoms, pair, registry, sends, set, threads } = setUp();
     set(atoms.sendsAtom, [sent]);
     set(atoms.copiesAtom, copiesOf());
     set(atoms.deletedAtom, [threadId]);
     expect(threads()).toEqual([]);
     expect(registry.get(sends.catalogValueAtom).entries.has(vmId)).toBe(false);
+    pair();
+    set(atoms.listAtom, listOf(row, { ...row, id: ThreadId.make("fork") }));
+    expect(threads()).toMatchObject([{ id: "fork" }]);
   });
 });

@@ -9,20 +9,19 @@ import type { OrchestrationProjectShell } from "@t3tools/contracts/orchestration
 import type { OrchestrationV2ThreadShell } from "@t3tools/contracts/orchestrationV2";
 import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
 
-import type { MachineSleep } from "../connection/model.ts";
+import type { MachineSleep, SupervisorConnectionState } from "../connection/model.ts";
 import { type EnvironmentCatalogState, enabledEnvironmentIds } from "../state/connections.ts";
 import { sameData } from "../state/sameData.ts";
 import { NO_MODEL, standInShell } from "./standInShell.ts";
 import { isThreadMachine } from "./threadMachines.ts";
 
 export interface CloudThreadCopy {
-  /** The user's machine that keeps the copy. */
+  /** The user's machine that the page reads the copy from. */
   readonly hostId: EnvironmentId;
   readonly copy: BoatThreadCopy;
-  /** When that machine last heard from Boat what the VMs do. */
-  readonly askedAt: string | null;
 }
 
 export type CloudThreadCopies = ReadonlyMap<EnvironmentId, CloudThreadCopy>;
@@ -31,41 +30,86 @@ const NO_COPIES: CloudThreadCopies = new Map();
 /** The host asks Boat every 5 minutes. After this it has missed an answer or 2. */
 const ASKED_LONG_AGO_MS = 15 * 60_000;
 
-/** Several machines can keep one thread, each with what it last heard. */
-const isBetter = (next: CloudThreadCopy, current: CloudThreadCopy | undefined) => {
-  if (current === undefined) return true;
-  const age = Date.parse(next.copy.savedAt) - Date.parse(current.copy.savedAt);
-  return age !== 0
-    ? age > 0
-    : Date.parse(next.askedAt ?? "") > Date.parse(current.askedAt ?? "1970-01-01");
-};
+const askedMs = (askedAt: string | null) => (askedAt === null ? 0 : Date.parse(askedAt));
 
 /** The finished threads that the user's machines keep, by the id of their VMs. */
-export function createThreadCopiesAtom(input: {
+export function createThreadCopyAtoms<E>(input: {
   readonly catalogValueAtom: Atom.Atom<EnvironmentCatalogState>;
   readonly copiesAtom: (hostId: EnvironmentId) => Atom.Atom<BoatThreadCopies | null>;
+  readonly connectionStateAtom: (
+    hostId: EnvironmentId,
+  ) => Atom.Atom<AsyncResult.AsyncResult<SupervisorConnectionState, E>>;
 }) {
-  return Atom.make((get): CloudThreadCopies => {
-    const previous = Option.getOrNull(get.self<CloudThreadCopies>()) ?? NO_COPIES;
+  const isConnectedAtom = Atom.family((hostId: EnvironmentId) =>
+    Atom.make((get) =>
+      Option.exists(
+        AsyncResult.value(get(input.connectionStateAtom(hostId))),
+        ({ phase }) => phase === "connected",
+      ),
+    ),
+  );
+
+  /** The machines that have copies, the one first that asked Boat last. */
+  const keepersAtom = Atom.make((get) => {
     const catalog = get(input.catalogValueAtom);
-    const next = new Map<EnvironmentId, CloudThreadCopy>();
-    for (const hostId of enabledEnvironmentIds(catalog)) {
-      if (isThreadMachine(catalog.entries.get(hostId))) continue;
-      const kept = get(input.copiesAtom(hostId));
-      for (const copy of kept?.copies ?? []) {
-        const entry = { hostId, copy, askedAt: kept?.askedAt ?? null };
-        if (isBetter(entry, next.get(copy.environmentId))) next.set(copy.environmentId, entry);
+    return [...enabledEnvironmentIds(catalog)]
+      .flatMap((hostId) => {
+        const kept = isThreadMachine(catalog.entries.get(hostId))
+          ? null
+          : get(input.copiesAtom(hostId));
+        return kept === null ? [] : [{ hostId, ...kept }];
+      })
+      .sort((a, b) => askedMs(b.askedAt) - askedMs(a.askedAt));
+  });
+
+  const copiesAtom = Atom.make((get): CloudThreadCopies => {
+    const previous = Option.getOrNull(get.self<CloudThreadCopies>()) ?? NO_COPIES;
+    const newest = new Map<
+      EnvironmentId,
+      { readonly copy: BoatThreadCopy; readonly hostIds: Array<EnvironmentId> }
+    >();
+    for (const { hostId, copies } of get(keepersAtom)) {
+      for (const copy of copies) {
+        const best = newest.get(copy.environmentId);
+        if (best?.copy.copyId === copy.copyId) best.hostIds.push(hostId);
+        else if (!best || Date.parse(copy.savedAt) > Date.parse(best.copy.savedAt)) {
+          newest.set(copy.environmentId, { copy, hostIds: [hostId] });
+        }
       }
     }
-    for (const [environmentId, entry] of next) {
+    const next = new Map<EnvironmentId, CloudThreadCopy>();
+    for (const [environmentId, { copy, hostIds }] of newest) {
       const before = previous.get(environmentId);
-      if (before && sameData(before, entry)) next.set(environmentId, before);
+      const connected = hostIds.filter((hostId) => get(isConnectedAtom(hostId)));
+      const usable = connected.length > 0 ? connected : hostIds;
+      // An open page reads from this machine, and would load everything again from another one.
+      const hostId = usable.find((id) => id === before?.hostId) ?? usable[0]!;
+      next.set(
+        environmentId,
+        before?.hostId === hostId && sameData(before.copy, copy) ? before : { hostId, copy },
+      );
     }
     return next.size === previous.size &&
       [...next].every(([id, entry]) => previous.get(id) === entry)
       ? previous
       : next;
   }).pipe(Atom.withLabel("boat-thread-copies"));
+
+  /**
+   * When one of the machines with the copy last heard from Boat what the VMs do. Apart from the copies,
+   * because it changes every minute at times, and the rows must not follow.
+   */
+  const askedAtAtom = Atom.family((environmentId: EnvironmentId) =>
+    Atom.make((get) => {
+      const copyId = get(copiesAtom).get(environmentId)?.copy.copyId;
+      const keeper = get(keepersAtom).find(({ copies }) =>
+        copies.some((copy) => copy.environmentId === environmentId && copy.copyId === copyId),
+      );
+      return keeper?.askedAt ?? null;
+    }),
+  );
+
+  return { copiesAtom, askedAtAtom };
 }
 
 /** What the copy tells about a VM that nobody asked about since. */
@@ -87,15 +131,22 @@ const millis = (at: DateTime.Utc | null | undefined) => (at ? DateTime.toEpochMi
 const utc = (at: string | null | undefined) =>
   at === undefined ? undefined : at === null ? null : DateTime.makeUnsafe(at);
 
-/** What the copy knows of how the user sorted the thread. An absent field is unknown, so `row` keeps its own. */
+/**
+ * What the copy knows of how the user sorted the thread. An absent field is unknown, so `row` keeps its
+ * own. It also keeps what the user changed on this client since, which waits here for the VM.
+ */
 function sortedAs(row: OrchestrationV2ThreadShell, copy: BoatThreadCopy) {
   const { group } = copy;
+  const savedAt = Date.parse(copy.savedAt);
   const settledAt = utc(copy.settledAt);
   const snoozedUntil = utc(copy.snoozedUntil);
   const snoozedAt = utc(copy.snoozedAt);
   const pinnedAt = utc(copy.pinnedAt);
+  const isSettledSince = (millis(row.settledAt) ?? 0) > savedAt;
+  const isSnoozedSince = (millis(row.snoozedAt) ?? 0) > savedAt;
   return {
-    ...(settledAt === undefined
+    ...(group === undefined ? {} : { group }),
+    ...(settledAt === undefined || isSettledSince
       ? {}
       : {
           settledAt,
@@ -106,10 +157,14 @@ function sortedAs(row: OrchestrationV2ThreadShell, copy: BoatThreadCopy) {
                 ? null
                 : row.settledOverride,
         }),
-    ...(snoozedUntil === undefined ? {} : { snoozedUntil }),
-    ...(snoozedAt === undefined ? {} : { snoozedAt }),
-    ...(pinnedAt === undefined ? {} : { pinnedAt }),
-    ...(group === undefined ? {} : { group }),
+    // Settling also unpins a thread and ends its snooze.
+    ...(pinnedAt === undefined || isSettledSince ? {} : { pinnedAt }),
+    ...(isSettledSince || isSnoozedSince
+      ? {}
+      : {
+          ...(snoozedUntil === undefined ? {} : { snoozedUntil }),
+          ...(snoozedAt === undefined ? {} : { snoozedAt }),
+        }),
   };
 }
 
@@ -136,7 +191,7 @@ export function withThreadCopy(
       threadId: copy.threadId,
       projectId: copy.projectId,
       title: copy.title,
-      createdAt: endedAt ?? savedAt,
+      createdAt: utc(copy.createdAt) ?? endedAt ?? savedAt,
       modelSelection,
     });
   const known = {
@@ -218,7 +273,8 @@ export type ThreadCopyNotice =
   | "lacks-other-threads";
 
 export function threadCopyNotice(
-  { copy, askedAt }: CloudThreadCopy,
+  copy: BoatThreadCopy,
+  askedAt: string | null,
   open: OpenThreadCopy,
   now: number,
 ): ThreadCopyNotice | null {
@@ -240,3 +296,47 @@ export function threadCopyNotice(
 
 /** From when on the machine's last answer from Boat is too old to rely on. */
 export const askedLongAgoAt = (askedAt: string) => Date.parse(askedAt) + ASKED_LONG_AGO_MS;
+
+/** What a connected machine of the user can do about its copies. One of an `older` version has none. */
+export interface CopyKeeper {
+  readonly hostId: EnvironmentId;
+  readonly deletes: "yes" | "not-permitted" | "older";
+}
+
+type DeletedCopies<F> =
+  | { readonly _tag: "Deleted" }
+  | { readonly _tag: "Refused"; readonly why: "not-connected" | "not-permitted" | "older" }
+  | { readonly _tag: "Failed"; readonly failure: F };
+
+interface DeletesCopies<F> {
+  readonly keepers: ReadonlyArray<CopyKeeper>;
+  /** Resolves with the failure, or null. */
+  readonly deleteCopy: (hostId: EnvironmentId) => Promise<F | null>;
+  readonly hideThread: () => void;
+}
+
+/** Deletes a thread that only its copies still have. It stays in the list unless all of them went. */
+export async function deleteCopies<F>({
+  keepers,
+  deleteCopy,
+  hideThread,
+}: DeletesCopies<F>): Promise<DeletedCopies<F>> {
+  const able = keepers.filter(({ deletes }) => deletes === "yes");
+  const results = await Promise.all(able.map(({ hostId }) => deleteCopy(hostId)));
+  const failure = results.find((result) => result !== null);
+  if (failure !== undefined && failure !== null) return { _tag: "Failed", failure };
+  if (able.length === 0) {
+    const isOlder = keepers.every(({ deletes }) => deletes === "older");
+    const why = keepers.length === 0 ? "not-connected" : isOlder ? "older" : "not-permitted";
+    return { _tag: "Refused", why };
+  }
+  hideThread();
+  return { _tag: "Deleted" };
+}
+
+/** The same after the VM deleted the thread, so it leaves the list in any case. False if a copy may be left. */
+export async function deleteLeftCopies<F>(input: DeletesCopies<F>): Promise<boolean> {
+  input.hideThread();
+  const result = await deleteCopies(input);
+  return result._tag === "Deleted" || (result._tag === "Refused" && result.why === "older");
+}

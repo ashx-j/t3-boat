@@ -389,6 +389,8 @@ export const BoatThreadCopy = Schema.Struct({
   needsAnswer: Schema.Boolean,
   /** When the last run ended. Null when it did not end. */
   endedAt: Schema.NullOr(IsoDateTime),
+  /** When the user started the thread. Absent when this version cannot read what the VM wrote. */
+  createdAt: ForwardCompatibleOptional(IsoDateTime),
   /**
    * The next eight are as in the thread's shell when the VM made the copy. One is absent when this
    * version cannot read what the VM wrote. Null means that the thread is not archived, and so on.
@@ -451,10 +453,6 @@ export const BoatThreadCopy = Schema.Struct({
 });
 export type BoatThreadCopy = typeof BoatThreadCopy.Type;
 
-/**
- * `boat.subscribeThreadCopies` sends it whole at the start and after a change, at most once in 2
- * seconds.
- */
 export const BoatThreadCopies = Schema.Struct({
   /** The newest first by `savedAt`. A subscription has `BOAT_LISTED_COPIES` at most. A `sent` one in `sends` can be the same thread. */
   copies: Schema.Array(BoatThreadCopy),
@@ -471,6 +469,16 @@ export const BoatThreadCopies = Schema.Struct({
   problem: Schema.Union([Schema.Null, BoatProblem]),
 });
 export type BoatThreadCopies = typeof BoatThreadCopies.Type;
+
+/**
+ * `boat.subscribeThreadCopies` sends it at the start and after a change, at most once in 2 seconds.
+ * Without `copies` they are as before. Boat is asked every minute at times, and the list is large.
+ */
+export const BoatThreadCopiesUpdate = Schema.Struct({
+  ...BoatThreadCopies.fields,
+  copies: Schema.optionalKey(BoatThreadCopies.fields.copies),
+});
+export type BoatThreadCopiesUpdate = typeof BoatThreadCopiesUpdate.Type;
 
 export const BoatDeleteThreadCopyInput = Schema.Struct({
   environmentId: EnvironmentId,

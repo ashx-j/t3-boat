@@ -707,6 +707,10 @@ Proposed:
   starts a new run that continues with the conversation.
 - A caller retries when the server answers 503 or the command line reports no running server. A
   fork or a cold wake needs about 20 seconds before T3 answers.
+- A client can lose its pairing, because a stop that goes wrong loses what the VM wrote last. When the VM
+  refuses the sign-in, the client pairs again through the machine that started it, once, and the messages
+  that wait stay. If that does not help, the next wake by the user tries again. A session that someone
+  revoked is not renewed.
 - The client reconnects as soon as it knows the VM is ready. Left alone, the app waits longer
   between tries the longer a machine is away, and it reconnected 4.5 minutes after a VM was ready.
 - A cloud machine gets a fixed display name, because its hostname changes on a cold wake.
@@ -770,7 +774,9 @@ Decided:
 - A thread is one row in the app, whether the client knows it from the VM, from the list of sends or
   from a copy. The VM's data wins while the client is connected to it. Without a connection the newer of
   the client's saved data and the copy counts. For the messages the thread's last event decides, and for
-  the row the time of the copy.
+  the row the time of the copy. A client often saves only the last turns. When both know the same last
+  event and the client lacks a part, the page shows the copy.
+- A settle or snooze that still waits for the VM beats a copy from before it.
 - The page of such a thread is the normal one with its composer. It says nothing about the copy unless
   the copy may be old or lacks something that the reader would look for. What only the VM has says so
   where it would be, with the way to wake the VM.
@@ -832,7 +838,12 @@ Proposed:
   gets the missing action, and the key does not count as broken.
 - Each machine with the key keeps its own copies. They do not know of each other. The app deletes a
   thread on every machine it is connected to. It also remembers the thread, because a machine that was
-  away still lists it later.
+  away still lists it later. Other devices do not know that, so the app says when a machine could not
+  delete its copy. Deleting a thread that shares its VM with others leaves the VM in the client's list.
+- With copies on several machines the newest counts. The page stays with the machine it reads from as
+  long as that one is connected and has no older copy than the others, because a change reloads it.
+- The time of Boat's last list changes at least every 5 minutes. The server sends it without the list, so that
+  nothing in the sidebar renders again for it.
 - While a VM is away, the client itself remembers what the user has read there. The VM keeps the last
   visit of its threads otherwise, and telling it would wake it. The client starts with the visit that the
   VM or the copy knew, and tells the VM once it is connected again.

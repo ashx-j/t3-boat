@@ -219,8 +219,12 @@ export function createThreadSendAtoms<E>(input: {
       const isGone = copy !== undefined && copy.disk !== "kept";
       if ((phase === undefined && copy === undefined) || get(isPairedAtom(environmentId))) {
         const state = get(input.connectionStateAtom(environmentId));
-        return isGone && AsyncResult.isSuccess(state)
-          ? AsyncResult.success(withoutMachine(state.value))
+        if (!AsyncResult.isSuccess(state)) return state;
+        if (isGone) return AsyncResult.success(withoutMachine(state.value));
+        // A VM counts as one that can sleep from the pairing on, so a message can wait for it.
+        return state.value.sleep === undefined &&
+          isThreadMachine(get(input.catalogValueAtom).entries.get(environmentId))
+          ? AsyncResult.success({ ...state.value, sleep: get(input.sleepAtom(environmentId)) })
           : state;
       }
       const state = {
@@ -268,6 +272,7 @@ export function createThreadSendAtoms<E>(input: {
   );
 
   return {
+    deletedAtom: input.deletedAtom,
     sendsAtom,
     sendAtom,
     copiesAtom,
@@ -449,7 +454,12 @@ export function createSentThreadAtoms<E>(input: {
       const threads = [
         ...(snapshot?.threads.filter(({ id }) => id !== thread?.id) ?? []),
         ...(thread === null ? [] : [thread]),
-      ].filter(({ id }) => copied !== "archived" || id !== copiedId);
+      ].filter(
+        ({ id }) =>
+          (copied !== "archived" || id !== copiedId) &&
+          // The VM is not there to take a deleted one off its list.
+          !(isAway && get(sends.deletedAtom).includes(id)),
+      );
       if (snapshot === null && threads.length === 0) return null;
       return {
         ...EMPTY_SNAPSHOT,

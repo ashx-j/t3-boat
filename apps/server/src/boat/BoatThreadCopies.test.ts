@@ -139,6 +139,7 @@ const makeWorld = Effect.gen(function* () {
         outcome: "completed",
         needsAnswer: false,
         endedAt: writtenAt,
+        createdAt: writtenAt,
         modelSelection: { instanceId: ProviderInstanceId.make("claude"), model: "haiku" },
         archivedAt: null,
         settledAt: writtenAt,

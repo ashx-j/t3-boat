@@ -2,7 +2,7 @@ import {
   createThreadSendAtoms,
   type createSentThreadAtoms,
 } from "@t3tools/client-runtime/boat/thread-sends";
-import { createThreadCopiesAtom } from "@t3tools/client-runtime/boat/thread-copies";
+import { createThreadCopyAtoms } from "@t3tools/client-runtime/boat/thread-copies";
 import { isThreadMachine } from "@t3tools/client-runtime/boat/thread-machines";
 import { AVAILABLE_CONNECTION_STATE, type MachineSleep } from "@t3tools/client-runtime/connection";
 import { enabledEnvironmentIds } from "@t3tools/client-runtime/state/connections";
@@ -113,14 +113,20 @@ export function listsSends(environmentId: EnvironmentId): boolean {
   );
 }
 
+const threadCopies = createThreadCopyAtoms({
+  catalogValueAtom: environmentCatalog.catalogValueAtom,
+  copiesAtom: copiesOfHostAtom,
+  connectionStateAtom: environmentCatalog.stateAtom,
+});
+
+/** When the user's machines last heard from Boat what this VM does. */
+export const copyAskedAtAtom = threadCopies.askedAtAtom;
+
 /** Read the catalog, a connection or a snapshot here wherever a thread that still starts has to show. */
 export const threadSends = createThreadSendAtoms({
   catalogValueAtom: environmentCatalog.catalogValueAtom,
   sendsAtom: sendsOfHostAtom,
-  copiesAtom: createThreadCopiesAtom({
-    catalogValueAtom: environmentCatalog.catalogValueAtom,
-    copiesAtom: copiesOfHostAtom,
-  }),
+  copiesAtom: threadCopies.copiesAtom,
   deletedAtom: deletedThreadsAtom,
   snapshotAtom: environmentSnapshotAtom,
   connectionStateAtom: environmentCatalog.stateAtom,

@@ -203,7 +203,13 @@ that never paired with the VM. design.md has the decisions under "Finished threa
       lists. On the web `threadCopyNotice.tsx` says what is wrong with a copy, `VmOnly.tsx` what only the
       VM has, and `GoneThreadBar.tsx` takes the composer's place once the VM is gone.
   - Not there yet: archived threads whose VM is away are missing in Settings, because that page asks
-    each connected machine. Deleting several threads at once leaves out those without a VM.
+    each connected machine.
+  - With more than 100 copies the client reads the older ones once per session, so it misses what another
+    client deletes among them, and a reload can show "Thread unavailable" for a moment.
+  - The saved list of threads that arrived loses entries while a machine still connects, and 2 windows
+    overwrite each other's lists of arrived and deleted threads.
+  - When the machine drops out during the first read of a copy, the page keeps loading and gives no
+    reason.
   - 4.3 has its place under the last message, in `timelineFooter` of `ChatView.tsx`.
 
 - [ ] **4.3 The work that GitHub lacks.** Unpushed commits and uncommitted changes come home too, as

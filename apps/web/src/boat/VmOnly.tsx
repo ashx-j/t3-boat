@@ -1,4 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
+import { parseScopedThreadKey } from "@t3tools/client-runtime/environment";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import * as Atom from "effect/reactivity/Atom";
 import { T, useGT } from "gt-react";
@@ -8,6 +9,7 @@ import { isWaking, wake } from "../components/machineSleep";
 import { InlineButton } from "../components/ui/button";
 import { cn } from "../lib/utils";
 import { environmentPresentations } from "../state/presentation";
+import { openThreadCopyAtom } from "../state/threads";
 
 const isOnlyOnVmAtom = Atom.family((environmentId: EnvironmentId | null) =>
   Atom.make((get) => {
@@ -30,6 +32,25 @@ export function useIsOnlyOnVm(environmentId: EnvironmentId | null): boolean {
   return useAtomValue(isOnlyOnVmAtom(environmentId));
 }
 
+const NOTHING_LACKS_ATOM = Atom.make(false);
+
+const lacksEarlierTurnsAtom = Atom.family((threadKey: string) => {
+  const ref = parseScopedThreadKey(threadKey);
+  return Atom.make((get) => {
+    if (ref === null) return false;
+    const connection = get(environmentPresentations.connectionAtom(ref.environmentId));
+    const power = connection?.phase === "connected" ? undefined : connection?.sleep?.power;
+    if (power === undefined || power === "unknown") return false;
+    const open = get(openThreadCopyAtom(ref));
+    return open === null || open.isOutdated || (open.error !== null && !open.isShown);
+  });
+});
+
+/** Whether only the VM has the parts of a thread that this client has not saved. Until it is connected. */
+export function useLacksEarlierTurns(threadKey: string | null): boolean {
+  return useAtomValue(threadKey === null ? NOTHING_LACKS_ATOM : lacksEarlierTurnsAtom(threadKey));
+}
+
 /** Stands where something would be that is not in the copy of a thread. Its spans fit into a paragraph. */
 export function OnlyOnVm(props: {
   readonly environmentId: EnvironmentId;
@@ -37,10 +58,11 @@ export function OnlyOnVm(props: {
 }) {
   const gt = useGT();
   const { environmentId } = props;
-  const power = useAtomValue(
+  const sleep = useAtomValue(
     environmentPresentations.connectionAtom(environmentId),
-    (connection) => connection?.sleep?.power,
+    (connection) => connection?.sleep,
   );
+  const power = sleep?.power;
   return (
     <span
       className={cn("inline-flex flex-wrap gap-x-2 text-xs text-muted-foreground", props.className)}
@@ -49,7 +71,7 @@ export function OnlyOnVm(props: {
         ? gt`Was only on the cloud machine, which Boat no longer has`
         : gt`Only on the cloud machine`}
       {/* A machine that failed can lose work, which the banner above the composer says first. */}
-      {power === "gone" || power === "failed" ? null : (
+      {power === "gone" || power === "failed" || (sleep && isWaking(sleep)) ? null : (
         <InlineButton touchTarget="padded" onClick={() => void wake({ environmentId })}>
           <T context="verb, starts a machine that sleeps">Wake</T>
         </InlineButton>

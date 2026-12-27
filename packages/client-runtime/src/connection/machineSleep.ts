@@ -8,8 +8,10 @@ import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
+import { mSource, msg, type M } from "gt-i18n";
 
 import type { ConnectionCatalogEntry } from "./catalog.ts";
+import { hasLostSignIn } from "./errors.ts";
 import type {
   MachineProblem,
   MachineSleep,
@@ -52,10 +54,15 @@ export class SleepingMachines extends Context.Service<
     ) => Effect.Effect<ReadonlyMap<EnvironmentId, MachinePower>, MachineSleepError>;
     /** Returns once the machine can be reached. */
     readonly wake: (environmentId: EnvironmentId) => Effect.Effect<void, MachineSleepError>;
+    /** Gets this client a new sign-in for a machine that is on, and keeps its connection. */
+    readonly signIn: (environmentId: EnvironmentId) => Effect.Effect<void, MachineSleepError>;
     /** Whether the user can see the app. Emits the current value first. */
     readonly visible: Stream.Stream<boolean>;
   }
 >()("@t3tools/client-runtime/connection/machineSleep/SleepingMachines") {}
+
+const refusesAgain: MachineProblem = (resolve: M = mSource) =>
+  resolve(msg("It does not accept the sign-in of this device."));
 
 const initialSleep = (current: MachineSleep | undefined): MachineSleep =>
   current ?? { power: "unknown", problem: null, wakeProblem: null, wakeRequest: null };
@@ -75,6 +82,10 @@ export const watch = Effect.gen(function* () {
   const recheck = new Set<EnvironmentId>();
   /** The request that each machine's last question already covered. */
   const covered = new Map<EnvironmentId, MachineWakeRequest | null>();
+  /** The refusals that each machine's new sign-in answers, so a later one means that it did not help. */
+  const signedInAfter = new Map<EnvironmentId, SupervisorConnectionState["lastFailure"]>();
+  /** Why each machine that is on stays out of reach until the user asks again. */
+  const refusals = new Map<EnvironmentId, MachineProblem>();
   let visible = false;
   let readAt = Number.POSITIVE_INFINITY;
   let lastReadAt = Number.NEGATIVE_INFINITY;
@@ -100,38 +111,78 @@ export const watch = Effect.gen(function* () {
     return request !== null && now - request.at < REQUEST_MS ? request : null;
   };
 
-  const wake = Effect.fn("MachineSleep.wake")(
-    function* (environmentId: EnvironmentId, from: Exclude<MachinePower, "gone">) {
-      const problem = yield* machines
-        .wake(environmentId)
-        .pipe(
-          Effect.as(null),
-          Effect.catchTags({ MachineSleepError: ({ text }) => Effect.succeed(text) }),
-        );
-      const now = yield* Clock.currentTimeMillis;
-      // It can still be out of reach for this client, or already asleep again.
-      readAt = now + (problem === null ? FIRST_REPEAT_MS : REPEAT_MS);
-      if (states.get(environmentId)?.phase === "connected") return;
-      if (problem === null) wokeAt.set(environmentId, now);
-      yield* update(environmentId, () => ({
-        power: problem === null ? "starting" : from === "failed" ? "failed" : "asleep",
-        problem: null,
-        wakeProblem: problem,
-        // Its result also answers what the user did meanwhile.
-        wakeRequest: null,
-      }));
-      if (problem === null && from === "awake") yield* registry.retryNow(environmentId);
-    },
-    (effect, environmentId) =>
-      effect.pipe(
-        Effect.ensuring(
-          Effect.sync(() => {
-            waking.delete(environmentId);
-            Queue.offerUnsafe(changed, undefined);
-          }),
-        ),
+  const forgetSignIn = (environmentId: EnvironmentId) => {
+    signedInAfter.delete(environmentId);
+    refusals.delete(environmentId);
+  };
+
+  const release = <A, E, R>(effect: Effect.Effect<A, E, R>, environmentId: EnvironmentId) =>
+    effect.pipe(
+      Effect.ensuring(
+        Effect.sync(() => {
+          waking.delete(environmentId);
+          Queue.offerUnsafe(changed, undefined);
+        }),
       ),
-  );
+    );
+
+  const signIn = Effect.fn("MachineSleep.signIn")(function* (
+    environmentId: EnvironmentId,
+    refusal: SupervisorConnectionState["lastFailure"],
+  ) {
+    yield* update(environmentId, (current) => ({
+      ...current,
+      power: "starting",
+      problem: null,
+      wakeProblem: null,
+    }));
+    const problem = signedInAfter.has(environmentId)
+      ? refusesAgain
+      : yield* machines
+          .signIn(environmentId)
+          .pipe(
+            Effect.as(null),
+            Effect.catchTags({ MachineSleepError: ({ text }) => Effect.succeed(text) }),
+          );
+    if (problem === null) {
+      signedInAfter.set(environmentId, refusal);
+      wokeAt.set(environmentId, yield* Clock.currentTimeMillis);
+      yield* registry.retryNow(environmentId);
+      return;
+    }
+    refusals.set(environmentId, problem);
+    yield* update(environmentId, (current) => ({
+      ...current,
+      power: "unknown",
+      wakeProblem: problem,
+      wakeRequest: null,
+    }));
+  }, release);
+
+  const wake = Effect.fn("MachineSleep.wake")(function* (
+    environmentId: EnvironmentId,
+    from: Exclude<MachinePower, "gone">,
+  ) {
+    const problem = yield* machines
+      .wake(environmentId)
+      .pipe(
+        Effect.as(null),
+        Effect.catchTags({ MachineSleepError: ({ text }) => Effect.succeed(text) }),
+      );
+    const now = yield* Clock.currentTimeMillis;
+    // It can still be out of reach for this client, or already asleep again.
+    readAt = now + (problem === null ? FIRST_REPEAT_MS : REPEAT_MS);
+    if (states.get(environmentId)?.phase === "connected") return;
+    if (problem === null) wokeAt.set(environmentId, now);
+    yield* update(environmentId, () => ({
+      power: problem === null ? "starting" : from === "failed" ? "failed" : "asleep",
+      problem: null,
+      wakeProblem: problem,
+      // Its result also answers what the user did meanwhile.
+      wakeRequest: null,
+    }));
+    if (problem === null && from === "awake") yield* registry.retryNow(environmentId);
+  }, release);
 
   /** Whether every machine is known to be off, so there is no hurry to ask again. */
   const read = Effect.fn("MachineSleep.read")(function* (
@@ -163,6 +214,7 @@ export const watch = Effect.gen(function* () {
         (power !== "failed" || request.evenFailed)
       ) {
         waking.add(environmentId);
+        forgetSignIn(environmentId);
         yield* update(environmentId, () => ({
           // One that is on may only have to finish its start, or to be reached again.
           power: power === "awake" ? "starting" : "waking",
@@ -172,6 +224,17 @@ export const watch = Effect.gen(function* () {
         }));
         if (power === "awake") yield* registry.retryNow(environmentId);
         yield* Effect.forkScoped(wake(environmentId, power));
+        continue;
+      }
+      if (power !== undefined && power !== "awake") forgetSignIn(environmentId);
+      const refusal = power === "awake" ? refusals.get(environmentId) : undefined;
+      if (refusal !== undefined) {
+        yield* update(environmentId, (current) => ({
+          ...current,
+          power: "unknown",
+          problem: null,
+          wakeProblem: refusal,
+        }));
         continue;
       }
       const connects = now - (wokeAt.get(environmentId) ?? Number.NEGATIVE_INFINITY) < CONNECT_MS;
@@ -200,6 +263,7 @@ export const watch = Effect.gen(function* () {
       if (state.phase === "connected") {
         asked.delete(environmentId);
         wokeAt.delete(environmentId);
+        forgetSignIn(environmentId);
         yield* update(environmentId, (current) => ({
           ...current,
           power: "awake",
@@ -209,6 +273,15 @@ export const watch = Effect.gen(function* () {
         continue;
       }
       if (waking.has(environmentId)) continue;
+      if (
+        hasLostSignIn(state) &&
+        !refusals.has(environmentId) &&
+        signedInAfter.get(environmentId) !== state.lastFailure
+      ) {
+        waking.add(environmentId);
+        yield* Effect.forkScoped(signIn(environmentId, state.lastFailure));
+        continue;
+      }
       if (!asked.has(environmentId)) {
         if (state.sleep?.power !== "unknown") {
           yield* update(environmentId, (current) => ({ ...current, power: "unknown" }));

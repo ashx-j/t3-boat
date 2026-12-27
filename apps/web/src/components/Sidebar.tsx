@@ -179,7 +179,7 @@ import { threadEnvironment } from "../state/threads";
 import { useOlderSettledShelf, useOlderSettledShelfGrowth } from "../state/olderSettledShelf";
 import { useThreadSearch } from "../state/queries";
 import { useCanOperateThreads } from "../state/machineSleep";
-import { readCanChangeThread, readSupportsThreadActions } from "../state/threadWake";
+import { isMachineGone, readCanChangeThread, readSupportsThreadActions } from "../state/threadWake";
 import { threadTriagePermitted, useOrchestrationCommand } from "../state/use-orchestration-command";
 import { readEnvironmentScope, useEnvironmentsWithScope } from "../state/session";
 import { appAtomRegistry } from "../rpc/atomRegistry";
@@ -979,6 +979,11 @@ function canOperateThreads(
       : readCanChangeThread(thread.environmentId),
   );
 }
+
+/** Without the threads whose VM is gone, which only the user's own machines have to delete. */
+const deletedOnServer = <T extends Pick<SidebarThreadSummary, "environmentId">>(
+  threads: ReadonlyArray<T>,
+) => threads.filter(({ environmentId }) => !isMachineGone(environmentId));
 
 function checkThreadOperations(
   threads: ReadonlyArray<Pick<SidebarThreadSummary, "environmentId">>,
@@ -3169,7 +3174,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                 id: "delete",
                 label: gt`Delete (${{ count }})`,
                 destructive: true,
-                disabled: !canOperateThreads(selectedThreads),
+                disabled: !canOperateThreads(deletedOnServer(selectedThreads)),
               },
             ],
           ]),
@@ -3190,7 +3195,9 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                   );
                   return current && current.settledOverride !== "settled" ? [current] : [];
                 })
-              : selectedThreads;
+              : clicked.value === "delete"
+                ? deletedOnServer(selectedThreads)
+                : selectedThreads;
       if (clicked.value === "settle" && actionTargets.length === 0) return;
       if (
         clicked.value !== "mark-unread" &&
@@ -3290,10 +3297,12 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       }
       if (
         !checkThreadOperations(
-          threadKeys.flatMap((threadKey) => {
-            const thread = threadByKeyRef.current.get(threadKey);
-            return thread ? [thread] : [];
-          }),
+          deletedOnServer(
+            threadKeys.flatMap((threadKey) => {
+              const thread = threadByKeyRef.current.get(threadKey);
+              return thread ? [thread] : [];
+            }),
+          ),
           undefined,
           messages,
         )

@@ -4,7 +4,7 @@ import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import * as Option from "effect/Option";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 
-import { environmentCatalog } from "../connection/catalog";
+import { threadSends } from "../boat/threadSends";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { readEnvironmentScope, readEnvironmentScopeDenied } from "./session";
 
@@ -14,7 +14,7 @@ export const canSendToMachine = (sleep: MachineSleep | undefined) =>
 
 const canWake = (environmentId: EnvironmentId) =>
   Option.exists(
-    AsyncResult.value(appAtomRegistry.get(environmentCatalog.stateAtom(environmentId))),
+    AsyncResult.value(appAtomRegistry.get(threadSends.connectionStateAtom(environmentId))),
     ({ sleep }) => canSendToMachine(sleep),
   );
 
