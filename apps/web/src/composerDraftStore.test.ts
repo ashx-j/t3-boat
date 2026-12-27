@@ -1274,6 +1274,35 @@ describe("composerDraftStore project draft thread mapping", () => {
     );
   });
 
+  it("remembers the VM of a cloud draft across a reload, keeps it on the way there and drops it elsewhere", () => {
+    const store = useComposerDraftStore.getState();
+    const vmRef = scopeProjectRef(EnvironmentId.make("cloud-vm"), projectId);
+    const cloud = { environmentId: vmRef.environmentId, host: projectRef };
+    store.setProjectDraftThreadId(projectRef, draftId, { threadId });
+    store.setPrompt(draftId, "fix the build");
+    store.addImages(draftId, [makeImage({ id: "image-cloud", previewUrl: "blob:cloud" })]);
+    store.setDraftThreadContext(draftId, { cloud, environmentSelection: "manual" });
+
+    const reloaded = useComposerDraftStore.persist
+      .getOptions()
+      .merge?.(
+        JSON.parse(
+          JSON.stringify(partializeComposerDraftStoreState(useComposerDraftStore.getState())),
+        ),
+        useComposerDraftStore.getInitialState(),
+      );
+    expect(reloaded?.draftThreadsByThreadKey[draftId]?.cloud).toEqual(cloud);
+
+    store.setDraftThreadContext(draftId, { projectRef: vmRef, branch: "main" });
+    expect(store.getDraftSession(draftId)).toMatchObject({ ...vmRef, threadId, cloud });
+    expect(store.getComposerDraft(draftId)?.prompt).toBe("fix the build");
+    expect(store.getComposerDraft(draftId)?.images).toHaveLength(1);
+
+    store.setDraftThreadContext(draftId, { projectRef: remoteProjectRef });
+    expect(store.getDraftSession(draftId)?.cloud).toBeUndefined();
+    expect(store.getComposerDraft(draftId)?.prompt).toBe("fix the build");
+  });
+
   it("clears branch and worktree but keeps env mode when remapping a draft to another environment", () => {
     const store = useComposerDraftStore.getState();
     store.setProjectDraftThreadId(projectRef, draftId, {

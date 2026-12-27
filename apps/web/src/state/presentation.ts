@@ -7,6 +7,7 @@ import {
   createEnvironmentPresentationAtoms,
   createEnvironmentSummaryAtoms,
 } from "@t3tools/client-runtime/state/presentation";
+import { createOwnMachinesAtom } from "@t3tools/client-runtime/boat/thread-machines";
 import { createMcpFailuresAtom } from "@t3tools/client-runtime/tools-settings";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { HostPressure } from "@t3tools/contracts/resourceTelemetry";
@@ -33,11 +34,21 @@ const presentationConfigAtom = Atom.family((environmentId: EnvironmentId) =>
   }).pipe(Atom.withLabel(`web-environment-presentation-config:${environmentId}`)),
 );
 
-export const environmentPresentations = createEnvironmentPresentationAtoms({
+const allEnvironmentPresentations = createEnvironmentPresentationAtoms({
   catalogValueAtom: environmentCatalog.catalogValueAtom,
   stateAtom: environmentCatalog.stateAtom,
   serverConfigValueAtom: presentationConfigAtom,
 });
+
+/** The two maps leave the VMs of cloud threads out. Look an environment up by its id in `allPresentationsAtom`. */
+export const environmentPresentations = {
+  ...allEnvironmentPresentations,
+  allPresentationsAtom: allEnvironmentPresentations.presentationsAtom,
+  presentationsAtom: createOwnMachinesAtom(allEnvironmentPresentations.presentationsAtom),
+  presentationsWithProvidersAtom: createOwnMachinesAtom(
+    allEnvironmentPresentations.presentationsWithProvidersAtom,
+  ),
+};
 
 export const mcpFailuresByEnvironmentAtom = createMcpFailuresAtom({
   presentationsAtom: environmentPresentations.presentationsAtom,

@@ -4,12 +4,14 @@ import {
   hasRelayRoute,
   type EnvironmentPresentation as BaseEnvironmentPresentation,
 } from "@t3tools/client-runtime/connection";
+import { isThreadMachine } from "@t3tools/client-runtime/boat/thread-machines";
 import { Discovery } from "@t3tools/client-runtime/relay";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { resolveEnvironmentMachineKind } from "@t3tools/contracts/server";
 import * as Option from "effect/Option";
 import * as Atom from "effect/reactivity/Atom";
 import { useState } from "react";
+import { shallow } from "zustand/shallow";
 
 import { environmentCatalog } from "../connection/catalog";
 import { appAtomRegistry } from "../rpc/atomRegistry";
@@ -48,9 +50,14 @@ function projectEnvironmentPresentation(
   };
 }
 
-export function useEnvironments() {
+/** The user's machines. The VMs of cloud threads are only in the list for `withThreadMachines`. */
+export function useEnvironments(options?: { readonly withThreadMachines?: boolean }) {
   const isReady = useEnvironmentCatalogReady();
-  const presentationById = useAtomValue(environmentPresentations.presentationsAtom);
+  const presentationById = useAtomValue(
+    options?.withThreadMachines
+      ? environmentPresentations.allPresentationsAtom
+      : environmentPresentations.presentationsAtom,
+  );
 
   const environments = [...presentationById.entries()].map(([environmentId, presentation]) =>
     projectEnvironmentPresentation(environmentId, presentation),
@@ -95,7 +102,7 @@ export function readPrimaryEnvironmentId(): EnvironmentId | null {
 /** The environment's state now, for handlers that should not re-render on every change. */
 export function readEnvironment(environmentId: EnvironmentId): EnvironmentPresentation | null {
   const presentation = appAtomRegistry
-    .get(environmentPresentations.presentationsAtom)
+    .get(environmentPresentations.allPresentationsAtom)
     .get(environmentId);
   return presentation ? projectEnvironmentPresentation(environmentId, presentation) : null;
 }
@@ -194,6 +201,20 @@ export function useEnvironmentCatalogReady() {
 
 export function useEnvironmentIdentities() {
   return useAtomValue(environmentSummaries.identitiesAtom);
+}
+
+const ownMachineIdentitiesAtom = Atom.make((get) => {
+  const { entries } = get(environmentCatalog.catalogValueAtom);
+  const identities = get(environmentSummaries.identitiesAtom);
+  const own = identities.filter(
+    ({ environmentId }) => !isThreadMachine(entries.get(environmentId)),
+  );
+  return own.length === identities.length ? identities : own;
+}).pipe(Atom.withEquality(shallow));
+
+/** `useEnvironmentIdentities` without the VMs of cloud threads, for picking a machine. */
+export function useOwnMachineIdentities() {
+  return useAtomValue(ownMachineIdentitiesAtom);
 }
 
 export function usePullRequestsSupported() {
