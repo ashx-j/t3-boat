@@ -406,10 +406,9 @@ Proposed:
   last, so a hand-over that was cut short is repeated. Until then the list keeps the last finished
   checksum of a file apart from the pending one, or a repeat could not tell whose change is newer.
 - Boat swaps the file system of `/home` about 15 seconds after a VM starts. T3 trusts Boat's promise
-  that whatever was written before stays, and has no second look. The eighth and ninth round agree with
-  it: T3's identity and the clone were written before the swap and were there afterwards. If the swap
+  that whatever was written before stays, and has no second look. The eighth to tenth round agree with
+  it: T3's identity, the clone and a take-back were done before the swap and still true afterwards. If the swap
   lost the files, it would lose T3's list with them, and the next wake would hand over everything.
-  Step 5.6 of the plan checks it file by file.
 - A command line and its output hold no name of a file, because Boat keeps both. Everything goes through
   standard input.
 - A development server takes files only from the folder in `T3_BOAT_AGENT_HOME`. Without that it hands
@@ -1074,6 +1073,41 @@ used about 35 minutes of `small` VM time on 2 VMs.
 - An agent's `t3_cloud_thread_start` kept quotes, backticks, backslashes, umlauts and line breaks. This
   was the first version of the tool, which used `t3 thread start`.
 - After a warm wake the connection dropped once for 5 seconds.
+
+A tenth round on 2026-12-27 checked sending and the hand-over of agent files, with release
+`0.1.18-boat.1.rc.4`, a small public repository, Haiku and one run on Codex. It used about 10 minutes of
+`small` VM time on a template and 4 VMs.
+
+| Step                                                        | Time          |
+| ----------------------------------------------------------- | ------------- |
+| Set up the template, of which 31 s save the disk            | 59 s          |
+| Send, with the user's server off for 23 s, until it arrived | 41 s          |
+| Send to a VM that slept, on a fresh machine                 | 27 s          |
+| Pack 45 MB of local work, before the send returns           | 7 s           |
+| Boot, clone, upload and apply that work, until it arrived   | 43 s          |
+| The upload and the apply alone                              | 17 s          |
+| Warm wake, then new agent files, then new T3 settings       | 9 s, 2 s, 5 s |
+| Wake on a fresh machine                                     | 28 s          |
+
+- The app was closed 5 seconds after a send with a picture, and the user's server was stopped right
+  after. When that server came back, it handed over the agent files and delivered the message once. The
+  agent saw the picture and followed an instruction that the user's `CLAUDE.md` only imports.
+- No session named "T3 Code send" was left on any VM.
+- A VM started from a named branch had that branch checked out. Codex named the code word from the user's
+  `AGENTS.md` and found the user's skill.
+- A branch whose last commit GitHub has only in a pull request arrived with its local commit, a changed
+  file and 2 new files. Checksums of the large one matched. GitHub gives such a commit by its id.
+- `git lfs` is not on a VM. A pointer file in the local work arrived as it was, and the checkout worked.
+- With a changed instruction, a new secret and a removed MCP server at home, a wake brought all 3. A
+  server that was added on the VM stayed.
+- After the user turned sharing off, a wake on a fresh machine took back the files, the servers and their
+  secrets. That wake was begun through Boat, as another machine would. The added server stayed. The empty
+  folder of an imported file stayed too.
+- What T3 took back before Boat swapped `/home` was still gone after the swap.
+- Boat's command history had no name of a skill or a server, no text of the user's files and no secret.
+  Boat's docs call it account data. A key needs its own permission to read it.
+- The uptime of a VM starts before the VM is asked for. It was at 112 seconds 11 seconds after a fork.
+- An agent's `t3_cloud_thread_start` kept quotes, backticks, `$HOME`, `\n`, umlauts and a line break.
 
 Measured on 2026-12-27 with Boat's snapshot calls:
 
