@@ -315,10 +315,7 @@ it.effect("starts no other VM for a message that a VM may have, and reuses no id
     );
     const file = path.join(yield* folder, "send.json");
     const record = yield* fs.readFileString(file);
-    // As a server wrote it that did not know local work.
-    const older = record.replace('"localWork":null,', "");
-    assert.notInclude(older, "localWork");
-    yield* fs.writeFileString(file, older.replace('"launched":false', '"launched":true'));
+    yield* fs.writeFileString(file, record.replace('"launched":false', '"launched":true'));
 
     yield* Effect.gen(function* () {
       const sends = yield* BoatThreadSends.BoatThreadSends;

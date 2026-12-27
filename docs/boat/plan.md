@@ -241,10 +241,9 @@ that never paired with the VM. design.md has the decisions under "Finished threa
 - [x] **4.4 Threads and VMs go away.** design.md has the decisions under "Deleting a thread".
   - [x] The server. `BoatThreadDeletes.ts` deletes the thread and `remove` in `BoatThreadVms.ts` its VM.
         `ThreadVmLosses.ts` answers on a VM that runs.
-  - [x] The app, with a server that has the capability `boatThreadDelete`. `threadDelete.ts` in
-        client-runtime decides what would be lost and which machine to ask. In `apps/web/src/boat/`,
-        `deleteCloudThread.ts` deletes, `ThreadLosses.tsx` is the question, and `draftVms.ts` ends the VMs
-        that no message is for.
+  - [x] The app. `threadDelete.ts` in client-runtime decides what would be lost and which machine to ask.
+        In `apps/web/src/boat/`, `deleteCloudThread.ts` deletes, `ThreadLosses.tsx` is the question, and
+        `draftVms.ts` ends the VMs that no message is for.
   - Not done: when somebody deletes a VM's first thread outside the app, a server that keeps its copy still
     takes it for the owner. If the user then deletes the others, the VM stays in the Boat account. That costs
     nothing, because the VM is stopped and Boat drops its disk after 14 days. A rule that deletes the VM with

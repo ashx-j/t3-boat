@@ -48,7 +48,7 @@ import { subscribeComposerInput } from "../lib/composerInput";
 import { useOwnerWindow } from "../lib/ownerWindow";
 import { randomUUID } from "../lib/utils";
 import { appAtomRegistry } from "../rpc/atomRegistry";
-import { boatEnvironment } from "../state/boat";
+import { boatEnvironment, servesBoat } from "../state/boat";
 import { useEnvironmentConnectedWithConfig } from "../state/environments";
 import { serverEnvironment } from "../state/server";
 import { forgetHandOver, keepsEarlierHandOver } from "./handOver";
@@ -134,18 +134,18 @@ export function useCloudDraft(input: {
   const hasContent = usePreparingComposerImages(draftId ?? "").length > 0 || hasSavedContent;
   const hostId = cloud?.host.environmentId ?? null;
   const hostConnected = useEnvironmentConnectedWithConfig(hostId);
-  const hostTakesSends = useAtomValue(
+  const hostServesBoat = useAtomValue(
     serverEnvironment.configValueAtom(hostId),
-    (config) => config === null || config.environment.capabilities.boatSends === true,
+    (config) => config === null || servesBoat(config),
   );
   const blockReason =
     cloud === null
       ? null
       : input.hasSecuredKey
         ? m(msg("A saved key in this message cannot leave your machine. Remove it first."))
-        : hostTakesSends
+        : hostServesBoat
           ? null
-          : m(msg("This machine needs an update before it can send to Cloud."));
+          : m(msg("T3 Code on this machine does not support Cloud."));
 
   const isRestoring = useAtomValue(isRestoringAtom(draftId));
   const lastRefusal = useAtomValue(refusalAtom(draftId));

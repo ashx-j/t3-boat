@@ -1,4 +1,3 @@
-import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 
 import {
@@ -61,14 +60,14 @@ export const BoatThreadSend = Schema.Struct({
   /** Empty once it is sent. */
   attachments: Schema.Array(Schema.Struct({ name: Schema.String, sizeBytes: NonNegativeInt })),
   createdAt: IsoDateTime,
-  /** Null for the VM's default model, in a send that an agent started on an older server. */
+  /** Null for the VM's default model, when an agent named none and this server has no default. */
   modelSelection: Schema.NullOr(ModelSelection),
-  /** Null for the VM's own default, and from an older server. */
-  runtimeMode: Schema.NullOr(RuntimeMode).pipe(Schema.withDecodingDefault(Effect.succeed(null))),
-  /** The group that the thread starts in. Null for none, and from an older server. */
-  group: Schema.NullOr(ThreadGroup).pipe(Schema.withDecodingDefault(Effect.succeed(null))),
+  /** Null for the VM's own default. */
+  runtimeMode: Schema.NullOr(RuntimeMode),
+  /** The group that the thread starts in. */
+  group: Schema.NullOr(ThreadGroup),
   /** Null when the send did not ask for it. */
-  localWork: Schema.NullOr(BoatLocalWork).pipe(Schema.withDecodingDefault(Effect.succeed(null))),
+  localWork: Schema.NullOr(BoatLocalWork),
   state: readUnknownAs(
     Schema.Union([
       Schema.Struct({
@@ -232,7 +231,7 @@ export class BoatThreadSendError extends Schema.TaggedError<BoatThreadSendError>
         bytes: NonNegativeInt,
         maxBytes: NonNegativeInt,
         /** Whether the uncommitted part is in it, so that leaving that behind can help. */
-        hasUncommitted: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
+        hasUncommitted: Schema.Boolean,
         ...GitHubBase,
       }),
       Schema.Struct({

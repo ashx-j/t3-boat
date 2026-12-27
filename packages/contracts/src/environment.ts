@@ -134,26 +134,6 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   secretSourceCheck: Schema.optionalKey(Schema.Boolean),
   /** Can hold a Boat API key and start cloud threads. Serves the `boat.` methods. */
   boat: Schema.optionalKey(Schema.Boolean),
-  /** Serves `boat.sendThread`, `boat.retrySend` and `boat.discardSend`. */
-  boatSends: Schema.optionalKey(Schema.Boolean),
-  /** Serves `boat.readAgentFiles` and `boat.setAgentSource`. */
-  boatAgentFiles: Schema.optionalKey(Schema.Boolean),
-  /** Runs `boat.setupCommands` of the settings when it sets up cloud threads. */
-  boatSetupCommands: Schema.optionalKey(Schema.Boolean),
-  /** Serves `boat.readLocalWork` and takes `localWork` in `boat.sendThread`. */
-  boatLocalWork: Schema.optionalKey(Schema.Boolean),
-  /**
-   * Keeps copies of cloud threads: `boat.subscribeThreadCopies`, `boat.readThreadCopies` and
-   * `boat.deleteThreadCopy`. The `peerLinks.` thread reads take a VM's environment id.
-   */
-  boatThreadCopies: Schema.optionalKey(Schema.Boolean),
-  /** Serves `boat.createThreadBranch` and fills `work` of a cloud thread's copy. */
-  boatThreadWork: Schema.optionalKey(Schema.Boolean),
-  /**
-   * Serves `boat.deleteThread` and `boat.readVmOwner`, and takes `forgetsVm` in `boat.deleteThreadCopy`.
-   * As a cloud VM it serves `boat.readThreadLosses`.
-   */
-  boatThreadDelete: Schema.optionalKey(Schema.Boolean),
   projectWorktreeCleanup: Schema.optionalKey(Schema.Boolean),
   settledWorktreeCleanup: Schema.optionalKey(Schema.Boolean),
   worktreesDirectory: Schema.optionalKey(Schema.Boolean),

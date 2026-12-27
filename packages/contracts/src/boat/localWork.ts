@@ -1,4 +1,3 @@
-import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 
 import { GitRefName, NonNegativeInt, ProjectId } from "../baseSchemas.ts";
@@ -35,19 +34,19 @@ export const BoatLocalWork = Schema.Struct({
   untrackedPaths: Schema.Array(Schema.String),
   /**
    * Files with an unresolved merge conflict. With any, a send that asks for the uncommitted part is
-   * refused. An older server does not count them.
+   * refused.
    */
-  conflictedFiles: NonNegativeInt.pipe(Schema.withDecodingDefault(Effect.succeed(0))),
+  conflictedFiles: NonNegativeInt,
   /**
    * Whether the checkout is in a merge that nobody committed yet, also with every conflict resolved.
-   * It counts as a conflict. An older server does not look for it.
+   * It counts as a conflict.
    */
-  hasUnfinishedMerge: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
+  hasUnfinishedMerge: Schema.Boolean,
   /**
    * The base's branch on GitHub, which a send without `localWork` can start from. Null if GitHub has
-   * none, for a base that is not a local branch, and from an older server.
+   * none, and for a base that is not a local branch.
    */
-  githubBranch: Schema.NullOr(Schema.String).pipe(Schema.withDecodingDefault(Effect.succeed(null))),
+  githubBranch: Schema.NullOr(Schema.String),
   /** What the VM does not get. */
   leftBehind: Schema.Struct({
     /** Does not count an ignored folder or what is in it. */

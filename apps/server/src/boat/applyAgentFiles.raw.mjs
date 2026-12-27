@@ -1,5 +1,5 @@
 // Applies the user's agent files on a Boat VM. AgentFiles.ts runs this there through Boat's exec, so a
-// VM with an older T3 Code works too. T3_AGENT_FILES names the action. Boat keeps the output for a day,
+// VM with another version of T3 Code works too. T3_AGENT_FILES names the action. Boat keeps the output for a day,
 // so it never names a file or a server. What has names comes from standard input.
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";

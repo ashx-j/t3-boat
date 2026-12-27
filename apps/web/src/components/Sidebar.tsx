@@ -184,7 +184,8 @@ import { threadTriagePermitted, useOrchestrationCommand } from "../state/use-orc
 import { readEnvironmentScope, useEnvironmentsWithScope } from "../state/session";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { readCloudThreadMenu } from "../boat/cloudThreadMenu";
-import { canDeleteVm, deletesVm } from "../boat/deleteCloudThread";
+import { deletesVm } from "../boat/deleteCloudThread";
+import { isOnThreadVm } from "../boat/threadSends";
 import { canShareWithGuestAtom } from "./chat/guestShareAvailability";
 import { openGuestShareDialog } from "./chat/guestShareDialogState";
 import { threadCanStartHandoff } from "@t3tools/client-runtime/state/peerLinks";
@@ -985,7 +986,7 @@ const deletedOnServer = <T extends Pick<SidebarThreadSummary, "environmentId" | 
 ) =>
   threads.filter(
     ({ environmentId, id }) =>
-      !isThreadGone(scopeThreadRef(environmentId, id)) && !canDeleteVm(environmentId),
+      !isThreadGone(scopeThreadRef(environmentId, id)) && !isOnThreadVm(environmentId),
   );
 
 function checkThreadOperations(

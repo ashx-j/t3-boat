@@ -231,8 +231,12 @@ describe("what goes with a cloud thread", () => {
     { given: "unpushed work", change: { work: saved }, asks: true },
     { given: "another thread", change: { missing: ["other-threads"] }, asks: true },
     { given: "a VM that ran on", change: { freshness: "older" }, asks: true },
-    { given: "a VM that could not look", change: { work: null }, asks: true },
-    { given: "a lost VM without work", change: { disk: "expired", work: null }, asks: false },
+    {
+      given: "a VM that could not look",
+      change: { work: { ...clean, state: "unreadable" } },
+      asks: true,
+    },
+    { given: "a lost VM without work", change: { disk: "expired" }, asks: false },
     {
       given: "a lost VM whose work came home",
       change: { disk: "expired", work: saved },

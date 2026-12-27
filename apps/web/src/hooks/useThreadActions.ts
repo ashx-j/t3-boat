@@ -53,7 +53,8 @@ import { isScratchProject } from "@t3tools/client-runtime/state/projects";
 import { orchestrationEnvironment } from "../state/orchestration";
 import { projectEnvironment } from "../state/projects";
 import { awaitSleepingMachine, readIsMachineAway } from "../state/machineSleep";
-import { readCanChangeThread, readSupportsThreadActions, takesChanges } from "../state/threadWake";
+import { readCanOperateThreads } from "../state/threadPermission";
+import { readCanChangeThread, readSupportsThreadActions } from "../state/threadWake";
 import { threadEnvironment } from "../state/threads";
 import { vcsEnvironment } from "../state/vcs";
 import { useNewThreadHandler } from "./useHandleNewThread";
@@ -392,12 +393,12 @@ export function useThreadActions() {
   const archiveThreadMutation = useOrchestrationCommand(
     threadEnvironment.archive,
     { reportFailure: false },
-    takesChanges,
+    readCanOperateThreads,
   );
   const unarchiveThreadMutation = useOrchestrationCommand(
     threadEnvironment.unarchive,
     { reportFailure: false },
-    takesChanges,
+    readCanOperateThreads,
   );
   const deleteThreadMutation = useOrchestrationCommand(threadEnvironment.delete, {
     reportFailure: false,

@@ -73,22 +73,15 @@ export function CloudSettingsPanel() {
     environment?.connection.phase === "connected" &&
     config?.environment.capabilities.boat === true &&
     config.settings.boat.apiKey !== "";
-  const hasSetupCommands = hasKey && config.environment.capabilities.boatSetupCommands === true;
   const cloud = useEnvironmentQuery(
-    hasKey && config.environment.capabilities.boatAgentFiles === true
-      ? boatEnvironment.cloud({ environmentId: environment.environmentId, input: {} })
-      : null,
+    hasKey ? boatEnvironment.cloud({ environmentId: environment.environmentId, input: {} }) : null,
   );
   const template = hasKey ? cloud.data?.template : undefined;
   return (
     <SettingsPageContainer
       searchTargetFallbacks={{
         "cloud-threads": hasKey ? undefined : "boat-account",
-        "cloud-setup-commands": hasSetupCommands
-          ? undefined
-          : hasKey
-            ? "cloud-threads"
-            : "boat-account",
+        "cloud-setup-commands": hasKey ? undefined : "boat-account",
         "cloud-agent-files":
           template?.status === "ready" ? undefined : hasKey ? "cloud-threads" : "boat-account",
       }}
@@ -116,11 +109,7 @@ export function CloudSettingsPanel() {
       </SettingsSection>
       {hasKey ? (
         <SettingsSection {...setting("cloud-threads")}>
-          <CloudThreadsRows
-            key={environment.environmentId}
-            environment={environment}
-            hasSetupCommands={hasSetupCommands}
-          />
+          <CloudThreadsRows key={environment.environmentId} environment={environment} />
         </SettingsSection>
       ) : null}
       {hasKey && template?.status === "ready" ? (
@@ -134,18 +123,12 @@ export function CloudSettingsPanel() {
   );
 }
 
-function CloudThreadsRows({
-  environment,
-  hasSetupCommands,
-}: {
-  readonly environment: EnvironmentPresentation;
-  readonly hasSetupCommands: boolean;
-}) {
+function CloudThreadsRows({ environment }: { readonly environment: EnvironmentPresentation }) {
   const commands = useSetupCommands(environment);
   return (
     <>
       <CloudThreadsRow environmentId={environment.environmentId} saveCommands={commands.save} />
-      {hasSetupCommands ? <SetupCommandsRow commands={commands} /> : null}
+      <SetupCommandsRow commands={commands} />
     </>
   );
 }
@@ -327,9 +310,7 @@ function BoatAccountRows({ environment }: { readonly environment: EnvironmentPre
     m,
   );
   const copies = useEnvironmentQuery(
-    hasKey && serverConfig?.environment.capabilities.boatThreadCopies === true
-      ? boatEnvironment.threadCopies({ environmentId, input: {} })
-      : null,
+    hasKey ? boatEnvironment.threadCopies({ environmentId, input: {} }) : null,
     m,
   );
   const status = account.data;

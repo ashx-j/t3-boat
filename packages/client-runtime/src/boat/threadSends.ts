@@ -295,7 +295,7 @@ export function createThreadSendAtoms<E>(input: {
 
 /**
  * What a connected VM says of a thread that it no longer lists. Each new connection asks again, because
- * the VM can have come back on another disk. An older VM does not know the call, so it fails.
+ * the VM can have come back on another disk.
  */
 export function createThreadPresenceAtoms<R, ER, E>(
   runtime: Atom.AtomRuntime<EnvironmentRegistry.EnvironmentRegistry | R, ER>,

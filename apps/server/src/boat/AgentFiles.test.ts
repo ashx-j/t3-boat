@@ -405,7 +405,7 @@ const layerVm = (input: {
     state: "archived",
     access: "owner",
     environment: "base",
-    variables: [],
+    variables: [BoatTemplateVm.TEMPLATE_VARIABLE],
     labels: input.templateLabels,
   });
   const layerHttp = Layer.effect(

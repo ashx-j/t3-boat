@@ -1,4 +1,5 @@
 import { threadVmErrorText } from "@t3tools/client-runtime/boat/thread-sends";
+import { machinePower } from "@t3tools/client-runtime/boat/thread-vm-sleep";
 import type { MachineSleep } from "@t3tools/client-runtime/connection";
 import { runAtomCommand, squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
@@ -101,7 +102,7 @@ async function readPower(vms: ReadonlyArray<ThreadVmHost>) {
       );
       if (result._tag === "Failure") return;
       for (const vm of result.value) {
-        power.set(vm.environmentId, vm.power === "lost" ? "gone" : vm.power);
+        power.set(vm.environmentId, machinePower(vm));
       }
     }),
   );

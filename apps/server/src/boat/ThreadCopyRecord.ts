@@ -2,7 +2,6 @@ import { IsoDateTime, NonNegativeInt, ThreadId } from "@t3tools/contracts/baseSc
 import { BoatThreadCopy } from "@t3tools/contracts/boat/threadCopy";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
-import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 
 import type { BoatSandbox, BoatSnapshot, BoatStop } from "./BoatApi.ts";
@@ -62,8 +61,7 @@ export const ThreadCopyRecord = Schema.Struct({
       bytes: NonNegativeInt,
       /** Off once this server could not read the file. A look at the VM's disk brings it again. */
       isReadable: Schema.Boolean,
-      /** Null when the VM did not look for any. */
-      work: Schema.NullOr(ThreadWorkRecord).pipe(Schema.withDecodingDefault(Effect.succeed(null))),
+      work: ThreadWorkRecord,
     }),
   ),
   /** The last look at the VM's disk. One that brought a copy is not repeated until the next stop. */
@@ -75,7 +73,7 @@ export const ThreadCopyRecord = Schema.Struct({
       snapshotId: Schema.NullOr(Schema.String),
       result: Schema.Literals([
         "copied",
-        /** The disk has none, as with an older T3 Code on the VM or no snapshot. */
+        /** The disk has none, or there is no snapshot. */
         "no-copy",
         "no-thread",
         /** The VM wrote that it could not make one. */
@@ -104,14 +102,13 @@ export const decodeCopiedThread = Schema.decodeUnknownEffect(
 export const encodeThreadCopyRecord = Schema.encodeEffect(RecordJson);
 
 /** The newest bundle did not arrive yet. */
-export const isWorkComing = (work: ThreadWorkRecord | null | undefined) =>
+export const isWorkComing = (work: ThreadWorkRecord | undefined) =>
   work?.summary.state === "saved" &&
   work.wanted !== null &&
   work.wanted.sha256 !== work.held?.sha256;
 
 /** What a client sees of it. */
-export function describeWork(work: ThreadWorkRecord | null): BoatThreadCopy["work"] {
-  if (work === null) return null;
+export function describeWork(work: ThreadWorkRecord): BoatThreadCopy["work"] {
   const { fingerprint: _fingerprint, problem: _problem, ...summary } = work.summary;
   return {
     ...summary,

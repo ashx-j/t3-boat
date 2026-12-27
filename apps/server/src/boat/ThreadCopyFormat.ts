@@ -89,8 +89,8 @@ export const ThreadCopyManifest = Schema.Struct({
     }),
   ),
   files: Schema.Array(ThreadCopyFile),
-  /** What the thread's checkout has and GitHub lacks. An older T3 Code did not look. */
-  work: Schema.optionalKey(ThreadCopyWork),
+  /** What the thread's checkout has and GitHub lacks. */
+  work: ThreadCopyWork,
   /** What only the VM has, see `LEFT_ON_VM`. Also `earlier-turns` and `other-threads` if it applies. */
   missing: Schema.Array(Schema.String),
 });

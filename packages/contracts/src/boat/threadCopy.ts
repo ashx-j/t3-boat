@@ -1,4 +1,3 @@
-import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 
 import {
@@ -185,11 +184,8 @@ export const BoatThreadCopy = Schema.Struct({
    * by hand, or the saved key belongs to another account. Neither of the two can wake.
    */
   disk: readUnknownAs(Schema.Literals(["kept", "expired", "not-found"]), "kept"),
-  /**
-   * As of `savedAt` of the copy. Null when the VM ran a T3 Code that did not look, so there may be
-   * something.
-   */
-  work: Schema.NullOr(BoatThreadWork).pipe(Schema.withDecodingDefault(Effect.succeed(null))),
+  /** As of `savedAt` of the copy. */
+  work: BoatThreadWork,
 });
 export type BoatThreadCopy = typeof BoatThreadCopy.Type;
 

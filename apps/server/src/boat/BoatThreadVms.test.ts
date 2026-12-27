@@ -350,7 +350,7 @@ it.layer(layerProject)("BoatThreadVms", (it) => {
         yield* awaitProjectRead("vm-1");
         yield* within(1, awaitPhase("vm-1", "ready"));
         yield* threadVms.start(input("vm-1"));
-        const { pairingUrl } = yield* threadVms.pair({ environmentId: vm("vm-1") });
+        const { pairingUrl } = yield* threadVms.pair({ environmentId: vm("vm-1"), repairs: true });
         assert.strictEqual(pairingUrl, `https://box-1-3773.on.boat.dev/pair#token=${PAIRING_CODE}`);
 
         assert.strictEqual(sandboxes.size, 1);
@@ -453,9 +453,12 @@ it.layer(layerProject)("BoatThreadVms", (it) => {
       yield* within(1, awaitPhase("vm-1", "ready"));
       const sandbox = sandboxes.get("box-1")!;
       sandbox.serving = false;
-      const pairing = yield* Effect.forkChild(threadVms.pair({ environmentId: vm("vm-1") }), {
-        startImmediately: true,
-      });
+      const pairing = yield* Effect.forkChild(
+        threadVms.pair({ environmentId: vm("vm-1"), repairs: true }),
+        {
+          startImmediately: true,
+        },
+      );
       yield* TestClock.adjust("1 minute");
       sandbox.serving = true;
       yield* within(1, Fiber.join(pairing));
@@ -487,7 +490,7 @@ it.layer(layerProject)("BoatThreadVms", (it) => {
         const sandbox = sandboxes.get("box-1")!;
         sandbox.state = "archived";
         const pair = BoatThreadVms.BoatThreadVms.use(({ pair }) =>
-          pair({ environmentId: vm("vm-1") }),
+          pair({ environmentId: vm("vm-1"), repairs: true }),
         );
         const { pairingUrl } = yield* within(1, pair).pipe(Effect.provide(layer));
         assert.include(pairingUrl, PAIRING_CODE);
@@ -585,7 +588,7 @@ it.layer(layerProject)("BoatThreadVms", (it) => {
     const { sandboxes, layer } = fakeBoat({ onServerStart: becomesReady });
     return Effect.gen(function* () {
       const threadVms = yield* BoatThreadVms.BoatThreadVms;
-      const pair = threadVms.pair({ environmentId: vm("vm-1") });
+      const pair = threadVms.pair({ environmentId: vm("vm-1"), repairs: true });
       yield* threadVms.start(input("vm-1"));
       yield* awaitProjectRead("vm-1");
       yield* within(1, awaitPhase("vm-1", "ready"));
@@ -615,7 +618,9 @@ it.layer(layerProject)("BoatThreadVms", (it) => {
       const list = Option.flatten(Option.map(yield* Stream.runHead(onBoat), Option.fromNullishOr));
       assert.deepStrictEqual([...Option.getOrThrow(list).environmentIds], []);
       const before = sandbox.commands.length;
-      const refused = yield* Effect.flip(within(1, pair({ environmentId: vm("laptop") })));
+      const refused = yield* Effect.flip(
+        within(1, pair({ environmentId: vm("laptop"), repairs: true })),
+      );
       assert.deepStrictEqual(refused.failure, { reason: "vm-failed" });
       assert.strictEqual(sandbox.commands.length, before);
     }).pipe(Effect.provide(layer));
@@ -642,9 +647,15 @@ it.layer(layerProject)("BoatThreadVms", (it) => {
       const sandbox = sandboxes.get("box-1")!;
       sandbox.state = "archiving";
       const both = yield* Effect.forkChild(
-        Effect.all([wake({ environmentId: vm("vm-1") }), wake({ environmentId: vm("vm-1") })], {
-          concurrency: 2,
-        }),
+        Effect.all(
+          [
+            wake({ environmentId: vm("vm-1"), repairs: true }),
+            wake({ environmentId: vm("vm-1"), repairs: true }),
+          ],
+          {
+            concurrency: 2,
+          },
+        ),
       );
       yield* TestClock.adjust("5 minutes");
       assert.deepStrictEqual(yield* read, [
@@ -654,7 +665,7 @@ it.layer(layerProject)("BoatThreadVms", (it) => {
       yield* within(1, Fiber.join(both));
       // One at the start, and one because it slept. The wake below finds it asleep too, but stuck.
       assert.strictEqual(sandbox.handOvers, 2);
-      yield* wake({ environmentId: vm("vm-1") });
+      yield* wake({ environmentId: vm("vm-1"), repairs: true });
       assert.strictEqual(sandbox.handOvers, 2);
       // Without a length, so that the VM keeps the one it asked for.
       assert.deepStrictEqual(calls.resumes, [{ sandboxId: "box-1" }]);
@@ -664,20 +675,22 @@ it.layer(layerProject)("BoatThreadVms", (it) => {
 
       // It stops between the look at the list and the wake. Its record names another project now.
       sandbox.stopsAfterList = true;
-      yield* within(1, wake({ environmentId: vm("vm-1") }));
+      yield* within(1, wake({ environmentId: vm("vm-1"), repairs: true }));
       assert.strictEqual(sandbox.handOvers, 3);
       assert.deepStrictEqual(sandbox.settings, [true, false]);
 
       // The look at the list finds it while another machine already wakes it.
       sandbox.state = "provisioning";
-      const woken = yield* Effect.forkChild(wake({ environmentId: vm("vm-1") }));
+      const woken = yield* Effect.forkChild(wake({ environmentId: vm("vm-1"), repairs: true }));
       yield* TestClock.adjust("2 seconds");
       sandbox.state = "ready";
       yield* within(1, Fiber.join(woken));
       assert.strictEqual(sandbox.handOvers, 4);
 
       Object.assign(sandbox, { state: "archived", ignoresResume: true });
-      const stuck = yield* Effect.flip(within(4, wake({ environmentId: vm("vm-1") })));
+      const stuck = yield* Effect.flip(
+        within(4, wake({ environmentId: vm("vm-1"), repairs: true })),
+      );
       assert.deepStrictEqual(stuck.failure, { reason: "timed-out" });
       assert.strictEqual(calls.resumes.length, 3);
     }).pipe(Effect.provide(layer));
@@ -725,16 +738,6 @@ it.layer(layerProject)("BoatThreadVms", (it) => {
         yield* startVm("vm-1");
         yield* startVm("vm-2");
         const made = sandboxes.get("box-1")!;
-        const add = (id: string, labels: Record<string, string>, ...variables: Array<string>) =>
-          sandboxes.set(id, {
-            ...made,
-            labels: {},
-            fork: {
-              ...made.fork,
-              labels: { "t3.role": "thread", ...labels },
-              env: Object.fromEntries(variables.map((name) => [name, "1"])),
-            },
-          });
         const deleteOf = Effect.fnUntraced(function* (name: string) {
           const before = [...sandboxes.keys()];
           const { keptBecause, vm: outcome } = yield* remove(vm(name));
@@ -751,16 +754,16 @@ it.layer(layerProject)("BoatThreadVms", (it) => {
         sandboxes.delete("copy");
         assert.deepStrictEqual(yield* deleteOf("vm-1"), ["not-found", []]);
 
-        // From before T3 Code gave each VM a variable of its own.
-        add("old", { "t3.environment": "vm-old" }, "T3_BOAT_VM");
-        assert.deepStrictEqual(yield* deleteOf("vm-old"), ["deleted", ["old"]]);
-        add("old-1", { "t3.environment": "vm-twice" }, "T3_BOAT_VM");
-        add("old-2", { "t3.environment": "vm-twice" }, "T3_BOAT_VM");
-        assert.deepStrictEqual(yield* deleteOf("vm-twice"), ["not-certain", []]);
-        add("template", { "t3.environment": "vm-3", "t3.role": "template" }, "T3_BOAT_TEMPLATE");
-        assert.deepStrictEqual(yield* deleteOf("vm-3"), ["not-certain", []]);
-        add("by-hand", { "t3.environment": "vm-4" });
-        assert.deepStrictEqual(yield* deleteOf("vm-4"), ["not-certain", []]);
+        sandboxes.set("by-hand", {
+          ...made,
+          labels: {},
+          fork: {
+            ...made.fork,
+            labels: { "t3.role": "thread", "t3.environment": "vm-4" },
+            env: { T3_BOAT_VM: "1" },
+          },
+        });
+        assert.deepStrictEqual(yield* deleteOf("vm-4"), ["not-found", []]);
 
         const unsure = { ...second, hidesVariables: true };
         sandboxes.set("box-2", unsure);
@@ -788,9 +791,12 @@ it.layer(layerProject)("BoatThreadVms", (it) => {
         const { read, ready, remove, wake } = yield* BoatThreadVms.BoatThreadVms;
         yield* startVm("vm-1");
         Object.assign(sandboxes.get("box-1")!, { state: "archiving", isOfAnotherKey: true });
-        const waking = yield* Effect.forkChild(Effect.flip(wake({ environmentId: vm("vm-1") })), {
-          startImmediately: true,
-        });
+        const waking = yield* Effect.forkChild(
+          Effect.flip(wake({ environmentId: vm("vm-1"), repairs: true })),
+          {
+            startImmediately: true,
+          },
+        );
         const refused = yield* Effect.flip(remove(vm("vm-1"), { onlyWithVm: true }));
         assert.strictEqual(refused.failure.reason, "boat");
         assert.lengthOf(yield* read, 1);
@@ -801,7 +807,7 @@ it.layer(layerProject)("BoatThreadVms", (it) => {
         yield* Fiber.join(waking);
         sandboxes.get("box-1")!.state = "archived";
         assert.deepStrictEqual(yield* read, []);
-        yield* Effect.flip(wake({ environmentId: vm("vm-1") }));
+        yield* Effect.flip(wake({ environmentId: vm("vm-1"), repairs: true }));
         yield* Effect.flip(ready(input("vm-1")));
         assert.deepStrictEqual(calls.resumes, []);
         assert.strictEqual(sandboxes.size, 1);
@@ -881,13 +887,21 @@ it.layer(layerProject)("BoatThreadVms", (it) => {
       assert.deepStrictEqual(calls.resumes, []);
       const [refused, repaired] = yield* within(
         2,
-        Effect.all([Effect.exit(wake({ ...failed, repairs: false })), Effect.exit(wake(failed))], {
-          concurrency: 2,
-        }),
+        Effect.all(
+          [
+            Effect.exit(wake({ ...failed, repairs: false })),
+            Effect.exit(wake({ ...failed, repairs: true })),
+          ],
+          {
+            concurrency: 2,
+          },
+        ),
       );
       assert.isTrue(Exit.isFailure(refused) && Exit.isSuccess(repaired));
       assert.lengthOf(calls.resumes, 1);
-      const lost = yield* Effect.flip(within(1, wake({ environmentId: vm("vm-2") })));
+      const lost = yield* Effect.flip(
+        within(1, wake({ environmentId: vm("vm-2"), repairs: true })),
+      );
       assert.deepStrictEqual(lost.failure, { reason: "vm-failed" });
     }).pipe(Effect.provide(layer));
   });

@@ -1,6 +1,6 @@
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { BoatProblem } from "@t3tools/contracts/boat/account";
-import { BoatThreadVmError } from "@t3tools/contracts/boat/threadVm";
+import { BoatThreadVmError, type BoatThreadVmPower } from "@t3tools/contracts/boat/threadVm";
 import { BOAT_WS_METHODS } from "@t3tools/contracts/boat/rpc";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
@@ -41,6 +41,10 @@ export const HOST_PROBLEMS: ReadonlySet<BoatProblem["reason"]> = new Set([
   "key-not-allowed",
   "unreachable",
 ]);
+
+/** A lost VM can never start again, just as one that was deleted. */
+export const machinePower = ({ power }: BoatThreadVmPower): MachinePower =>
+  power === "lost" ? "gone" : power;
 
 /** What one machine said. A connection that closes interrupts the request instead of failing it. */
 const problemOf = (cause: Cause.Cause<unknown>) => {
@@ -179,7 +183,7 @@ export const layer = (visible: Stream.Stream<boolean>) =>
             }
             answered = true;
             for (const vm of result.value) {
-              power.set(vm.environmentId, vm.power === "lost" ? "gone" : vm.power);
+              power.set(vm.environmentId, machinePower(vm));
             }
             if (environmentIds.every((environmentId) => power.has(environmentId))) return power;
           }

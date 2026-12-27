@@ -9,10 +9,10 @@ import { parseScopedThreadKey, scopedThreadKey } from "@t3tools/client-runtime/e
 import { AVAILABLE_CONNECTION_STATE, type MachineSleep } from "@t3tools/client-runtime/connection";
 import { enabledEnvironmentIds } from "@t3tools/client-runtime/state/connections";
 import { type EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { BoatCloudState } from "@t3tools/contracts/boat/cloudState";
 import type { BoatThreadCopies } from "@t3tools/contracts/boat/threadCopy";
 import type { BoatThreadSend } from "@t3tools/contracts/boat/threadSend";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
-import type { ServerConfig } from "@t3tools/contracts/server";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
@@ -21,7 +21,7 @@ import * as Atom from "effect/reactivity/Atom";
 import { environmentCatalog } from "../connection/catalog";
 import { getLocalStorageItem, setLocalStorageItem } from "../hooks/useLocalStorage";
 import { appAtomRegistry } from "../rpc/atomRegistry";
-import { boatEnvironment } from "../state/boat";
+import { boatEnvironment, servesBoat } from "../state/boat";
 import { serverEnvironment } from "../state/server";
 import { environmentSnapshotAtom } from "../state/shell";
 
@@ -45,12 +45,14 @@ export const unpairedSleepAtom = Atom.family((_environmentId: EnvironmentId) =>
   Atom.make(UNKNOWN_SLEEP).pipe(Atom.keepAlive),
 );
 
-// Asks for the connection nowhere, so a thread stays in the list while its host reconnects.
-const cloudOfHostAtom = Atom.family((environmentId: EnvironmentId) =>
-  Atom.make((get) => {
-    const config = get(serverEnvironment.configValueAtom(environmentId));
+/**
+ * What the machine last reported about its template and VMs. Null when it cannot start VMs for this
+ * user. Asks for the connection nowhere, so a thread stays in the list while its host reconnects.
+ */
+export const cloudOfHostAtom = Atom.family((environmentId: EnvironmentId) =>
+  Atom.make((get): BoatCloudState | null => {
     if (
-      config?.environment.capabilities.boatSends !== true ||
+      !servesBoat(get(serverEnvironment.configValueAtom(environmentId))) ||
       !get(boatEnvironment.startThreadVm.permissionAtom(environmentId)) ||
       !get(boatEnvironment.pairThreadVm.permissionAtom(environmentId))
     ) {
@@ -60,6 +62,7 @@ const cloudOfHostAtom = Atom.family((environmentId: EnvironmentId) =>
     return AsyncResult.getOrElse(cloud, () => null);
   }),
 );
+
 const sendsOfHostAtom = Atom.family((environmentId: EnvironmentId) =>
   Atom.make((get) => get(cloudOfHostAtom(environmentId))?.sends ?? NO_SENDS),
 );
@@ -73,9 +76,8 @@ export const packingOfHostAtom = Atom.family((environmentId: EnvironmentId | nul
 
 const copiesOfHostAtom = Atom.family((environmentId: EnvironmentId) =>
   Atom.make((get): BoatThreadCopies | null => {
-    const config = get(serverEnvironment.configValueAtom(environmentId));
     if (
-      config?.environment.capabilities.boatThreadCopies !== true ||
+      !servesBoat(get(serverEnvironment.configValueAtom(environmentId))) ||
       !get(boatEnvironment.pairThreadVm.permissionAtom(environmentId))
     ) {
       return null;
@@ -215,18 +217,13 @@ const NO_VM_ATOM = Atom.make<EnvironmentId | null>(null);
 export const vmOfThread = (threadId: ThreadId | null) =>
   threadId === null ? NO_VM_ATOM : threadSends.vmOfThreadAtom(threadId);
 
-const isReadingCopies = (
-  get: Atom.AtomContext,
-  environmentId: EnvironmentId,
-  { environment }: ServerConfig,
-) =>
-  environment.capabilities.boatThreadCopies === true &&
+const isReadingCopies = (get: Atom.AtomContext, environmentId: EnvironmentId) =>
   AsyncResult.isInitial(get(boatEnvironment.threadCopies({ environmentId, input: {} })));
 
 /** Whether one of the user's machines may still say something that it has not said since the page opened. */
 const awaitsMachine = (
   get: Atom.AtomContext,
-  isWaiting: (environmentId: EnvironmentId, config: ServerConfig) => boolean,
+  isWaiting: (environmentId: EnvironmentId) => boolean,
 ) => {
   const catalog = get(environmentCatalog.catalogValueAtom);
   return [...enabledEnvironmentIds(catalog)].some((environmentId) => {
@@ -241,27 +238,26 @@ const awaitsMachine = (
       );
     }
     const config = get(serverEnvironment.configValueAtom(environmentId));
-    return config === null || isWaiting(environmentId, config);
+    return config === null || (servesBoat(config) && isWaiting(environmentId));
   });
 };
 
 /** Whether a machine that has not answered since the page opened may still have a copy of a thread. */
 export const awaitsCopiesAtom = Atom.make((get) =>
-  awaitsMachine(get, (environmentId, config) => isReadingCopies(get, environmentId, config)),
+  awaitsMachine(get, (environmentId) => isReadingCopies(get, environmentId)),
 );
 
 /** Whether a machine that has not answered since the page opened may still list this VM. */
 export const awaitsSendAtom = Atom.family((vmId: EnvironmentId | null) =>
   Atom.make((get) => {
     if (!vmId?.startsWith("cloud-")) return false;
-    return awaitsMachine(get, (environmentId, config) => {
-      if (config.environment.capabilities.boatSends !== true) return false;
+    return awaitsMachine(get, (environmentId) => {
       const cloud = get(boatEnvironment.cloud({ environmentId, input: {} }));
       return (
         AsyncResult.isInitial(cloud) ||
         (AsyncResult.isSuccess(cloud) &&
           cloud.value.sends.some((send) => send.environmentId === vmId)) ||
-        isReadingCopies(get, environmentId, config)
+        isReadingCopies(get, environmentId)
       );
     });
   }),

@@ -377,7 +377,7 @@ const make = Effect.gen(function* () {
   ) {
     const kept = new Set([
       `${FILES_PREFIX}${copy?.copyId}`,
-      `${WORK_PREFIX}${copy?.work?.held?.sha256}`,
+      `${WORK_PREFIX}${copy?.work.held?.sha256}`,
     ]);
     for (const name of yield* fs.readDirectory(folder)) {
       const isOurs = [FILES_PREFIX, UNFINISHED_PREFIX, WORK_PREFIX].some((prefix) =>
@@ -514,8 +514,8 @@ const make = Effect.gen(function* () {
   ) {
     const record = yield* recordOf(environmentId);
     const copy = record?.copy;
-    const wanted = copy?.work?.wanted;
-    if (!record || !copy?.work || !wanted || !isWorkComing(copy.work)) return;
+    const wanted = copy?.work.wanted;
+    if (!record || !copy || !wanted || !isWorkComing(copy.work)) return;
     const saveWork = Effect.fnUntraced(function* (work: ThreadWorkRecord) {
       const next = { ...copy, work };
       // Boat's list can have changed the rest during the download.
@@ -547,8 +547,7 @@ const make = Effect.gen(function* () {
     { files, work }: ThreadCopyManifest,
     held: ThreadWorkRecord["held"],
     savedAt: string,
-  ): ThreadWorkRecord | null => {
-    if (work === undefined) return null;
+  ): ThreadWorkRecord => {
     const summary = {
       ...work,
       branch: work.branch && shown(work.branch, MAX_TITLE_LENGTH),
@@ -572,10 +571,10 @@ const make = Effect.gen(function* () {
   };
 
   /** What stays of the work once the disk that had it is not the VM's newest any more. */
-  const heldWork = (work: ThreadWorkRecord | null): ThreadWorkRecord | null => {
-    if (!isWorkComing(work)) return work;
-    return work && { ...work, wanted: null, summary: { ...work.summary, state: "unreadable" } };
-  };
+  const heldWork = (work: ThreadWorkRecord): ThreadWorkRecord =>
+    isWorkComing(work)
+      ? { ...work, wanted: null, summary: { ...work.summary, state: "unreadable" } }
+      : work;
 
   /** Whether the disk of this VM has something that this server has not looked at. */
   const isDue = (
@@ -772,7 +771,7 @@ const make = Effect.gen(function* () {
       return yield* settle({ ...look, freshness: "unknown" }, copy);
     }
 
-    if (manifest.work?.problem) {
+    if (manifest.work.problem) {
       yield* Effect.logWarning("A cloud VM could not save the work of its thread", {
         environmentId,
         problem: manifest.work.problem,
@@ -789,7 +788,7 @@ const make = Effect.gen(function* () {
       work:
         held && isOlder
           ? heldWork(held.work)
-          : workOf(manifest, held?.work?.held ?? null, details.savedAt),
+          : workOf(manifest, held?.work.held ?? null, details.savedAt),
     };
     if (!isHere) {
       const isRead = yield* downloadConversation(
@@ -1047,7 +1046,8 @@ const make = Effect.gen(function* () {
       if (record.copy === null) return Option.some(record);
       const { work } = record.copy;
       const hasWork =
-        !work?.held || (yield* fs.exists(path.join(folder, `${WORK_PREFIX}${work.held.sha256}`)));
+        work.held === null ||
+        (yield* fs.exists(path.join(folder, `${WORK_PREFIX}${work.held.sha256}`)));
       // The next look brings what is gone.
       const copy = hasWork ? record.copy : { ...record.copy, work: { ...work, held: null } };
       const conversationPath = path.join(
@@ -1354,8 +1354,8 @@ const make = Effect.gen(function* () {
       const copy = record?.copy;
       if (copy?.threadId !== threadId) return yield* failed("no-work");
       const { work } = copy;
-      if (work?.summary.state === "none" && !work.held) return yield* failed("no-work");
-      if (!work?.held) return yield* failed(isWorkComing(work) ? "not-here-yet" : "only-on-vm");
+      if (work.summary.state === "none" && !work.held) return yield* failed("no-work");
+      if (!work.held) return yield* failed(isWorkComing(work) ? "not-here-yet" : "only-on-vm");
       const folder = yield* makeNewFolder(folderOf(environmentId));
       const bundlePath = path.join(folder, "work.bundle");
       // A link of its own, so a newer one can take the place while Git reads this.

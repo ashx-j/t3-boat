@@ -80,12 +80,12 @@ it("reads a copy from one machine while that is connected, and believes the one 
 });
 
 it("keeps a thread that its VM deleted out of the list, and tells when a copy may be left", async () => {
-  const yes = (hostId: EnvironmentId) => ({ hostId, deletes: "yes" as const });
+  const yes = (hostId: EnvironmentId) => ({ hostId, canDelete: true });
   const cases = [
     { keepers: [yes(laptop), yes(desktop)], failing: null, isGone: true },
     { keepers: [yes(laptop), yes(desktop)], failing: desktop, isGone: false },
     { keepers: [], failing: null, isGone: false },
-    { keepers: [{ hostId: laptop, deletes: "older" as const }], failing: null, isGone: true },
+    { keepers: [{ hostId: laptop, canDelete: false }], failing: null, isGone: false },
   ];
   for (const { keepers, failing, isGone } of cases) {
     let hidden = 0;

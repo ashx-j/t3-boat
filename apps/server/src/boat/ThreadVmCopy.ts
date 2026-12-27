@@ -49,6 +49,8 @@ const PAGES_LIMIT_MS = Duration.toMillis("15 seconds");
 const WORK_LIMIT_MS = Duration.toMillis("15 seconds");
 const MARK_LIMIT = "5 seconds";
 const OTHER_THREADS = "other-threads";
+const UNREAD_WORK = ThreadWorkPack.unreadableWork("not-finished").work;
+const NO_THREAD = { thread: null, files: [], missing: [], work: UNREAD_WORK };
 
 /** What the stop of a VM does about the copy of its thread. Nothing here fails or holds up a stop. */
 export interface ThreadVmCopy {
@@ -193,7 +195,7 @@ export const make = Effect.fn("ThreadVmCopy.make")(function* (request: ThreadVmR
       cwd,
       threadId: thread.id,
       folder,
-      previous: last?.work && last.thread?.id === thread.id ? { work: last.work, file } : null,
+      previous: last !== null && last.thread?.id === thread.id ? { work: last.work, file } : null,
     });
   });
 
@@ -230,7 +232,7 @@ export const make = Effect.fn("ThreadVmCopy.make")(function* (request: ThreadVmR
     const manifest = { ...base, isLast: true, failure: null };
     if (id === undefined) {
       const writtenAt = yield* DateTime.now;
-      yield* writeManifest({ ...manifest, writtenAt, thread: null, files: [], missing: [] });
+      yield* writeManifest({ ...manifest, ...NO_THREAD, writtenAt });
       return null;
     }
     // Before every read, so an event that comes during them counts as one after the copy.
@@ -268,7 +270,7 @@ export const make = Effect.fn("ThreadVmCopy.make")(function* (request: ThreadVmR
         ...(others.length > 0 ? [OTHER_THREADS] : []),
       ],
       // `addWork` replaces it, unless the VM ends first.
-      work: ThreadWorkPack.unreadableWork("not-finished").work,
+      work: UNREAD_WORK,
     });
     return thread;
   });
@@ -335,9 +337,7 @@ export const make = Effect.fn("ThreadVmCopy.make")(function* (request: ThreadVmR
       writtenAt: yield* DateTime.now,
       isLast: false,
       failure,
-      thread: null,
-      files: [],
-      missing: [],
+      ...NO_THREAD,
     }).pipe(Effect.timeout(MARK_LIMIT), Effect.ignore({ log: true }));
   });
 
