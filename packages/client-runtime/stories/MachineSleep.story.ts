@@ -135,7 +135,16 @@ function cloud(
                 outdated: false,
                 agentSource: desktop.environmentId,
               };
-              socket.sendChunk(request.id, [{ template, threadVms: [] }]);
+              socket.sendChunk(request.id, [
+                {
+                  template,
+                  threadVms: [],
+                  sends: [],
+                  forcedStops: [],
+                  packing: [],
+                  agentFilesProblems: [],
+                },
+              ]);
             }),
           );
         }
