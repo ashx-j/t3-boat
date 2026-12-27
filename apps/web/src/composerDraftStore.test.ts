@@ -1295,10 +1295,10 @@ describe("composerDraftStore project draft thread mapping", () => {
   });
 
   it.each([
-    ["fix the build", undefined],
-    ["fix the build and the docs", "fix the build and the docs"],
+    ["fix the build", undefined, false],
+    ["fix the build and the docs", "fix the build and the docs", false],
     // The machine has the first version and refuses this one, which comes back into the composer.
-    ["fix the build and the docs", "fix the build and the docs", "sent again"],
+    ["fix the build and the docs", "fix the build and the docs", true],
   ])("a sent cloud draft that a reload brought back as %j leaves %j", (prompt, kept, again) => {
     const store = useComposerDraftStore.getState();
     const vmId = EnvironmentId.make("cloud-vm");
