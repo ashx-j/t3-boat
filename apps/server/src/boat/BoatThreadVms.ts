@@ -1,6 +1,8 @@
 import { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
 import {
+  BoatDeleteThreadError,
   BoatThreadVmError,
+  type BoatDeleteThreadResult,
   type BoatPairThreadVmInput,
   type BoatPairThreadVmResult,
   type BoatStartThreadVmInput,
@@ -51,7 +53,9 @@ import * as BoatTemplateVm from "./BoatTemplateVm.ts";
 import { decodeThreadVmRecord, THREAD_VM_RECORD_FILE } from "./ThreadVmRecord.ts";
 import {
   encodeThreadVmRequest,
+  THREAD_VM_ID_PREFIX,
   THREAD_VM_REQUEST_VARIABLE,
+  threadVmIdVariable,
   threadVmProjectVariable,
 } from "./ThreadVmRequest.ts";
 import { connect, noAnswer } from "./VmClient.ts";
@@ -117,7 +121,7 @@ export interface ThreadVmsOnBoat {
   /** When Boat was asked. */
   readonly at: number;
   readonly environmentIds: ReadonlySet<string>;
-  /** By environment id, without the ids that several VMs claim. */
+  /** By environment id, without the ids that several VMs claim and the VMs of deleted threads. */
   readonly sandboxes: ReadonlyMap<string, BoatApi.BoatSandbox>;
 }
 
@@ -141,7 +145,7 @@ export class BoatThreadVms extends Context.Service<
     ) => Effect.Effect<BoatPairThreadVmResult, BoatThreadVmError>;
     /** Like `start`, but waits until the VM has the project. */
     readonly ready: (input: BoatStartThreadVmInput) => Effect.Effect<void, BoatThreadVmError>;
-    /** Every thread VM on the account. Asks Boat only, so it wakes none. */
+    /** Every VM of a thread that is not deleted. Asks Boat only, so it wakes none. */
     readonly read: Effect.Effect<BoatReadThreadVmsResult, BoatThreadVmError>;
     /** Returns once T3 Code answers on the VM. Calls for one VM join. */
     readonly wake: (input: BoatWakeThreadVmInput) => Effect.Effect<void, BoatThreadVmError>;
@@ -163,6 +167,21 @@ export class BoatThreadVms extends Context.Service<
       /** Whether the sign-in may also change the settings of the VM's T3 Code. */
       readonly changesSettings?: boolean;
     }) => Effect.Effect<BoatVmSession, BoatThreadVmError, Scope.Scope>;
+    /**
+     * Deletes the VM of a thread without waking it, and then forgets it. Never deletes a sandbox that
+     * could be something else. Ends other work on the VM first. When it fails, nothing has changed.
+     */
+    readonly remove: (
+      environmentId: EnvironmentId,
+    ) => Effect.Effect<BoatDeleteThreadResult, BoatDeleteThreadError>;
+    /**
+     * Ends all work on a VM and starts none on it again, until this server stops. Boat may still have
+     * the VM. With `isVmDeleted` it was deleted, so one that still turns up goes too.
+     */
+    readonly forget: (
+      environmentId: EnvironmentId,
+      options?: { readonly isVmDeleted: boolean },
+    ) => Effect.Effect<void>;
   }
 >()("t3/boat/BoatThreadVms") {}
 
@@ -211,6 +230,9 @@ export function powerOf(sandbox: BoatApi.BoatSandbox): BoatThreadVmPower["power"
   if (sandbox.state === "error") return "failed";
   return sandbox.state === "archived" ? "asleep" : "awake";
 }
+
+const isLabelledFor = ({ labels }: BoatApi.BoatSandbox, environmentId: EnvironmentId) =>
+  labels[BOAT_LABEL.role] === "thread" && labels[BOAT_LABEL.environment] === environmentId;
 
 function wakesAt({ labels, stoppedAt }: BoatApi.BoatSandbox): string | null {
   const dueAt = Option.getOrNull(DateTime.make(labels[BOAT_LABEL.wakeAt] ?? ""));
@@ -298,6 +320,8 @@ const make = Effect.gen(function* () {
   const digest = yield* Digest.Digest;
   const projectVariable = (projectId: ProjectId) =>
     threadVmProjectVariable(projectId).pipe(Effect.provideService(Digest.Digest, digest));
+  const idVariable = (environmentId: EnvironmentId) =>
+    threadVmIdVariable(environmentId).pipe(Effect.provideService(Digest.Digest, digest));
   const scope = yield* Scope.Scope;
   const locks = yield* KeyedLock.make<EnvironmentId>();
   const labels = yield* extraLabels;
@@ -328,15 +352,69 @@ const make = Effect.gen(function* () {
   const wakes = new Map<string, Fiber.Fiber<void, BoatThreadVmError>>();
   const branches = new Map<EnvironmentId, string | null>();
 
+  /** The VMs of deleted threads. */
+  const forgotten = yield* SubscriptionRef.make<ReadonlySet<EnvironmentId>>(new Set());
+  const isForgotten = (environmentId: EnvironmentId) =>
+    Effect.map(SubscriptionRef.get(forgotten), (ids) => ids.has(environmentId));
+  /** Ends `effect` once the VM's thread is deleted. */
+  const unlessForgotten = <A, E>(
+    environmentId: EnvironmentId,
+    effect: Effect.Effect<A, E>,
+  ): Effect.Effect<A, E | BoatThreadVmError> =>
+    Effect.raceFirst(
+      SubscriptionRef.changes(forgotten).pipe(
+        Stream.filter((ids) => ids.has(environmentId)),
+        Stream.runHead,
+        Effect.andThen(Effect.fail(failed("vm-failed"))),
+      ),
+      Effect.flatMap(isForgotten(environmentId), (isGone) => (isGone ? Effect.never : effect)),
+    );
+
+  /** The environment of each VM that this server deleted, by its `idVariable`. */
+  const deletedVariables = new Map<string, EnvironmentId>();
+  /** The sandboxes that need no other try. */
+  const deletedSandboxes = new Set<string>();
+  /**
+   * Deletes a VM that Boat made although its answer to the fork got lost, or that another of the
+   * user's servers was just making, when the thread was deleted here.
+   */
+  const removeLateVms = (sandboxes: ReadonlyArray<BoatApi.BoatSandbox>) =>
+    Effect.forEach(
+      sandboxes.filter(
+        (sandbox) =>
+          !deletedSandboxes.has(sandbox.id) &&
+          sandbox.variables?.some((name) => {
+            const environmentId = deletedVariables.get(name);
+            return environmentId !== undefined && isLabelledFor(sandbox, environmentId);
+          }),
+      ),
+      ({ id }) => {
+        deletedSandboxes.add(id);
+        return boat.deleteSandbox(id).pipe(
+          Effect.catch((cause) => {
+            // Another key made it, so no try can work.
+            if (cause._tag !== "BoatKeyNotAllowedError") deletedSandboxes.delete(id);
+            return Effect.logWarning("Could not delete the VM of a deleted thread", { cause });
+          }),
+        );
+      },
+      { discard: true },
+    ).pipe(Effect.forkIn(scope));
+
   const onBoat = yield* SubscriptionRef.make<ThreadVmsOnBoat | null>(null);
   const [list, forgetList] = yield* Effect.cachedInvalidateWithTTL(
     Effect.zip(Clock.currentTimeMillis, listThreadVms(labels)).pipe(
-      Effect.flatMap(([at, sandboxes]) => {
+      Effect.tap(([, sandboxes]) => removeLateVms(sandboxes)),
+      Effect.zip(SubscriptionRef.get(forgotten)),
+      Effect.flatMap(([[at, sandboxes], gone]) => {
+        const environmentIds = new Set<string>();
         const powers = new Map<string, BoatThreadVmPower>();
         const byEnvironment = new Map<string, BoatApi.BoatSandbox>();
         for (const sandbox of sandboxes) {
           const environmentId = sandbox.labels[BOAT_LABEL.environment]?.trim();
           if (!environmentId) continue;
+          environmentIds.add(environmentId);
+          if (gone.has(EnvironmentId.make(environmentId))) continue;
           const power = powerOf(sandbox);
           // A VM can change its own labels, so one of two could pose as the other.
           if (powers.has(environmentId)) byEnvironment.delete(environmentId);
@@ -349,7 +427,7 @@ const make = Effect.gen(function* () {
         }
         return SubscriptionRef.set(onBoat, {
           at,
-          environmentIds: new Set(powers.keys()),
+          environmentIds,
           sandboxes: byEnvironment,
         }).pipe(Effect.as([...powers.values()]));
       }),
@@ -366,6 +444,37 @@ const make = Effect.gen(function* () {
       return yield* failed("vm-failed");
     }
     return sandbox;
+  });
+
+  /**
+   * The sandbox that was made for the environment. Its variable proves that, because a VM can change
+   * only its labels. Its labels tell it from a copy that the user made by hand, which has all variables
+   * of its source and no label.
+   */
+  const findToDelete = Effect.fn("BoatThreadVms.findToDelete")(function* (
+    environmentId: EnvironmentId,
+  ) {
+    const own = yield* idVariable(environmentId);
+    // All of them, so that one with other labels counts as uncertain and not as gone.
+    const sandboxes = yield* boat.listSandboxes({});
+    const proven = sandboxes.filter(({ variables }) => variables?.includes(own));
+    const [vm, ...copies] = proven.filter((sandbox) => isLabelledFor(sandbox, environmentId));
+    if (vm !== undefined && copies.length === 0) return vm;
+    if (proven.length > 0) return "not-certain";
+    if (sandboxes.some(({ variables }) => variables === null)) {
+      return yield* new BoatApi.BoatAnswerInvalidError({ operation: "listSandboxes" });
+    }
+    // One from before T3 Code set that variable. One with the variable was made for another thread.
+    const [sandbox, ...others] = sandboxes.filter(
+      ({ labels, variables }) =>
+        labels[BOAT_LABEL.environment] === environmentId &&
+        !variables?.some((name) => name.startsWith(THREAD_VM_ID_PREFIX)),
+    );
+    if (sandbox === undefined) return "not-found";
+    const isThreadVm =
+      sandbox.labels[BOAT_LABEL.role] === "thread" &&
+      sandbox.variables?.includes(THREAD_VM_REQUEST_VARIABLE);
+    return others.length === 0 && isThreadVm ? sandbox : "not-certain";
   });
 
   const run = (sandboxId: string, command: string, timeoutSeconds = COMMAND_TIMEOUT_SECONDS) =>
@@ -461,6 +570,7 @@ const make = Effect.gen(function* () {
       env: {
         [THREAD_VM_REQUEST_VARIABLE]: request,
         [yield* projectVariable(project.id)]: "1",
+        [yield* idVariable(input.environmentId)]: "1",
       },
       labels: {
         ...labels,
@@ -696,13 +806,16 @@ const make = Effect.gen(function* () {
     }),
   );
 
-  const report = (input: BoatStartThreadVmInput, state: BoatThreadVm["state"]) =>
-    SubscriptionRef.update(vms, (current) =>
-      new Map(current).set(input.environmentId, {
-        environmentId: input.environmentId,
-        projectId: input.projectId,
-        state,
-      }),
+  const report = (
+    { environmentId, projectId }: Pick<BoatThreadVm, "environmentId" | "projectId">,
+    state: BoatThreadVm["state"],
+  ) =>
+    Effect.flatMap(isForgotten(environmentId), (isGone) =>
+      isGone
+        ? Effect.void
+        : SubscriptionRef.update(vms, (current) =>
+            new Map(current).set(environmentId, { environmentId, projectId, state }),
+          ),
     );
 
   const prepare = Effect.fn("BoatThreadVms.prepare")(
@@ -714,18 +827,25 @@ const make = Effect.gen(function* () {
         yield* assertStartedFor(existing.labels, input, source);
         yield* confirmProject(existing, input.projectId);
       }
+      if (yield* isForgotten(environmentId)) return;
+      // Goes on when the thread is deleted meanwhile, so that `remove` finds the new VM.
       const sandboxId = existing?.id ?? (yield* fork(input, source));
       yield* report(input, { phase: "booting" });
       const existed = existing !== undefined;
-      const vm = yield* reach({ sandboxId, environmentId, existed, repairs: true });
-      yield* report(input, { phase: "cloning" });
-      // An agent reads its instructions when it starts, so they have to be there before a thread is.
-      yield* Effect.all(
-        [
-          awaitProject(vm, input.projectId),
-          agentFiles.handOver({ sandboxId, environmentId, isNew: !existed }),
-        ],
-        { concurrency: "unbounded" },
+      yield* unlessForgotten(
+        environmentId,
+        Effect.gen(function* () {
+          const vm = yield* reach({ sandboxId, environmentId, existed, repairs: true });
+          yield* report(input, { phase: "cloning" });
+          // An agent reads its instructions when it starts, so they have to be there before a thread is.
+          yield* Effect.all(
+            [
+              awaitProject(vm, input.projectId),
+              agentFiles.handOver({ sandboxId, environmentId, isNew: !existed }),
+            ],
+            { concurrency: "unbounded" },
+          );
+        }),
       );
       yield* report(input, { phase: "ready" });
     },
@@ -748,6 +868,7 @@ const make = Effect.gen(function* () {
 
   const start = Effect.fn("BoatThreadVms.start")(function* (input: BoatStartThreadVmInput) {
     const { environmentId, projectId } = input;
+    if (yield* isForgotten(environmentId)) return;
     const isNew = yield* SubscriptionRef.modify(vms, (current) => {
       const known = current.get(environmentId);
       // For another project or branch the call goes on and fails, as it does after a restart.
@@ -842,29 +963,32 @@ const make = Effect.gen(function* () {
   });
 
   /** Runs `use` with the VM awake and nothing else working on it. */
-  const withVm = <A, E>(
-    environmentId: EnvironmentId,
-    use: (vm: ReachedVm, sandbox: BoatApi.BoatSandbox) => Effect.Effect<A, E>,
-    repairs = true,
-  ) =>
-    locks.withLock(
-      environmentId,
-      Effect.gen(function* () {
-        const sandbox = yield* find(environmentId);
-        if (sandbox === undefined) return yield* failed("vm-failed");
-        const reached = yield* reach({
-          sandboxId: sandbox.id,
-          environmentId,
-          existed: true,
-          repairs,
-        });
-        // Another machine can have begun to wake it.
-        if (reached.woke || !ACCEPTS_COMMANDS.has(sandbox.state)) {
-          yield* refreshAgentFiles(reached, sandbox).pipe(Effect.forkIn(scope));
-        }
-        return yield* use(reached, sandbox);
-      }),
-    );
+  const withVm = Effect.fn("BoatThreadVms.withVm")(
+    function* <A, E>(
+      environmentId: EnvironmentId,
+      use: (vm: ReachedVm, sandbox: BoatApi.BoatSandbox) => Effect.Effect<A, E>,
+      repairs = true,
+    ) {
+      const sandbox = yield* find(environmentId);
+      if (sandbox === undefined) return yield* failed("vm-failed");
+      const reached = yield* reach({
+        sandboxId: sandbox.id,
+        environmentId,
+        existed: true,
+        repairs,
+      });
+      // Another machine can have begun to wake it.
+      if (reached.woke || !ACCEPTS_COMMANDS.has(sandbox.state)) {
+        yield* unlessForgotten(environmentId, refreshAgentFiles(reached, sandbox)).pipe(
+          Effect.ignore,
+          Effect.forkIn(scope),
+        );
+      }
+      return yield* use(reached, sandbox);
+    },
+    (effect, environmentId) =>
+      locks.withLock(environmentId, unlessForgotten(environmentId, effect)),
+  );
 
   const pair = Effect.fn("BoatThreadVms.pair")(function* ({
     environmentId,
@@ -911,9 +1035,13 @@ const make = Effect.gen(function* () {
     yield* start(input);
     const ended = yield* SubscriptionRef.changes(vms).pipe(
       Stream.map((current) => current.get(input.environmentId)?.state),
-      Stream.filter((state) => state?.phase === "ready" || state?.phase === "failed"),
+      // `start` has put it there, so without one the thread is deleted.
+      Stream.filter(
+        (state) => state === undefined || state.phase === "ready" || state.phase === "failed",
+      ),
       Stream.runHead,
     );
+    if (Option.contains(ended, undefined)) return yield* failed("vm-failed");
     if (Option.isSome(ended) && ended.value?.phase === "failed") {
       return yield* new BoatThreadVmError({ failure: ended.value.failure });
     }
@@ -932,6 +1060,79 @@ const make = Effect.gen(function* () {
     );
   });
 
+  const mark = (environmentId: EnvironmentId) =>
+    SubscriptionRef.update(forgotten, (ids) => new Set(ids).add(environmentId));
+
+  const forget: BoatThreadVms["Service"]["forget"] = Effect.fn("BoatThreadVms.forget")(function* (
+    environmentId,
+    { isVmDeleted } = { isVmDeleted: false },
+  ) {
+    if (isVmDeleted) deletedVariables.set(yield* idVariable(environmentId), environmentId);
+    yield* mark(environmentId);
+    branches.delete(environmentId);
+    yield* SubscriptionRef.update(vms, (current) => {
+      const others = new Map(current);
+      others.delete(environmentId);
+      return others;
+    });
+    yield* agentFiles.forget(environmentId);
+    yield* forgetList;
+  });
+
+  const remove = Effect.fn("BoatThreadVms.remove")(function* (environmentId: EnvironmentId) {
+    const wasForgotten = yield* isForgotten(environmentId);
+    // Ends what holds the lock.
+    yield* mark(environmentId);
+    const outcome = yield* locks
+      .withLock(
+        environmentId,
+        Effect.gen(function* (): Effect.fn.Return<BoatDeleteThreadResult, BoatApi.BoatApiError> {
+          const found = yield* findToDelete(environmentId);
+          if (found === "not-found") return { vm: found, keptBecause: null };
+          if (found === "not-certain") return { vm: "kept", keptBecause: found };
+          return yield* boat.deleteSandbox(found.id).pipe(
+            Effect.tap(() => Effect.sync(() => deletedSandboxes.add(found.id))),
+            Effect.as({ vm: "deleted" as const, keptBecause: null }),
+            Effect.catchTags({
+              BoatNotFoundError: () =>
+                Effect.succeed({ vm: "not-found" as const, keptBecause: null }),
+            }),
+            Effect.catchIf(
+              // Boat has one answer for a key without the action and for a VM of another key.
+              (error) => error._tag === "BoatKeyNotAllowedError" && error.actions.length > 0,
+              () =>
+                Effect.succeed({ vm: "kept" as const, keptBecause: "key-not-allowed" as const }),
+            ),
+          );
+        }),
+      )
+      .pipe(
+        Effect.tapError(() =>
+          Effect.gen(function* () {
+            if (wasForgotten) return;
+            yield* SubscriptionRef.update(forgotten, (ids) => {
+              const others = new Set(ids);
+              others.delete(environmentId);
+              return others;
+            });
+            // `mark` ended a start, which another `start` can take up.
+            const vm = (yield* SubscriptionRef.get(vms)).get(environmentId);
+            if (vm === undefined || vm.state.phase === "ready") return;
+            yield* report(vm, { phase: "failed", failure: { reason: "vm-failed" } });
+          }),
+        ),
+        Effect.mapError(
+          (cause) =>
+            new BoatDeleteThreadError({
+              failure: { reason: "boat", problem: BoatApi.boatProblem(cause) },
+              cause,
+            }),
+        ),
+      );
+    yield* forget(environmentId, { isVmDeleted: outcome.vm !== "kept" });
+    return outcome;
+  });
+
   return BoatThreadVms.of({
     changes: SubscriptionRef.changes(vms).pipe(Stream.map((current) => [...current.values()])),
     start,
@@ -941,6 +1142,8 @@ const make = Effect.gen(function* () {
     wake,
     ready,
     signIn,
+    remove,
+    forget,
   });
 });
 

@@ -45,6 +45,8 @@ const makeWorld = Effect.gen(function* () {
     changes: Stream.never,
     read: notAsked(),
     remove: notAsked,
+    forget: notAsked,
+    threadOf: notAsked,
     follow: () => Stream.never,
     get: notAsked,
     noteUnreadable: notAsked,
@@ -85,6 +87,9 @@ it.effect("brings a VM's work as a branch, and leaves both checkouts and every b
     yield* commit(vm, { ".gitattributes": "converted filter=own\n", committed: "1\n" });
     yield* git(vm, "config", "filter.own.clean", `touch "${home}/filter-ran"; cat`);
     yield* write(vm, { edited: "2\n", "new file": "1\n", ".env": "secret", converted: "1\n" });
+    yield* write(vm, { ".git/info/exclude": "build/\n" });
+    yield* fs.makeDirectory(`${vm}/build`);
+    yield* write(vm, { "build/report": "1\n" });
     const vmBefore = yield* look(vm);
     const first = yield* stop;
     assert.deepStrictEqual(yield* look(vm), vmBefore);
@@ -94,7 +99,10 @@ it.effect("brings a VM's work as a branch, and leaves both checkouts and every b
       commits: 1,
       uncommittedFiles: 2,
       changedFiles: 4,
-      leftOut: [{ reason: "filter", count: 1, paths: ["converted"] }],
+      leftOut: [
+        { reason: "filter", count: 1, paths: ["converted"] },
+        { reason: "ignored", count: 2, paths: [".env", "build/"] },
+      ],
     });
     // Nothing happened since, so nothing is packed again.
     assert.deepStrictEqual(yield* stop, first);
@@ -142,6 +150,12 @@ it.effect("brings a VM's work as a branch, and leaves both checkouts and every b
     assert.strictEqual(yield* git(mine, "rev-parse", made.branch), added);
     assert.deepStrictEqual(yield* visible, mineBefore);
     assert.isFalse(yield* fs.exists(`${home}/hook-ran`));
+
+    const other = `${home}/other checkout`;
+    yield* git(vm, "worktree", "add", "--quiet", "--detach", other, "origin/HEAD");
+    yield* commit(other, { "without a branch": "1\n" });
+    const { leftOut } = (yield* stop).work;
+    assert.deepInclude(leftOut, { reason: "other-branches", count: 1, paths: [] });
   }).pipe(Effect.provide(layerTest)),
 );
 

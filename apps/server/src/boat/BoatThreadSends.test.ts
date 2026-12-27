@@ -9,6 +9,7 @@ import {
   ThreadId,
 } from "@t3tools/contracts/baseSchemas";
 import {
+  BoatDeleteThreadError,
   BoatThreadVmError,
   type BoatLocalWork,
   type BoatThreadSend,
@@ -25,6 +26,7 @@ import * as Path from "effect/Path";
 import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
+import * as TestClock from "effect/testing/TestClock";
 
 import { resolveAttachmentPath } from "../attachmentStore.ts";
 import * as ServerConfig from "../config.ts";
@@ -98,14 +100,17 @@ const layerLocalWork = (beforePack: Effect.Effect<void>) =>
 /** VMs that never take a message. A new `server` on the same disk is a restarted one. */
 const fakeVms = Effect.gen(function* () {
   const calls = yield* Queue.unbounded<"start" | "sign in">();
+  const removals = yield* Queue.unbounded<EnvironmentId>();
   const server = (
     outcome: Outcome,
     {
       ready = outcome,
       beforePack = Effect.void,
+      removed = Effect.never,
     }: {
       readonly ready?: Effect.Effect<void, BoatThreadVmError>;
       readonly beforePack?: Effect.Effect<void>;
+      readonly removed?: ReturnType<BoatThreadVms.BoatThreadVms["Service"]["remove"]>;
     } = {},
   ) =>
     BoatThreadSends.layer.pipe(
@@ -116,6 +121,7 @@ const fakeVms = Effect.gen(function* () {
           needsSettings: () => Effect.succeed(false),
           handOverSettings: () => Effect.never,
           problems: Stream.empty,
+          forget: () => Effect.void,
         }),
       ),
       Layer.provide(
@@ -128,11 +134,13 @@ const fakeVms = Effect.gen(function* () {
           pair: () => Effect.never,
           ready: () => Effect.andThen(Queue.offer(calls, "start"), ready),
           signIn: () => Effect.andThen(Queue.offer(calls, "sign in"), outcome),
+          remove: (environmentId) => Effect.andThen(Queue.offer(removals, environmentId), removed),
+          forget: () => Effect.void,
         }),
       ),
       Layer.provide(layerLocalWork(beforePack)),
     );
-  return { calls, server };
+  return { calls, removals, server };
 });
 
 const awaitSend = (phase: BoatThreadSend["state"]["phase"]) =>
@@ -326,5 +334,67 @@ it.effect("starts no other VM for a message that a VM may have, and reuses no id
       yield* reasonOf(edited).pipe(Effect.provide(server(templateMissing))),
       "may-be-sent",
     );
+  }).pipe(Effect.provide(layerServerDisk)),
+);
+
+it.effect("ends a send with its thread, and never starts that thread again", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    yield* saveNotes;
+    const { calls, server } = yield* fakeVms;
+    const thread = { environmentId: ENVIRONMENT, threadId: THREAD };
+    yield* Effect.gen(function* () {
+      const sends = yield* BoatThreadSends.BoatThreadSends;
+      yield* sends.send(input());
+      yield* Queue.take(calls);
+      assert.strictEqual(yield* Effect.flip(sends.end(thread, Effect.fail("away"))), "away");
+      assert.strictEqual(yield* Queue.take(calls), "start");
+      yield* sends.end(thread, Effect.void);
+      assert.deepStrictEqual(yield* fs.readDirectory(yield* folder), ["send.json"]);
+      const note = yield* fs.readFileString(`${yield* folder}/send.json`);
+      assert.notInclude(note, "Read the notes");
+      assert.notInclude(note, "Notes");
+      assert.strictEqual(yield* reasonOf(sends.send(input())), "discarded");
+    }).pipe(Effect.provide(server(Effect.never)));
+    yield* Effect.gen(function* () {
+      const sends = yield* BoatThreadSends.BoatThreadSends;
+      assert.strictEqual(yield* reasonOf(sends.send(input("Edited"))), "may-be-sent");
+    }).pipe(Effect.provide(server(Effect.never)));
+    assert.deepStrictEqual(yield* Queue.clear(calls), []);
+  }).pipe(Effect.provide(layerServerDisk)),
+);
+
+it.effect("deletes a VM that a new one replaced, but not while the message has no other", () =>
+  Effect.gen(function* () {
+    yield* saveNotes;
+    const { removals, server } = yield* fakeVms;
+    const second = EnvironmentId.make("cloud-2");
+    const away = new BoatDeleteThreadError({
+      failure: { reason: "boat", problem: { reason: "unreachable" } },
+    });
+    yield* Effect.gen(function* () {
+      const sends = yield* BoatThreadSends.BoatThreadSends;
+      yield* sends.send(input());
+      yield* awaitSend("failed");
+      yield* sends.retry({ environmentId: ENVIRONMENT, newEnvironmentId: second });
+      yield* awaitSend("failed");
+      assert.deepStrictEqual(yield* Queue.clear(removals), []);
+      const back = { environmentId: second, newEnvironmentId: ENVIRONMENT };
+      assert.strictEqual(yield* reasonOf(sends.retry(back)), "other-send");
+
+      yield* sends.discard({ environmentId: second });
+      assert.strictEqual(yield* Queue.take(removals), ENVIRONMENT);
+      assert.strictEqual(yield* reasonOf(sends.send(input("Edited"))), "may-be-sent");
+    }).pipe(Effect.provide(server(templateMissing, { removed: Effect.fail(away) })));
+
+    // Boat was away, so the next start tries again, and then no more.
+    const restarted = server(templateMissing, {
+      removed: Effect.succeed({ vm: "deleted", keptBecause: null }),
+    });
+    yield* Effect.gen(function* () {
+      assert.strictEqual(yield* Queue.take(removals), ENVIRONMENT);
+      yield* TestClock.adjust("2 hours");
+      assert.deepStrictEqual(yield* Queue.clear(removals), []);
+    }).pipe(Effect.provide(restarted));
   }).pipe(Effect.provide(layerServerDisk)),
 );

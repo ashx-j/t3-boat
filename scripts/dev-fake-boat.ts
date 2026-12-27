@@ -45,6 +45,7 @@ import { run, ScenarioError } from "./scenarios/shell.ts";
 
 const KEYS = {
   boat_fake_key: "works",
+  boat_fake_second_key: "works too, but as on Boat no key can delete the sandboxes of another one",
   boat_fake_402: "is out of compute: reads work, starts answer 402",
   boat_fake_403: "lacks every action",
   boat_fake_429: "is over the request limit",
@@ -106,6 +107,8 @@ const Sandbox = Schema.Struct({
   type: Schema.String,
   labels: Variables,
   env: Variables,
+  /** The key that made it. */
+  createdBy: Schema.String.pipe(Schema.withDecodingDefault(Effect.succeed("boat_fake_key"))),
   createdAt: Schema.Number,
   up: Schema.Boolean,
   /** When provisioning or archiving ends. */
@@ -476,7 +479,7 @@ const makeFakeBoat = Effect.fn("devFakeBoat.make")(function* (options: {
   });
 
   const newSandbox = Effect.fnUntraced(function* (
-    fields: Pick<Sandbox, "name" | "type" | "labels" | "env">,
+    fields: Pick<Sandbox, "name" | "type" | "labels" | "env" | "createdBy">,
   ): Effect.fn.Return<Sandbox> {
     const alphabet = "23456789abcdefghjkmnpqrstuvwxyz";
     const characters = yield* Effect.replicateEffect(
@@ -553,13 +556,14 @@ const makeFakeBoat = Effect.fn("devFakeBoat.make")(function* (options: {
   });
 
   const create = Effect.gen(function* () {
-    yield* requireCompute(yield* readKey);
+    const createdBy = yield* readKey;
+    yield* requireCompute(createdBy);
     const body = yield* readBody(CreateBody);
     const sandbox = yield* once(
       Effect.gen(function* () {
         yield* requireRoom;
         const { env = {}, labels = {}, type = "default", name = null } = body;
-        const fresh = yield* newSandbox({ name, type, labels, env });
+        const fresh = yield* newSandbox({ name, type, labels, env, createdBy });
         yield* fs.makeDirectory(path.join(homeOf(fresh.id), ".boat-fake"), { recursive: true });
         // A login shell can set PATH anew, as /etc/profile does on Debian. The `host` command needs
         // ASCII_API_URL, which a service on a VM does not have.
@@ -583,7 +587,8 @@ const makeFakeBoat = Effect.fn("devFakeBoat.make")(function* (options: {
   });
 
   const fork = Effect.gen(function* () {
-    yield* requireCompute(yield* readKey);
+    const createdBy = yield* readKey;
+    yield* requireCompute(createdBy);
     const source = yield* find;
     const body = yield* readBody(ForkBody);
     const sandbox = yield* once(
@@ -593,7 +598,7 @@ const makeFakeBoat = Effect.fn("devFakeBoat.make")(function* (options: {
         if (environment !== undefined && environment !== ENVIRONMENT) {
           return yield* refuse(400, "unknown_environment", `No environment ${environment}.`);
         }
-        const fresh = yield* newSandbox({ name: null, type, labels, env });
+        const fresh = yield* newSandbox({ name: null, type, labels, env, createdBy });
         // Node's copy rewrites relative links to point into the source.
         yield* run("cp", ["-a", homeOf(source.id), homeOf(fresh.id)]);
         yield* fs.remove(path.join(homeOf(fresh.id), BOOT_LOG), { force: true });
@@ -676,8 +681,15 @@ const makeFakeBoat = Effect.fn("devFakeBoat.make")(function* (options: {
   });
 
   const remove = Effect.gen(function* () {
-    yield* readKey;
-    const { id, snapshot } = yield* find;
+    const key = yield* readKey;
+    const { createdBy, id, snapshot } = yield* find;
+    if (key !== createdBy) {
+      return yield* refuse(
+        403,
+        "api_key_action_forbidden",
+        "This API key can delete only the sandboxes it created.",
+      );
+    }
     const { headers } = yield* HttpServerRequest.HttpServerRequest;
     if (headers["x-ascii-confirm-delete"] !== id) {
       return yield* refuse(409, "confirmation_required", "X-Ascii-Confirm-Delete must name it.");
