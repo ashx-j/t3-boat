@@ -231,6 +231,13 @@ that never paired with the VM. design.md has the decisions under "Finished threa
     - Show the repository next to the button, because the VM names it. Say that the branch comes from the
       VM unchecked, because a checkout can run what is in it.
     - The call waits up to 30 seconds for newer work.
+  - [ ] **Unpushed work on more than one branch.** Only the checkout's branch comes home. When the agent
+        starts another branch and that has unpushed work too, its bundle takes the place of the first
+        one, and the first branch is then only on the VM. `leftOut` names it as `other-branches`. To fix it, the
+        bundle has to hold every unpushed branch. `threadBundle.ts` accepts exactly one ref, and
+        `boat.createThreadBranch` checks one and answers with one branch, so the file, that call and the
+        app all change. A server with an older T3 Code refuses a bundle with 2 refs, so the first ref must
+        stay a file of its own.
   - Not done: the unpacked bundle can take about 1 GB of the server's disk until the call ends.
   - Not done: with `core.hooksPath` inside the repository, a checkout of the branch runs the branch's hooks.
 
