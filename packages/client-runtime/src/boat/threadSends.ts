@@ -1,4 +1,4 @@
-import { EnvironmentId, RunId, type ThreadId } from "@t3tools/contracts/baseSchemas";
+import { type EnvironmentId, RunId, type ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   type BoatThreadSend,
   type BoatThreadSendFailure,
@@ -388,13 +388,6 @@ export function createSentThreadAtoms<E>(input: {
     snapshotAtom,
     withoutStartingVms,
   };
-}
-
-/** The id of a new VM for one that broke. Boat answers a repeated id with the broken VM. */
-export function nextVmId(environmentId: EnvironmentId): EnvironmentId {
-  const attempt = /-try-(\d+)$/.exec(environmentId);
-  const base = attempt ? environmentId.slice(0, attempt.index) : environmentId;
-  return EnvironmentId.make(`${base}-try-${attempt ? Number(attempt[1]) + 1 : 2}`);
 }
 
 /** Whether another try needs a new VM, because this one started and is broken. */

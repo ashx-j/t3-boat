@@ -228,6 +228,10 @@ export const BOAT_SEND_TEXT_START_MAX_CHARS = 300;
 /** How many paths each list of `BoatLocalWork` names. The likely secrets, such as `.env`, come first. */
 export const BOAT_LOCAL_WORK_MAX_PATHS = 20;
 
+const LIKELY_SECRET =
+  /(^|\/)(\.env[^/]*|id_[^/]*|[^/]*(secret|credential)[^/]*|[^/]*\.(pem|key))$/i;
+export const isLikelySecret = (path: string) => LIKELY_SECRET.test(path);
+
 export const BoatReadLocalWorkInput = Schema.Struct({
   projectId: ProjectId,
   /** The draft's base branch, or null for what the project's folder has checked out. */
@@ -251,6 +255,16 @@ export const BoatLocalWork = Schema.Struct({
   untrackedFiles: NonNegativeInt,
   /** The first of the untracked files, to show that one like `.env.local` goes along. */
   untrackedPaths: Schema.Array(Schema.String),
+  /**
+   * Files with an unresolved merge conflict. With any, a send that asks for the uncommitted part is
+   * refused. An older server does not count them.
+   */
+  conflictedFiles: NonNegativeInt.pipe(Schema.withDecodingDefault(Effect.succeed(0))),
+  /**
+   * The base's branch on GitHub, which a send without `localWork` can start from. Null if GitHub has
+   * none, for a base that is not a local branch, and from an older server.
+   */
+  githubBranch: Schema.NullOr(Schema.String).pipe(Schema.withDecodingDefault(Effect.succeed(null))),
   /** What the VM does not get. */
   leftBehind: Schema.Struct({
     /** Does not count an ignored folder or what is in it. */
@@ -374,6 +388,11 @@ export type BoatThreadLaunch = typeof BoatThreadLaunch.Type;
 export const BoatLocalWorkInput = Schema.Struct({
   /** Also takes changed and untracked files. Commits that GitHub lacks always go along. */
   includeUncommitted: Schema.Boolean,
+  /**
+   * True when only a merge conflict keeps the uncommitted part here. A discard gives it back, so that
+   * the message takes that part along once the conflict is resolved.
+   */
+  wantsUncommitted: Schema.optionalKey(Schema.Boolean),
 });
 export type BoatLocalWorkInput = typeof BoatLocalWorkInput.Type;
 
@@ -435,6 +454,8 @@ export const BoatDiscardSendResult = Schema.Struct({
 });
 export type BoatDiscardSendResult = typeof BoatDiscardSendResult.Type;
 
+const GitHubBase = { githubBranch: BoatLocalWork.fields.githubBranch };
+
 export class BoatThreadSendError extends Schema.TaggedError<BoatThreadSendError>()(
   "BoatThreadSendError",
   {
@@ -459,18 +480,29 @@ export class BoatThreadSendError extends Schema.TaggedError<BoatThreadSendError>
         reason: Schema.Literals([
           "project-not-found",
           "project-not-on-github",
-          /** The base and GitHub's branches share no commit, as of the checkout's last fetch. */
-          "no-commit-on-github",
+          /**
+           * The files would travel with their conflict markers, and the VM would not know about the
+           * merge. Only for `includeUncommitted`.
+           */
+          "local-work-conflicts",
         ]),
       }),
-      /** Leaving the uncommitted part or all local work behind can help. */
+      /** The base and GitHub's branches share no commit, as of the checkout's last fetch. */
+      Schema.Struct({ reason: Schema.Literal("no-commit-on-github"), ...GitHubBase }),
       Schema.Struct({
         reason: Schema.Literal("local-work-too-large"),
         bytes: NonNegativeInt,
         maxBytes: NonNegativeInt,
+        /** Whether the uncommitted part is in it, so that leaving that behind can help. */
+        hasUncommitted: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
+        ...GitHubBase,
       }),
-      /** `message` is Git's reason, in English. */
-      Schema.Struct({ reason: Schema.Literal("local-work-unreadable"), message: Schema.String }),
+      Schema.Struct({
+        reason: Schema.Literal("local-work-unreadable"),
+        /** Git's reason, in English. */
+        message: Schema.String,
+        ...GitHubBase,
+      }),
       Schema.Struct({
         reason: Schema.Literals([
           /** This server no longer has the file, or a VM cannot take its type. */
@@ -508,6 +540,8 @@ export class BoatThreadSendError extends Schema.TaggedError<BoatThreadSendError>
         return "The project's `origin` remote is not on GitHub, so a cloud VM cannot clone it.";
       case "no-commit-on-github":
         return "This branch shares no commit with GitHub. Push it, then try again.";
+      case "local-work-conflicts":
+        return "The checkout has unresolved merge conflicts. Resolve them and stage the files, or send without the uncommitted changes.";
       case "local-work-too-large":
         return `The local work is ${megabytes(failure.bytes)} MB, and at most ${megabytes(failure.maxBytes)} MB can go to a cloud VM.`;
       case "local-work-unreadable":

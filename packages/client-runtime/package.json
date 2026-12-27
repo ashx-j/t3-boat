@@ -164,6 +164,7 @@
     "./state/presentation": "./src/state/presentation.ts",
     "./state/boat": "./src/state/boat.ts",
     "./boat/cloud-draft": "./src/boat/cloudDraft.ts",
+    "./boat/local-work": "./src/boat/localWork.ts",
     "./boat/thread-machines": "./src/boat/threadMachines.ts",
     "./boat/thread-sends": "./src/boat/threadSends.ts",
     "./boat/thread-vm-sleep": "./src/boat/threadVmSleep.ts",

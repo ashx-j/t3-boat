@@ -19,6 +19,7 @@ import {
   type DraftThreadState,
   useComposerDraftStore,
 } from "../composerDraftStore";
+import { forgetLocalWorkChoice } from "../boat/localWorkChoice";
 import { hasPendingKeys } from "../components/chat/pendingKeys";
 import { countPreparingComposerImages } from "../components/chat/preparingComposerImages";
 import { newDraftId, newThreadId } from "../lib/utils";
@@ -339,6 +340,7 @@ export function createNewThreadHandler(router: AnyRouter) {
             workspaceExplicit: false,
           };
         }
+        if (!isDraftAlreadyOpen) forgetLocalWorkChoice(emptyStoredDraftThread.draftId);
         if (workspaceContext) {
           setDraftThreadContext(emptyStoredDraftThread.draftId, {
             ...workspaceContext,

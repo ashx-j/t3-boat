@@ -62,6 +62,8 @@ interface ChatHeaderProps {
   activeThreadLinkOrigin?: string | null | undefined;
   isServerThread: boolean;
   activeProject: EnvironmentProject | null;
+  /** The VM that a sent message is on its way to. */
+  nextVmId?: EnvironmentId | undefined;
   /** Where the thread came from: its parent, the thread it was forked from or that launched it. */
   originTitle: string | null;
   /** How it came from there, for the link's tooltip and accessible name. */
@@ -94,6 +96,7 @@ export const ChatHeader = memo(function ChatHeader({
   activeThreadLinkOrigin,
   isServerThread,
   activeProject,
+  nextVmId,
   originTitle,
   originDescription,
   onOpenOrigin,
@@ -113,6 +116,7 @@ export const ChatHeader = memo(function ChatHeader({
     ? (scratchProjectDefaultLabel(activeProject, m) ??
       resolveProjectDisplayTitle(activeProject, projects, projectGroupingSettings))
     : undefined;
+  const vmId = activeProject?.threadMachine ? activeThreadEnvironmentId : nextVmId;
   const activeProjectCwd = activeProject?.workspaceRoot ?? null;
   const interfaceFont = useClientSettings((settings) => settings.fontFamilySans);
   const breadcrumbContainerRef = useRef<HTMLDivElement>(null);
@@ -359,7 +363,7 @@ export const ChatHeader = memo(function ChatHeader({
                 </SharedTooltipTrigger>
               )}
             </WorkspaceBreadcrumbItem>
-            {activeProject.threadMachine ? <CloudBreadcrumb /> : null}
+            {vmId ? <CloudBreadcrumb environmentId={vmId} /> : null}
             <WorkspaceBreadcrumbSeparator>
               <WorkspaceBreadcrumbText>/</WorkspaceBreadcrumbText>
             </WorkspaceBreadcrumbSeparator>
