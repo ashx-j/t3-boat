@@ -216,7 +216,9 @@ export function agentFilesMissingText(
   resolve: M = mSource,
 ): string {
   if (files && settings) {
-    return resolve(msg("Your latest instructions, skills and MCP servers did not reach this thread"));
+    return resolve(
+      msg("Your latest instructions, skills and MCP servers did not reach this thread"),
+    );
   }
   return files
     ? resolve(msg("Your latest instructions and skills did not reach this thread"))
