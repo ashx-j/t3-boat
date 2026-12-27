@@ -1,0 +1,224 @@
+import type {
+  BoatAgentFile,
+  BoatAgentFileLeft,
+  BoatAgentFiles,
+  BoatAgentFilesMissing,
+  BoatAgentSourceEnd,
+} from "@t3tools/contracts/boat";
+import { mSource, msg, type M } from "gt-i18n";
+
+type Kind = BoatAgentFile["kind"];
+type Reason = BoatAgentFileLeft["reason"];
+
+/** The kinds that get a list, in the order of the page. The rest is T3 Code's own settings. */
+const LISTED_KINDS = [
+  "instructions",
+  "skill",
+  "subagent",
+  "command",
+  "output-style",
+  "workflow",
+  "mcp-server",
+  "model",
+] as const satisfies ReadonlyArray<Kind>;
+export type ListedAgentFileKind = (typeof LISTED_KINDS)[number];
+
+/** What the user can change, so that the file goes along the next time. */
+const FIXABLE_REASONS = [
+  "looks-like-secret",
+  "unreadable",
+] as const satisfies ReadonlyArray<Reason>;
+
+export interface AgentFileItem extends BoatAgentFile {
+  /** What a skill arrives without, named from its folder. */
+  readonly without: ReadonlyArray<BoatAgentFileLeft>;
+}
+
+export interface AgentFilesByReason {
+  readonly reason: Reason;
+  readonly items: ReadonlyArray<BoatAgentFileLeft>;
+}
+
+export interface AgentFilesOverview {
+  readonly fixable: ReadonlyArray<AgentFilesByReason>;
+  readonly groups: ReadonlyArray<{
+    readonly kind: ListedAgentFileKind;
+    readonly items: ReadonlyArray<AgentFileItem>;
+    readonly incomplete: number;
+  }>;
+  readonly hasSettings: boolean;
+  /** For information. Leaves out what a skill's own entry says already. */
+  readonly staying: ReadonlyArray<AgentFilesByReason>;
+}
+
+const isFixable = (reason: Reason) => FIXABLE_REASONS.some((fixable) => fixable === reason);
+
+function byReason(items: ReadonlyArray<BoatAgentFileLeft>): ReadonlyArray<AgentFilesByReason> {
+  const reasons = new Map<Reason, Array<BoatAgentFileLeft>>(
+    FIXABLE_REASONS.map((reason) => [reason, []]),
+  );
+  for (const item of items) {
+    const same = reasons.get(item.reason);
+    if (same === undefined) reasons.set(item.reason, [item]);
+    else same.push(item);
+  }
+  return [...reasons].flatMap(([reason, items]) => (items.length === 0 ? [] : [{ reason, items }]));
+}
+
+const skillKey = (agent: string, name: string) => `${agent}/${name.split("/", 1)[0]}`;
+
+/** The report of a machine, as its page shows it. */
+export function agentFilesOverview({ files, leftBehind }: BoatAgentFiles): AgentFilesOverview {
+  const without = new Map<string, Array<BoatAgentFileLeft>>();
+  for (const { agent, kind, missing = 0, name } of files) {
+    if (kind === "skill" && missing > 0) without.set(skillKey(agent, name), []);
+  }
+  const staying: Array<BoatAgentFileLeft> = [];
+  for (const left of leftBehind) {
+    const slash = left.kind === "skill" ? left.name.indexOf("/") : -1;
+    const inSkill = slash === -1 ? undefined : without.get(skillKey(left.agent, left.name));
+    inSkill?.push({ ...left, name: left.name.slice(slash + 1) });
+    if (inSkill === undefined || isFixable(left.reason)) staying.push(left);
+  }
+  const groups = LISTED_KINDS.flatMap((kind) => {
+    const items = files
+      .filter((file) => file.kind === kind)
+      .map((file) => ({ ...file, without: without.get(skillKey(file.agent, file.name)) ?? [] }));
+    const incomplete = items.filter(({ missing = 0 }) => missing > 0).length;
+    return items.length === 0 ? [] : [{ kind, items, incomplete }];
+  });
+  return {
+    fixable: byReason(staying.filter(({ reason }) => isFixable(reason))),
+    groups,
+    hasSettings: files.some(({ kind }) => !LISTED_KINDS.some((listed) => listed === kind)),
+    staying: byReason(staying.filter(({ reason }) => !isFixable(reason))),
+  };
+}
+
+export function agentFileKindText(kind: ListedAgentFileKind, resolve: M = mSource): string {
+  switch (kind) {
+    case "instructions":
+      return resolve(msg({ context: "files such as CLAUDE.md and AGENTS.md" })`Instructions`);
+    case "skill":
+      return resolve(msg({ context: "of coding agents" })`Skills`);
+    case "subagent":
+      return resolve(msg("Subagents"));
+    case "command":
+      return resolve(msg({ context: "slash commands of coding agents" })`Commands`);
+    case "output-style":
+      return resolve(msg("Output styles"));
+    case "workflow":
+      return resolve(msg({ context: "of coding agents" })`Workflows`);
+    case "mcp-server":
+      return resolve(msg("MCP servers"));
+    case "model":
+      return resolve(msg("Custom models"));
+  }
+}
+
+/** A short title for everything that stays for one reason. */
+export function agentFileReasonTitle(reason: Reason, resolve: M = mSource): string {
+  switch (reason) {
+    case "looks-like-secret":
+      return resolve(msg("Looks like it holds a secret"));
+    case "unreadable":
+      return resolve(msg("Could not be read"));
+    case "environment-value":
+      return resolve(msg("Environment variables"));
+    case "not-supported":
+      return resolve(msg("Not supported in Cloud yet"));
+    case "too-large":
+      return resolve(msg("Too large"));
+    case "outside-home":
+      return resolve(msg("Outside your home folder"));
+    case "link-leaves-folder":
+      return resolve(msg("Links that lead out of their folder"));
+    case "agent-data":
+      return resolve(msg("The agents’ own files"));
+    case "local-data":
+      return resolve(msg("Databases, logs, histories and cookies"));
+    case "hidden":
+      return resolve(msg("Hidden files and folders"));
+    case "unsupported-file":
+      return resolve(msg("File types that have no use there"));
+    case "not-a-skill":
+      return resolve(msg("Folders without a SKILL.md"));
+    case "installed-packages":
+      return resolve(msg("Installed packages"));
+    case "from-account":
+      return resolve(msg("Comes with your Claude account"));
+    case "unreachable-from-cloud":
+      return resolve(msg("MCP servers that only your network can reach"));
+    case "turned-off":
+      return resolve(msg("MCP servers that are turned off"));
+    case "unknown":
+      return resolve(msg("Other"));
+  }
+}
+
+/** What the user can do about it, or why that is so. Null when the title says it all. */
+export function agentFileReasonHelp(reason: Reason, resolve: M = mSource): string | null {
+  switch (reason) {
+    case "looks-like-secret":
+      return resolve(
+        msg(
+          "The name or the text looks like a password, a key or a token. Take that out if the file should go along.",
+        ),
+      );
+    case "unreadable":
+      return resolve(
+        msg(
+          "Repair the link, the permissions or the text of the file. Until then, cloud machines keep the version they have.",
+        ),
+      );
+    case "environment-value":
+      return resolve(msg("Set the ones you need in your Boat environment."));
+    case "not-supported":
+      return resolve(msg("From the agents’ own settings, such as hooks and permissions."));
+    case "agent-data":
+      return resolve(msg("Such as sessions and memory."));
+    case "hidden":
+      return resolve(msg("Tools keep sign-ins and settings in files that start with a dot."));
+    case "installed-packages":
+      return resolve(msg("They only work on this machine."));
+    case "unknown":
+      return resolve(msg("Update T3 Code to see why."));
+    case "too-large":
+    case "outside-home":
+    case "link-leaves-folder":
+    case "local-data":
+    case "unsupported-file":
+    case "not-a-skill":
+    case "from-account":
+    case "unreachable-from-cloud":
+    case "turned-off":
+      return null;
+  }
+}
+
+/** Why a machine no longer shares its files, although nobody said so there. */
+export function agentSourceEndText(end: BoatAgentSourceEnd, resolve: M = mSource): string {
+  switch (end) {
+    case "key-changed":
+      return resolve(msg("Turned off, because the Boat API key changed."));
+    case "changed-elsewhere":
+      return resolve(
+        msg("Turned off, because another machine changed it or Cloud was set up from scratch."),
+      );
+    case "unknown":
+      return resolve(msg("Turned off by itself."));
+  }
+}
+
+/** For a thread whose cloud machine lacks something. */
+export function agentFilesMissingText(
+  { files, settings }: Pick<BoatAgentFilesMissing, "files" | "settings">,
+  resolve: M = mSource,
+): string {
+  if (files && settings) {
+    return resolve(msg("Your instructions, skills and MCP servers did not reach this thread"));
+  }
+  return files
+    ? resolve(msg("Your instructions and skills did not reach this thread"))
+    : resolve(msg("Your MCP servers did not reach this thread"));
+}

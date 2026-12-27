@@ -163,6 +163,7 @@
     "./state/orchestration-v2-projection": "./src/state/orchestrationV2Projection.ts",
     "./state/presentation": "./src/state/presentation.ts",
     "./state/boat": "./src/state/boat.ts",
+    "./boat/agent-files": "./src/boat/agentFiles.ts",
     "./boat/cloud-draft": "./src/boat/cloudDraft.ts",
     "./boat/thread-machines": "./src/boat/threadMachines.ts",
     "./boat/thread-sends": "./src/boat/threadSends.ts",

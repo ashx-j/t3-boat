@@ -26,6 +26,7 @@ import { T, useGT, useMessages, Var } from "gt-react";
 import { ExternalLinkIcon } from "lucide-react";
 import { useId, useState, type ReactNode } from "react";
 
+import { AgentFilesSettings } from "../../boat/AgentFilesSettings";
 import { boatEnvironment, refreshBoatAccount } from "../../state/boat";
 import type { EnvironmentPresentation } from "../../state/environments";
 import { useEnvironmentQuery } from "../../state/query";
@@ -65,9 +66,19 @@ export function CloudSettingsPanel() {
     environment?.connection.phase === "connected" &&
     config?.environment.capabilities.boat === true &&
     config.settings.boat.apiKey !== "";
+  const cloud = useEnvironmentQuery(
+    hasKey && config.environment.capabilities.boatAgentFiles === true
+      ? boatEnvironment.cloud({ environmentId: environment.environmentId, input: {} })
+      : null,
+  );
+  const template = hasKey ? cloud.data?.template : undefined;
   return (
     <SettingsPageContainer
-      searchTargetFallbacks={{ "cloud-threads": hasKey ? undefined : "boat-account" }}
+      searchTargetFallbacks={{
+        "cloud-threads": hasKey ? undefined : "boat-account",
+        "cloud-agent-files":
+          template?.status === "ready" ? undefined : hasKey ? "cloud-threads" : "boat-account",
+      }}
     >
       <SettingsSection {...setting("boat-account")}>
         {environment?.connection.phase === "connected" && config ? (
@@ -97,6 +108,13 @@ export function CloudSettingsPanel() {
             environmentId={environment.environmentId}
           />
         </SettingsSection>
+      ) : null}
+      {hasKey && template?.status === "ready" ? (
+        <AgentFilesSettings
+          key={environment.environmentId}
+          environment={environment}
+          template={template}
+        />
       ) : null}
     </SettingsPageContainer>
   );
