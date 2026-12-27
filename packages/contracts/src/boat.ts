@@ -28,6 +28,7 @@ export const BOAT_KEY_ACTIONS = [
   "sandbox.delete-own",
   "exec",
   "account.read",
+  "snapshot.read",
 ] as const;
 export const BoatKeyAction = Schema.Literals(BOAT_KEY_ACTIONS);
 export type BoatKeyAction = typeof BoatKeyAction.Type;
@@ -326,6 +327,127 @@ export const BoatThreadSend = Schema.Struct({
   ),
 });
 export type BoatThreadSend = typeof BoatThreadSend.Type;
+
+/** How many copies `boat.subscribeThreadCopies` lists. `boat.readThreadCopies` has all of them. */
+export const BOAT_LISTED_COPIES = 100;
+
+/**
+ * This server's copy of a cloud thread, which its VM made before it stopped. Read it with the
+ * `peerLinks.` calls that read a linked environment's thread. They wake nothing.
+ */
+export const BoatThreadCopy = Schema.Struct({
+  environmentId: EnvironmentId,
+  threadId: ThreadId,
+  /** The snapshot that `peerLinks.subscribeThread` sends has the same one, if it comes from this copy. */
+  copyId: Schema.String,
+  title: Schema.String,
+  projectId: ProjectId,
+  projectTitle: Schema.String,
+  /** `<owner>/<repository>` on GitHub. */
+  repository: Schema.String,
+  /** How the last run ended. `unfinished` waits for the user, a timer or a usage limit. */
+  outcome: readUnknownAs(
+    Schema.Literals([
+      "completed",
+      "failed",
+      "interrupted",
+      "cancelled",
+      "unfinished",
+      /** The thread has no run, or only a newer server knows this one. */
+      "none",
+    ]),
+    "none",
+  ),
+  /** The thread has a question or an approval that only the user can answer. */
+  needsAnswer: Schema.Boolean,
+  /** When the last run ended. Null when it did not end. */
+  endedAt: Schema.NullOr(IsoDateTime),
+  savedAt: IsoDateTime,
+  /**
+   * What only the VM has. Always `tool-output`, `diffs`, `attachments` and `child-threads`. Also
+   * `earlier-turns` for a thread that was too long, and `other-threads` when the user started more
+   * than one on the VM.
+   */
+  missing: Schema.Array(Schema.String),
+  /**
+   * `current`: when this server last asked Boat (`askedAt`), the VM had not run since it made this.
+   * Work in the last moment before the VM stopped can still be absent. After `older` the VM ran on.
+   *
+   * `current` alone never permits a deletion of the VM. That also takes an `askedAt` of just now, and
+   * a `missing` without anything that the user would lose.
+   */
+  freshness: readUnknownAs(Schema.Literals(["current", "older", "unknown"]), "unknown"),
+  /** Null unless `freshness` is `unknown`. */
+  unknownBecause: Schema.Union([
+    Schema.Null,
+    readUnknownAs(
+      Schema.Literals([
+        /** The VM is on, so the thread can go on there. */
+        "vm-on",
+        /** Its last start failed. */
+        "vm-failed",
+        /** The VM stopped again, and this server has not looked at its disk since. */
+        "not-looked",
+        /** This server could not get what the VM left at its last stop. It tries again. */
+        "look-failed",
+        /** What the VM left at its last stop is damaged, or needs another version of T3 Code here. */
+        "not-readable",
+        /** The VM's disk or its last stop does not show whether the thread went on. */
+        "not-proven",
+        /** Boat has no such VM, see `disk`. */
+        "not-found",
+        /** Several VMs have this id, so this server reads none of them. */
+        "several-vms",
+      ]),
+      "not-proven",
+    ),
+  ]),
+  /**
+   * `kept` also while the VM runs. Boat deleted the disk of an `expired` one. `not-found` was deleted
+   * by hand, or the saved key belongs to another account. Neither of the two can wake.
+   */
+  disk: readUnknownAs(Schema.Literals(["kept", "expired", "not-found"]), "kept"),
+  /** Boat keeps the disk of a stopped VM at least until then. Null while it runs or is gone. */
+  diskKeptUntil: Schema.NullOr(IsoDateTime),
+});
+export type BoatThreadCopy = typeof BoatThreadCopy.Type;
+
+/**
+ * `boat.subscribeThreadCopies` sends it whole at the start and after a change, at most once in 2
+ * seconds.
+ */
+export const BoatThreadCopies = Schema.Struct({
+  /** The newest first by `savedAt`. A subscription has `BOAT_LISTED_COPIES` at most. A `sent` one in `sends` can be the same thread. */
+  copies: Schema.Array(BoatThreadCopy),
+  copyCount: NonNegativeInt,
+  /**
+   * When Boat last said what the VMs do, which all of `freshness`, `disk` and `diskKeptUntil` depend
+   * on. Null since the server started without an answer. An old time means that nobody knows by now.
+   */
+  askedAt: Schema.NullOr(IsoDateTime),
+  /**
+   * `key-not-allowed` when the saved key lacks `snapshot.read`, else null. Finished threads then stay
+   * on their VMs, and everything else works. `Null` is first, because `BoatProblem` reads any value.
+   */
+  problem: Schema.Union([Schema.Null, BoatProblem]),
+});
+export type BoatThreadCopies = typeof BoatThreadCopies.Type;
+
+export const BoatDeleteThreadCopyInput = Schema.Struct({
+  environmentId: EnvironmentId,
+  threadId: ThreadId,
+});
+export type BoatDeleteThreadCopyInput = typeof BoatDeleteThreadCopyInput.Type;
+
+/** This server could not write to its disk. */
+export class BoatThreadCopyError extends Schema.TaggedError<BoatThreadCopyError>()(
+  "BoatThreadCopyError",
+  { environmentId: EnvironmentId, cause: Schema.Defect() },
+) {
+  override get message(): string {
+    return "The copy of the cloud thread could not be deleted.";
+  }
+}
 
 /** Sent whole at the start and after each change. */
 export const BoatCloudState = Schema.Struct({
