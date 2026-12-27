@@ -48,6 +48,11 @@ export const ThreadCopyRecord = Schema.Struct({
   address: Schema.NullOr(Schema.String),
   /** The threads that the user deleted here, which must not come back. */
   deleted: Schema.Array(Schema.Struct({ threadId: ThreadId, at: IsoDateTime })),
+  /**
+   * Set once the user deleted the thread that the VM was made for. Nothing of the VM comes back then.
+   * With `isVmDeleted`, a VM that Boat still lists later goes too.
+   */
+  forgotten: Schema.optionalKey(Schema.Struct({ threadId: ThreadId, isVmDeleted: Schema.Boolean })),
   copy: Schema.NullOr(
     Schema.Struct({
       ...CopyFields,
@@ -89,6 +94,12 @@ export type ThreadCopyRecord = typeof ThreadCopyRecord.Type;
 
 const RecordJson = Schema.fromJsonString(ThreadCopyRecord);
 export const decodeThreadCopyRecord = Schema.decodeUnknownEffect(RecordJson);
+/** Reads the record of a newer version too, if it still has the thread there. */
+export const decodeCopiedThread = Schema.decodeUnknownEffect(
+  Schema.fromJsonString(
+    Schema.Struct({ copy: Schema.NullOr(Schema.Struct({ threadId: ThreadId })) }),
+  ),
+);
 export const encodeThreadCopyRecord = Schema.encodeEffect(RecordJson);
 
 /** The newest bundle did not arrive yet. */

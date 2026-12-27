@@ -208,6 +208,7 @@ export const RPC_REQUIRED_SCOPES = {
   [WS_METHODS.boatReadThreadVms]: AuthOrchestrationReadScope,
   [WS_METHODS.boatSubscribeThreadCopies]: AuthOrchestrationReadScope,
   [WS_METHODS.boatReadThreadCopies]: AuthOrchestrationReadScope,
+  [WS_METHODS.boatReadThreadLosses]: AuthOrchestrationReadScope,
   [WS_METHODS.projectsListEntries]: AuthFilesystemReadScope,
   [WS_METHODS.projectsListIgnoredFiles]: AuthFilesystemReadScope,
   [WS_METHODS.boatReadLocalWork]: AuthFilesystemReadScope,

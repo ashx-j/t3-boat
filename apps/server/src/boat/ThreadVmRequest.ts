@@ -8,19 +8,24 @@ import * as Hex from "effect/encoding/Hex";
 /** The variable of Boat's fork request that carries a `ThreadVmRequest`. */
 export const THREAD_VM_REQUEST_VARIABLE = "T3_BOAT_VM";
 
+const nameFor = Effect.fnUntraced(function* (prefix: string, id: string) {
+  const digest = yield* Digest.Digest;
+  const sum = yield* digest.digest(Digest.sha256, new TextEncoder().encode(id)).pipe(Effect.orDie);
+  return `${prefix}${Hex.encode(sum).slice(0, 32).toUpperCase()}`;
+});
+
 /**
  * A variable that a VM starts with, whose name stands for its project. Boat lists the names, and
  * nothing on the VM can change that list, unlike the VM's labels and its own record.
  */
-export const threadVmProjectVariable = Effect.fn("threadVmProjectVariable")(function* (
-  projectId: ProjectId,
-) {
-  const digest = yield* Digest.Digest;
-  const sum = yield* digest
-    .digest(Digest.sha256, new TextEncoder().encode(projectId))
-    .pipe(Effect.orDie);
-  return `T3_BOAT_PROJECT_${Hex.encode(sum).slice(0, 32).toUpperCase()}`;
-});
+export const threadVmProjectVariable = (projectId: ProjectId) =>
+  nameFor("T3_BOAT_PROJECT_", projectId);
+
+/** Of `threadVmIdVariable`. A VM from before T3 Code set it has none. */
+export const THREAD_VM_ID_PREFIX = "T3_BOAT_THREAD_ID_";
+/** The same for the VM's environment id, which says whose VM it is when T3 Code deletes one. */
+export const threadVmIdVariable = (environmentId: EnvironmentId) =>
+  nameFor(THREAD_VM_ID_PREFIX, environmentId);
 
 /**
  * Set to `1` in the T3 service's own environment on the template, next to

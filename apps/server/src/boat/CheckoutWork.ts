@@ -30,6 +30,8 @@ export interface CheckoutStatus {
   readonly changed: ReadonlyArray<string>;
   readonly untracked: ReadonlyArray<string>;
   readonly ignoredFiles: ReadonlyArray<string>;
+  /** Git does not look into them. Each ends with a slash. */
+  readonly ignoredFolders: ReadonlyArray<string>;
   /** Changed files whose staged version is neither the last commit's nor the file's own. */
   readonly staged: ReadonlyArray<string>;
   /** Merge conflicts. `changed` has them too. */
@@ -41,6 +43,7 @@ export const NO_STATUS: CheckoutStatus = {
   changed: [],
   untracked: [],
   ignoredFiles: [],
+  ignoredFolders: [],
   staged: [],
   conflicts: [],
   submodules: [],
@@ -55,6 +58,7 @@ function parseStatus(output: string): CheckoutStatus {
     changed: new Array<string>(),
     untracked: new Array<string>(),
     ignoredFiles: new Array<string>(),
+    ignoredFolders: new Array<string>(),
     staged: new Array<string>(),
     conflicts: new Array<string>(),
     submodules: new Array<string>(),
@@ -79,7 +83,7 @@ function parseStatus(output: string): CheckoutStatus {
         break;
       }
       case "!":
-        if (!entry.endsWith("/")) status.ignoredFiles.push(entry.slice(2));
+        (entry.endsWith("/") ? status.ignoredFolders : status.ignoredFiles).push(entry.slice(2));
         break;
     }
   }
@@ -198,7 +202,7 @@ export const make = Effect.gen(function* () {
     return { count, parents: count === 0 ? [commit] : parents };
   });
 
-  /** All checkouts of the repository, with the branch of each, also one that has no commit yet. */
+  /** All checkouts of the repository, with the branch of each, also one that has no commit yet. `head` is a commit. */
   const readWorktrees = (cwd: string) =>
     read(cwd, ["worktree", "list", "--porcelain"]).pipe(
       Effect.map((output) =>
@@ -209,7 +213,8 @@ export const make = Effect.gen(function* () {
           const folder = valueOf("worktree");
           if (folder === null || lines.includes("bare")) return [];
           const branch = valueOf("branch")?.replace(/^refs\/heads\//, "") ?? null;
-          return [{ folder, branch, isGone: valueOf("prunable") !== null }];
+          const isGone = valueOf("prunable") !== null;
+          return [{ folder, branch, head: valueOf("HEAD"), isGone }];
         }),
       ),
     );
