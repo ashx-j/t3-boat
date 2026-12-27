@@ -1203,7 +1203,8 @@ about 5 minutes of VM time.
 - A warm wake kept the processes and wrote the variables again. A program that reads them from the
   file gets the current sign-ins, and a program that copied them at its start does not.
 - The fork request's variables were there again after the cold wake.
-- A second fork request with the same idempotency key returned the same VM.
+- A second fork request with the same idempotency key returned the same VM. Once that VM was deleted, the
+  same key made a new one. The server that deleted a VM therefore refuses to start its environment id again.
 - A port that the VM hosted with `--public` kept its address across both wakes, although the
   hostname changed. It answered as soon as the VM was ready.
 - `/etc/boat-exact-stop` carried over to the fork.
