@@ -41,6 +41,7 @@ import {
   THREAD_COPY_FOLDER_ON_VM,
 } from "./ThreadCopyFormat.ts";
 import { freshnessOf } from "./ThreadCopyRecord.ts";
+import { BUNDLE_REF } from "./ThreadVmLocalWork.ts";
 
 const WRITTEN_AT = "2026-12-01T10:00:00.000Z";
 const REQUESTED_AT = "2026-12-01T10:00:10.000Z";
@@ -51,6 +52,12 @@ const NEXT_DAY = {
   requestedAt: "2026-12-02T10:00:10.000Z",
   snapshotAt: "2026-12-02T10:00:20.000Z",
   stoppedAt: "2026-12-02T10:00:30.000Z",
+};
+const THIRD_DAY = {
+  writtenAt: "2026-12-03T10:00:00.000Z",
+  requestedAt: "2026-12-03T10:00:10.000Z",
+  snapshotAt: "2026-12-03T10:00:20.000Z",
+  stoppedAt: "2026-12-03T10:00:30.000Z",
 };
 const THREAD = ThreadId.make("thread-1");
 const ENVIRONMENT = EnvironmentId.make("vm-1");
@@ -87,6 +94,21 @@ const snapshotLine = (title: string, threadId = THREAD, historyCursor: string | 
     }),
   });
 
+const SAVED_WORK = {
+  state: "saved",
+  branch: "fix",
+  commits: 1,
+  uncommittedFiles: 0,
+  changedFiles: 1,
+  additions: 1,
+  deletions: 0,
+  leftOut: [],
+  problem: null,
+  fingerprint: null,
+} as const;
+const OID = "a".repeat(40);
+const bundleOf = (pack: string) => `# v2 git bundle\n-${OID} main\n${OID} ${BUNDLE_REF}\n\n${pack}`;
+
 const wakesOrChanges = Effect.die("Nothing here may wake or change a VM.");
 
 /** Boat with stopped VMs, and a server that can restart over its files. */
@@ -104,11 +126,13 @@ const makeWorld = Effect.gen(function* () {
     /** Where this server's links lead, by environment. */
     links: new Map<string, string>(),
     /** Changes the answer to a file's read. */
-    answer: (bytes: Uint8Array): Stream.Stream<Uint8Array, BoatApi.BoatApiError> =>
+    answer: (bytes: Uint8Array, _name: string): Stream.Stream<Uint8Array, BoatApi.BoatApiError> =>
       Stream.make(bytes),
     isRefused: false,
     hidesStops: false,
     changeManifest: (text: string) => text,
+    /** The file with the thread's work, which the next stops leave next to the conversation. */
+    work: null as string | null,
   };
   /** The VM of an environment wrote a copy with these lines and stopped. */
   const stop = Effect.fnUntraced(function* (
@@ -124,6 +148,7 @@ const makeWorld = Effect.gen(function* () {
   ) {
     const conversation = new TextEncoder().encode(`${yield* lines}\n`);
     const writtenAt = DateTime.makeUnsafe(at.writtenAt);
+    const work = world.work === null ? null : new TextEncoder().encode(world.work);
     const manifest = yield* encodeThreadCopyManifest({
       format: 1,
       writtenAt,
@@ -156,12 +181,24 @@ const makeWorld = Effect.gen(function* () {
           bytes: conversation.length,
           sha256: NodeCrypto.hash("sha256", conversation, "hex"),
         },
+        ...(work === null
+          ? []
+          : [
+              {
+                kind: "work",
+                name: "work.bundle",
+                bytes: work.length,
+                sha256: NodeCrypto.hash("sha256", work, "hex"),
+              },
+            ]),
       ],
       missing: [],
+      ...(work === null ? {} : { work: SAVED_WORK }),
     });
     const folder = `snapshot-of-box-${environmentId}-${at.stoppedAt}/${THREAD_COPY_FOLDER_ON_VM}`;
     files.set(`${folder}/manifest.json`, new TextEncoder().encode(world.changeManifest(manifest)));
     files.set(`${folder}/conversation.ndjson`, conversation);
+    if (work !== null) files.set(`${folder}/work.bundle`, work);
     times.set(at.stoppedAt, at);
     yield* SubscriptionRef.update(onBoat, (known) => {
       const sandboxes = new Map(known?.sandboxes);
@@ -222,7 +259,7 @@ const makeWorld = Effect.gen(function* () {
         const name = path.split("/").at(-1)!;
         world.reads.push(name);
         const bytes = files.get(`${snapshotId}/${path}`)!;
-        return name === "manifest.json" ? Stream.make(bytes) : world.answer(bytes);
+        return name === "manifest.json" ? Stream.make(bytes) : world.answer(bytes, name);
       }),
   });
   const notHere = Effect.die("The copies only read a link.");
@@ -404,6 +441,75 @@ it.layer(Layer.merge(NodeServices.layer, NodeCryptoLayer.layer))("BoatThreadCopi
     }),
   );
 
+  it.effect(
+    "keeps newer work when the VM is back on an older disk with the same conversation",
+    () =>
+      Effect.gen(function* () {
+        const { layerServer, stop, world } = yield* makeWorld;
+        yield* Effect.gen(function* () {
+          const copies = yield* BoatThreadCopies.BoatThreadCopies;
+          const fs = yield* FileSystem.FileSystem;
+          world.work = bundleOf("newer");
+          yield* stop("vm-1", "same", NEXT_DAY);
+          yield* awaitCopy(({ work }) => work?.state === "saved");
+          world.work = bundleOf("older");
+          yield* stop("vm-1", "same", {
+            ...THIRD_DAY,
+            writtenAt: WRITTEN_AT,
+            snapshotAt: SNAPSHOT_AT,
+          });
+          yield* awaitCopy(({ unknownBecause }) => unknownBecause === "not-proven");
+          const work = yield* copies.takeWork(INPUT);
+          assert.isFalse(work.isNewest);
+          assert.strictEqual(yield* fs.readFileString(work.bundlePath), bundleOf("newer"));
+        }).pipe(Effect.scoped, Effect.provide(layerServer));
+      }),
+  );
+
+  it.effect(
+    "brings lost work again, and keeps it when newer work arrives cut or is no such file",
+    () =>
+      Effect.gen(function* () {
+        const { layerServer, readFolder, stop, world } = yield* makeWorld;
+        yield* Effect.gen(function* () {
+          const copies = yield* BoatThreadCopies.BoatThreadCopies;
+          const fs = yield* FileSystem.FileSystem;
+          const take = Effect.gen(function* () {
+            const { bundlePath, isNewest } = yield* copies.takeWork(INPUT);
+            return { isNewest, text: yield* fs.readFileString(bundlePath) };
+          }).pipe(Effect.scoped);
+          const older = { isNewest: false, text: bundleOf("first") };
+
+          world.work = bundleOf("first");
+          yield* stop("vm-1", "first");
+          yield* awaitCopy(({ work }) => work?.state === "saved");
+          assert.deepStrictEqual(yield* take, { ...older, isNewest: true });
+
+          const folder = yield* readFolder;
+          const lost = (yield* fs.readDirectory(folder)).filter((name) => name.startsWith("work-"));
+          assert.lengthOf(lost, 1);
+          yield* Effect.forEach(lost, (name) => fs.remove(`${folder}/${name}`));
+          assert.deepStrictEqual(yield* take, { ...older, isNewest: true });
+
+          world.work = `# v2 git bundle\n${OID} refs/heads/main\n\nsecond`;
+          yield* stop("vm-1", "second", NEXT_DAY);
+          yield* awaitCopy(({ work }) => work?.state === "unreadable");
+          assert.deepStrictEqual(yield* take, older);
+
+          world.work = bundleOf("third");
+          world.answer = (bytes, name) =>
+            Stream.make(name === "work.bundle" ? bytes.slice(0, -1) : bytes);
+          yield* stop("vm-1", "third", THIRD_DAY);
+          const third = yield* awaitCopy((copy) => copy.title === "third" && isCurrent(copy));
+          assert.strictEqual(third.work?.state, "coming");
+          assert.deepStrictEqual(yield* take, older);
+          world.answer = (bytes) => Stream.make(bytes);
+          yield* TestClock.adjust("5 minutes");
+          assert.deepStrictEqual(yield* take, { isNewest: true, text: bundleOf("third") });
+        }).pipe(Effect.provide(layerServer));
+      }),
+  );
+
   it.effect("takes a copy whose model or times it cannot read, without those", () =>
     Effect.gen(function* () {
       const { layerServer, stop, world } = yield* makeWorld;
@@ -527,12 +633,7 @@ it.layer(Layer.merge(NodeServices.layer, NodeCryptoLayer.layer))("BoatThreadCopi
         assert.strictEqual((yield* Queue.take(again.items)).kind, "snapshot");
 
         world.links.set("vm-1", "https://desktop.example");
-        yield* stop("vm-1", "third", {
-          writtenAt: "2026-12-03T10:00:00.000Z",
-          requestedAt: "2026-12-03T10:00:10.000Z",
-          snapshotAt: "2026-12-03T10:00:20.000Z",
-          stoppedAt: "2026-12-03T10:00:30.000Z",
-        });
+        yield* stop("vm-1", "third", THIRD_DAY);
         assert.strictEqual((yield* Fiber.join(again.reading)).reason, "unreachable");
         assert.strictEqual(yield* Queue.size(again.items), 0);
       }).pipe(

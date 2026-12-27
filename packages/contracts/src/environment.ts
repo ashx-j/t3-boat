@@ -147,6 +147,8 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
    * `boat.deleteThreadCopy`. The `peerLinks.` thread reads take a VM's environment id.
    */
   boatThreadCopies: Schema.optionalKey(Schema.Boolean),
+  /** Serves `boat.createThreadBranch` and fills `work` of a cloud thread's copy. */
+  boatThreadWork: Schema.optionalKey(Schema.Boolean),
   projectWorktreeCleanup: Schema.optionalKey(Schema.Boolean),
   settledWorktreeCleanup: Schema.optionalKey(Schema.Boolean),
   worktreesDirectory: Schema.optionalKey(Schema.Boolean),

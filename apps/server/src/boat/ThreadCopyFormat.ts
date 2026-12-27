@@ -9,7 +9,7 @@ import {
   ThreadId,
 } from "@t3tools/contracts/baseSchemas";
 import { ModelSelection } from "@t3tools/contracts/modelSelection";
-import { BoatThreadCopy } from "@t3tools/contracts/boat";
+import { BoatThreadCopy, BoatThreadWork } from "@t3tools/contracts/boat";
 import {
   OrchestrationV2ThreadHistoryPage,
   OrchestrationV2ThreadStreamItem,
@@ -32,13 +32,26 @@ export const MAX_LINE_BYTES = 8 * 1024 * 1024;
 
 const OptionalTime = ForwardCompatibleOptional(Schema.NullOr(Schema.DateTimeUtcFromString));
 
-const ThreadCopyFile = Schema.Struct({
-  /** `conversation`. Ignore others, such as a bundle with the thread's work. */
+export const ThreadCopyFile = Schema.Struct({
+  /** `conversation`, or `work` for a Git bundle with the ref `BUNDLE_REF`. Ignore others. */
   kind: Schema.String,
   name: Schema.String.check(Schema.isPattern(/^[a-z0-9][a-z0-9.-]{0,99}$/)),
   bytes: NonNegativeInt,
   sha256: Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/)),
 });
+
+export type ThreadCopyFile = typeof ThreadCopyFile.Type;
+
+const { savedAt: _savedAt, ...WorkFields } = BoatThreadWork.fields;
+export const ThreadCopyWork = Schema.Struct({
+  /** `none`, `saved`, `too-large` or `unreadable`. */
+  ...WorkFields,
+  /** Why it is `unreadable`, for the log. */
+  problem: Schema.NullOr(Schema.String),
+  /** The same for the same work, whose file then stays. */
+  fingerprint: Schema.NullOr(Schema.String),
+});
+export type ThreadCopyWork = typeof ThreadCopyWork.Type;
 
 /** Written last, so the files that it names are complete. */
 export const ThreadCopyManifest = Schema.Struct({
@@ -75,6 +88,8 @@ export const ThreadCopyManifest = Schema.Struct({
     }),
   ),
   files: Schema.Array(ThreadCopyFile),
+  /** What the thread's checkout has and GitHub lacks. An older T3 Code did not look. */
+  work: Schema.optionalKey(ThreadCopyWork),
   /** What only the VM has, see `LEFT_ON_VM`. Also `earlier-turns` and `other-threads` if it applies. */
   missing: Schema.Array(Schema.String),
 });
