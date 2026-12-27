@@ -20,6 +20,11 @@ vi.mock(import("../ChatMarkdown"), async (importOriginal) => ({
   default: (({ text }: { text: string }) => <p>{text}</p>) as never,
 }));
 
+vi.mock(import("../../state/machineSleep"), async (importOriginal) => {
+  const isAway = (environmentId: EnvironmentId) => environmentId === "asleep";
+  return { ...(await importOriginal()), useIsMachineAway: isAway, readIsMachineAway: isAway };
+});
+
 import { act, fakeTimers, render } from "../../../test/render";
 import { threadContextRecord } from "@t3tools/shared/composerContextReferences";
 import { DraftId, useComposerDraftStore } from "../../composerDraftStore";
@@ -85,14 +90,31 @@ function questionProjection(threadId: ThreadId, requestIds = ["first", "second"]
   } satisfies OrchestrationV2ThreadProjection;
 }
 
+const image = (id: string) => ({
+  type: "image" as const,
+  id,
+  name: `${id}.png`,
+  mimeType: "image/png",
+  sizeBytes: 5,
+  previewUrl: `blob:${id}`,
+  file: new File([id], `${id}.png`, { type: "image/png" }),
+});
+
 interface ProbeProps {
   environmentId: EnvironmentId;
   projection: OrchestrationV2ThreadProjection;
   loading?: boolean;
   draftTarget?: DraftId;
+  supportsQuestionAttachments?: boolean;
 }
 
-function useProbeRequests({ environmentId, projection, loading = false, draftTarget }: ProbeProps) {
+function useProbeRequests({
+  environmentId,
+  projection,
+  loading = false,
+  draftTarget,
+  supportsQuestionAttachments = false,
+}: ProbeProps) {
   const promptRef = useRef("");
   const composerRef = useRef(null);
   const requests = usePendingThreadRequests({
@@ -100,7 +122,7 @@ function useProbeRequests({ environmentId, projection, loading = false, draftTar
     activeThreadId: projection.thread.id,
     serverProjection: loading ? null : projection,
     pendingRequests: loading ? null : derivePendingThreadRequests(projection),
-    supportsQuestionAttachments: false,
+    supportsQuestionAttachments,
     composerDraftTarget: draftTarget ?? { environmentId, threadId: projection.thread.id },
     setComposerDraftPrompt: (target, prompt) =>
       useComposerDraftStore.getState().setPrompt(target, prompt),
@@ -112,7 +134,7 @@ function useProbeRequests({ environmentId, projection, loading = false, draftTar
     environmentId,
     activeThreadId: projection.thread.id,
     activePendingUserInput: requests.activePendingUserInput,
-    supportsQuestionAttachments: false,
+    supportsQuestionAttachments,
   });
   return { ...requests, ...draft };
 }
@@ -343,6 +365,40 @@ it("isolates drafts by environment, thread and request and discards only resolve
 });
 
 it.each([
+  { machine: "asleep", canAdvance: true },
+  { machine: "awake", canAdvance: false },
+])(
+  "an answer that is only an image without an upload counts on a machine that is $machine: $canAdvance",
+  async ({ machine, canAdvance }) => {
+    const environmentId = EnvironmentId.make(machine);
+    const projection = questionProjection(threadRef.threadId, ["image-only"]);
+    await using _screen = await render(
+      <PendingRequestsProbe
+        environmentId={environmentId}
+        projection={projection}
+        supportsQuestionAttachments
+      />,
+    );
+    await act(() =>
+      useComposerDraftStore
+        .getState()
+        .addImages(
+          questionAttachmentDraftId(
+            environmentId,
+            projection.thread.id,
+            "image-only",
+            "question-0",
+          ),
+          [image("shade")],
+        ),
+    );
+    expect(requests.activePendingProgress?.canAdvance).toBe(canAdvance);
+    await act(() => requests.onAdvanceActivePendingUserInput());
+    expect(requests.activePendingQuestionIndex).toBe(canAdvance ? 1 : 0);
+  },
+);
+
+it.each([
   { name: "sets the custom answer's image aside with its text", text: "Maybe this shade", held: 0 },
   { name: "sets an image-only custom answer aside", text: "", held: 0 },
   {
@@ -369,15 +425,6 @@ it.each([
   if (text) {
     await act(() => requests.onChangeActivePendingUserInputCustomAnswer("question-0", text));
   }
-  const image = (id: string) => ({
-    type: "image" as const,
-    id,
-    name: `${id}.png`,
-    mimeType: "image/png",
-    sizeBytes: 5,
-    previewUrl: `blob:${id}`,
-    file: new File([id], `${id}.png`, { type: "image/png" }),
-  });
   useComposerDraftStore.getState().addImages(
     threadDraft,
     Array.from({ length: held }, (_, index) => image(`held-${index}`)),
@@ -430,17 +477,7 @@ it("gives the image back to a custom answer restored with undo, which keeps its 
   const store = useComposerDraftStore.getState();
   await act(() => requests.onChangeActivePendingUserInputCustomAnswer("question-0", answer));
   store.setThreadContexts(questionDraft, [reference]);
-  store.addImages(questionDraft, [
-    {
-      type: "image",
-      id: "shade",
-      name: "shade.png",
-      mimeType: "image/png",
-      sizeBytes: 5,
-      previewUrl: "blob:shade",
-      file: new File(["shade"], "shade.png", { type: "image/png" }),
-    },
-  ]);
+  store.addImages(questionDraft, [image("shade")]);
 
   await act(() => requests.onSelectActivePendingUserInputOption("question-0", "Incremental"));
   expect(store.getComposerDraft(threadDraft)?.images).toHaveLength(1);

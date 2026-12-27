@@ -1,4 +1,5 @@
 import type { CloudDraft } from "@t3tools/client-runtime/boat/cloud-draft";
+import { keepsChangesHere } from "@t3tools/client-runtime/boat/local-work";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { BoatLocalWork } from "@t3tools/contracts/boat";
 import type { ServerConfig } from "@t3tools/contracts/server";
@@ -28,7 +29,7 @@ export const localWorkQuery = ({ host }: CloudDraft, baseRef: string | null) =>
 /** How long a send waits for a read of the checkout. */
 const SETTLE_MS = 2_000;
 
-/** What a send goes by. A merge can have ended without a sign of it, so conflicts are read again. */
+/** What a send goes by. A merge can have ended without a sign of it, so one is read again. */
 export async function settleLocalWork(
   cloud: CloudDraft,
   baseRef: string | null,
@@ -40,7 +41,8 @@ export async function settleLocalWork(
     const result = appAtomRegistry.get(query);
     return AsyncResult.isSuccess(result) ? result.value : null;
   };
-  if (read()?.conflictedFiles && !appAtomRegistry.get(query).waiting) {
+  const before = read();
+  if (before !== null && keepsChangesHere(before) && !appAtomRegistry.get(query).waiting) {
     appAtomRegistry.refresh(query);
   }
   await waitForAtomValue({

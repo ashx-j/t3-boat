@@ -44,6 +44,7 @@ describe("the local work of a cloud draft", () => {
     untrackedFiles: 0,
     untrackedPaths: [],
     conflictedFiles: 0,
+    hasUnfinishedMerge: false,
     githubBranch: "main",
     leftBehind: { ignoredFiles: 0, ignoredPaths: [], lfsPaths: [], submodulePaths: [] },
   };
@@ -53,6 +54,7 @@ describe("the local work of a cloud draft", () => {
       draft,
       takesLocalWork: true,
       work: null,
+      pullRequestUrl: null,
       commandId: CommandId.make("command"),
       turn: {
         threadId: ThreadId.make("thread"),
@@ -76,10 +78,9 @@ describe("the local work of a cloud draft", () => {
     expect(send({})).toEqual(all);
     const commits = { ...all, localWork: { includeUncommitted: false } };
     const heldBack = { includeUncommitted: false, wantsUncommitted: true };
-    expect(send({ work: { ...work, conflictedFiles: 1 } })).toEqual({
-      ...all,
-      localWork: heldBack,
-    });
+    for (const merge of [{ conflictedFiles: 1 }, { hasUnfinishedMerge: true }]) {
+      expect(send({ work: { ...work, ...merge } })).toEqual({ ...all, localWork: heldBack });
+    }
     expect([heldBack, commits.localWork, undefined].map(askedLocalWork)).toEqual([
       "all",
       "commits",

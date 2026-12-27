@@ -21,7 +21,7 @@ import {
 } from "./runtimeModeConfig";
 import { isLocalEnvironmentDisabled } from "../../localEnvironment";
 import { usePrimaryEnvironmentId } from "../../state/environments";
-import { awaitSleepingMachine, useCanOperateThreads } from "../../state/machineSleep";
+import { useCanOperateThreads, useIsMachineAway } from "../../state/machineSleep";
 import { useRightPanelStore } from "~/rightPanelStore";
 import {
   importPastedComposerText,
@@ -1174,6 +1174,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   });
   const [savingKeys, setSavingKeys] = useState(false);
   const savingRef = useRef(false);
+  const isMachineAway = useIsMachineAway(environmentId);
   const attachmentBlockReason =
     (keys.length
       ? duplicateNames
@@ -1191,9 +1192,11 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         ? needsReattachFileCount === 1
           ? gt`Attach the interrupted file again or remove it`
           : gt`Attach the interrupted files again or remove them`
-        : // A plain send waits for its uploads. Answers and approval redirects need them first.
-          questionAttachmentTarget ||
-            pendingApprovals.some((approval) => !heldRequestIds.has(approval.requestId))
+        : // A plain send waits for its uploads. Answers and approval redirects need them first, but
+          // the send starts them on a machine that sleeps.
+          !isMachineAway &&
+            (questionAttachmentTarget ||
+              pendingApprovals.some((approval) => !heldRequestIds.has(approval.requestId)))
           ? attachmentUploadBlockReason(
               {
                 imageIds: [...composerImages, ...composerFiles].map((attachment) => attachment.id),
@@ -1262,7 +1265,8 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       }
       return cancel;
     }
-    if (!canUpload) return cancel;
+    // Typing or sending wakes a machine. A file that a reload puts back into the composer does not.
+    if (!canUpload || isMachineAway) return cancel;
     const fitsLimit = (file: ComposerFileAttachment) =>
       fileFitsUploadLimit(file, maxFileAttachmentBytes, environmentId);
     const invalidFiles = composerFiles.filter((file) => !fitsLimit(file));
@@ -1279,7 +1283,6 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         environmentId,
         image: attachment,
         draftTarget: attachmentDraftTarget,
-        connect: async () => (await awaitSleepingMachine(environmentId)) === null,
       });
     }
     return cancel;
@@ -1290,6 +1293,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     composerFiles,
     composerImages,
     environmentId,
+    isMachineAway,
     maxFileAttachmentBytes,
     restoreComposerDraftFileBytes,
     supportsAttachmentUploads,

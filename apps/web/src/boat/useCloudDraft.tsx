@@ -26,7 +26,7 @@ import * as Schema from "effect/Schema";
 import * as Atom from "effect/reactivity/Atom";
 import { CloudAlertIcon } from "lucide-react";
 import { msg, useMessages } from "gt-react";
-import { type RefObject, useEffect, useEffectEvent, useState } from "react";
+import { type RefObject, useEffect, useEffectEvent, useRef, useState } from "react";
 
 import type { EnvironmentOption } from "../components/BranchToolbar.logic";
 import type { ComposerBannerStackItem } from "../components/chat/ComposerBannerStack";
@@ -37,6 +37,7 @@ import { Button } from "../components/ui/button";
 import { Spinner } from "../components/ui/spinner";
 import { toastManager } from "../components/ui/toast";
 import {
+  checkoutPullRequestUrlToLink,
   composerDraftHasUserContent,
   type DraftId,
   type DraftSessionState,
@@ -50,10 +51,12 @@ import { appAtomRegistry } from "../rpc/atomRegistry";
 import { boatEnvironment } from "../state/boat";
 import { useEnvironmentConnectedWithConfig } from "../state/environments";
 import { serverEnvironment } from "../state/server";
+import { forgetHandOver, keepsEarlierHandOver } from "./handOver";
 import { settleLocalWork, takesLocalWork } from "./localWork";
 import { chooseLocalWork, leaveCloud, ownLocalWork } from "./localWorkChoice";
 import { canRunInCloud, pickCloudModel, putDraftInCloud } from "./pickCloud";
 import { isRestoringAtom } from "./takeBack";
+import { canHaveSend, packingOfHostAtom } from "./threadSends";
 
 const QUIET = { reportFailure: false, reportDefect: false };
 
@@ -86,7 +89,8 @@ const handOverAtom = Atom.family((_draftId: DraftId | null) =>
   } | null>(null).pipe(Atom.keepAlive),
 );
 
-const isRefusal = (error: unknown) => isSendError(error) && isLocalWorkRefusal(error.failure);
+const isKnown = (error: unknown) =>
+  isSendError(error) && (isLocalWorkRefusal(error.failure) || error.failure.reason === "discarded");
 
 /** Gives the VM a head start on the message. A failure shows once there is a message to keep. */
 function startVm(draftId: DraftId, draft: DraftSessionState, cloud: CloudDraft) {
@@ -209,10 +213,31 @@ export function useCloudDraft(input: {
     input.sendRef.current?.();
   };
 
+  const keepsEarlierRef = useRef(false);
   const handOver = useAtomValue(handOverAtom(draftId));
   const packs = handOver?.packs ?? null;
+  const packedVm = handOver?.environmentId ?? cloud?.environmentId ?? null;
+  // Also after a reload, when only the machine knows that the message is on its way.
+  const isPacking = useAtomValue(
+    packingOfHostAtom(draft?.cloud?.host.environmentId ?? null),
+    (vms) => packedVm !== null && vms.includes(packedVm),
+  );
+  const cancelPacking = async () => {
+    if (draftId === null || !draft?.cloud || packedVm === null) return;
+    const result = await runAtomCommand(
+      appAtomRegistry,
+      boatEnvironment.discardSend,
+      {
+        environmentId: draft.cloud.host.environmentId,
+        input: { environmentId: packedVm, onlyPacking: true },
+      },
+      // Too late for one that the machine has taken. Its thread has a button of its own.
+      QUIET,
+    );
+    if (result._tag === "Success") forgetHandOver(draftId);
+  };
   const progressItem: ComposerBannerStackItem | null =
-    draft?.cloud && (input.isSending || handOver !== null)
+    draft?.cloud && (input.isSending || handOver !== null || isPacking)
       ? {
           // The thread's page goes on with the same banner.
           id: "cloud-send",
@@ -220,12 +245,17 @@ export function useCloudDraft(input: {
           icon: <Spinner size="xs" aria-hidden="true" />,
           title: (
             <span aria-live="polite">
-              {packs !== null && !handOver?.isDone
+              {isPacking || (packs !== null && !handOver?.isDone)
                 ? m(msg("Packing local work"))
                 : m(msg("Sending"))}
             </span>
           ),
           description: packs?.work && localWorkText(packs.work, packs.choice, m),
+          actions: isPacking && (
+            <Button size="xs" variant="ghost" onClick={() => void cancelPacking()}>
+              {m(msg("Cancel"))}
+            </Button>
+          ),
         }
       : null;
   const problemItem: ComposerBannerStackItem | null =
@@ -269,6 +299,10 @@ export function useCloudDraft(input: {
         : {
             /** Where the thread will be. */
             environmentId: cloud.environmentId,
+            /** Call it while the composer still has the message. */
+            prepare: () => {
+              keepsEarlierRef.current = keepsEarlierHandOver(draftId, canHaveSend);
+            },
             start: async ({ input: turn }: { readonly input: CloudTurn }) => {
               const latest = useComposerDraftStore.getState().getDraftSession(draftId) ?? draft;
               const latestCloud = latest.cloud ?? cloud;
@@ -292,6 +326,7 @@ export function useCloudDraft(input: {
                 draft: latest,
                 takesLocalWork: takes,
                 work,
+                pullRequestUrl: checkoutPullRequestUrlToLink(latest),
                 commandId: CommandId.make(randomUUID()),
                 turn,
               });
@@ -306,6 +341,11 @@ export function useCloudDraft(input: {
                 result._tag === "Success" ? { ...handOver, isDone: true } : null,
               );
               const error = result._tag === "Failure" ? squashAtomCommandFailure(result) : null;
+              const hasEarlier =
+                isSendError(error) &&
+                error.failure.reason === "other-send" &&
+                keepsEarlierRef.current;
+              if (isSendError(error) && !hasEarlier) forgetHandOver(draftId);
               if (isSendError(error) && isLocalWorkRefusal(error.failure)) {
                 appAtomRegistry.set(refusalAtom(draftId), {
                   error,
@@ -315,10 +355,16 @@ export function useCloudDraft(input: {
               }
               return result;
             },
-            /** Whether the banner shows it, with what the user can do. */
-            isRefusal,
+            /** Whether the user needs no error, because the banner shows it or they cancelled. */
+            isKnown,
           },
-    sendBlockReason: blockReason ?? (isRestoring ? m(msg("Restoring attachments")) : null),
+    sendBlockReason:
+      blockReason ??
+      (isRestoring
+        ? m(msg("Restoring attachments"))
+        : isPacking
+          ? m(msg("Packing local work"))
+          : null),
     bannerItem: progressItem ?? problemItem,
     modelDisabledReason: (instanceId: ProviderInstanceId) => {
       const driver = providers.find((provider) => provider.instanceId === instanceId)?.driver;
