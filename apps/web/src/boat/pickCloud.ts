@@ -8,6 +8,7 @@ import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
 import type { ScopedProjectRef } from "@t3tools/contracts/environment";
 import type { ServerProvider } from "@t3tools/contracts/server";
 
+import { startableVmId } from "./draftVms";
 import { type DraftId, useComposerDraftStore } from "../composerDraftStore";
 import { resolveProjectDefaultProviderModelSelection } from "../providerInstances";
 import { readEnvironment, readEnvironmentProviders } from "../state/environments";
@@ -33,7 +34,7 @@ export function putDraftInCloud(
   store.setDraftThreadContext(draftId, {
     projectRef: host,
     cloud: {
-      environmentId: cloudDraftEnvironmentId(draft.threadId, host.projectId),
+      environmentId: startableVmId(cloudDraftEnvironmentId(draft.threadId, host.projectId)),
       host,
       ...choice,
     },

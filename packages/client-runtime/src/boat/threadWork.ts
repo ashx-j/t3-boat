@@ -298,10 +298,11 @@ export function leftOutText({ count, reason }: NamedLeftOut, resolve: M = mSourc
   }
 }
 
-/** The numbers of what GitHub lacks, in one short line. Null when the VM could not count it. */
-export function threadWorkAmount(work: BoatThreadWork, resolve: M = mSource): string | null {
-  const { commits, uncommittedFiles } = work;
-  const leftOut = namedLeftOut(work);
+/** The numbers of what a branch would have, in one short line. Null when there are none. */
+export function branchAmount(
+  { commits, uncommittedFiles }: BoatThreadWork,
+  resolve: M = mSource,
+): string | null {
   const parts = [
     ...(commits > 0 ? [commitsText(commits, resolve)] : []),
     ...(uncommittedFiles > 0
@@ -318,7 +319,14 @@ export function threadWorkAmount(work: BoatThreadWork, resolve: M = mSource): st
         ]
       : []),
   ];
-  if (parts.length > 0) return parts.join(", ");
+  return parts.length === 0 ? null : parts.join(", ");
+}
+
+/** The numbers of what GitHub lacks, in one short line. Null when the VM could not count it. */
+export function threadWorkAmount(work: BoatThreadWork, resolve: M = mSource): string | null {
+  const amount = branchAmount(work, resolve);
+  if (amount !== null) return amount;
+  const leftOut = namedLeftOut(work);
   return leftOut.length === 0
     ? null
     : leftOut.map((entry) => leftOutText(entry, resolve)).join(", ");

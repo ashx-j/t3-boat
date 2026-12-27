@@ -448,7 +448,7 @@ const makeFakeBoat = Effect.fn("devFakeBoat.make")(function* (options: {
       ? Effect.fail(refuse(402, "billing_required", "The account is out of compute."))
       : Effect.void;
 
-  /** Runs `make` once per idempotency key; the same request again gets the same sandbox. */
+  /** Runs `make` once per idempotency key, and again once Boat has deleted its sandbox. */
   const once = Effect.fnUntraced(function* <E, R>(
     make: Effect.Effect<Sandbox, E, R>,
   ): Effect.fn.Return<
@@ -464,7 +464,8 @@ const makeFakeBoat = Effect.fn("devFakeBoat.make")(function* (options: {
     );
     const request = `${url}\n${body}`;
     const earlier = idempotency.get(key);
-    if (earlier === undefined) {
+    const made = earlier && sandboxes.get(earlier.sandboxId);
+    if (earlier === undefined || made === undefined) {
       const sandbox = yield* make;
       idempotency.set(key, { request, sandboxId: sandbox.id });
       yield* save;
@@ -473,10 +474,7 @@ const makeFakeBoat = Effect.fn("devFakeBoat.make")(function* (options: {
     if (earlier.request !== request) {
       return yield* refuse(409, "idempotency_key_reused", "This key came with another request.");
     }
-    return (
-      sandboxes.get(earlier.sandboxId) ??
-      (yield* refuse(404, "sandbox_not_found", "The sandbox of this key is deleted."))
-    );
+    return made;
   });
 
   const newSandbox = Effect.fnUntraced(function* (

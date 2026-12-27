@@ -111,6 +111,55 @@ function saveIds(key: string, ids: ReadonlyArray<ThreadId>) {
 
 const deletedThreadsAtom = Atom.make(readSavedIds(DELETED_KEY)).pipe(Atom.keepAlive);
 
+interface DeletingThread extends ScopedThreadRef {
+  /** Whether everything else on the VM goes as well. */
+  readonly takesVm: boolean;
+}
+
+/** The threads that one of the user's machines deletes right now. They come back if it cannot. */
+const deletingThreadsAtom = Atom.make<ReadonlyArray<DeletingThread>>([]).pipe(Atom.keepAlive);
+
+/** Hides a thread, or its whole VM, while `run` deletes it. */
+export async function whileDeleting(thread: DeletingThread, run: () => Promise<void>) {
+  appAtomRegistry.set(deletingThreadsAtom, [...appAtomRegistry.get(deletingThreadsAtom), thread]);
+  try {
+    await run();
+  } finally {
+    appAtomRegistry.set(
+      deletingThreadsAtom,
+      appAtomRegistry.get(deletingThreadsAtom).filter((other) => other !== thread),
+    );
+  }
+}
+
+/** Whether one of the user's machines deletes this thread right now, or its VM with it. */
+export const isDeleting = (thread: ScopedThreadRef) =>
+  appAtomRegistry
+    .get(deletingThreadsAtom)
+    .some(
+      ({ environmentId, takesVm, threadId }) =>
+        environmentId === thread.environmentId && (takesVm || threadId === thread.threadId),
+    );
+
+const hiddenThreadsAtom = Atom.make((get) => {
+  const deleting = get(deletingThreadsAtom);
+  const deleted = get(deletedThreadsAtom);
+  return deleting.length === 0 ? deleted : [...deleted, ...deleting.map((ref) => ref.threadId)];
+});
+
+/** Whether the user deleted this thread, also while its VM still goes. */
+export const isDeletedThread = (threadId: ThreadId) =>
+  appAtomRegistry.get(hiddenThreadsAtom).includes(threadId);
+
+const listedCatalogAtom = Atom.make((get) => {
+  const catalog = get(environmentCatalog.catalogValueAtom);
+  const deleting = get(deletingThreadsAtom).filter(({ takesVm }) => takesVm);
+  if (!deleting.some(({ environmentId }) => catalog.entries.has(environmentId))) return catalog;
+  const entries = new Map(catalog.entries);
+  for (const { environmentId } of deleting) entries.delete(environmentId);
+  return { ...catalog, entries };
+});
+
 /** Whether this machine exists for one thread, so that its checkout belongs to nothing else. */
 export const isOnThreadVm = (environmentId: EnvironmentId) =>
   isThreadMachine(appAtomRegistry.get(threadSends.catalogValueAtom).entries.get(environmentId));
@@ -152,10 +201,10 @@ export const threadKeptByAtom = threadCopies.keptByAtom;
 
 /** Read the catalog, a connection or a snapshot here wherever a thread that still starts has to show. */
 export const threadSends = createThreadSendAtoms({
-  catalogValueAtom: environmentCatalog.catalogValueAtom,
+  catalogValueAtom: listedCatalogAtom,
   sendsAtom: sendsOfHostAtom,
   copiesAtom: threadCopies.copiesAtom,
-  deletedAtom: deletedThreadsAtom,
+  deletedAtom: hiddenThreadsAtom,
   snapshotAtom: environmentSnapshotAtom,
   connectionStateAtom: environmentCatalog.stateAtom,
   sleepAtom: unpairedSleepAtom,
@@ -246,6 +295,9 @@ const isMachineGoneAtom = Atom.family((environmentId: EnvironmentId) =>
   }),
 );
 
+export const isMachineGone = (environmentId: EnvironmentId) =>
+  appAtomRegistry.get(isMachineGoneAtom(environmentId));
+
 /** The threads that are gone from VMs that still work. */
 export const lostThreadsAtom = Atom.make<ReadonlyArray<ThreadId>>([]).pipe(Atom.keepAlive);
 
@@ -273,8 +325,22 @@ export function readUnsentSend(environmentId: EnvironmentId) {
     : entry;
 }
 
-/** The VMs whose page is about to give way to a draft, so it shows no error once they are gone. */
+/** The VMs whose page is about to give way to another one, so it shows no error once they are gone. */
 export const leavingVmsAtom = Atom.make<ReadonlyArray<EnvironmentId>>([]).pipe(Atom.keepAlive);
+
+/** Runs `leave` for a thread that will be gone. Until it ends, the thread's page does not say so. */
+export async function leaveThread(
+  { environmentId }: Pick<ScopedThreadRef, "environmentId">,
+  leave: () => Promise<unknown>,
+) {
+  const others = () => appAtomRegistry.get(leavingVmsAtom).filter((id) => id !== environmentId);
+  appAtomRegistry.set(leavingVmsAtom, [...others(), environmentId]);
+  try {
+    await leave();
+  } finally {
+    appAtomRegistry.set(leavingVmsAtom, others());
+  }
+}
 
 export const arrivedThreadsAtom = Atom.make<ReadonlyArray<ThreadId>>([]).pipe(Atom.keepAlive);
 

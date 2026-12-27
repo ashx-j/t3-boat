@@ -1049,7 +1049,10 @@ Decided:
   started stays too, and T3 says so.
 - Boat's delete comes first. If it fails, nothing has changed and the user can try again.
 - Before that the app says what exists only on the VM. For a VM that sleeps, the copy has it. One that
-  runs is asked. If neither can tell, the app says that.
+  runs is asked, for at most 10 seconds. If neither can tell, the app says that. The same when the VM can
+  have run since the copy, or can have the message although nobody confirmed it.
+- A thread counts as deleted without its VM only when no machine of the user can still have the VM in its
+  Boat account. One that is off or has no key can. The user can then delete the thread in T3 only.
 
 Proposed:
 
@@ -1073,8 +1076,25 @@ Proposed:
 - "Try again" on a new VM leaves a VM that never got the message. It has an environment id of its own, so
   it does not make the new one uncertain. The send remembers it, and the server deletes it once the
   message is sent, taken back or deleted. Until then it stays, because the new VM can fail as well.
-- A server that knows of another owner from its own send or copy refuses. If it knows of none, it trusts
-  the client.
+- The server says which thread owns a VM, and the app asks it before the question. It is the thread of the
+  copy, or else of the send. If the server has neither, it is the oldest thread that the client saw there.
+- The thread leaves every list of this client as soon as the user confirms, because Boat's answer can take
+  a minute. It comes back with the reason when no machine could delete the VM. Without a key that Boat
+  takes, the user can delete the thread in T3 only.
+- The app always asks when something would be lost, also when the user turned the question off or
+  deletes several threads at once. For work that is at home, the question offers the branch.
+- With several machines the app first asks each one whether its Boat account has the VM, because a delete
+  makes the server forget the thread also when it finds no VM. Then it asks those that have it, one after
+  the other, because a key may only delete what it made. If none may and another machine could not be
+  asked, that one can have the right key, so the thread stays.
+- "Try again" looks again for what would be lost, and asks again when that has changed or is uncertain.
+- Threads of a VM that is gone go one by one, because the client can still show the others.
+- A draft starts its VM when the user begins to type, so dropping the draft deletes that VM, once the user can
+  no longer undo it. The same goes for a draft that moves to another machine. The client saves which
+  VMs have to go, because the machine can be away. It leaves out a VM that any thread, message or other
+  draft uses.
+- After a take-back the old VM goes only when the message cannot be there. Otherwise the agent may be at
+  work on it.
 - What T3 keeps about cloud threads on the user's disk ends as follows:
   - The copy and the work with it end when the user deletes the thread, and never on their own.
   - The note about a deleted thread ends after 30 days, once Boat's list no longer has the VM. One list
@@ -1291,7 +1311,8 @@ about 5 minutes of VM time.
 - A warm wake kept the processes and wrote the variables again. A program that reads them from the
   file gets the current sign-ins, and a program that copied them at its start does not.
 - The fork request's variables were there again after the cold wake.
-- A second fork request with the same idempotency key returned the same VM.
+- A second fork request with the same idempotency key returned the same VM. Once that VM was deleted, the
+  same key made a new one. The server that deleted a VM therefore refuses to start its environment id again.
 - A port that the VM hosted with `--public` kept its address across both wakes, although the
   hostname changed. It answered as soon as the VM was ready.
 - `/etc/boat-exact-stop` carried over to the fork.

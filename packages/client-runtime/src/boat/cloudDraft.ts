@@ -57,6 +57,14 @@ export function nextVmId(environmentId: EnvironmentId): EnvironmentId {
   return EnvironmentId.make(`${base}-try-${attempt ? Number(attempt[1]) + 1 : 2}`);
 }
 
+/** The first id for a VM that is not in `ended`, because no VM can start again after a delete. */
+export function unusedVmId(
+  environmentId: EnvironmentId,
+  ended: ReadonlyArray<EnvironmentId>,
+): EnvironmentId {
+  return ended.includes(environmentId) ? unusedVmId(nextVmId(environmentId), ended) : environmentId;
+}
+
 export type LocalWorkChoice = "all" | NonNullable<CloudDraft["localWork"]>;
 
 /**

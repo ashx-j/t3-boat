@@ -43,7 +43,7 @@ import { openThreadHandoffDialog, readCanMoveThreads } from "../state/threadHand
 import { threadEnvironment } from "../state/threads";
 import { threadTriagePermitted, useOrchestrationCommand } from "../state/use-orchestration-command";
 import { readCanChangeThread, readSupportsThreadActions } from "../state/threadWake";
-import { readCloudThreadMenu } from "../boat/cloudThreadMenu";
+import { deletesVm, readCloudThreadMenu } from "../boat/cloudThreadMenu";
 import {
   readEnvironmentSupportsAutoSettleOptOut,
   readProjects,
@@ -423,7 +423,7 @@ export function useThreadActionMenu(input: {
           return;
         }
         case "delete": {
-          if (confirmThreadDelete) {
+          if (confirmThreadDelete && !(await deletesVm(threadRef))) {
             const confirmed = await settlePromise(() =>
               api.dialogs.confirm(
                 [

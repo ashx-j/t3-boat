@@ -33,7 +33,7 @@ const SOURCE_TIMEOUT = "3 seconds";
 const isThreadVmError = Schema.is(BoatThreadVmError);
 
 /** These lie with the machine that asks Boat, so one with another key or network may do better. */
-const HOST_PROBLEMS: ReadonlySet<BoatProblem["reason"]> = new Set([
+export const HOST_PROBLEMS: ReadonlySet<BoatProblem["reason"]> = new Set([
   "key-missing",
   "key-unreadable",
   "key-refused",

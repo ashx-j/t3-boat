@@ -28,8 +28,22 @@ import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { type M, getMessages, useMessages, msg, part, plural } from "gt-react";
 import { useRouter } from "@tanstack/react-router";
 
-import { deleteCopiesAfterVm, deleteThreadCopies, forgetThreadVm } from "../boat/deleteCloudThread";
-import { isOnThreadVm, isThreadGone, readUnsentSend } from "../boat/threadSends";
+import {
+  confirmVmDelete,
+  deleteCopiesAfterVm,
+  deletesVm,
+  deleteThreadCopies,
+  deleteWithVm,
+  forgetThreadVm,
+  vmDeleteRefusal,
+} from "../boat/deleteCloudThread";
+import {
+  isDeleting,
+  isOnThreadVm,
+  isThreadGone,
+  leaveThread,
+  readUnsentSend,
+} from "../boat/threadSends";
 import { getFallbackThreadIdAfterDelete, pinOrderKeyBetween } from "../components/Sidebar.logic";
 import { useComposerDraftStore } from "../composerDraftStore";
 import { environmentSession, readEnvironmentScope } from "../state/session";
@@ -563,27 +577,59 @@ export function useThreadActions() {
     return archiveResult;
   };
 
-  /** Its VM is gone or has lost it, so only the user's own machines still have the thread. */
-  const deleteGoneThread = async (target: ScopedThreadRef) => {
-    const deleted = await deleteThreadCopies(target);
-    if (deleted._tag === "Failure") return deleted;
+  const leaveDeletedThread = async (target: ScopedThreadRef) => {
     const openThread = getCurrentRouteThreadRef();
     if (openThread !== null && scopedThreadKey(openThread) === scopedThreadKey(target)) {
       await navigateAfterThreadDeletion(() => router.navigate({ to: "/", replace: true }));
     }
-    await forgetThreadVm(target);
+  };
+  const clearDeletedCloudThread = (target: ScopedThreadRef) => {
     expireThreadUndos(target, [...LIST_PLACEMENT_UNDO_KINDS, "archive"]);
     releaseComposerDraftUploads(target);
     clearComposerDraftForThread(target);
     clearTerminalUiState(target);
     clearDeletedThreadPanelState(target);
+  };
+
+  /** Its VM is gone or has lost it, so only the user's own machines still have the thread. */
+  const deleteGoneThread = async (target: ScopedThreadRef) => {
+    const deleted = await deleteThreadCopies(target);
+    if (deleted._tag === "Failure") return deleted;
+    await leaveDeletedThread(target);
+    await forgetThreadVm(target);
+    clearDeletedCloudThread(target);
     return deleted;
+  };
+
+  /** Asks first. The delete goes on in the background, and says by itself when it fails. */
+  const deleteThreadAndVm = async (
+    target: ScopedThreadRef,
+    title: string | null,
+    isOne: boolean,
+  ) => {
+    const refusal = await vmDeleteRefusal();
+    if (refusal !== null) return refusal;
+    const asksAlways = confirmThreadDelete && isOne;
+    const confirmed = await confirmVmDelete(target, { asksAlways, title });
+    if (confirmed) {
+      await leaveThread(target, () => {
+        const onDeleted = () => clearDeletedCloudThread(target);
+        void deleteWithVm(target, { ...confirmed, title, onDeleted });
+        return leaveDeletedThread(target);
+      });
+    }
+    return AsyncResult.success(undefined);
   };
 
   const deleteThread = async (
     target: ScopedThreadRef,
-    opts: { deletedThreadKeys?: ReadonlySet<string> } = {},
+    opts: { deletedThreadKeys?: ReadonlySet<string>; knownTitle?: string } = {},
   ) => {
+    if (isDeleting(target)) return AsyncResult.success(undefined);
+    if (await deletesVm(target)) {
+      const title = readThreadShell(target)?.title ?? opts.knownTitle ?? null;
+      return deleteThreadAndVm(target, title, opts.deletedThreadKeys === undefined);
+    }
     if (isThreadGone(target)) return deleteGoneThread(target);
     const result = await deleteFromMachine(target, opts);
     if (result._tag === "Success" && isOnThreadVm(target.environmentId)) {
@@ -1311,6 +1357,7 @@ export function useThreadActions() {
   };
 
   const confirmAndDeleteThread = async (target: ScopedThreadRef, knownTitle?: string) => {
+    if (await deletesVm(target)) return deleteThread(target, knownTitle ? { knownTitle } : {});
     const permissionFailure = isThreadGone(target) ? null : threadOperationFailure(target, m);
     if (permissionFailure) return permissionFailure;
     const localApi = readLocalApi();

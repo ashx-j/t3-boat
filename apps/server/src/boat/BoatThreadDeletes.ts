@@ -1,10 +1,11 @@
-import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   BoatDeleteThreadError,
   BoatThreadCopyError,
   type BoatDeleteThreadCopyInput,
   type BoatDeleteThreadInput,
   type BoatDeleteThreadResult,
+  type BoatReadVmOwnerInput,
 } from "@t3tools/contracts/boat";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -22,6 +23,8 @@ import * as BoatThreadVms from "./BoatThreadVms.ts";
 export class BoatThreadDeletes extends Context.Service<
   BoatThreadDeletes,
   {
+    /** The thread that the VM was made for. */
+    readonly ownerOf: (input: BoatReadVmOwnerInput) => Effect.Effect<ThreadId>;
     /** Deletes the VM too. It stays when T3 Code may not, or is not sure that it is this thread's. */
     readonly remove: (
       input: BoatDeleteThreadInput,
@@ -45,12 +48,22 @@ const make = Effect.gen(function* () {
    * The VM can start others, and after a delete there its copy is of another thread. The send still names
    * the deleted one, so the copy comes first.
    */
+  const ownerOf = Effect.fn("BoatThreadDeletes.ownerOf")(function* ({
+    environmentId,
+    oldestThreadId,
+  }: BoatReadVmOwnerInput) {
+    return (
+      (yield* copies.threadOf(environmentId)) ??
+      (yield* sends.threadOf(environmentId)) ??
+      oldestThreadId
+    );
+  });
+
   const checkOwner = Effect.fnUntraced(function* ({
     environmentId,
     threadId,
   }: BoatDeleteThreadInput) {
-    const owner = (yield* copies.threadOf(environmentId)) ?? (yield* sends.threadOf(environmentId));
-    if (owner !== null && owner !== threadId) {
+    if ((yield* ownerOf({ environmentId, oldestThreadId: threadId })) !== threadId) {
       return yield* new BoatDeleteThreadError({ failure: { reason: "other-thread" } });
     }
   });
@@ -92,10 +105,11 @@ const make = Effect.gen(function* () {
   );
 
   return BoatThreadDeletes.of({
+    ownerOf,
     remove: Effect.fn("BoatThreadDeletes.remove")(function* (input) {
       const notSaved = (cause: unknown) =>
         Effect.fail(new BoatDeleteThreadError({ failure: { reason: "not-saved" }, cause }));
-      return yield* dropAll(input, vms.remove(input.environmentId)).pipe(
+      return yield* dropAll(input, vms.remove(input.environmentId, input)).pipe(
         Effect.catchTags({ BoatThreadSendError: notSaved, BoatThreadCopyError: notSaved }),
       );
     }),

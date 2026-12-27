@@ -63,7 +63,7 @@ const shownWorkAtom = createShownWorkAtom({
   copyAtom: threadSends.copyAtom,
   keptByAtom: threadKeptByAtom,
   isConnectedAtom,
-  openCopyAtom: openThreadCopyAtom,
+  openCopyAtom: (ref) => openThreadCopyAtom(ref),
 });
 
 function readBranches(): ReadonlyArray<ThreadBranch> {
@@ -113,10 +113,7 @@ function ThreadWorkLine(props: {
   const m = useMessages();
   const { action, copy, work } = props;
   const { environmentId } = copy;
-  const branch = useAtomValue(
-    branchesAtom,
-    (branches) => branches.find(({ threadId }) => threadId === copy.threadId) ?? null,
-  );
+  const branch = useBranch(copy);
   const sleep = useAtomValue(
     environmentPresentations.connectionAtom(environmentId),
     (connection) => connection?.sleep,
@@ -141,7 +138,7 @@ function ThreadWorkLine(props: {
       label={label}
       action={
         action === "branch" ? (
-          <BranchButton copy={copy} work={work} branch={branch} />
+          <BranchButton copy={copy} work={work} />
         ) : hasDetails ? (
           <Popover>
             <PopoverTrigger render={<InlineButton />}>
@@ -172,14 +169,24 @@ function ThreadWorkLine(props: {
   );
 }
 
-function BranchButton(props: {
+/** The last branch that this client made of the thread's work. It can lack what came later. */
+export const useBranch = (copy: BoatThreadCopy | null) =>
+  useAtomValue(
+    branchesAtom,
+    (branches) => branches.find(({ threadId }) => threadId === copy?.threadId) ?? null,
+  );
+
+/** Makes a branch of the work that came home, or shows the one that has it. */
+export function BranchButton(props: {
   readonly copy: BoatThreadCopy;
   readonly work: BoatThreadWork;
-  readonly branch: ThreadBranch | null;
+  /** Beside text of the same color, where a link would not stand out. */
+  readonly isOutlined?: boolean;
 }) {
   const gt = useGT();
   const m = useMessages();
-  const { branch, copy, work } = props;
+  const { copy, work } = props;
+  const branch = useBranch(copy);
   const isComplete = branch !== null && hasAllWork(branch, copy);
   const [attempt, setAttempt] = useState<Attempt>({ state: "idle" });
   const [picked, setPicked] = useState<string | null>(null);
@@ -230,7 +237,9 @@ function BranchButton(props: {
 
   return (
     <Popover>
-      <PopoverTrigger render={<InlineButton />}>
+      <PopoverTrigger
+        render={props.isOutlined ? <Button size="xs" variant="outline" /> : <InlineButton />}
+      >
         {attempt.state === "pending"
           ? gt`Creating branch…`
           : isComplete

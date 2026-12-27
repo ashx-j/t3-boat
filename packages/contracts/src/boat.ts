@@ -622,6 +622,11 @@ export type BoatDeleteThreadCopyInput = typeof BoatDeleteThreadCopyInput.Type;
 export const BoatDeleteThreadInput = Schema.Struct({
   environmentId: EnvironmentId,
   threadId: ThreadId,
+  /**
+   * When this server's key may not delete the VM, fails with `key-not-allowed` and changes nothing. For
+   * a user whose other machine can have the right key and cannot be asked now.
+   */
+  onlyWithVm: Schema.optionalKey(Schema.Boolean),
 });
 export type BoatDeleteThreadInput = typeof BoatDeleteThreadInput.Type;
 
@@ -684,6 +689,13 @@ export class BoatDeleteThreadError extends Schema.TaggedError<BoatDeleteThreadEr
   }
 }
 
+export const BoatReadVmOwnerInput = Schema.Struct({
+  environmentId: EnvironmentId,
+  /** The oldest thread that the client saw on the VM. It counts when the server knows of none. */
+  oldestThreadId: ThreadId,
+});
+export type BoatReadVmOwnerInput = typeof BoatReadVmOwnerInput.Type;
+
 export const BoatReadThreadLossesInput = Schema.Struct({
   /** The one that the user wants to delete. */
   threadId: ThreadId,
@@ -693,8 +705,7 @@ export type BoatReadThreadLossesInput = typeof BoatReadThreadLossesInput.Type;
 /** What would go with a cloud VM, as its own server sees it now. */
 export const BoatThreadLosses = Schema.Struct({
   /**
-   * The oldest thread there, which is the one that the VM was made for unless somebody deleted that one
-   * there. Null when the VM has none, could not tell, or is no cloud VM.
+   * The oldest thread there. Null when the VM has none, could not tell, or is no cloud VM.
    */
   threadId: Schema.NullOr(ThreadId),
   /** How many threads the user has on the VM besides the one that was asked for. */
