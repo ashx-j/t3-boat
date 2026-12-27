@@ -60,6 +60,8 @@ import { recallCheckoutIsRepo, rememberCheckoutIsRepo } from "./ChatView.logic";
 import { isThreadMachine } from "@t3tools/client-runtime/boat/thread-machines";
 import { useCloudDraft } from "../boat/useCloudDraft";
 import { useCloudMachine } from "../boat/useCloudMachine";
+import { GoneThreadBar } from "../boat/GoneThreadBar";
+import { isMachineGoneAtom } from "../boat/threadSends";
 import { useCloudSend } from "../boat/useCloudSend";
 import { useLogicalProjectEnvironments } from "../hooks/useLogicalProjectEnvironments";
 import { useStableCallback } from "../hooks/useStableCallback";
@@ -1691,6 +1693,7 @@ export default function ChatView(props: ChatViewProps) {
     activeEnvironmentUnavailable,
     activeEnvironmentUnavailableState,
     activeThreadEnvironmentId: activeThread?.environmentId ?? null,
+    activeThreadRef,
     serverConfig,
     hasMultipleRegisteredEnvironments:
       environments.filter(({ entry }) => !isThreadMachine(entry)).length > 1 &&
@@ -2198,7 +2201,8 @@ export default function ChatView(props: ChatViewProps) {
     turnDiffSummaries.some((summary) => summary.repositories !== undefined);
   // Provider-native subagents cannot take messages; approvals and questions go to the top-level parent.
   const showProviderSubagentBar = isProviderSubagent;
-  const composerMounted = !showProviderSubagentBar;
+  const isThreadVmGone = useAtomValue(isMachineGoneAtom(environmentId));
+  const composerMounted = !showProviderSubagentBar && !isThreadVmGone;
   const providerSubagentModels = selectedProviderEntry?.models ?? EMPTY_PROVIDER_MODELS;
   // Providers can report dated model ids or aliases.
   const providerSubagentModelSlug = selectedProviderEntry
@@ -2795,17 +2799,19 @@ export default function ChatView(props: ChatViewProps) {
   const worktreeRepositoryChoices = useWorktreeRepositoryChoices(activeProject, {
     revalidateOnReturn: isLocalDraftThread || canOverrideServerThreadEnvMode,
   });
-  const workspaceModesOffered = offersWorkspaceModes({
-    isScratchProject: activeProjectIsScratch,
-    isGitRepo,
-    tracksGitRepositories: worktreeRepositoryChoices.tracksGitRepositories,
-  });
+  const workspaceModesOffered =
+    !cloudSend.isCopyOnly &&
+    offersWorkspaceModes({
+      isScratchProject: activeProjectIsScratch,
+      isGitRepo,
+      tracksGitRepositories: worktreeRepositoryChoices.tracksGitRepositories,
+    });
   const showComposerContextStrip =
     !embedded &&
     shouldShowComposerContextStrip({
       isDraftHeroState,
       persistInActiveThreads: settings.persistComposerContextStrip,
-      hasActiveProject: activeProject !== null && !showProviderSubagentBar,
+      hasActiveProject: activeProject !== null && composerMounted,
       workspaceModesOffered,
       showEnvironmentIndicator: showComposerEnvironmentIndicator,
     });
@@ -4605,6 +4611,12 @@ export default function ChatView(props: ChatViewProps) {
                                     />
                                   ) : null
                                 }
+                              />
+                            ) : null}
+                            {isThreadVmGone && !showProviderSubagentBar && activeThread ? (
+                              <GoneThreadBar
+                                threadRef={routeThreadRef}
+                                projectRef={scopeProjectRef(environmentId, activeThread.projectId)}
                               />
                             ) : null}
                             {!composerMounted ? null : (

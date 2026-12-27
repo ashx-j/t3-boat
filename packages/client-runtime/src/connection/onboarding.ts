@@ -64,6 +64,8 @@ export interface PairingConnectionInput {
   readonly host?: string;
   readonly pairingCode?: string;
   readonly expectedEnvironmentId?: EnvironmentId;
+  /** Only replaces the credential of a saved environment, so what waits for its connection goes on. */
+  readonly renewsSignIn?: boolean;
 }
 
 export interface SshConnectionInput {
@@ -240,7 +242,8 @@ const registerPairingConnection = Effect.fn(
   const registration = yield* preparePairingRegistration(input);
   const registry = yield* EnvironmentRegistry.EnvironmentRegistry;
   const knownAddressOnly = input.expectedEnvironmentId === undefined;
-  if (!(yield* registry.register(registration, { knownAddressOnly }))) {
+  const retainEquivalentRuntime = input.renewsSignIn === true;
+  if (!(yield* registry.register(registration, { knownAddressOnly, retainEquivalentRuntime }))) {
     return registration.target.environmentId;
   }
   yield* registry.setCompatibility(registration.target.environmentId, null);

@@ -610,6 +610,7 @@ const make = Effect.gen(function* () {
     outcome: thread.outcome,
     needsAnswer: thread.needsAnswer,
     endedAt: thread.endedAt && DateTime.formatIso(DateTime.min(thread.endedAt, savedAt)),
+    createdAt: thread.createdAt && DateTime.formatIso(DateTime.min(thread.createdAt, savedAt)),
     modelSelection: unlessLarge(thread.modelSelection),
     group: unlessLarge(thread.group),
     archivedAt: thread.archivedAt && DateTime.formatIso(thread.archivedAt),
@@ -1454,5 +1455,17 @@ const make = Effect.gen(function* () {
     ),
   });
 });
+
+/** What one client gets of `changes`. It has the list of copies only when that changed. */
+export const updatesOf = <E, R>(changes: Stream.Stream<BoatThreadCopiesState, E, R>) =>
+  changes.pipe(
+    Stream.mapAccum(
+      (): BoatThreadCopiesState["copies"] | null => null,
+      (before, { copies, ...rest }) => [
+        copies,
+        [before !== null && Equal.equals(before, copies) ? rest : { ...rest, copies }],
+      ],
+    ),
+  );
 
 export const layer = Layer.effect(BoatThreadCopies, make);

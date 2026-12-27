@@ -34,6 +34,7 @@ const laptop = Story.Host.define("env-laptop", {
 const vm = Story.Host.define("env-vm", {
   label: "Cloud",
   httpBaseUrl: "https://vm.example.test",
+  capabilities: { repositoryIdentity: true, threadMachine: true },
 });
 const desktop = Story.Host.define("env-desktop", {
   label: "Desktop",
@@ -57,7 +58,9 @@ function cloud(
   /** Resolves when a VM that was started elsewhere is up. */
   let booted: Deferred.Deferred<void> | undefined;
   let sent: Fiber.Fiber<boolean> | undefined;
-  const counts = { reads: 0, wakes: 0, sent: 0, desktopWakes: 0 };
+  let pairingWorks = true;
+  let pairs = true;
+  const counts = { reads: 0, wakes: 0, sent: 0, desktopWakes: 0, pairings: 0 };
   /** The command ids that reached the VM's server, and those that it carried out. */
   const received: Array<unknown> = [];
   const done = new Set<unknown>();
@@ -104,6 +107,22 @@ function cloud(
             socketSilent: false,
           });
           socket.sendExitSuccess(request.id, null);
+        }),
+      );
+      host.setRpcHandler(WS_METHODS.boatPairThreadVm, ({ request, socket }) =>
+        Effect.sync(() => {
+          counts.pairings += 1;
+          if (!pairs) {
+            socket.sendExitFail(request.id, {
+              _tag: "BoatThreadVmError",
+              failure: { reason: "timed-out" },
+            });
+            return;
+          }
+          if (pairingWorks) state.host(vm).setWebSocketTicketFault(null);
+          socket.sendExitSuccess(request.id, {
+            pairingUrl: `${state.host(vm).httpBaseUrl}/pair#token=code`,
+          });
         }),
       );
       if (options.hasDesktop) {
@@ -159,7 +178,7 @@ function cloud(
           socket.sendExitSuccess(request.id, { sequence: done.size });
         }),
       );
-      const connectionId = "vm";
+      const connectionId = `bearer:${vm.environmentId}:${new URL(machine.httpBaseUrl).origin}`;
       yield* state.registry().register(
         new BearerConnectionRegistration({
           target: new BearerConnectionTarget({
@@ -171,8 +190,8 @@ function cloud(
             connectionId,
             environmentId: vm.environmentId,
             label: "Cloud",
-            httpBaseUrl: machine.httpBaseUrl,
-            wsBaseUrl: machine.wsBaseUrl,
+            httpBaseUrl: `${machine.httpBaseUrl}/`,
+            wsBaseUrl: `${machine.wsBaseUrl}/`,
             threadMachine: true,
           }),
           credential: new BearerConnectionCredential({ token: "token" }),
@@ -223,6 +242,21 @@ function cloud(
         yield* dropSocketsSafe(state.host(vm));
       }),
     ),
+    losesSignIns: (next: { readonly pairs?: boolean; readonly pairingWorks?: boolean } = {}) =>
+      Story.do("the VM starts from a disk without this client's sign-in", (state) => {
+        pairs = next.pairs ?? true;
+        pairingWorks = next.pairingWorks ?? true;
+        state.host(vm).setWebSocketTicketFault({ status: 401 });
+      }),
+    restarts: Story.do("the VM restarts", (state) => dropSocketsSafe(state.host(vm))),
+    laptopIsOn: (isOn: boolean) =>
+      Story.do(`the laptop is ${isOn ? "on" : "off"}`, (state) => {
+        Object.assign(state.host(laptop).endpointBehavior(), {
+          httpSilent: !isOn,
+          socketSilent: !isOn,
+        });
+        return isOn ? Effect.void : dropSocketsSafe(state.host(laptop));
+      }),
     startsElsewhere: Story.do("another device starts the VM", () =>
       Effect.gen(function* () {
         power = "awake";
@@ -380,6 +414,83 @@ describe("A machine that can sleep", () => {
       Story.Client.awaitConnected(vm, { minGeneration: 2 }),
       Story.settle(),
       t.expectSent({ arrivals: 1, ok: true }),
+    );
+  });
+
+  it.effect("pairs once more with a machine that lost the sign-in, and then sends", () => {
+    const t = cloud("lost-sign-in");
+    return t.run(
+      ...t.ready,
+      t.sleeps,
+      t.losesSignIns(),
+      Story.advance("20 seconds"),
+      t.expectCounts({ pairings: 0 }),
+      t.sendsMessage,
+      Story.advance("20 seconds"),
+      Story.Client.awaitConnected(vm, { minGeneration: 2 }),
+      Story.settle(),
+      t.expectSent({ arrivals: 1, ok: true }),
+      t.expectSleep({ power: "awake" }),
+      t.expectCounts({ wakes: 1, pairings: 1 }),
+    );
+  });
+
+  it.effect.each([
+    { how: { pairingWorks: false }, why: "It does not accept the sign-in of this device." },
+    { how: { pairs: false }, why: "The cloud machine did not answer in time." },
+  ])("says so when a new sign-in does not help: $why", ({ how, why }) => {
+    const t = cloud("refused-sign-in");
+    return t.run(
+      ...t.ready,
+      t.sleeps,
+      t.losesSignIns(how),
+      Story.advance("20 seconds"),
+      t.sendsMessage,
+      Story.advance("5 minutes"),
+      t.expectSent({ arrivals: 0, ok: false }),
+      t.expectSleep({ power: "unknown", why }),
+      t.expectCounts({ wakes: 1, pairings: 1 }),
+
+      t.losesSignIns(),
+      t.userAsks,
+      Story.advance("20 seconds"),
+      Story.Client.awaitConnected(vm, { minGeneration: 2 }),
+      Story.settle(),
+      t.expectSleep({ power: "awake" }),
+      t.expectCounts({ pairings: 2 }),
+    );
+  });
+
+  it.effect("never pairs with a machine that is off, because that would wake it", () => {
+    const t = cloud("refused-and-asleep");
+    return t.run(
+      ...t.ready,
+      t.losesSignIns({ pairingWorks: false }),
+      t.restarts,
+      Story.advance("2 minutes"),
+      t.expectCounts({ pairings: 1 }),
+      t.sleeps,
+      Story.advance("10 minutes"),
+      t.expectSleep({ power: "asleep" }),
+      t.expectCounts({ wakes: 0, pairings: 1 }),
+    );
+  });
+
+  it.effect("pairs once a machine with the key is back", () => {
+    const t = cloud("refused-without-key");
+    return t.run(
+      ...t.ready,
+      t.laptopIsOn(false),
+      Story.advance("20 seconds"),
+      t.losesSignIns(),
+      t.restarts,
+      Story.advance("2 minutes"),
+      t.expectCounts({ pairings: 0 }),
+      t.laptopIsOn(true),
+      // In small steps, because the client reads outside of the test clock what the laptop permits.
+      ...Array.from({ length: 40 }, () => Story.advance("3 seconds")),
+      t.expectSleep({ power: "awake" }),
+      t.expectCounts({ pairings: 1 }),
     );
   });
 

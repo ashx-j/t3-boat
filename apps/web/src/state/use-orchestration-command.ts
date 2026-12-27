@@ -13,7 +13,7 @@ import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { useMessages, msg } from "gt-react";
 
 import { readEnvironmentScope, readEnvironmentScopeDenied } from "./session";
-import { wakeForCommand } from "./threadWake";
+import { isMachineGone, wakeForCommand } from "./threadWake";
 import { useAtomCommand } from "./use-atom-command";
 
 const ORCHESTRATION_OPERATE_DENIED_MESSAGE = msg(
@@ -30,7 +30,10 @@ function hasLiveOperateGrant(environmentId: EnvironmentId): boolean {
  * allowed until the host has answered without the scope. The server checks again when it syncs.
  */
 export function threadTriagePermitted(environmentId: EnvironmentId): boolean {
-  return !readEnvironmentScopeDenied(environmentId, AuthOrchestrationOperateScope);
+  return (
+    !isMachineGone(environmentId) &&
+    !readEnvironmentScopeDenied(environmentId, AuthOrchestrationOperateScope)
+  );
 }
 
 /** `permitted` runs on every call, like the default operate check it replaces. */
@@ -42,7 +45,7 @@ export function useOrchestrationCommand<W extends { readonly environmentId: Envi
   const m = useMessages();
   const run = useAtomCommand(command, options);
   return async (value: W): Promise<AtomCommandResult<A, E | Error>> => {
-    const waking = wakeForCommand(value.environmentId, permitted === threadTriagePermitted);
+    const waking = wakeForCommand(value, permitted === threadTriagePermitted);
     const asleep = waking && (await waking);
     if (asleep !== null) return AsyncResult.failure(asleep.cause);
     if (!permitted(value.environmentId)) {
