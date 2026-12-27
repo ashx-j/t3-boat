@@ -1,11 +1,19 @@
 // The files in which a VM leaves a copy of its thread on its disk. A home server of another version
 // reads them, also years later, so a field may be added and none may change its meaning. The thread
 // itself is in the format that linked environments read from each other.
-import { EnvironmentId, NonNegativeInt, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import {
+  EnvironmentId,
+  ForwardCompatibleOptional,
+  NonNegativeInt,
+  ProjectId,
+  ThreadId,
+} from "@t3tools/contracts/baseSchemas";
+import { ModelSelection } from "@t3tools/contracts/modelSelection";
 import { BoatThreadCopy } from "@t3tools/contracts/boat";
 import {
   OrchestrationV2ThreadHistoryPage,
   OrchestrationV2ThreadStreamItem,
+  ThreadGroup,
 } from "@t3tools/contracts/orchestrationV2";
 import * as Schema from "effect/Schema";
 
@@ -20,6 +28,8 @@ export const MAX_MANIFEST_BYTES = 64 * 1024;
 export const MAX_CONVERSATION_BYTES = 64 * 1024 * 1024;
 /** A server parses a line in one go and does nothing else meanwhile. 8 MB take about a second. */
 export const MAX_LINE_BYTES = 8 * 1024 * 1024;
+
+const OptionalTime = ForwardCompatibleOptional(Schema.NullOr(Schema.DateTimeUtcFromString));
 
 const ThreadCopyFile = Schema.Struct({
   /** `conversation`. Ignore others, such as a bundle with the thread's work. */
@@ -51,6 +61,14 @@ export const ThreadCopyManifest = Schema.Struct({
       outcome: BoatThreadCopy.fields.outcome,
       needsAnswer: Schema.Boolean,
       endedAt: Schema.NullOr(Schema.DateTimeUtcFromString),
+      modelSelection: ForwardCompatibleOptional(ModelSelection),
+      archivedAt: OptionalTime,
+      settledAt: OptionalTime,
+      snoozedUntil: OptionalTime,
+      snoozedAt: OptionalTime,
+      lastVisitedAt: OptionalTime,
+      pinnedAt: OptionalTime,
+      group: ForwardCompatibleOptional(Schema.NullOr(ThreadGroup)),
       /** The thread's last event that is in the copy. */
       sequence: NonNegativeInt,
     }),

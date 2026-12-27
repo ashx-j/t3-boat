@@ -81,6 +81,8 @@ const LIST_WAIT = "3 seconds";
 /** Every client gets the titles of all copies. */
 const MAX_TITLE_LENGTH = 500;
 const MAX_ID_LENGTH = 500;
+/** Of a model selection or a group, as JSON. */
+const MAX_VALUE_LENGTH = 4000;
 
 /** Boat's documented reasons to give no single file of a snapshot. They do not pass. */
 const NOT_READABLE_CODES: ReadonlySet<string | null> = new Set([
@@ -179,6 +181,9 @@ export class BoatThreadCopies extends Context.Service<
     readonly awaitWake: (environmentId: EnvironmentId) => Effect.Effect<void>;
   }
 >()("t3/boat/BoatThreadCopies") {}
+
+const unlessLarge = <A>(value: A) =>
+  JSON.stringify(value ?? null).length <= MAX_VALUE_LENGTH ? value : undefined;
 
 const rowOf = ({ copy, environmentId, seen }: ThreadCopyRecord): ReadonlyArray<BoatThreadCopy> => {
   if (copy === null) return [];
@@ -432,6 +437,14 @@ const make = Effect.gen(function* () {
     outcome: thread.outcome,
     needsAnswer: thread.needsAnswer,
     endedAt: thread.endedAt && DateTime.formatIso(DateTime.min(thread.endedAt, savedAt)),
+    modelSelection: unlessLarge(thread.modelSelection),
+    group: unlessLarge(thread.group),
+    archivedAt: thread.archivedAt && DateTime.formatIso(thread.archivedAt),
+    settledAt: thread.settledAt && DateTime.formatIso(thread.settledAt),
+    snoozedUntil: thread.snoozedUntil && DateTime.formatIso(thread.snoozedUntil),
+    snoozedAt: thread.snoozedAt && DateTime.formatIso(thread.snoozedAt),
+    lastVisitedAt: thread.lastVisitedAt && DateTime.formatIso(thread.lastVisitedAt),
+    pinnedAt: thread.pinnedAt && DateTime.formatIso(thread.pinnedAt),
     savedAt: DateTime.formatIso(savedAt),
     missing: missing.filter((name) => /^[a-z-]{1,40}$/.test(name)).slice(0, 20),
   });

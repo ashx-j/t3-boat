@@ -6,6 +6,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { BoatThreadCopy } from "@t3tools/contracts/boat";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { OrchestrationV2ThreadStreamItem } from "@t3tools/contracts/orchestrationV2";
 import { PeerLinkThreadReadError } from "@t3tools/contracts/peerLink";
 import * as DateTime from "effect/DateTime";
@@ -106,6 +107,7 @@ const makeWorld = Effect.gen(function* () {
     answer: (bytes: Uint8Array): Stream.Stream<Uint8Array, BoatApi.BoatApiError> =>
       Stream.make(bytes),
     isRefused: false,
+    changeManifest: (text: string) => text,
   };
   /** The VM of an environment wrote a copy with these lines and stopped. */
   const stop = Effect.fnUntraced(function* (
@@ -136,6 +138,14 @@ const makeWorld = Effect.gen(function* () {
         outcome: "completed",
         needsAnswer: false,
         endedAt: writtenAt,
+        modelSelection: { instanceId: ProviderInstanceId.make("claude"), model: "haiku" },
+        archivedAt: null,
+        settledAt: writtenAt,
+        snoozedUntil: null,
+        snoozedAt: null,
+        lastVisitedAt: writtenAt,
+        pinnedAt: null,
+        group: null,
         sequence: 1,
       },
       files: [
@@ -149,7 +159,7 @@ const makeWorld = Effect.gen(function* () {
       missing: [],
     });
     const folder = `snapshot-of-box-${environmentId}-${at.stoppedAt}/${THREAD_COPY_FOLDER_ON_VM}`;
-    files.set(`${folder}/manifest.json`, new TextEncoder().encode(manifest));
+    files.set(`${folder}/manifest.json`, new TextEncoder().encode(world.changeManifest(manifest)));
     files.set(`${folder}/conversation.ndjson`, conversation);
     times.set(at.stoppedAt, at);
     yield* SubscriptionRef.update(onBoat, (known) => {
@@ -376,6 +386,29 @@ it.layer(Layer.merge(NodeServices.layer, NodeCryptoLayer.layer))("BoatThreadCopi
         yield* stop("vm-1", "second", NEXT_DAY, lines);
         yield* awaitCopy(({ unknownBecause }) => unknownBecause === "not-readable");
         assert.strictEqual(yield* readText, "first");
+      }).pipe(Effect.provide(layerServer));
+    }),
+  );
+
+  it.effect("takes a copy whose model or times it cannot read, without those", () =>
+    Effect.gen(function* () {
+      const { layerServer, stop, world } = yield* makeWorld;
+      yield* Effect.gen(function* () {
+        world.changeManifest = (text) =>
+          text
+            .replace('"model":"haiku"', '"model":7')
+            .replace('"settledAt":"', '"settledAt":"not ');
+        yield* stop("vm-1", "text");
+        const copy = yield* awaitCopy(isCurrent);
+        assert.strictEqual(copy.archivedAt, null);
+        assert.isUndefined(copy.modelSelection);
+        assert.isUndefined(copy.settledAt);
+
+        world.changeManifest = (text) => text;
+        yield* stop("vm-1", "second", NEXT_DAY);
+        const next = yield* awaitCopy(({ title }) => title === "second");
+        assert.strictEqual(next.modelSelection?.model, "haiku");
+        assert.strictEqual(next.settledAt, NEXT_DAY.writtenAt);
       }).pipe(Effect.provide(layerServer));
     }),
   );

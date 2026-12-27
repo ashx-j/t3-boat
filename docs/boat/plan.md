@@ -221,6 +221,9 @@ that never paired with the VM. design.md has the decisions under "Finished threa
   - Say when the copy was saved. With `freshness` other than `current`, say that the thread went on or
     may have gone on. `unknownBecause` has the reason. With `askedAt` null or old, a `current` copy may
     have become older too, so say when Boat was last asked.
+  - `modelSelection`, `archivedAt`, `settledAt`, `snoozedUntil`, `snoozedAt`, `lastVisitedAt`,
+    `pinnedAt` and `group` are the thread's own, so a client that never paired with the VM can show the
+    right icon and put the thread in the right place. An absent one is unknown.
   - `missing` names what only the VM has. Say so for `earlier-turns` and `other-threads`.
   - The snapshot of an open thread has the `copyId` of the entry it comes from. Show the state of the
     entry only while the two are the same. A snapshot without one came from the VM.

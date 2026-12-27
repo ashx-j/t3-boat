@@ -4,6 +4,7 @@ import * as SchemaGetter from "effect/SchemaGetter";
 
 import {
   EnvironmentId,
+  ForwardCompatibleOptional,
   GitRefName,
   IsoDateTime,
   MessageId,
@@ -362,6 +363,18 @@ export const BoatThreadCopy = Schema.Struct({
   needsAnswer: Schema.Boolean,
   /** When the last run ended. Null when it did not end. */
   endedAt: Schema.NullOr(IsoDateTime),
+  /**
+   * The next eight are as in the thread's shell when the VM made the copy. One is absent when this
+   * version cannot read what the VM wrote. Null means that the thread is not archived, and so on.
+   */
+  modelSelection: ForwardCompatibleOptional(ModelSelection),
+  archivedAt: ForwardCompatibleOptional(Schema.NullOr(IsoDateTime)),
+  settledAt: ForwardCompatibleOptional(Schema.NullOr(IsoDateTime)),
+  snoozedUntil: ForwardCompatibleOptional(Schema.NullOr(IsoDateTime)),
+  snoozedAt: ForwardCompatibleOptional(Schema.NullOr(IsoDateTime)),
+  lastVisitedAt: ForwardCompatibleOptional(Schema.NullOr(IsoDateTime)),
+  pinnedAt: ForwardCompatibleOptional(Schema.NullOr(IsoDateTime)),
+  group: ForwardCompatibleOptional(Schema.NullOr(ThreadGroup)),
   savedAt: IsoDateTime,
   /**
    * What only the VM has. Always `tool-output`, `diffs`, `attachments` and `child-threads`. Also
