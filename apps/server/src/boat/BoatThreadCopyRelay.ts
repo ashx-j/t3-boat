@@ -86,29 +86,6 @@ const isWithoutLink = ({ reason }: PeerLinkThreadReadError) =>
   reason === "expired";
 
 /**
- * `stream`, or `orElse` if it fails before its first item. What a link sent has moved the client on
- * from the snapshot it named, so after that it has to ask anew.
- */
-const startOrElse = <A, E, R>(
-  stream: Stream.Stream<A, E>,
-  options: {
-    readonly onStart: Effect.Effect<unknown>;
-    readonly orElse: (error: E) => Stream.Stream<A, E, R>;
-  },
-) =>
-  Stream.suspend(() => {
-    let hasStarted = false;
-    return stream.pipe(
-      Stream.tap(() => {
-        if (hasStarted) return Effect.void;
-        hasStarted = true;
-        return options.onStart;
-      }),
-      Stream.catch((error) => (hasStarted ? Stream.fail(error) : options.orElse(error))),
-    );
-  });
-
-/**
  * Answers the reads of a linked environment's thread from this server's copies when no link reaches
  * the environment and it is a cloud VM. The VM itself knows more, so a link always goes first.
  */
@@ -135,16 +112,18 @@ export const layer = Layer.effect(
       return { ...item, copyId, ...(ifSnapshotMatches === undefined ? {} : { snapshotHash }) };
     });
 
-    /** A client asks again after this, and gets the copy that was fetched anew. */
+    /** A client asks again after the first of these, and gets the copy that was fetched anew. */
     const unreadable = (
       input: PeerLinkThreadInput,
-      { copyId }: BoatThreadCopies.HeldThreadCopy,
+      { copyId, isReadable }: BoatThreadCopies.HeldThreadCopy,
       cause: unknown,
     ) =>
       Effect.andThen(
         copies.noteUnreadable(input, copyId),
         Effect.fail(
-          failed("unreachable", "The saved copy could not be read. Getting it again.", cause),
+          isReadable
+            ? failed("unreachable", "The saved copy could not be read. Getting it again.", cause)
+            : onlyOnVm("This server cannot read its copy of the thread."),
         ),
       );
 
@@ -202,7 +181,22 @@ export const layer = Layer.effect(
       return page;
     });
 
-    /** The copy until the link answers, which can take a while after a wake. */
+    /** Returns once the link answers, which can take a while after a wake. */
+    const awaitLink = Effect.fn("BoatThreadCopyRelay.awaitLink")(function* (
+      input: PeerLinkSubscribeThreadInput,
+    ) {
+      while (true) {
+        yield* copies.awaitWake(input.environmentId);
+        const isAnswering = yield* links.subscribe(input).pipe(
+          Stream.runHead,
+          Effect.as(true),
+          Effect.catchIf(isWithoutLink, () => Effect.succeed(false)),
+        );
+        if (isAnswering) return;
+        yield* Effect.sleep(LINK_RETRY);
+      }
+    });
+
     const fromCopyThenLink = (input: PeerLinkSubscribeThreadInput) =>
       Stream.unwrap(
         Effect.gen(function* () {
@@ -210,68 +204,76 @@ export const layer = Layer.effect(
           // The client may hold the copy's snapshot by then.
           const fresh =
             input.ifSnapshotMatches === undefined ? input : { ...input, ifSnapshotMatches: null };
-          const fromLink = (): Stream.Stream<
-            OrchestrationV2ThreadStreamItem,
-            PeerLinkThreadReadError
-          > =>
-            copies.awaitWake(input.environmentId).pipe(
-              Effect.as(
-                startOrElse(links.subscribe(fresh), {
-                  onStart: Deferred.succeed(answered, undefined),
-                  orElse: (error) =>
-                    isWithoutLink(error)
-                      ? Stream.unwrap(Effect.delay(Effect.sync(fromLink), LINK_RETRY))
-                      : Stream.fail(error),
-                }),
-              ),
-              Stream.unwrap,
-            );
+          const fromLink = Stream.unwrap(Effect.as(awaitLink(fresh), links.subscribe(fresh))).pipe(
+            Stream.tap(() => Deferred.succeed(answered, undefined)),
+          );
           return fromCopy(input).pipe(
             Stream.interruptWhen(Deferred.await(answered)),
-            Stream.merge(fromLink(), { haltStrategy: "right" }),
+            Stream.merge(fromLink, { haltStrategy: "right" }),
           );
         }),
       );
 
     const mayStandIn = (error: PeerLinkThreadReadError, { environmentId }: PeerLinkThreadInput) =>
       isWithoutLink(error) ? copies.answersFor(environmentId) : Effect.succeed(false);
+    /** A request to a machine that sleeps gets no answer, so nobody should wait for one. */
+    const goesFirst = Effect.fnUntraced(function* ({ environmentId }: PeerLinkThreadInput) {
+      return (yield* copies.isAsleep(environmentId)) && (yield* copies.answersFor(environmentId));
+    });
+    const linkOrCopy = Effect.fnUntraced(function* <A>(
+      input: PeerLinkThreadInput,
+      fromLink: Effect.Effect<A, PeerLinkThreadReadError>,
+      ofCopy: Effect.Effect<A, PeerLinkThreadReadError>,
+    ) {
+      if (yield* goesFirst(input)) return yield* ofCopy;
+      return yield* fromLink.pipe(
+        Effect.catch((error) =>
+          Effect.flatMap(mayStandIn(error, input), (isCopy) =>
+            isCopy ? ofCopy : Effect.fail(error),
+          ),
+        ),
+      );
+    });
+
+    const fromLinkOrCopy = (input: PeerLinkSubscribeThreadInput) =>
+      Stream.suspend(() => {
+        let hasStarted = false;
+        return links.subscribe(input).pipe(
+          Stream.tap(() =>
+            Effect.sync(() => {
+              hasStarted = true;
+            }),
+          ),
+          Stream.catch((error) =>
+            // What the link sent has moved the client on from the snapshot it named, so it has to ask
+            // anew.
+            hasStarted
+              ? Stream.fail(error)
+              : Stream.unwrap(
+                  Effect.map(mayStandIn(error, input), (isCopy) =>
+                    isCopy ? fromCopyThenLink(input) : Stream.fail(error),
+                  ),
+                ),
+          ),
+        );
+      });
 
     return PeerThreadRelay.PeerThreadRelay.of({
       subscribe: (input) =>
-        startOrElse(links.subscribe(input), {
-          onStart: Effect.void,
-          orElse: (error) =>
-            Stream.unwrap(
-              Effect.map(mayStandIn(error, input), (isCopy) =>
-                isCopy ? fromCopyThenLink(input) : Stream.fail(error),
-              ),
-            ),
-        }),
-      historyPage: Effect.fn("BoatThreadCopyRelay.historyPage")((input) =>
-        links
-          .historyPage(input)
-          .pipe(
-            Effect.catch((error) =>
-              Effect.flatMap(mayStandIn(error, input), (isCopy) =>
-                isCopy ? pageFromCopy(input) : Effect.fail(error),
-              ),
-            ),
+        Stream.unwrap(
+          Effect.map(goesFirst(input), (isCopy) =>
+            isCopy ? fromCopyThenLink(input) : fromLinkOrCopy(input),
           ),
+        ),
+      historyPage: Effect.fn("BoatThreadCopyRelay.historyPage")((input) =>
+        linkOrCopy(input, links.historyPage(input), pageFromCopy(input)),
       ),
       item: Effect.fn("BoatThreadCopyRelay.item")((input) =>
-        links
-          .item(input)
-          .pipe(
-            Effect.catch((error) =>
-              Effect.flatMap(mayStandIn(error, input), (isCopy) =>
-                Effect.fail(
-                  isCopy
-                    ? onlyOnVm("The copy leaves out the output of tools. It is on the cloud VM.")
-                    : error,
-                ),
-              ),
-            ),
-          ),
+        linkOrCopy(
+          input,
+          links.item(input),
+          Effect.fail(onlyOnVm("The copy leaves out the output of tools. It is on the cloud VM.")),
+        ),
       ),
     });
   }),

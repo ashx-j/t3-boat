@@ -726,13 +726,15 @@ Proposed:
 
 - The manifest says that nothing ran after the copy. The VM takes that back when its stop fails, when
   it wakes and when its server starts. It also looks at its threads once more right before it asks Boat
-  to stop, and every 2 seconds until Boat freezes it. An event in the last 2 seconds can be missing from
-  a copy that counts as current. If the manifest cannot be changed, as on a full disk, the VM deletes
-  it.
+  to stop, and again and again until Boat freezes it. An event between the last look and the freeze can
+  be missing from a copy that counts as current. That is usually 2 seconds, up to 6.5 when Boat answers
+  slowly, and 21 when Boat takes 19 to accept the stop. If the manifest cannot be changed, as on a full
+  disk, the VM deletes it.
 - Boat must report the stop as completed and not forced, and the snapshot must be no older than the
   request for that stop. Both times come from Boat's clock. The copy must also be from before the end of
   the stop and at most 15 minutes older, which finds a VM that something else stopped later. Without a
-  stop for this end the copy counts as unknown. So does a copy from a VM whose clock is ahead.
+  stop for this end, or without an answer about it, the copy counts as unknown and still comes. So does
+  a copy from a VM whose clock is ahead.
 - The checksum of the conversation is the id of the copy, so a VM cannot give two conversations one id.
 - A server without an answer from Boat cannot know whether a VM woke. It sends clients the time of
   Boat's last list, and none after a restart until the next list.
@@ -744,15 +746,18 @@ Proposed:
   and child threads stay on the VM, and reading one of those says that. Other threads that the user
   started on the VM are not in it either. Each copy lists what it lacks.
 - A VM can write anything into its copy, so the user's server reads all of it before it replaces an
-  older one. It refuses a line above 8 MB before it parses it, because parsing blocks the server. A
-  copy that it cannot show counts as unknown, and the older one stays.
+  older one. It refuses a line above 8 MB before it parses it, because parsing blocks the server. The
+  file has no table of ids, unlike what a socket sends, because 0.1 MB with such a table became 400 MB
+  for a client. A copy that the server cannot show counts as unknown, and the older one stays.
 - If the server cannot read its own file of a copy, the row says so and the next look brings the file
-  again, as long as Boat has the disk. The server checks only the size at its start, not the content.
+  again, as long as Boat has the disk. Without the disk it tries its own file again, because a read can
+  fail once. The server checks only the size at its start, not the content.
 - A record that a newer version of T3 Code wrote stays as it is. The server then refuses to delete that
   thread, because it cannot tell which files belong to it.
 - A VM can also claim the id of any environment. A server collects nothing for its own id and nothing
-  for an id that two VMs claim. If it has a link to the id, the link goes first. A copy answers only
-  while the link reaches nobody and leads to the address that Boat gives for that VM. Otherwise the
+  for an id that two VMs claim. If it has a link to the id, the link goes first, unless Boat says that
+  the VM sleeps. A copy answers only while the link reaches nobody and leads to the address that Boat
+  gives for that VM. Otherwise the
   list leaves the copy out too. The label with the environment id proves nothing here, because a VM can
   change its own labels. A server cannot notice this for an environment that it has no link to. It asks
   again before each newer copy goes to an open page.
@@ -1015,7 +1020,7 @@ Measured on 2026-12-27 with Boat's snapshot calls:
   is null in the same stop of `GET /sandboxes/{id}`. One stop took 24 seconds from the request to the
   end.
 - A stopped sandbox has no `url`. T3 remembers the one it had while it ran, and otherwise makes it from
-  `subdomain`, which Boat's docs call stable.
+  `subdomain`, which Boat's docs call stable. Every stopped sandbox in the account still had it.
 
 ### From Boat's docs, not tested
 

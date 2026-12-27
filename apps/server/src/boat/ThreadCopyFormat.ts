@@ -15,6 +15,7 @@ import {
   OrchestrationV2ThreadStreamItem,
   ThreadGroup,
 } from "@t3tools/contracts/orchestrationV2";
+import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";
 
 /** In the server's state folder, so `~/.t3/userdata/boat-thread-copy` on a VM. */
@@ -85,19 +86,35 @@ const ManifestJson = Schema.fromJsonString(ThreadCopyManifest);
 export const encodeThreadCopyManifest = Schema.encodeEffect(ManifestJson);
 export const decodeThreadCopyManifest = Schema.decodeUnknownEffect(ManifestJson);
 
+const hasIds = Predicate.hasProperty("ids");
 /**
  * The conversation is one JSON value per line. The first is the thread's bounded snapshot. Each line
- * after it is the history page that the cursor of the line before asks for.
+ * after it is the history page that the cursor of the line before asks for. None has the table of ids
+ * that a socket uses: a short line could name one long id millions of times, and a client gets each
+ * in full.
  */
-const SnapshotLine = Schema.fromJsonString(Schema.toCodecJson(OrchestrationV2ThreadStreamItem));
+const Line = Schema.fromJsonString(
+  Schema.Unknown.check(
+    Schema.makeFilter((line) =>
+      !hasIds(line) && !(Predicate.hasProperty(line, "page") && hasIds(line.page))
+        ? undefined
+        : "A copy has no table of ids.",
+    ),
+  ),
+);
+const SnapshotLine = Line.pipe(
+  Schema.decodeTo(Schema.toCodecJson(OrchestrationV2ThreadStreamItem)),
+);
 export const encodeSnapshotLine = Schema.encodeEffect(SnapshotLine);
 export const decodeSnapshotLine = Schema.decodeUnknownEffect(SnapshotLine);
 
-const PageLine = Schema.fromJsonString(
-  Schema.Struct({
-    cursor: Schema.String,
-    page: Schema.toCodecJson(OrchestrationV2ThreadHistoryPage),
-  }),
+const PageLine = Line.pipe(
+  Schema.decodeTo(
+    Schema.Struct({
+      cursor: Schema.String,
+      page: Schema.toCodecJson(OrchestrationV2ThreadHistoryPage),
+    }),
+  ),
 );
 export const encodePageLine = Schema.encodeEffect(PageLine);
 export const decodePageLine = Schema.decodeUnknownEffect(PageLine);
