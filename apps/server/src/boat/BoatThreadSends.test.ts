@@ -69,6 +69,8 @@ const LOCAL_WORK: BoatLocalWork = {
   changedFiles: 2,
   untrackedFiles: 0,
   untrackedPaths: [],
+  conflictedFiles: 0,
+  githubBranch: "main",
   leftBehind: { ignoredFiles: 1, ignoredPaths: [".env"], lfsPaths: [], submodulePaths: [] },
 };
 const layerLocalWork = Layer.effect(
@@ -234,7 +236,12 @@ it.effect("keeps an accepted message through a restart, a failure, a repeat and 
       assert.deepStrictEqual(taken.localWork, withLocalWork.localWork);
       assert.strictEqual(yield* reasonOf(sends.send(withLocalWork)), "discarded");
       yield* saveNotes;
-      yield* sends.send(input("Edited"));
+      // Without a base, the machine takes the one that is checked out, and a discard names it.
+      const heldBack = { includeUncommitted: false, wantsUncommitted: true };
+      yield* sends.send({ ...input("Edited"), localWork: heldBack });
+      const edited = yield* discard;
+      assert.strictEqual(edited.launch.workspaceStrategy.baseRef, "main");
+      assert.deepStrictEqual(edited.localWork, heldBack);
     }).pipe(Effect.provide(server(templateMissing)));
   }).pipe(Effect.provide(layerServerDisk)),
 );

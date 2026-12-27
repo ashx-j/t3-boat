@@ -1,8 +1,9 @@
 import { useAtomValue } from "@effect/atom-react";
+import { nextVmId } from "@t3tools/client-runtime/boat/cloud-draft";
+import { sentLocalWorkText } from "@t3tools/client-runtime/boat/local-work";
 import {
   needsCloudSettings,
   needsNewVm,
-  nextVmId,
   threadSendFailureText,
   threadSendFailureTitle,
 } from "@t3tools/client-runtime/boat/thread-sends";
@@ -65,6 +66,7 @@ export function useCloudSend(threadRef: ScopedThreadRef) {
   );
   const state = entry?.send.state ?? null;
   const failure = state?.phase === "failed" ? state.failure : null;
+  const localWork = entry?.send.localWork ?? null;
   const isUnsent = standsIn && state?.phase !== "sent";
 
   const showError = (title: string, result: AtomCommandResult<unknown, unknown>) => {
@@ -154,6 +156,7 @@ export function useCloudSend(threadRef: ScopedThreadRef) {
           variant: "info",
           icon: <Spinner size="xs" aria-hidden="true" />,
           title: <span aria-live="polite">{progress}</span>,
+          description: localWork && !isTakingBack ? sentLocalWorkText(localWork, m) : null,
           actions: isTakingBack ? null : takeBackButton,
         }
       : {

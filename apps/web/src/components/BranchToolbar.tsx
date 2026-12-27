@@ -1,4 +1,5 @@
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
+import { CloudLocalWork } from "../boat/CloudLocalWork";
 import { contextMenuSourceOf } from "../contextMenuSource";
 import {
   ClipboardApiUnavailableError,
@@ -1012,6 +1013,7 @@ export const BranchToolbar = memo(function BranchToolbar({
           {...(onComposerFocusRequest ? { onComposerFocusRequest } : {})}
         />
       )}
+      {draftId ? <CloudLocalWork draftId={draftId} /> : null}
       {trailing}
     </ComposerSurface.ContextStrip>
   );

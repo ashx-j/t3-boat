@@ -140,8 +140,11 @@ const isPassing = (failure: BoatThreadSendFailure) =>
   (failure.reason === "boat" &&
     ["unreachable", "unexpected-answer", "limit-reached"].includes(failure.problem.reason));
 
-const askedLocalWork = ({ localWork }: Payload) =>
-  localWork && { localWork: { includeUncommitted: localWork.includeUncommitted } };
+function askedLocalWork({ localWork }: Payload) {
+  if (localWork === undefined) return;
+  const { branch: _branch, start: _start, ...asked } = localWork;
+  return { localWork: asked };
+}
 
 /** As the server stores an upload, which gives an SVG its suffix. */
 const withStoredName = (attachment: ChatAttachment): ChatAttachment =>
@@ -606,7 +609,8 @@ const make = Effect.gen(function* () {
     const attachments = input.launch.initialMessage.attachments.map(withStoredName);
     const { workspaceStrategy } = input.launch;
     // A user who takes the message back gets only the launch, which has to name the branch.
-    const baseRef = workspaceStrategy.baseRef ?? input.localBase ?? ref ?? undefined;
+    const baseRef =
+      workspaceStrategy.baseRef ?? input.localBase ?? packed?.branch ?? ref ?? undefined;
     const launch = {
       ...input.launch,
       modelSelection: input.launch.modelSelection ?? input.defaultModel ?? null,
