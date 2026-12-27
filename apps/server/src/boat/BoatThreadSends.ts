@@ -3,6 +3,7 @@ import {
   BOAT_SEND_TEXT_START_MAX_CHARS,
   BoatThreadSendError,
   type BoatCloudState,
+  type BoatDeleteThreadInput,
   type BoatDiscardSendInput,
   type BoatDiscardSendResult,
   type BoatKeptLaunch,
@@ -127,6 +128,16 @@ export class BoatThreadSends extends Context.Service<
     ) => Effect.Effect<BoatThreadSendFailure | null, BoatThreadSendError>;
     /** What an accepted send took along, or null when it did not ask for that. */
     readonly localWorkOf: (threadId: ThreadId) => Effect.Effect<BoatLocalWork | null>;
+    /** The thread that this server started the VM for. Null when it does not know of one. */
+    readonly threadOf: (environmentId: EnvironmentId) => Effect.Effect<ThreadId | null>;
+    /**
+     * Drops the message of a thread that the user deletes, whether or not the VM has it. `removeVm`
+     * runs first, while nothing is delivered. When that fails, the send goes on.
+     */
+    readonly end: <E>(
+      input: BoatDeleteThreadInput,
+      removeVm: Effect.Effect<{ readonly isVmDeleted: boolean }, E>,
+    ) => Effect.Effect<void, E | BoatThreadSendError>;
   }
 >()("t3/boat/BoatThreadSends") {}
 
@@ -826,6 +837,53 @@ const make = Effect.gen(function* () {
     );
   });
 
+  const end: BoatThreadSends["Service"]["end"] = Effect.fn("BoatThreadSends.end")(function* (
+    { environmentId, threadId },
+    removeVm,
+  ) {
+    yield* Deferred.await(loaded);
+    // The thread's message can be on its way to another VM, after the first one failed.
+    const own = current(threadId).pipe(
+      Effect.map((record) => (record?.environmentId === environmentId ? record : undefined)),
+    );
+    yield* locks.withLock(
+      threadId,
+      Effect.gen(function* () {
+        if ((yield* own) !== undefined) yield* FiberMap.remove(deliveries, threadId);
+        const deletion = yield* removeVm;
+        const record = yield* own;
+        // This version cannot read what is there, if anything.
+        if (record === undefined) {
+          if ((yield* current(threadId)) !== undefined) return;
+          const folder = yield* folderOf(threadId);
+          return yield* fs
+            .remove(folder, { recursive: true, force: true })
+            .pipe(Effect.mapError(() => failed("not-saved")));
+        }
+        const at = yield* Clock.currentTimeMillis;
+        const wasVmDeleted =
+          record.state.phase === "discarded" && record.state.deletion?.isVmDeleted === true;
+        const isVmDeleted = deletion.isVmDeleted || wasVmDeleted;
+        yield* forgetMessage({
+          ...record,
+          title: "",
+          group: null,
+          localWork: null,
+          state: { phase: "discarded", at, mayHaveArrived: true, deletion: { isVmDeleted } },
+        }).pipe(Effect.mapError(() => failed("not-saved")));
+      }).pipe(
+        Effect.ensuring(
+          own.pipe(
+            Effect.flatMap((record) =>
+              record?.state.phase === "pending" ? deliverInBackground(threadId) : Effect.void,
+            ),
+          ),
+        ),
+        Effect.uninterruptible,
+      ),
+    );
+  });
+
   const deliver = Effect.fn("BoatThreadSends.deliver")(function* (input: SendInput) {
     const { environmentId, launch } = input;
     yield* send(input);
@@ -840,6 +898,17 @@ const make = Effect.gen(function* () {
     if (state === undefined) return yield* failed("not-found");
     if (state.phase === "discarded") return yield* failed("discarded");
     return state.phase === "failed" ? state.failure : null;
+  });
+
+  const removeUnreadable = Effect.fn("BoatThreadSends.removeUnreadable")(function* (
+    folder: string,
+  ) {
+    const { mtime } = yield* fs.stat(path.join(folder, RECORD_FILE));
+    const now = yield* Clock.currentTimeMillis;
+    if (Option.exists(mtime, (at) => now - at.getTime() > REMEMBERED_FOR_MS)) {
+      yield* fs.remove(folder, { recursive: true, force: true });
+    }
+    return Option.none<ThreadSendRecord>();
   });
 
   /** None for anything that is not a whole send, which must not keep the others from loading. */
@@ -857,12 +926,17 @@ const make = Effect.gen(function* () {
     (effect, name) =>
       effect.pipe(
         // Not the cause, which can hold the message.
-        Effect.catch((error) =>
+        Effect.tapError((error) =>
           Effect.logError("Could not read a saved message of a cloud thread", {
             name,
             error: error._tag,
-          }).pipe(Effect.as(Option.none<ThreadSendRecord>())),
+          }),
         ),
+        Effect.catchTags({
+          // Of another version, or damaged. No client can see it, so nobody else would remove it.
+          SchemaError: () => removeUnreadable(path.join(root, name)),
+        }),
+        Effect.orElseSucceed(() => Option.none<ThreadSendRecord>()),
       ),
   );
 
@@ -880,6 +954,11 @@ const make = Effect.gen(function* () {
         ]),
       ),
     );
+    for (const { environmentId, state } of found) {
+      if (state.phase === "discarded" && state.deletion) {
+        yield* vms.forget(environmentId, state.deletion);
+      }
+    }
     for (const { state, threadId } of found) {
       if (state.phase === "pending") yield* deliverInBackground(threadId);
     }
@@ -916,6 +995,18 @@ const make = Effect.gen(function* () {
     localWorkOf: Effect.fn("BoatThreadSends.localWorkOf")(function* (threadId) {
       return (yield* current(threadId))?.localWork ?? null;
     }),
+    threadOf: Effect.fn("BoatThreadSends.threadOf")(function* (environmentId) {
+      yield* Deferred.await(loaded);
+      const all = [...(yield* SubscriptionRef.get(sends)).values()];
+      const found = all.find(
+        ({ record }) =>
+          record.environmentId === environmentId &&
+          // Another thread can have taken the VM of a discarded one.
+          (record.state.phase !== "discarded" || record.state.deletion !== undefined),
+      );
+      return found?.record.threadId ?? null;
+    }),
+    end,
   });
 });
 

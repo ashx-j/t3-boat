@@ -58,8 +58,8 @@ interface PackInput {
   /** A folder in the thread's checkout. */
   readonly cwd: string;
   readonly threadId: ThreadId;
-  /** Gets the bundle. */
-  readonly folder: string;
+  /** Gets the bundle. Null for no bundle, only a look at what there is. */
+  readonly folder: string | null;
   /** What the last call returned. Its file stays when nothing changed. */
   readonly previous: PackedWork | null;
 }
@@ -193,7 +193,7 @@ export const make = Effect.gen(function* () {
     CheckoutWork.CheckoutWorkError | PlatformError.PlatformError,
     Scope.Scope
   > {
-    const { cwd, previous, threadId } = input;
+    const { cwd, folder, previous, threadId } = input;
     const [checkout, head, branch, start, sentChanges] = yield* Effect.all([
       find(cwd, ["rev-parse", "--show-toplevel"]),
       find(cwd, ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]),
@@ -353,13 +353,14 @@ export const make = Effect.gen(function* () {
       deletions: all.deletions,
       fingerprint,
     };
+    if (folder === null) return { work: { ...found, state: "saved" as const }, file: null };
     if (previous?.work.fingerprint === fingerprint) {
       const { file, work } = previous;
       // Git gives another commit each time, so the user would get a second branch of the same work.
       if (work.state === "too-large") return { work: { ...found, state: work.state }, file: null };
       const size =
         file &&
-        (yield* fs.stat(path.join(input.folder, file.name)).pipe(
+        (yield* fs.stat(path.join(folder, file.name)).pipe(
           Effect.map((stat) => Number(stat.size)),
           Effect.orElseSucceed(() => null),
         ));
@@ -383,7 +384,7 @@ export const make = Effect.gen(function* () {
       Effect.flatMap((open) => open.sync),
       Effect.scoped,
     );
-    yield* fs.rename(packed, path.join(input.folder, name));
+    yield* fs.rename(packed, path.join(folder, name));
     return {
       work: { ...found, state: "saved" as const },
       file: { kind: "work", name, bytes, sha256 },
@@ -391,9 +392,14 @@ export const make = Effect.gen(function* () {
   });
 
   return Effect.fn("ThreadWorkPack.pack")((input: PackInput) =>
-    fs.makeTempDirectoryScoped({ directory: input.folder, prefix: "packing-" }).pipe(
-      Effect.flatMap((scratch) => inspect(input, scratch)),
-      Effect.scoped,
-    ),
+    fs
+      .makeTempDirectoryScoped({
+        prefix: "packing-",
+        ...(input.folder !== null && { directory: input.folder }),
+      })
+      .pipe(
+        Effect.flatMap((scratch) => inspect(input, scratch)),
+        Effect.scoped,
+      ),
   );
 });

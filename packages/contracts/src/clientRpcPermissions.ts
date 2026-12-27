@@ -114,6 +114,7 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.boatRetrySend]: AuthOrchestrationOperateScope,
   [WS_METHODS.boatDiscardSend]: AuthOrchestrationOperateScope,
   [WS_METHODS.boatDeleteThreadCopy]: AuthOrchestrationOperateScope,
+  [WS_METHODS.boatDeleteThread]: AuthOrchestrationOperateScope,
   // The answer is a pairing link with full access to the VM.
   [WS_METHODS.boatPairThreadVm]: AuthAccessWriteScope,
   [WS_METHODS.boatWakeThreadVm]: AuthAccessWriteScope,

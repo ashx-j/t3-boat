@@ -572,6 +572,82 @@ export const BoatDeleteThreadCopyInput = Schema.Struct({
 });
 export type BoatDeleteThreadCopyInput = typeof BoatDeleteThreadCopyInput.Type;
 
+/** The thread that the VM was made for. Another thread on it is deleted like one of a linked machine. */
+export const BoatDeleteThreadInput = BoatDeleteThreadCopyInput;
+export type BoatDeleteThreadInput = typeof BoatDeleteThreadInput.Type;
+
+export const BoatDeleteThreadResult = Schema.Struct({
+  /** `not-found` when Boat had no such VM any more, or never had one. */
+  vm: Schema.Literals(["deleted", "not-found", "kept"]),
+  /** Null unless `vm` is `kept`. The user can delete that VM on Boat's page. */
+  keptBecause: Schema.Union([
+    Schema.Null,
+    readUnknownAs(
+      Schema.Literals([
+        /** Boat lets a key delete only the VMs that it created. */
+        "key-not-allowed",
+        /** Several VMs could be this thread's, or Boat does not say what the only one was made for. */
+        "not-certain",
+      ]),
+      "not-certain",
+    ),
+  ]),
+});
+export type BoatDeleteThreadResult = typeof BoatDeleteThreadResult.Type;
+
+export const BoatDeleteThreadFailure = readUnknownAs(
+  Schema.Union([
+    /** Nothing has changed. `boat.deleteThreadCopy` deletes the thread in T3 Code without Boat. */
+    Schema.Struct({ reason: Schema.Literal("boat"), problem: BoatProblem }),
+    Schema.Struct({
+      reason: Schema.Literals([
+        /** The VM was made for another thread, so nothing has changed. */
+        "other-thread",
+        /** The VM is dealt with, but this server could not write to its disk. Another try can work. */
+        "not-saved",
+        /** Only a newer server knows this one. */
+        "unknown",
+      ]),
+    }),
+  ]),
+  { reason: "unknown" },
+);
+export type BoatDeleteThreadFailure = typeof BoatDeleteThreadFailure.Type;
+
+export class BoatDeleteThreadError extends Schema.TaggedError<BoatDeleteThreadError>()(
+  "BoatDeleteThreadError",
+  { failure: BoatDeleteThreadFailure, cause: Schema.optionalKey(Schema.Defect()) },
+) {
+  override get message(): string {
+    switch (this.failure.reason) {
+      case "boat":
+        return "Boat did not delete the cloud VM. Nothing has changed.";
+      case "other-thread":
+        return "This cloud VM belongs to another thread. Nothing has changed.";
+      case "not-saved":
+        return "The thread could not be removed from this server's disk. Try again.";
+      case "unknown":
+        return "The cloud thread could not be deleted.";
+    }
+  }
+}
+
+/** What would go with a cloud VM, as its own server sees it now. */
+export const BoatThreadLosses = Schema.Struct({
+  /**
+   * The thread that the VM was made for. Null when the VM has none, could not tell, or is no cloud VM.
+   */
+  threadId: Schema.NullOr(ThreadId),
+  /** How many more threads the user has on the VM. */
+  otherThreads: NonNegativeInt,
+  /**
+   * As in the thread's copy, where `saved` here only means that there is some and `savedAt` is null.
+   * Null when nobody could look.
+   */
+  work: Schema.NullOr(BoatThreadWork),
+});
+export type BoatThreadLosses = typeof BoatThreadLosses.Type;
+
 export const BoatCreateThreadBranchInput = Schema.Struct({
   environmentId: EnvironmentId,
   threadId: ThreadId,
@@ -664,7 +740,7 @@ export class BoatThreadBranchError extends Schema.TaggedError<BoatThreadBranchEr
   }
 }
 
-/** This server could not write to its disk, or a newer version of T3 Code saved the copy. */
+/** This server could not write to its disk. */
 export class BoatThreadCopyError extends Schema.TaggedError<BoatThreadCopyError>()(
   "BoatThreadCopyError",
   { environmentId: EnvironmentId, cause: Schema.Defect() },

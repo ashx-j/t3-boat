@@ -46,7 +46,10 @@ export const ThreadCopyRecord = Schema.Struct({
   sandboxId: Schema.String,
   /** Where Boat serves T3 Code on the VM, as it said last. A VM cannot change that. */
   address: Schema.NullOr(Schema.String),
-  /** The threads that the user deleted here, which must not come back. */
+  /**
+   * The threads that the user deleted here. Without a copy, nothing of the VM comes back, and the
+   * record goes once Boat's list no longer has the VM.
+   */
   deleted: Schema.Array(Schema.Struct({ threadId: ThreadId, at: IsoDateTime })),
   copy: Schema.NullOr(
     Schema.Struct({
@@ -89,6 +92,12 @@ export type ThreadCopyRecord = typeof ThreadCopyRecord.Type;
 
 const RecordJson = Schema.fromJsonString(ThreadCopyRecord);
 export const decodeThreadCopyRecord = Schema.decodeUnknownEffect(RecordJson);
+/** Reads the record of a newer version too, if it still has the thread there. */
+export const decodeCopiedThread = Schema.decodeUnknownEffect(
+  Schema.fromJsonString(
+    Schema.Struct({ copy: Schema.NullOr(Schema.Struct({ threadId: ThreadId })) }),
+  ),
+);
 export const encodeThreadCopyRecord = Schema.encodeEffect(RecordJson);
 
 /** The newest bundle did not arrive yet. */

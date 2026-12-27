@@ -35,9 +35,14 @@ export const ThreadSendRecord = Schema.Struct({
       phase: Schema.Literal("discarded"),
       at: Schema.Number,
       mayHaveArrived: Schema.Boolean,
+      /**
+       * Only when the user deleted the thread. The rest is a note then, which keeps a repeated call
+       * from starting it again. With `isVmDeleted`, a VM of it that still turns up goes too.
+       */
+      deletion: Schema.optionalKey(Schema.Struct({ isVmDeleted: Schema.Boolean })),
     }),
   ]),
-  /** Null once the VM has the thread, and a day after a discard. */
+  /** Null once the VM has the thread, after its deletion, and a day after a discard. */
   payload: Schema.NullOr(
     Schema.Struct({
       ref: BoatStartThreadVmInput.fields.ref,

@@ -40,6 +40,7 @@ import * as HttpServer from "effect/http/HttpServer";
 import * as HttpApiBuilder from "effect/http-api/HttpApiBuilder";
 
 import * as ThreadVmPreparation from "./boat/ThreadVmPreparation.ts";
+import * as ThreadVmLosses from "./boat/ThreadVmLosses.ts";
 import * as ThreadVmSleep from "./boat/ThreadVmSleep.ts";
 import * as BackgroundPolicy from "./background/BackgroundPolicy.ts";
 import * as HostPowerMonitor from "./background/HostPowerMonitor.ts";
@@ -118,6 +119,7 @@ import * as BoatTemplateVm from "./boat/BoatTemplateVm.ts";
 import * as BoatThreadBranches from "./boat/BoatThreadBranches.ts";
 import * as BoatThreadCopies from "./boat/BoatThreadCopies.ts";
 import * as BoatThreadCopyRelay from "./boat/BoatThreadCopyRelay.ts";
+import * as BoatThreadDeletes from "./boat/BoatThreadDeletes.ts";
 import * as BoatThreadSends from "./boat/BoatThreadSends.ts";
 import * as BoatThreadVms from "./boat/BoatThreadVms.ts";
 import * as BoatLocalWork from "./boat/LocalWork.ts";
@@ -1127,8 +1129,13 @@ const layerMakeRoutes = Layer.mergeAll(
   // VMs for cloud threads, their first messages and the copies of finished ones, asked for over
   // WebSocket and by agents from /mcp. The relay takes the place of the one for links below.
   Layer.provide(
-    Layer.mergeAll(BoatThreadSends.layer, BoatThreadCopyRelay.layer, BoatThreadBranches.layer).pipe(
-      Layer.provideMerge(BoatThreadCopies.layer),
+    Layer.mergeAll(
+      BoatThreadDeletes.layer,
+      BoatThreadCopyRelay.layer,
+      BoatThreadBranches.layer,
+      ThreadVmLosses.layer.pipe(Layer.provide(ProjectionStoreV2.layer)),
+    ).pipe(
+      Layer.provideMerge(Layer.merge(BoatThreadSends.layer, BoatThreadCopies.layer)),
       Layer.provideMerge(Layer.merge(BoatThreadVms.layer, BoatLocalWork.layer)),
     ),
   ),

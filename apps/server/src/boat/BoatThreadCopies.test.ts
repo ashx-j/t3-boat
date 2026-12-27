@@ -133,6 +133,8 @@ const makeWorld = Effect.gen(function* () {
     changeManifest: (text: string) => text,
     /** The file with the thread's work, which the next stops leave next to the conversation. */
     work: null as string | null,
+    /** The VMs that nothing may wake any more. */
+    forgotten: new Array<EnvironmentId>(),
   };
   /** The VM of an environment wrote a copy with these lines and stopped. */
   const stop = Effect.fnUntraced(function* (
@@ -302,6 +304,8 @@ const makeWorld = Effect.gen(function* () {
     pair: () => wakesOrChanges,
     ready: () => wakesOrChanges,
     signIn: () => wakesOrChanges,
+    remove: () => wakesOrChanges,
+    forget: (environmentId) => Effect.sync(() => void world.forgotten.push(environmentId)),
   });
   const layerServer = BoatThreadCopies.layer.pipe(
     Layer.provide(Layer.succeed(BoatApi.BoatApi, boat)),
@@ -664,7 +668,7 @@ it.layer(Layer.merge(NodeServices.layer, NodeCryptoLayer.layer))("BoatThreadCopi
     }),
   );
 
-  it.effect("leaves the copy of a newer version alone when the user deletes a thread", () =>
+  it.effect("knows whose copy a newer version wrote, and keeps nothing of it after a delete", () =>
     Effect.gen(function* () {
       const { layerServer, readFolder, stop } = yield* makeWorld;
       const fs = yield* FileSystem.FileSystem;
@@ -676,12 +680,10 @@ it.layer(Layer.merge(NodeServices.layer, NodeCryptoLayer.layer))("BoatThreadCopi
         yield* fs.writeFileString(record, newer);
       }).pipe(Effect.provide(layerServer));
       yield* Effect.gen(function* () {
-        const folder = yield* readFolder;
-        const before = yield* fs.readDirectory(folder, { recursive: true });
         const copies = yield* BoatThreadCopies.BoatThreadCopies;
-        yield* Effect.flip(copies.remove({ ...INPUT, threadId: ThreadId.make("thread-2") }));
-        assert.deepStrictEqual(yield* fs.readDirectory(folder, { recursive: true }), before);
-        assert.include(yield* fs.readFileString(`${folder}/record.json`), '"version":2');
+        assert.strictEqual(yield* copies.threadOf(INPUT.environmentId), INPUT.threadId);
+        yield* copies.remove(INPUT);
+        assert.deepStrictEqual(yield* fs.readDirectory(yield* readFolder), ["record.json"]);
       }).pipe(Effect.provide(layerServer));
     }),
   );
@@ -778,19 +780,21 @@ it.layer(Layer.merge(NodeServices.layer, NodeCryptoLayer.layer))("BoatThreadCopi
 
   it.effect("downloads nothing twice after a restart, and never a deleted thread", () =>
     Effect.gen(function* () {
-      const { layerServer, stop, world } = yield* makeWorld;
+      const { layerServer, onBoat, stop, world } = yield* makeWorld;
       yield* Effect.gen(function* () {
         yield* stop("vm-1", "deleted");
         yield* awaitCopy(isCurrent);
         const copies = yield* BoatThreadCopies.BoatThreadCopies;
         yield* copies.remove(INPUT);
-        yield* copies.remove({ ...INPUT, threadId: ThreadId.make("thread-2") });
         yield* stop("vm-2", "kept");
         yield* awaitCopy(isCurrent);
       }).pipe(Effect.provide(layerServer));
       world.reads.length = 0;
       yield* Effect.gen(function* () {
         const copies = yield* BoatThreadCopies.BoatThreadCopies;
+        const fs = yield* FileSystem.FileSystem;
+        yield* copies.read;
+        assert.deepStrictEqual(world.forgotten, ["vm-1"]);
         yield* stop("vm-3", "new");
         yield* awaitCopy(({ environmentId }) => environmentId === "vm-3");
         assert.deepStrictEqual(world.reads, [
@@ -806,6 +810,20 @@ it.layer(Layer.merge(NodeServices.layer, NodeCryptoLayer.layer))("BoatThreadCopi
         assert.deepStrictEqual(ids.toSorted(), ["vm-2", "vm-3", "vm-4"]);
         const deleted = yield* copies.follow(INPUT).pipe(Stream.runHead, Effect.flip);
         assert.strictEqual(deleted.reason, "deleted");
+
+        // The copies stay when Boat has none of the VMs, and only the note about the deleted one goes.
+        const { stateDir } = yield* ServerConfig.ServerConfig;
+        const records = fs.readDirectory(`${stateDir}/boat-thread-copies`);
+        assert.lengthOf(yield* records, 4);
+        yield* SubscriptionRef.set(onBoat, {
+          at: 1,
+          environmentIds: new Set<string>(),
+          sandboxes: new Map(),
+        });
+        yield* awaitCopy(({ disk }) => disk === "not-found");
+        // Waits for its turn on this VM's record.
+        yield* copies.noteUnreadable(INPUT, "none");
+        assert.lengthOf(yield* records, 3);
       }).pipe(Effect.provide(layerServer));
     }),
   );

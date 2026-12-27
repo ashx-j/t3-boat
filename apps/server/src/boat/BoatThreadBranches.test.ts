@@ -45,6 +45,7 @@ const makeWorld = Effect.gen(function* () {
     changes: Stream.never,
     read: notAsked(),
     remove: notAsked,
+    threadOf: notAsked,
     follow: () => Stream.never,
     get: notAsked,
     noteUnreadable: notAsked,

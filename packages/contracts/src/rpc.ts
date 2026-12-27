@@ -116,6 +116,9 @@ import {
   BoatCreateThreadBranchInput,
   BoatCreateThreadBranchResult,
   BoatDeleteThreadCopyInput,
+  BoatDeleteThreadError,
+  BoatDeleteThreadInput,
+  BoatDeleteThreadResult,
   BoatDiscardSendInput,
   BoatDiscardSendResult,
   BoatLocalWork,
@@ -131,6 +134,7 @@ import {
   BoatThreadBranchError,
   BoatThreadCopies,
   BoatThreadCopyError,
+  BoatThreadLosses,
   BoatThreadSendError,
   BoatThreadVmError,
   BoatWakeThreadVmInput,
@@ -727,6 +731,8 @@ export const WS_METHODS = {
   boatSubscribeThreadCopies: "boat.subscribeThreadCopies",
   boatReadThreadCopies: "boat.readThreadCopies",
   boatDeleteThreadCopy: "boat.deleteThreadCopy",
+  boatDeleteThread: "boat.deleteThread",
+  boatReadThreadLosses: "boat.readThreadLosses",
   boatCreateThreadBranch: "boat.createThreadBranch",
   serverSearchAcpRegistry: "server.searchAcpRegistry",
   serverPrepareAcpRegistryAgent: "server.prepareAcpRegistryAgent",
@@ -1366,11 +1372,30 @@ const WsBoatReadThreadCopiesRpc = Rpc.make(WS_METHODS.boatReadThreadCopies, {
   error: EnvironmentAuthorizationError,
 });
 
-// For a user who deletes the thread. This server then never collects the thread again. It leaves the
-// thread on the VM and the VM alone.
+// For the thread that a VM was made for, on a server that did not get `boat.deleteThread`. It drops its
+// copy, its send and its link to the VM, and never shows or wakes that VM again. It asks Boat for no
+// change. Does nothing for another thread on the VM.
 const WsBoatDeleteThreadCopyRpc = Rpc.make(WS_METHODS.boatDeleteThreadCopy, {
   payload: BoatDeleteThreadCopyInput,
   error: Schema.Union([BoatThreadCopyError, EnvironmentAuthorizationError]),
+});
+
+// Deletes the VM with everything on it, without waking it, and then does what `boat.deleteThreadCopy`
+// does. Ends a start or a wake that is under way, also of a thread that is not sent yet. The same call
+// again is safe. Several of the user's servers can do this, so ask one, and tell the others with
+// `boat.deleteThreadCopy`.
+const WsBoatDeleteThreadRpc = Rpc.make(WS_METHODS.boatDeleteThread, {
+  payload: BoatDeleteThreadInput,
+  success: BoatDeleteThreadResult,
+  error: Schema.Union([BoatDeleteThreadError, EnvironmentAuthorizationError]),
+});
+
+// To a VM that runs, before a user deletes its thread. Git can need 15 seconds for a large checkout.
+// The copies have the same of a VM that sleeps.
+const WsBoatReadThreadLossesRpc = Rpc.make(WS_METHODS.boatReadThreadLosses, {
+  payload: Schema.Struct({}),
+  success: BoatThreadLosses,
+  error: EnvironmentAuthorizationError,
 });
 
 // Makes a branch of what the thread's copy has and GitHub lacks. It changes no file, index or existing
@@ -3051,6 +3076,8 @@ export const WsRpcGroup = RpcGroup.make(
   WsBoatSubscribeThreadCopiesRpc,
   WsBoatReadThreadCopiesRpc,
   WsBoatDeleteThreadCopyRpc,
+  WsBoatDeleteThreadRpc,
+  WsBoatReadThreadLossesRpc,
   WsBoatCreateThreadBranchRpc,
   WsServerSearchAcpRegistryRpc,
   WsServerPrepareAcpRegistryAgentRpc,
