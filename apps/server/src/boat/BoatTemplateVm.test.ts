@@ -554,17 +554,23 @@ it.layer(NodeServices.layer)("setUpTemplate.raw.sh", (it) => {
       }),
   );
 
-  it.effect("Claude starts with Boat's command, also when T3's PATH has another one", () =>
+  it.effect("starts Boat's Claude and the user's Codex when T3's PATH has others", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
       const { home } = yield* setUp();
       yield* fs.makeDirectory(`${home}/other`);
-      yield* fs.writeFileString(`${home}/other/claude`, "#!/bin/sh\necho other\n", { mode: 0o755 });
-      const started = yield* runBash(["-c", '"$HOME/.t3/boat/claude"'], {
-        HOME: home,
-        PATH: `${home}/other:/usr/bin:/bin`,
+      const start = Effect.fnUntraced(function* (agent: string) {
+        yield* fs.writeFileString(`${home}/other/${agent}`, "#!/bin/sh\necho other\n", {
+          mode: 0o755,
+        });
+        const { stdout } = yield* runBash(["-c", `"$HOME/.t3/boat/${agent}"`], {
+          HOME: home,
+          PATH: `${home}/other:/usr/bin:/bin`,
+        });
+        return stdout.trim();
       });
-      assert.strictEqual(started.stdout, "from Boat\n");
+      assert.strictEqual(yield* start("claude"), "from Boat");
+      assert.strictEqual(yield* start("codex"), "other");
     }),
   );
 

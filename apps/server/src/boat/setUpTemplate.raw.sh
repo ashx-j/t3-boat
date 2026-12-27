@@ -93,17 +93,19 @@ SERVICE_ENV
 # --- Claude and Codex see Boat's sign-ins and the user's variables ---
 
 # Boat writes new sign-ins at every wake, and a running server would keep the ones it started with.
-# The path is Boat's own `claude`. It takes the token out of the variables, so that a Claude that runs
-# for hours follows its login file. Boat renews that file, and the old token then stops working.
 for agent in claude codex; do
   agent_path="$(command -v "$agent")" || fail "Boat's VM has no $agent command."
+  # A copy that the user installed counts. Boat's own `claude` finds it too, and drops the token, so that
+  # a long run follows the login file that Boat renews.
+  start="$agent"
+  [ "$agent" != claude ] || start="$agent_path"
   cat >"$boat_dir/$agent" <<WRAPPER
 #!/usr/bin/env bash
 set -a
 [ ! -r /run/ascii-secrets/env.sh ] || . /run/ascii-secrets/env.sh >/dev/null
 set +a
 PATH="\$PATH:$(dirname "$agent_path")"
-exec "$agent_path" "\$@"
+exec "$start" "\$@"
 WRAPPER
   chmod 700 "$boat_dir/$agent"
 done
