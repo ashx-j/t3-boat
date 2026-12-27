@@ -100,9 +100,12 @@ export function crossesReleaseTrack(fromVersion: string, toVersion: string): boo
 
 const FORK_VERSION = /^\d+\.\d+\.\d+-boat\.\d/;
 
-/** Whether an update would replace a build of this fork (`X.Y.Z-boat.N`) with one of upstream's. */
+/** Whether this is a build of this fork, `X.Y.Z-boat.N`. */
+export const isForkVersion = (version: string) => FORK_VERSION.test(version);
+
+/** Whether an update would replace a build of this fork with one of upstream's. */
 export function leavesFork(fromVersion: string, toVersion: string): boolean {
-  return FORK_VERSION.test(fromVersion) && !FORK_VERSION.test(toVersion);
+  return isForkVersion(fromVersion) && !isForkVersion(toVersion);
 }
 
 /** The install script of release `version`, read from its tag. t3.codes serves upstream's. */

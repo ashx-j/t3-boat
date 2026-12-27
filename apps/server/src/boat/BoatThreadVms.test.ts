@@ -6,6 +6,7 @@ import type { BoatThreadVm } from "@t3tools/contracts/boat";
 import * as ConfigProvider from "effect/ConfigProvider";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
@@ -77,8 +78,8 @@ interface FakeVm {
   /** Whether T3 Code on it answers. */
   serving: boolean;
   record: Partial<ThreadVmRecord>;
-  /** In place of the address that a pairing link was asked for. */
-  linkOrigin?: string;
+  /** In place of the pairing link that it was asked for. */
+  pairUrl?: string;
   /** Runs a sign-in as the VM's shell would, in place of a fixed answer. */
   shell?: (command: string) => Effect.Effect<string>;
   /** What the VM itself set. */
@@ -217,8 +218,9 @@ const fakeBoat = (options: {
         sandbox.commands.push(command);
         if (command.endsWith("service restart")) startServer(sandboxId);
         if (command.includes("auth pairing create")) {
-          const baseUrl = sandbox.linkOrigin ?? /--base-url '([^']+)'/.exec(command)![1];
-          return answer(JSON.stringify({ pairUrl: `${baseUrl}/pair#token=${PAIRING_CODE}` }));
+          const baseUrl = /--base-url '([^']+)'/.exec(command)![1];
+          const pairUrl = sandbox.pairUrl ?? `${baseUrl}/pair#token=${PAIRING_CODE}`;
+          return answer(JSON.stringify({ pairUrl }));
         }
         if (command.includes("auth session issue")) {
           if (sandbox.shell !== undefined) return answer(yield* sandbox.shell(command));
@@ -265,6 +267,7 @@ const fakeBoat = (options: {
           agentSource: Effect.succeed(null),
           lastAgentSource: Effect.succeed(null),
           setAgentSource: () => Effect.void,
+          endAgentSource: Effect.void,
           find: Effect.succeed({
             sandboxId: "box-template",
             environment: options.environment ?? "base",
@@ -571,7 +574,7 @@ it.layer(layerProject)("BoatThreadVms", (it) => {
     }).pipe(Effect.provide(Layer.merge(layer, ProcessRunner.layer)));
   });
 
-  it.effect("gives no link that a VM points elsewhere or that two VMs could have written", () => {
+  it.effect("takes only the code from a VM, and no link that two VMs could have written", () => {
     const { sandboxes, layer } = fakeBoat({ onServerStart: becomesReady });
     return Effect.gen(function* () {
       const threadVms = yield* BoatThreadVms.BoatThreadVms;
@@ -580,10 +583,13 @@ it.layer(layerProject)("BoatThreadVms", (it) => {
       yield* awaitProjectRead("vm-1");
       yield* within(1, awaitPhase("vm-1", "ready"));
       const sandbox = sandboxes.get("box-1")!;
-      sandbox.linkOrigin = "https://box-1-3773.on.boat.dev.example.com";
-      const elsewhere = yield* Effect.flip(within(1, pair));
-      assert.deepStrictEqual(elsewhere.failure, { reason: "vm-failed" });
-      delete sandbox.linkOrigin;
+      sandbox.pairUrl = `https://box-1-3773.on.boat.dev/pair?host=https://example.com#token=${PAIRING_CODE}`;
+      assert.deepStrictEqual(yield* within(1, pair), {
+        pairingUrl: `https://box-1-3773.on.boat.dev/pair#token=${PAIRING_CODE}`,
+      });
+      // Another sandbox of the account can take over the labels, but not the variable of a thread VM.
+      sandboxes.set("box-2", { ...sandbox, fork: { ...sandbox.fork, env: {} } });
+      yield* within(1, pair);
       sandboxes.set("box-2", { ...sandbox });
       const ambiguous = yield* Effect.flip(within(1, pair));
       assert.deepStrictEqual(ambiguous.failure, { reason: "vm-failed" });
@@ -717,6 +723,18 @@ it.layer(layerProject)("BoatThreadVms", (it) => {
       ]);
       assert.strictEqual(calls.lists, 1);
       assert.deepStrictEqual(calls.resumes, []);
+      // It failed after a look at the list, and a repair of it takes a user.
+      const failed = { environmentId: vm("vm-4") };
+      yield* Effect.flip(within(1, wake({ ...failed, repairs: false })));
+      assert.deepStrictEqual(calls.resumes, []);
+      const [refused, repaired] = yield* within(
+        2,
+        Effect.all([Effect.exit(wake({ ...failed, repairs: false })), Effect.exit(wake(failed))], {
+          concurrency: 2,
+        }),
+      );
+      assert.isTrue(Exit.isFailure(refused) && Exit.isSuccess(repaired));
+      assert.lengthOf(calls.resumes, 1);
       const lost = yield* Effect.flip(within(1, wake({ environmentId: vm("vm-2") })));
       assert.deepStrictEqual(lost.failure, { reason: "vm-failed" });
     }).pipe(Effect.provide(layer));

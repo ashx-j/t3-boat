@@ -38,8 +38,11 @@ Proposed:
   sorts between `boat.1` and `boat.2`. With a dash it would sort above every `boat.N`, so the
   release workflow refuses that form.
 - A fork build counts as the stable channel, because T3's channel check knows only upstream's
-  nightly and preview names. `t3 update` and the hourly update check skip a pre-release, so a test
-  build reaches a server only when someone names its version.
+  nightly and preview names. `t3 update` skips a pre-release, so a test build reaches a server only
+  when someone names its version.
+- An always-on server of the fork does not download a release ahead of time, as upstream's does every
+  hour. That download also runs the release for a check, and an agent on a VM may be able to publish
+  one, because Boat puts the user's GitHub sign-in there.
 - A fork build refuses an upstream version that a client, an update mirror or a lookup offers. A
   stock app asks every server for the app's own version, and upstream's build has no Boat code.
   `t3 update <version>` with `T3CODE_RELEASE_BASE_URL` set to upstream's releases still installs
@@ -76,8 +79,9 @@ Proposed:
   proves `account.read` and none of the other nine actions. Proving those would start a VM, so a
   missing one shows when a call first needs it. Boat's answer does not name the missing action.
   The error lists what the call needs.
-- Reading the account needs the permission to change settings, like saving the key. It shows
-  billing details of the person who owns the key.
+- Reading the account needs the permission to change settings. It shows billing details of the person
+  who owns the key. Saving the key also needs the one to manage providers, because another key sends
+  later messages and local work to another account.
 - A server announces the feature with a capability named `boat`. The Cloud page says so when a
   machine runs a T3 Code without it.
 - An error from the Boat client carries Boat's code and drops the original failure. The original
@@ -131,9 +135,13 @@ Proposed:
 - The user can set up again at any time, which replaces a template that works.
 - A server counts only templates of the person behind the key. In a Boat organization the list also
   holds the sandboxes of teammates.
-- A sandbox that was forked with `T3_BOAT_VM` is never the template, whatever its labels say. A VM
-  can change its own labels but not its variables, and an agent on it could otherwise offer its disk
-  for every later thread. Boat lists the variables' names only.
+- Only a sandbox that was created with `T3_BOAT_TEMPLATE` is the template, and one that was forked with
+  `T3_BOAT_VM` never is, whatever their labels say. A sandbox can change its own labels but not its
+  variables, and an agent on any sandbox of the account could otherwise offer its disk for every later
+  thread. Boat lists the variables' names only. A template without the variable counts as outdated. The
+  label `t3.role` has to be there as well, because a fork that the user makes of the template by hand
+  inherits its variables and not its labels.
+- For the same reason, only a sandbox with `T3_BOAT_VM` counts as the VM of a thread.
 - A fork names the template's Boat environment, so a new thread gets the variables and sign-ins that
   the user has in Boat now. A fork that names none gets the version the template was built with. When
   Boat no longer knows the name, the fork takes that version.
@@ -194,9 +202,10 @@ Proposed:
 - With no such machine reachable, a paired client can still create a code for another device on
   the VM itself. T3 Code has this today.
 - A VM is not listed as a machine. The client shows cloud threads and keeps their VMs out of the
-  machine list, where one entry per thread would bury the user's own machines. The VM announces
-  this with a capability, and the client remembers it, so a VM that sleeps stays hidden after a
-  reload. No new thread, load balancing or settings change for all machines picks a VM either.
+  machine list, where one entry per thread would bury the user's own machines. The client remembers
+  it from the pairing, so a VM that sleeps stays hidden after a reload. A client that pairs through the
+  user's machine knows it from there. One that got a code from the VM itself goes by a capability that
+  the VM announces. No new thread, load balancing or settings change for all machines picks a VM either.
 - A VM's project belongs to the user's project it was started from, which has the same id, in every
   grouping mode. A VM whose project is gone from the user's machines keeps a group of its own, so
   its thread stays reachable.
@@ -223,7 +232,12 @@ Proposed:
   that names others fails and says so. For an agent's thread the branch and the project are part of
   the environment id, so a corrected branch gets a new VM.
 - A VM can change its own labels and writes its pairing link itself. Two VMs with one environment
-  id therefore fail, and so does a link that points anywhere but to the VM's own address.
+  id therefore fail, and T3 takes only the code from the link and puts the VM's address from Boat in
+  front of it.
+- Whoever asks for a pairing link needs every permission of a standard client, because the link gives
+  them all on the VM.
+- What a VM says about a failed start is cut at 500 characters. An agent that started the thread gets it
+  marked as data, because it runs on the user's machine and the VM may not be trustworthy.
 - A pairing code from exec lasts 1 minute instead of 5. Boat keeps what a command printed for 24
   hours, so an unused code can be read there while it lasts. A client redeems its code at once.
 - A start sets Boat's auto-stop to 1 hour. It ends a VM whose T3 never comes up. After that the VM
@@ -293,7 +307,9 @@ Decided:
   also when the key is a reference to a secret store and only the secret behind it changed. It also ends
   once another machine became the source, even if the label names this one again by the time this one
   looks. A random value for each agreement, in a second label and in the file, tells those apart. The
-  file then keeps the reason, so the page can say why it is off.
+  file then keeps the reason, so the page can say why it is off. Removing the key ends the agreement
+  too, without a reason to show, so the same key later does not turn the sharing on again. That takes a
+  change that someone saves in T3, because a broken `settings.json` looks like a missing key as well.
 - The source hands its files over through exec while a new VM clones the project, and the VM counts as
   ready only after that. A VM that wakes gets newer ones in the background, so the wake does not wait.
 - **Every agent on a VM can read everything that was handed over, MCP secrets included.** The page
@@ -446,6 +462,8 @@ Proposed:
   input, which Boat does not keep, but a program that the command starts can still show up there with its
   arguments. Everybody with access to the Boat account can read that. The commands are also plain text
   in T3's settings.
+- Saving the commands needs the permission to run agents as well as the one to change settings, like a
+  project's scripts. They run next to the user's sign-ins on every later VM.
 - The text and the output of a command that failed go only to clients that may change settings, and never
   to an agent. An installer can print a variable of the Boat environment that no command names. All others
   see the exit code.
@@ -612,8 +630,8 @@ Proposed:
   return within 10 seconds does not read again. What travels is what the checkout has when the machine
   takes the message. A send waits up to 2 seconds for a read that runs, and reads again after
   conflicts, because nothing tells the app that a merge is resolved.
-- Until the first read answers and after a failed one, everything goes along that was not switched off,
-  and the composer says so.
+- Until the first read answers, after a failed one and for a client that may not see files, everything
+  goes along that was not switched off, and the composer says so.
 - With a machine that takes local work, a draft's VM always starts with the default branch, so the user
   can change the base while it starts.
 - An agent's `t3_cloud_thread_start` takes local work only when it asks for it. An agent often runs in
@@ -725,7 +743,8 @@ Proposed:
   stop if it can. If it refuses, the machine asks again until the stop is over, for up to 8 minutes.
 - Boat's state `error` means that it lost contact with a VM or could not start it. A resume then goes
   back to the last snapshot and loses what was written since. Only a user who asks for it gets that
-  wake. No timer resumes such a VM, and opening its thread must not either.
+  wake. No timer resumes such a VM, and opening its thread must not either. The machine that wakes a VM
+  decides on that with the state it finds then, because a VM can fail after the list said that it sleeps.
 - Every server with the key looks for due timers once in 5 minutes with one list, and again at the
   exact time of the next one it saw. T3 skips a run at a fixed time that comes over 10 minutes late,
   so a look must not be rarer. For the same reason a server looks again after 1 minute when Boat or
@@ -752,8 +771,8 @@ Proposed:
 - A client can lose its pairing, because a stop that goes wrong loses what the VM wrote last. When the VM
   refuses the sign-in, the client pairs again through the machine that started it, once, and the messages
   that wait stay. If that does not help, the next wake by the user tries again. A session that someone
-  revoked is not renewed. Pairing wakes a VM that is off and repairs a broken one, so the client pairs
-  only when Boat says that the VM is on. If no machine could pair, the client tries again once one connects.
+  revoked is not renewed. Pairing wakes a VM that is off, so the client pairs only when Boat says that
+  the VM is on. If no machine could pair, the client tries again once one connects.
 - The client reconnects as soon as it knows the VM is ready. Left alone, the app waits longer
   between tries the longer a machine is away, and it reconnected 4.5 minutes after a VM was ready.
 - A cloud machine gets a fixed display name, because its hostname changes on a cold wake.
@@ -1224,6 +1243,9 @@ Measured on 2026-12-27 with Boat's snapshot calls:
   and never for the list. The error `inventory_too_large` did not appear.
 - A stop took between 11 and 80 seconds. A sandbox is `archived` only after its last save, and its
   newest snapshot can be asked for right after that.
+- A fork without variables of its own has the names of all variables of its source.
+- A key with `sandbox.delete-own` cannot delete what an earlier key of the same account made. After
+  another key, the old template and VMs therefore stay until the user deletes them in Boat.
 - A key without `snapshot.read` gets 403 with the code `api_key_action_forbidden`.
 - `GET /sandboxes/{id}/stops/{stopId}` works with `sandbox.read`. It has the time of the request, which
   is null in the same stop of `GET /sandboxes/{id}`. One stop took 24 seconds from the request to the
@@ -1241,7 +1263,8 @@ Measured on 2026-12-27 with Boat's snapshot calls:
 - A sandbox keeps the version of its Boat environment for life. A fork gets the version of its
   source, or the current one when it names the environment.
 - `include=variables` on the sandbox list adds the names of the variables that each sandbox was
-  created or forked with. An update of a sandbox takes no variables.
+  created or forked with. An update of a sandbox takes no variables. The owner of the account can
+  replace them with `boat resume ID -e`, and a VM's own key cannot.
 - `access` on a sandbox is `owner` for the person who created it, and `use` or `view` for a
   teammate's sandbox.
 - A sandbox has the address `https://<name>.on.boat.dev`, and a hosted port

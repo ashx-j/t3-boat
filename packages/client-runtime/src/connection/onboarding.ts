@@ -64,6 +64,8 @@ export interface PairingConnectionInput {
   readonly host?: string;
   readonly pairingCode?: string;
   readonly expectedEnvironmentId?: EnvironmentId;
+  /** For the VM of a cloud thread, which must not decide itself whether it counts as a machine. */
+  readonly threadMachine?: true;
   /** Only replaces the credential of a saved environment, so what waits for its connection goes on. */
   readonly renewsSignIn?: boolean;
 }
@@ -175,7 +177,9 @@ const preparePairingRegistration = Effect.fn(
       label: descriptor.label,
       httpBaseUrl: target.httpBaseUrl,
       wsBaseUrl: target.wsBaseUrl,
-      ...(descriptor.capabilities.threadMachine === true ? { threadMachine: true } : {}),
+      ...(input.threadMachine === true || descriptor.capabilities.threadMachine === true
+        ? { threadMachine: true }
+        : {}),
     }),
   };
   // The registry checks again under its lease; this early check keeps a refused code unspent.
