@@ -1,5 +1,6 @@
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { repositoryGroupingKeyOf, type ScopedProjectRef } from "@t3tools/contracts/environment";
+import type { PeerLinkName } from "@t3tools/contracts/peerLink";
 import * as Option from "effect/Option";
 import * as Atom from "effect/reactivity/Atom";
 
@@ -19,6 +20,13 @@ export function isThreadMachine(
       profile.value.threadMachine === true,
   );
 }
+
+/**
+ * The links to the user's machines. A server also names the VMs of cloud threads, for apps that know
+ * them no other way.
+ */
+export const ownMachineLinks = (links: ReadonlyArray<PeerLinkName>) =>
+  links.filter((link) => link.threadMachine !== true);
 
 /** The user's own machines out of `source`: every list of environments that must not show VMs reads this. */
 export function createOwnMachinesAtom<T extends { readonly entry: ConnectionCatalogEntry }>(

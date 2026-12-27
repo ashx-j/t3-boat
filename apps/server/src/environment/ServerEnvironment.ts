@@ -221,6 +221,7 @@ export const make = Effect.gen(function* () {
 
   const databaseMigration = databaseMigrationHead(serverConfig.dbPath);
   const windowsDrivePaths = yield* opensWindowsDrivePaths();
+  const isThreadVm = (yield* ThreadVm.ThreadVm) !== undefined;
   const baseDescriptor: Omit<ExecutionEnvironmentDescriptor, "label" | "platform"> = {
     environmentId,
     serverVersion: packageJson.version,
@@ -352,7 +353,7 @@ export const make = Effect.gen(function* () {
       cloudMintKeyManifests: true,
       telemetryTiers: true,
       wsAckWindow: MAX_SOCKET_ACK_WINDOW,
-      ...((yield* ThreadVm.ThreadVm) === undefined ? {} : { threadMachine: true }),
+      ...(isThreadVm ? { threadMachine: true } : {}),
     },
   };
 
@@ -420,7 +421,8 @@ export const make = Effect.gen(function* () {
           arch: platformArch(hostArchitecture),
           ...(machine === null ? {} : { machine }),
         },
-        ...(alwaysOn === undefined ? {} : { alwaysOn }),
+        // A VM sleeps once its work is done, however long it has been on.
+        ...(isThreadVm ? { alwaysOn: false } : alwaysOn === undefined ? {} : { alwaysOn }),
         capabilities: { ...baseDescriptor.capabilities, agentActivityPublishing },
       };
     }),
