@@ -356,11 +356,8 @@ export const BoatThreadCopy = Schema.Struct({
    */
   missing: Schema.Array(Schema.String),
   /**
-   * `current`: when this server last asked Boat (`askedAt`), the VM had not run since it made this.
-   * Work in the last moment before the VM stopped can still be absent. After `older` the VM ran on.
-   *
-   * `current` alone never permits a deletion of the VM. That also takes an `askedAt` of just now, and
-   * a `missing` without anything that the user would lose.
+   * `current`: this is how the thread ended, as far as Boat knew when this server last asked
+   * (`askedAt`). After `older` the VM ran on. No VM is ever deleted because of it.
    */
   freshness: readUnknownAs(Schema.Literals(["current", "older", "unknown"]), "unknown"),
   /** Null unless `freshness` is `unknown`. */
@@ -376,7 +373,10 @@ export const BoatThreadCopy = Schema.Struct({
         "not-looked",
         /** This server could not get what the VM left at its last stop. It tries again. */
         "look-failed",
-        /** What the VM left at its last stop is damaged, or needs another version of T3 Code here. */
+        /**
+         * What the VM left at its last stop is damaged, or needs another version of T3 Code here. Also
+         * when this server could not read its own copy. It gets that again if the VM's disk has it.
+         */
         "not-readable",
         /** The VM's disk or its last stop does not show whether the thread went on. */
         "not-proven",
@@ -425,7 +425,7 @@ export const BoatDeleteThreadCopyInput = Schema.Struct({
 });
 export type BoatDeleteThreadCopyInput = typeof BoatDeleteThreadCopyInput.Type;
 
-/** This server could not write to its disk. */
+/** This server could not write to its disk, or a newer version of T3 Code saved the copy. */
 export class BoatThreadCopyError extends Schema.TaggedError<BoatThreadCopyError>()(
   "BoatThreadCopyError",
   { environmentId: EnvironmentId, cause: Schema.Defect() },

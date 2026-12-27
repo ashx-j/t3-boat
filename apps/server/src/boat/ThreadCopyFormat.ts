@@ -33,7 +33,6 @@ const ThreadCopyFile = Schema.Struct({
 export const ThreadCopyManifest = Schema.Struct({
   /** Raise it only for a change that an older reader must refuse. */
   format: Schema.Literal(1),
-  copyId: Schema.String.check(Schema.isPattern(/^[a-f0-9-]{36}$/)),
   /** By the VM's clock, which can be wrong. */
   writtenAt: Schema.DateTimeUtcFromString,
   /** Off once the VM went on after this copy. On in a disk that was saved at the VM's own stop. */

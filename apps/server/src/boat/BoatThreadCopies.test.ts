@@ -15,6 +15,8 @@ import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Path from "effect/Path";
+import * as Queue from "effect/Queue";
 import type * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
@@ -89,6 +91,7 @@ const wakesOrChanges = Effect.die("Nothing here may wake or change a VM.");
 /** Boat with stopped VMs, and a server that can restart over its files. */
 const makeWorld = Effect.gen(function* () {
   const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
   const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-boat-copies-" });
   const onBoat = yield* SubscriptionRef.make<BoatThreadVms.ThreadVmsOnBoat | null>(null);
   const files = new Map<string, Uint8Array>();
@@ -120,7 +123,6 @@ const makeWorld = Effect.gen(function* () {
     const writtenAt = DateTime.makeUnsafe(at.writtenAt);
     const manifest = yield* encodeThreadCopyManifest({
       format: 1,
-      copyId: NodeCrypto.randomUUID(),
       writtenAt,
       isLast: true,
       failure: null,
@@ -204,6 +206,16 @@ const makeWorld = Effect.gen(function* () {
       }),
   });
   const notHere = Effect.die("The copies only read a link.");
+  const linkTo = (environmentId: EnvironmentId, url: string) => ({
+    environmentId,
+    label: "Desktop",
+    urls: [url],
+    access: "read-only" as const,
+    linkedAt: DateTime.makeUnsafe(0),
+    expiresAt: DateTime.makeUnsafe(0),
+    lastReachedAt: null,
+    lastError: null,
+  });
   const links = PeerLinks.PeerLinks.of({
     disabled: undefined,
     link: () => notHere,
@@ -214,22 +226,15 @@ const makeWorld = Effect.gen(function* () {
     resolve: () => notHere,
     recordOutcome: () => notHere,
     recordExpiry: () => notHere,
+    stored: Effect.sync(() =>
+      [...world.links].map(([id, url]) => linkTo(EnvironmentId.make(id), url)),
+    ),
     get: (environmentId) =>
-      Effect.sync(() => {
-        const url = world.links.get(environmentId);
-        if (url === undefined) return Option.none();
-        const at = DateTime.makeUnsafe(0);
-        return Option.some({
-          environmentId,
-          label: "Desktop",
-          urls: [url],
-          access: "read-only" as const,
-          linkedAt: at,
-          expiresAt: at,
-          lastReachedAt: null,
-          lastError: null,
-        });
-      }),
+      Effect.sync(() =>
+        Option.map(Option.fromUndefinedOr(world.links.get(environmentId)), (url) =>
+          linkTo(environmentId, url),
+        ),
+      ),
   });
   const vms = BoatThreadVms.BoatThreadVms.of({
     changes: Stream.never,
@@ -251,18 +256,33 @@ const makeWorld = Effect.gen(function* () {
         getDescriptor: notHere,
       }),
     ),
-    Layer.provide(ServerConfig.layerTest(baseDir, baseDir)),
+    Layer.provideMerge(ServerConfig.layerTest(baseDir, baseDir)),
     Layer.provideMerge(ServerSettings.layerTest()),
     Layer.provideMerge(Layer.merge(NodeServices.layer, NodeCryptoLayer.layer)),
   );
-  return { world, onBoat, stop, layerServer };
+  const wake = (environmentId: string) =>
+    SubscriptionRef.update(onBoat, (known) => {
+      const sandboxes = new Map(known!.sandboxes);
+      const sandbox = sandboxes.get(environmentId)!;
+      sandboxes.set(environmentId, { ...sandbox, state: "idle", stoppedAt: null });
+      return { ...known!, sandboxes };
+    });
+  /** The only folder of a copy on this server's disk. */
+  const readFolder = Effect.gen(function* () {
+    const root = path.join((yield* ServerConfig.ServerConfig).stateDir, "boat-thread-copies");
+    const [name] = yield* fs.readDirectory(root);
+    return path.join(root, name!);
+  });
+  return { world, stop, wake, layerServer, readFolder };
 });
 
 const awaitCopy = (matches: (copy: BoatThreadCopy) => boolean) =>
   BoatThreadCopies.BoatThreadCopies.use(({ changes }) =>
     changes.pipe(
-      Stream.filter(({ copies }) => copies.some(matches)),
+      Stream.map(({ copies }) => copies.find(matches)),
+      Stream.filter((copy) => copy !== undefined),
       Stream.runHead,
+      Effect.flatMap(Effect.fromOption),
     ),
   );
 /** The title in the conversation itself. */
@@ -288,6 +308,10 @@ it("calls a copy current only when nothing says that the VM ran on", () => {
       proven: freshnessOf(proven),
       vmWentOn: freshnessOf({ ...proven, manifest: { ...manifest, isLast: false } }),
       stoppedHoursLater: freshnessOf({ ...proven, stoppedAt: "2026-12-01T12:00:00.000Z" }),
+      writtenAfterTheStop: freshnessOf({
+        ...proven,
+        manifest: { ...manifest, writtenAt: DateTime.makeUnsafe("2026-12-01T10:00:31.000Z") },
+      }),
       diskNotSaved: freshnessOf({ ...proven, stop: { ...completed, forced: true } }),
       stoppedAfterWake: freshnessOf({ ...proven, stop: { ...completed, status: "superseded" } }),
       diskFromBeforeTheStop: freshnessOf({
@@ -301,6 +325,7 @@ it("calls a copy current only when nothing says that the VM ran on", () => {
       proven: "current",
       vmWentOn: "older",
       stoppedHoursLater: "older",
+      writtenAfterTheStop: "unknown",
       diskNotSaved: "unknown",
       stoppedAfterWake: "unknown",
       diskFromBeforeTheStop: "unknown",
@@ -395,49 +420,73 @@ it.layer(Layer.merge(NodeServices.layer, NodeCryptoLayer.layer))("BoatThreadCopi
     }),
   );
 
-  it.effect("reads a linked VM's thread through the link, and from the copy while it sleeps", () =>
+  it.effect("reads from the copy until the link answers, and never for another machine", () =>
     Effect.gen(function* () {
-      const { layerServer, onBoat, stop, world } = yield* makeWorld;
-      world.links.set("vm-1", "https://vm-1-3773.on.boat.dev");
-      const vm = { isOn: false };
+      const { layerServer, readFolder, stop, wake, world } = yield* makeWorld;
+      const vm = { answers: false };
+      const asked = yield* Queue.unbounded<void>();
       const unreachable = new PeerLinkThreadReadError({
         reason: "unreachable",
         label: "VM",
         message: "VM did not answer.",
       });
+      const live = { kind: "synchronized" } as const;
       const notAsked = () => Effect.die("Only the stream is read.");
       const layerLinks = Layer.succeed(PeerThreadRelay.PeerThreadRelay, {
         subscribe: () =>
-          vm.isOn ? Stream.make({ kind: "synchronized" }) : Stream.fail(unreachable),
+          Stream.fromEffect(Queue.offer(asked, undefined)).pipe(
+            Stream.flatMap(() => (vm.answers ? Stream.make(live) : Stream.empty)),
+            Stream.concat(Stream.fail(unreachable)),
+          ),
         historyPage: notAsked,
         item: notAsked,
       });
       yield* Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
         const relay = yield* PeerThreadRelay.PeerThreadRelay;
+        const open = Effect.gen(function* () {
+          const items = yield* Queue.unbounded<OrchestrationV2ThreadStreamItem>();
+          const reading = yield* relay.subscribe(INPUT).pipe(
+            Stream.runForEach((item) => Queue.offer(items, item)),
+            Effect.flip,
+            Effect.forkChild,
+          );
+          yield* Queue.take(asked);
+          return { items, reading };
+        });
         yield* stop("vm-1", "text");
         yield* awaitCopy(isCurrent);
         const { copies } = yield* (yield* BoatThreadCopies.BoatThreadCopies).read;
 
-        const first = yield* Deferred.make<OrchestrationV2ThreadStreamItem>();
-        const reading = yield* relay.subscribe(INPUT).pipe(
-          Stream.runForEach((item) => Deferred.succeed(first, item)),
-          Effect.flip,
-          Effect.forkChild,
-        );
-        const item = yield* Deferred.await(first);
+        const woken = yield* open;
+        const item = yield* Queue.take(woken.items);
         assert.strictEqual(item.kind === "snapshot" ? item.copyId : null, copies[0]?.copyId);
+        yield* wake("vm-1");
+        // Not paired yet.
+        yield* Queue.take(asked);
+        vm.answers = true;
+        yield* TestClock.adjust("10 seconds");
+        assert.deepStrictEqual(yield* Queue.take(woken.items), live);
+        yield* Fiber.join(woken.reading);
 
-        // Else the client would stay on the copy while the thread goes on.
-        yield* SubscriptionRef.update(onBoat, (known) => ({
-          ...known!,
-          sandboxes: new Map([
-            ["vm-1", { ...known!.sandboxes.get("vm-1")!, state: "idle", stoppedAt: null }],
-          ]),
-        }));
-        assert.strictEqual((yield* Fiber.join(reading)).reason, "unreachable");
-        vm.isOn = true;
-        const live = yield* relay.subscribe(INPUT).pipe(Stream.runCollect);
-        assert.deepStrictEqual(live, [{ kind: "synchronized" }]);
+        vm.answers = false;
+        yield* stop("vm-1", "second", NEXT_DAY);
+        const { copyId } = yield* awaitCopy((copy) => copy.title === "second" && isCurrent(copy));
+        yield* fs.remove(`${yield* readFolder}/copy-${copyId}`, { recursive: true });
+        const damaged = yield* open;
+        assert.strictEqual((yield* Fiber.join(damaged.reading)).reason, "unreachable");
+        const again = yield* open;
+        assert.strictEqual((yield* Queue.take(again.items)).kind, "snapshot");
+
+        world.links.set("vm-1", "https://desktop.example");
+        yield* stop("vm-1", "third", {
+          writtenAt: "2026-12-03T10:00:00.000Z",
+          requestedAt: "2026-12-03T10:00:10.000Z",
+          snapshotAt: "2026-12-03T10:00:20.000Z",
+          stoppedAt: "2026-12-03T10:00:30.000Z",
+        });
+        assert.strictEqual((yield* Fiber.join(again.reading)).reason, "unreachable");
+        assert.strictEqual(yield* Queue.size(again.items), 0);
       }).pipe(
         Effect.provide(
           BoatThreadCopyRelay.layer.pipe(
@@ -446,6 +495,45 @@ it.layer(Layer.merge(NodeServices.layer, NodeCryptoLayer.layer))("BoatThreadCopi
           ),
         ),
       );
+    }),
+  );
+
+  it.effect("does not call a copy current after its VM woke, also when the disk is full", () =>
+    Effect.gen(function* () {
+      const { layerServer, readFolder, stop, wake } = yield* makeWorld;
+      yield* Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        yield* stop("vm-1", "text");
+        yield* awaitCopy(isCurrent);
+        // Nothing can take the place of a folder with something in it.
+        const record = `${yield* readFolder}/record.json`;
+        yield* fs.remove(record);
+        yield* fs.makeDirectory(`${record}/blocked`, { recursive: true });
+        yield* wake("vm-1");
+        yield* awaitCopy(({ unknownBecause }) => unknownBecause === "vm-on");
+      }).pipe(Effect.provide(layerServer));
+    }),
+  );
+
+  it.effect("leaves the copy of a newer version alone when the user deletes a thread", () =>
+    Effect.gen(function* () {
+      const { layerServer, readFolder, stop } = yield* makeWorld;
+      const fs = yield* FileSystem.FileSystem;
+      yield* Effect.gen(function* () {
+        yield* stop("vm-1", "text");
+        yield* awaitCopy(isCurrent);
+        const record = `${yield* readFolder}/record.json`;
+        const newer = (yield* fs.readFileString(record)).replace('"version":1', '"version":2');
+        yield* fs.writeFileString(record, newer);
+      }).pipe(Effect.provide(layerServer));
+      yield* Effect.gen(function* () {
+        const folder = yield* readFolder;
+        const before = yield* fs.readDirectory(folder, { recursive: true });
+        const copies = yield* BoatThreadCopies.BoatThreadCopies;
+        yield* Effect.flip(copies.remove({ ...INPUT, threadId: ThreadId.make("thread-2") }));
+        assert.deepStrictEqual(yield* fs.readDirectory(folder, { recursive: true }), before);
+        assert.include(yield* fs.readFileString(`${folder}/record.json`), '"version":2');
+      }).pipe(Effect.provide(layerServer));
     }),
   );
 
