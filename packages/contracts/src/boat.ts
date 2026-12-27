@@ -13,7 +13,8 @@ import {
   TrimmedNonEmptyString,
 } from "./baseSchemas.ts";
 import { ModelSelection } from "./modelSelection.ts";
-import { OrchestrationV2ThreadLaunchInput } from "./orchestrationV2.ts";
+import { OrchestrationV2ThreadLaunchInput, ThreadGroup } from "./orchestrationV2.ts";
+import { RuntimeMode } from "./providerPolicy.ts";
 import { SecretReference } from "./secretReference.ts";
 
 /** What a Boat API key must be allowed to do for cloud threads. */
@@ -269,8 +270,12 @@ export const BoatThreadSend = Schema.Struct({
   /** Empty once it is sent. */
   attachments: Schema.Array(Schema.Struct({ name: Schema.String, sizeBytes: NonNegativeInt })),
   createdAt: IsoDateTime,
-  /** Null for the VM's default model, which only an agent can ask for. */
+  /** Null for the VM's default model, in a send that an agent started on an older server. */
   modelSelection: Schema.NullOr(ModelSelection),
+  /** Null for the VM's own default, and from an older server. */
+  runtimeMode: Schema.NullOr(RuntimeMode).pipe(Schema.withDecodingDefault(Effect.succeed(null))),
+  /** The group that the thread starts in. Null for none, and from an older server. */
+  group: Schema.NullOr(ThreadGroup).pipe(Schema.withDecodingDefault(Effect.succeed(null))),
   /** Null when the send did not ask for it. */
   localWork: Schema.NullOr(BoatLocalWork).pipe(Schema.withDecodingDefault(Effect.succeed(null))),
   state: readUnknownAs(
@@ -403,6 +408,8 @@ export type BoatKeptLaunch = typeof BoatKeptLaunch.Type;
 export const BoatDiscardSendResult = Schema.Struct({
   /** Its attachments are new uploads on this server, which last a day as any upload does. */
   launch: BoatKeptLaunch,
+  /** The branch of the VM's first start, which another send to that VM has to repeat. */
+  ref: BoatStartThreadVmInput.fields.ref,
   /**
    * The VM could not be asked, so the thread may still turn up there. `sendThread` then refuses the
    * thread's and the VM's ids, and the message needs new ones.
@@ -464,6 +471,24 @@ export class BoatThreadSendError extends Schema.TaggedError<BoatThreadSendError>
     const { failure } = this;
     const megabytes = (bytes: number) => Math.ceil(bytes / 1024 / 1024);
     switch (failure.reason) {
+      case "other-send":
+        return "Cloud already has another message for this thread.";
+      case "not-saved":
+        return "Your machine could not save the message.";
+      case "not-found":
+        return "Your machine no longer has this message.";
+      case "sent":
+        return "Cloud already has this message.";
+      case "may-be-sent":
+        return "Cloud may already have this message.";
+      case "discarded":
+        return "This message was taken back.";
+      case "attachment-unavailable":
+        return `${failure.name} cannot go to Cloud. Attach it again or remove it.`;
+      case "attachment-too-large":
+        return `${failure.name} is too large for Cloud. Remove it first.`;
+      case "project-not-found":
+        return "This project is no longer on your machine.";
       case "project-not-on-github":
         return "The project's `origin` remote is not on GitHub, so a cloud VM cannot clone it.";
       case "no-commit-on-github":
@@ -472,8 +497,6 @@ export class BoatThreadSendError extends Schema.TaggedError<BoatThreadSendError>
         return `The local work is ${megabytes(failure.bytes)} MB, and at most ${megabytes(failure.maxBytes)} MB can go to a cloud VM.`;
       case "local-work-unreadable":
         return `Git could not read the local work. ${failure.message}`;
-      default:
-        return `The cloud thread's message was not accepted (${failure.reason}).`;
     }
   }
 }

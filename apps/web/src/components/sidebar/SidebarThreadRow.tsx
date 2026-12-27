@@ -85,11 +85,9 @@ import { useNowMinute } from "../../hooks/useNowMinute";
 import { vcsEnvironment, vcsBranchRevalidation } from "../../state/vcs";
 import { useEnvironmentQuery } from "../../state/query";
 import { threadEnvironment } from "../../state/threads";
-import {
-  readEnvironmentScope,
-  useEnvironmentScope,
-  useEnvironmentScopeDenied,
-} from "../../state/session";
+import { useCanOperateThreads } from "../../state/machineSleep";
+import { useEnvironmentScopeDenied } from "../../state/session";
+import { readCanChangeThread } from "../../state/threadWake";
 import { formatCompactRelativeTime } from "@t3tools/client-runtime/relative-time";
 import { parseTimestampDate } from "../../timestampFormat";
 import type { SidebarThreadSummary } from "../../types";
@@ -636,10 +634,7 @@ export function SortableThreadRow(
   },
 ) {
   const { sortableId, sortableDisabled, contextDrag, ...rowProps } = props;
-  const canOperateThread = useEnvironmentScope(
-    rowProps.thread.environmentId,
-    AuthOrchestrationOperateScope,
-  );
+  const canOperateThread = useCanOperateThreads(rowProps.thread.environmentId);
   const { listeners, setNodeRef, transform, transition, isDragging } = useSortable({
     id: sortableId,
     disabled:
@@ -1063,7 +1058,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
   } = props;
   const threadRef = scopeThreadRef(thread.environmentId, thread.id);
   const threadKey = scopedThreadKey(threadRef);
-  const canOperateThread = useEnvironmentScope(thread.environmentId, AuthOrchestrationOperateScope);
+  const canOperateThread = useCanOperateThreads(thread.environmentId);
   const canTriageThread = !useEnvironmentScopeDenied(
     thread.environmentId,
     AuthOrchestrationOperateScope,
@@ -1209,11 +1204,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
   };
   const handleKeyDown = (event: ReactKeyboardEvent) => {
     if (event.target !== event.currentTarget) return;
-    if (
-      event.key === "F2" &&
-      !isRenaming &&
-      readEnvironmentScope(threadRef.environmentId, AuthOrchestrationOperateScope)
-    ) {
+    if (event.key === "F2" && !isRenaming && readCanChangeThread(threadRef.environmentId)) {
       event.preventDefault();
       onStartRename(threadRef, thread.title);
       return;
@@ -1224,7 +1215,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
   };
   const handleDoubleClick = (event: ReactMouseEvent) => {
     if (
-      !readEnvironmentScope(threadRef.environmentId, AuthOrchestrationOperateScope) ||
+      !readCanChangeThread(threadRef.environmentId) ||
       isRenaming ||
       event.metaKey ||
       event.ctrlKey ||

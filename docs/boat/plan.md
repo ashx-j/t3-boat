@@ -94,14 +94,13 @@ the services `BoatTemplateVm` and `BoatThreadVms` in `apps/server/src/boat/`, an
 
 - [x] **1.8 Cloud in the app.** The decisions are in `packages/client-runtime/src/boat/`:
       `threadMachines.ts` says which environments are VMs and folds their projects into the user's
-      own, `cloudDraft.ts` says what a cloud draft does next. `apps/web/src/boat/` acts on it:
-      `useCloudMachine.ts` adds Cloud to the machine selector, `useCloudDraft.tsx` starts the VM,
-      pairs, moves the draft and lets a waiting send go. `useEnvironments()` and
+      own. `apps/web/src/boat/` acts on it: `useCloudMachine.ts` adds Cloud to the machine
+      selector, `useCloudDraft.tsx` starts the VM while the user types. `useEnvironments()` and
       `environmentPresentations.presentationsAtom` leave VMs out, so a new list hides them by
       itself. Code that looks an environment up by its id reads `allPresentationsAtom`.
       `connectThreadVms.ts` pairs with the VMs that an agent or another client started. The app
-      takes only Claude and Codex to a VM, and in dev also Replay. Left for the pass in a real
-      client, with `node scripts/dev-boat.ts`: picking Cloud, a send that waits, and a failed start.
+      takes only Claude and Codex to a VM, and in dev also Replay.
+      Step 3.2 replaced its wait for the VM.
 
 - [x] **1.9 Check on real VMs.** The template, the start and a thread on Haiku work on Boat with a
       small public repository. design.md has the timings. Still to check:
@@ -153,25 +152,22 @@ design.md has the decisions under "Sending a thread".
       `boat.sendThread`, `boat.retrySend` and `boat.discardSend` are the calls, and `sends` in
       `boat.subscribe` is the list. `t3_cloud_thread_start` uses the same delivery.
 
-- [ ] **3.2 The app hands over a send.**
-  - Upload the attachments to the user's server, then call `boat.sendThread` with the draft's thread
-    id and the environment id that the draft made up. Clear the draft only after the call returned.
-    A call without an answer is repeated with exactly the same input.
-  - This replaces the wait in the app from step 1.8. The app still pairs with the VM in the
-    background, or the user cannot open the thread.
-  - Show each entry of `sends` as a thread that is still sending, on every client of that server.
-    Keep showing it until the VM's own list has the thread. The comment on `sends` in the contract
-    says how to avoid a gap. A `sent` one can stand for a thread whose VM sleeps and that this client
-    has not paired with yet.
-  - Hand over a send only to a server with the capability `boatSends`.
-  - A failed send says why and offers "Try again" and taking the message back. `may-be-sent`
-    means that a new VM could send the message twice, so offer only the same VM. After
-    `refused` or `model-unavailable`, taking it back lets the user pick another model or branch.
-  - A message that was taken back gets a new command id when it is sent again. After
-    `mayHaveArrived` it also needs a new thread id and a new VM.
-  - `sends` also lists the threads that an agent started.
-  - Done with the fake Boat when the app closes right after the send and the thread is there, with
-    its attachment, when it opens again.
+- [x] **3.2 The app hands over a send.** `threadSends.ts` in `packages/client-runtime/src/boat/` adds
+      each entry of `sends`, with its VM, to the catalog, connection and thread lists until the VM
+      lists the thread. The app reads those views from `apps/web/src/state/`. `useCloudSend.tsx`
+      shows a send that waits or failed, and `takeBack.ts` puts a message back into a draft. The
+      mobile apps do not read `sends`.
+  - [ ] A cloud draft that was made from a pull request loses the link to it. The VM's thread has to
+        get the link with the delivery, because the app may be closed by then.
+  - [ ] A notification for a send that fails while the user looks at something else.
+  - [ ] A second "Archive" or "Delete" while the first one still wakes the VM shows an error and
+        loses the undo notice.
+  - [ ] A picture that waits in the composer of a sleeping thread wakes the VM when the browser
+        restores the page, also in a tab that nobody looks at.
+  - [ ] With 2 machines that hold the key, archived threads of one that is offline come back until
+        their VMs are awake. `startSavingArrivedThreads` forgets ids of a machine without an answer.
+  - [ ] A draft that is edited and sent right after a reload, before the machine's list is there,
+        can lose the edit when the first version of the message arrives.
 
 - [ ] **3.3 Local work travels along.** Unpushed commits, uncommitted changes and untracked files.
       design.md has the decisions under "Local work".
@@ -211,8 +207,8 @@ Each gets its steps when its turn comes. This is what is known now.
 
 A finished cloud thread can be read while its VM is off.
 
-- The copy also has to show the thread on a client that never paired with its VM. Today such a
-  thread is missing there until the VM is awake, because pairing would wake it.
+- A client that never paired with the VM shows the thread from the list of sends, without its
+  messages. The copy also has to replace that entry, which ends after 30 days.
 - No server keeps a copy of another server's thread today. `PeerThreadRelay` stores nothing.
 - The existing move does not fit as it is. The VM would have to connect to the user's machine,
   which fails behind a home router. It always starts a new agent turn on the destination. It

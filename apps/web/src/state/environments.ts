@@ -13,6 +13,7 @@ import * as Atom from "effect/reactivity/Atom";
 import { useState } from "react";
 import { shallow } from "zustand/shallow";
 
+import { threadSends } from "../boat/threadSends";
 import { environmentCatalog } from "../connection/catalog";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import {
@@ -137,7 +138,7 @@ export function useEnvironmentSaved(environmentId: EnvironmentId | null): boolea
 /** The environment's label, or null when this client has no such environment. Connection changes do not re-render. */
 export function useEnvironmentLabel(environmentId: EnvironmentId | null): string | null {
   return useAtomValue(
-    environmentId === null ? NO_ENVIRONMENT_CATALOG_ATOM : environmentCatalog.catalogValueAtom,
+    environmentId === null ? NO_ENVIRONMENT_CATALOG_ATOM : threadSends.catalogValueAtom,
     (catalog) =>
       environmentId === null || catalog === null
         ? null
@@ -210,7 +211,7 @@ export function useEnvironmentIdentities() {
 }
 
 const ownMachineIdentitiesAtom = Atom.make((get) => {
-  const { entries } = get(environmentCatalog.catalogValueAtom);
+  const { entries } = get(threadSends.catalogValueAtom);
   const identities = get(environmentSummaries.identitiesAtom);
   const own = identities.filter(
     ({ environmentId }) => !isThreadMachine(entries.get(environmentId)),

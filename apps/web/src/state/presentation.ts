@@ -16,7 +16,7 @@ import * as Option from "effect/Option";
 import * as Atom from "effect/reactivity/Atom";
 import { shallow } from "zustand/shallow";
 
-import { environmentCatalog } from "../connection/catalog";
+import { awaitsSendAtom, leavingVmsAtom, threadSends } from "../boat/threadSends";
 import {
   environmentServerConfigsAtom,
   providersByEnvironmentIgnoringCheckedAtAtom,
@@ -26,7 +26,12 @@ import { expectsPrimaryEnvironment } from "./shell";
 
 const presentationConfigAtom = Atom.family((environmentId: EnvironmentId) =>
   Atom.make((get) => {
-    const config = get(serverEnvironment.configValueAtom(environmentId));
+    const config =
+      get(serverEnvironment.configValueAtom(environmentId)) ??
+      // A VM without an answer runs what the machine that started it set up.
+      get(
+        serverEnvironment.configValueAtom(get(threadSends.sendAtom(environmentId))?.hostId ?? null),
+      );
     if (config === null) return null;
     const { hostPressure: _hostPressure, ...presentation } = config;
     const previous = Option.getOrNull(get.self<Omit<ServerConfig, "hostPressure"> | null>());
@@ -35,8 +40,8 @@ const presentationConfigAtom = Atom.family((environmentId: EnvironmentId) =>
 );
 
 const allEnvironmentPresentations = createEnvironmentPresentationAtoms({
-  catalogValueAtom: environmentCatalog.catalogValueAtom,
-  stateAtom: environmentCatalog.stateAtom,
+  catalogValueAtom: threadSends.catalogValueAtom,
+  stateAtom: threadSends.connectionStateAtom,
   serverConfigValueAtom: presentationConfigAtom,
 });
 
@@ -68,7 +73,7 @@ export const environmentHostPressureAtom = Atom.make((get) => {
 }).pipe(Atom.withLabel("web-environment-host-pressure"));
 
 export const environmentSummaries = createEnvironmentSummaryAtoms({
-  catalogValueAtom: environmentCatalog.catalogValueAtom,
+  catalogValueAtom: threadSends.catalogValueAtom,
   presentationAtom: environmentPresentations.presentationAtom,
 });
 
@@ -80,7 +85,7 @@ const EMPTY_ENVIRONMENT_PRESENTATION_ATOM = Atom.make<EnvironmentPresentation | 
 export const environmentUnreachableAtom = Atom.family((environmentId: EnvironmentId | null) =>
   Atom.make((get) => {
     if (environmentId === null) return false;
-    const catalog = get(environmentCatalog.catalogValueAtom);
+    const catalog = get(threadSends.catalogValueAtom);
     if (!catalog.isReady) return false;
     // The catalog is ready before primary discovery lands; until then it cannot prove absence.
     if (
@@ -92,6 +97,12 @@ export const environmentUnreachableAtom = Atom.family((environmentId: Environmen
       return false;
     }
     const entry = catalog.entries.get(environmentId);
+    if (
+      entry === undefined &&
+      (get(leavingVmsAtom).includes(environmentId) || get(awaitsSendAtom(environmentId)))
+    ) {
+      return false;
+    }
     return !entry?.enabled || entry.unsupportedReason !== undefined;
   }),
 );
@@ -101,7 +112,7 @@ const EMPTY_ENVIRONMENT_CONNECTION_ATOM = Atom.make<EnvironmentConnectionPresent
 ).pipe(Atom.withLabel("web-environment-connection:empty"));
 
 export function useEnvironmentPresentation(environmentId: EnvironmentId | null) {
-  const catalog = useAtomValue(environmentCatalog.catalogValueAtom);
+  const catalog = useAtomValue(threadSends.catalogValueAtom);
   const presentation = useAtomValue(
     environmentId === null
       ? EMPTY_ENVIRONMENT_PRESENTATION_ATOM
@@ -114,7 +125,7 @@ export function useEnvironmentPresentation(environmentId: EnvironmentId | null) 
 }
 
 export function useEnvironmentConnection(environmentId: EnvironmentId | null) {
-  const isReady = useAtomValue(environmentCatalog.catalogValueAtom, (catalog) => catalog.isReady);
+  const isReady = useAtomValue(threadSends.catalogValueAtom, (catalog) => catalog.isReady);
   const connection = useAtomValue(
     environmentId === null
       ? EMPTY_ENVIRONMENT_CONNECTION_ATOM

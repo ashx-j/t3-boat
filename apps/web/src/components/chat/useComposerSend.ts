@@ -294,8 +294,7 @@ interface ComposerSendInput {
   readonly needsLoadBalancing: boolean;
   readonly loadBalancing: DraftEnvironmentRouting["loadBalancing"];
   readonly refreshBeforeSend: DraftEnvironmentRouting["refreshBeforeSend"];
-  readonly holdForCloud: ReturnType<typeof useCloudDraft>["holdSend"];
-  readonly waitsForCloud: boolean;
+  readonly cloudSend: ReturnType<typeof useCloudDraft>["send"];
   readonly readPendingEnvironmentChange: DraftEnvironmentRouting["readPendingEnvironmentChange"];
   readonly pendingApprovals: PendingThreadRequests["pendingApprovals"];
   readonly respondingRequestIds: PendingThreadRequests["respondingRequestIds"];
@@ -1602,11 +1601,14 @@ export function useComposerSend(input: ComposerSendInput) {
         }),
       );
     }
+    const cloudSend = isLocalDraftThread ? input.cloudSend : null;
     const sentDraftThreadRef = isLocalDraftThread
-      ? scopeThreadRef(environmentId, threadIdForSend)
+      ? scopeThreadRef(cloudSend?.environmentId ?? environmentId, threadIdForSend)
       : null;
     // Keep new-thread flows from reusing this draft while attachments and worktree setup settle.
-    if (sentDraftThreadRef) markPromotedDraftThreadByRef(sentDraftThreadRef);
+    if (sentDraftThreadRef && cloudSend !== null && draftId) {
+      useComposerDraftStore.getState().markDraftThreadPromoting(draftId, sentDraftThreadRef);
+    } else if (sentDraftThreadRef) markPromotedDraftThreadByRef(sentDraftThreadRef);
     const wasFollowUpDraft = isFollowUpDraft(composerDraftTarget);
     let markMessageSent!: () => void;
     const messageSent = new Promise<void>((resolve) => {
@@ -1722,23 +1724,21 @@ export function useComposerSend(input: ComposerSendInput) {
                 : {}),
             }
           : undefined;
-      const backgroundThreadRef =
-        submissionIntent === "background" && isLocalDraftThread
-          ? scopeThreadRef(environmentId, threadIdForSend)
-          : null;
+      const backgroundThreadRef = submissionIntent === "background" ? sentDraftThreadRef : null;
       // Read the live session, not the render snapshot: the draft is finalized away once the
       // thread exists.
-      const checkoutPullRequestUrl = isLocalDraftThread
-        ? checkoutPullRequestUrlToLink(
-            draftId === null ? null : useComposerDraftStore.getState().getDraftSession(draftId),
-          )
-        : null;
+      const checkoutPullRequestUrl =
+        isLocalDraftThread && cloudSend === null
+          ? checkoutPullRequestUrlToLink(
+              draftId === null ? null : useComposerDraftStore.getState().getDraftSession(draftId),
+            )
+          : null;
       if (backgroundThreadRef) beginBackgroundDraftSubmissionByRef(backgroundThreadRef);
       const finishProjectCheck =
         baseBranchForWorktree === undefined && !sendQueuesBehindSetup && isCurrentRouteThread()
           ? beginWorktreeSetup({ environmentId, threadId: threadIdForSend }, true)
           : undefined;
-      const launch = startThreadTurn({
+      const launch = (cloudSend?.start ?? startThreadTurn)({
         environmentId,
         input: {
           threadId: threadIdForSend,
@@ -1820,6 +1820,8 @@ export function useComposerSend(input: ComposerSendInput) {
           releaseDraftAttachments(composerAttachmentsSnapshot);
         }
         acknowledgeActiveThreadWoke();
+        // The user's machine has the message. No run on it will answer for the send.
+        if (cloudSend !== null && isCurrentRouteThread()) resetLocalDispatch();
         // A draft still on screen finalizes once its thread route takes over.
         if (sentDraftThreadRef) {
           if (backgroundDraftOpened || currentRouteThreadKeyRef.current !== routeThreadKey) {
@@ -1865,7 +1867,7 @@ export function useComposerSend(input: ComposerSendInput) {
             ? newThreadId()
             : threadIdForSend,
         );
-        clearBackgroundDraftSubmissionByRef(scopeThreadRef(environmentId, threadIdForSend));
+        if (sentDraftThreadRef) clearBackgroundDraftSubmissionByRef(sentDraftThreadRef);
       }
       // Only an acknowledged send replaces its optimistic row, so a failed one leaves here.
       setOptimisticUserMessages((existing) => {
@@ -2104,13 +2106,6 @@ export function useComposerSend(input: ComposerSendInput) {
   const onSendWithRouting = async (...args: Parameters<typeof onSend>) => {
     args[0]?.preventDefault();
     toastManager.close(notSentToastId);
-    const waitingForCloud = input.holdForCloud();
-    if (waitingForCloud !== null) {
-      const { status } = await waitingForCloud;
-      if (status === "ready") return sendWithEnvironmentRefreshLatest(...args);
-      if (!isStillOpen()) reportDraftChangedBeforeSend();
-      return;
-    }
     const workspaceDefault =
       draftId && !sendInFlightRef.current ? readPendingWorkspaceDefault(draftId) : null;
     if (workspaceDefault === null) return sendWithEnvironmentRefresh(...args);
@@ -2122,7 +2117,6 @@ export function useComposerSend(input: ComposerSendInput) {
   };
   // No load-balancing refresh: it bails once the draft is no longer displayed, which is the
   // only time a detached send runs, so the draft keeps the environment it was dictated for.
-  // A draft that waits for Cloud has no machine to send to yet, so its dictation stays a draft.
-  const captureDetachedSend = useStableCallback(() => (input.waitsForCloud ? null : onSend));
+  const captureDetachedSend = useStableCallback(() => onSend);
   return { onSend: onSendWithRouting, captureDetachedSend };
 }

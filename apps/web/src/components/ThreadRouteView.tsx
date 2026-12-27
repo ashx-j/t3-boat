@@ -16,9 +16,11 @@ import ChatView from "./ChatView";
 import { PoppedOutThreadState } from "./ThreadPopoutHost";
 import { WorkspacePageHeader } from "./WorkspacePageHeader";
 import { BackgroundThreadContext, HiddenThreadContext } from "./chat/backgroundThread";
+import { ThreadSyncStatus } from "./chat/ThreadNow";
 import { Button } from "./ui/button";
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyTitle } from "./ui/empty";
 import { SidebarInset } from "./ui/sidebar";
+import { awaitsSendAtom, vmOfThread } from "../boat/threadSends";
 import { useComposerDraftStore } from "../composerDraftStore";
 import { isElectron } from "../env";
 import { useSidebarPendingFileDropStore } from "../sidebarPendingFileDropStore";
@@ -108,6 +110,8 @@ export function ThreadRouteView({
   const environmentUnreachable = useAtomValue(
     environmentUnreachableAtom(serverThreadRef?.environmentId ?? null),
   );
+  const awaitsSend = useAtomValue(awaitsSendAtom(serverThreadRef?.environmentId ?? null));
+  const vmId = useAtomValue(vmOfThread(serverThreadRef?.threadId ?? null));
   const bootstrapComplete = isThreadRouteSnapshotAuthoritative(shellStatus);
   const draftThread = useComposerDraftStore((store) =>
     serverThreadRef ? store.getDraftThreadByRef(serverThreadRef) : null,
@@ -249,6 +253,14 @@ export function ThreadRouteView({
     } else {
       redirect = <Navigate to="/" replace />;
     }
+  } else if (vmId !== null && vmId !== target.threadRef.environmentId && !serverThreadShell) {
+    redirect = (
+      <Navigate
+        to="/$environmentId/$threadId"
+        params={buildThreadRouteParams({ ...target.threadRef, environmentId: vmId })}
+        replace
+      />
+    );
   } else if (renderState === "unreachable" || (offShellBlocked && environmentUnreachable)) {
     view = <UnreachableEnvironmentState />;
   } else if (hiddenByTagFilter) {
@@ -273,6 +285,12 @@ export function ThreadRouteView({
         threadId={target.threadRef.threadId}
         routeKind="server"
       />
+    );
+  } else if (awaitsSend) {
+    view = (
+      <div className="m-auto">
+        <ThreadSyncStatus phase="loading" loadError={null} />
+      </div>
     );
   }
 

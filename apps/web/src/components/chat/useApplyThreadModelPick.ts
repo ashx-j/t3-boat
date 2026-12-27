@@ -11,7 +11,7 @@ import { useContext } from "react";
 
 import { type ComposerThreadTarget, useComposerDraftStore } from "../../composerDraftStore";
 import { awaitSleepingMachine } from "../../state/machineSleep";
-import { environmentThreadShells, threadEnvironment } from "../../state/threads";
+import { environmentThreadShells, sentThreads, threadEnvironment } from "../../state/threads";
 import { useOrchestrationCommand } from "../../state/use-orchestration-command";
 import { stackedThreadToast, toastManager } from "../ui/toast";
 
@@ -33,7 +33,8 @@ export function useApplyThreadModelPick() {
     // Another instance replaces the live session, which may hold an open question; that pick
     // still waits for a sent message.
     if (pick.instanceId !== thread.modelSelection.instanceId) return;
-    // The next message takes the pick along if the machine cannot be woken now.
+    // The next message takes the pick along if the machine cannot be woken now, or has no thread yet.
+    if (registry.get(sentThreads.standsInAtom(target.environmentId)) !== null) return;
     if ((await awaitSleepingMachine(target.environmentId)) !== null) return;
     const result = await setModelSelection({
       environmentId: target.environmentId,

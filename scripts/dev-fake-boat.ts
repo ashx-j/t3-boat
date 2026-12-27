@@ -4,6 +4,7 @@
 //
 // The saved key picks how Boat answers, see KEYS. An executable `.boat-fake/boot` in a sandbox's
 // home runs while the sandbox does, with the sandbox's variables and the port of its `url` in PORT.
+// A file named `break-next-start` in the state dir makes the next start fail, as a broken VM.
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- NodeHttpServer.layer takes `NodeHttp.createServer` as arg
 import * as NodeHttp from "node:http";
 
@@ -112,6 +113,8 @@ const Sandbox = Schema.Struct({
   stop: Schema.NullOr(
     Schema.Struct({ id: Schema.String, status: Schema.Literals(["completed", "superseded"]) }),
   ).pipe(Schema.withDecodingDefault(Effect.succeed(null))),
+  /** Its last start failed. The next one repairs it. */
+  broken: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
 });
 type Sandbox = typeof Sandbox.Type;
 
@@ -214,6 +217,7 @@ const makeFakeBoat = Effect.fn("devFakeBoat.make")(function* (options: {
   const homes = path.join(directory, "sandboxes");
   const commands = path.join(directory, "commands");
   const stateFile = path.join(directory, "state.json");
+  const breakNextStart = path.join(directory, "break-next-start");
   const homeOf = (id: string) => path.join(homes, id);
 
   const isOurs = yield* fs.exists(stateFile);
@@ -272,7 +276,8 @@ const makeFakeBoat = Effect.fn("devFakeBoat.make")(function* (options: {
 
   const stateOf = (sandbox: Sandbox, now: number) => {
     if (sandbox.up) {
-      return now < sandbox.settlesAt ? "provisioning" : sandbox.ranCommand ? "idle" : "ready";
+      if (now < sandbox.settlesAt) return "provisioning";
+      return sandbox.broken ? "error" : sandbox.ranCommand ? "idle" : "ready";
     }
     return now < sandbox.settlesAt ? "archiving" : "archived";
   };
@@ -340,6 +345,8 @@ const makeFakeBoat = Effect.fn("devFakeBoat.make")(function* (options: {
       sandbox.port !== null && (yield* net.isPortAvailableOnLoopback(sandbox.port))
         ? sandbox.port
         : yield* net.reserveLoopbackPort();
+    const broken = yield* fs.exists(breakNextStart);
+    if (broken) yield* fs.remove(breakNextStart);
     const started = {
       ...sandbox,
       port,
@@ -349,11 +356,12 @@ const makeFakeBoat = Effect.fn("devFakeBoat.make")(function* (options: {
       ttlSeconds,
       archiveAfter: ttlSeconds === null ? null : now + ttlSeconds * 1000,
       stop: sandbox.stop && { ...sandbox.stop, status: "superseded" as const },
+      broken,
     };
     yield* put(started);
     // T3 keeps these for one boot of the kernel, and every boot here has this machine's boot id.
     yield* fs.remove(path.join(homeOf(sandbox.id), VM_CLOCKS_FILE), { force: true });
-    yield* boot(started);
+    if (!broken) yield* boot(started);
     return started;
   });
 
@@ -437,6 +445,7 @@ const makeFakeBoat = Effect.fn("devFakeBoat.make")(function* (options: {
       archiveAfter: null,
       port: null,
       stop: null,
+      broken: false,
     };
   });
 
@@ -548,7 +557,7 @@ const makeFakeBoat = Effect.fn("devFakeBoat.make")(function* (options: {
     if (stateOf(sandbox, yield* Clock.currentTimeMillis) === "archiving") {
       return yield* refuse(409, "sandbox_stopping", "The sandbox is still stopping.");
     }
-    if (!sandbox.up) {
+    if (!sandbox.up || sandbox.broken) {
       yield* requireRoom;
       yield* start(sandbox, ttlSeconds);
     }
