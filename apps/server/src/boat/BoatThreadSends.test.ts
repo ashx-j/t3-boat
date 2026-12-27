@@ -159,7 +159,11 @@ it.effect("keeps an accepted message through a restart, a failure, a repeat and 
     const { attachmentsDir } = yield* ServerConfig.ServerConfig;
     const notes = yield* saveNotes;
     const { calls, server } = yield* fakeVms;
-    const withLocalWork = { ...input(), localWork: { includeUncommitted: true } };
+    const withLocalWork = {
+      ...input(),
+      localWork: { includeUncommitted: true },
+      localBase: "feature",
+    };
 
     yield* Effect.gen(function* () {
       const sends = yield* BoatThreadSends.BoatThreadSends;
@@ -205,6 +209,7 @@ it.effect("keeps an accepted message through a restart, a failure, a repeat and 
       const taken = yield* discard;
       assert.isFalse(taken.mayHaveArrived);
       assert.strictEqual(taken.launch.initialMessage.text, "Read the notes");
+      assert.strictEqual(taken.launch.workspaceStrategy.baseRef, "feature");
       const [attachment] = taken.launch.initialMessage.attachments;
       const file = resolveAttachmentPath({ attachmentsDir, attachment: attachment! })!;
       assert.strictEqual(yield* fs.readFileString(file), "notes");
