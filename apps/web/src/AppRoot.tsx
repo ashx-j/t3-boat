@@ -4,6 +4,7 @@ import { startDesktopUpdateLaunchNotice } from "./components/sidebar/updateEvery
 import { useGT, useMessages } from "gt-react";
 import { useEffect, useState } from "react";
 
+import { startThreadVmConnections } from "./boat/connectThreadVms";
 import { startBackgroundThreadAnnouncements } from "./components/BackgroundThreadAnnouncer";
 import { startHostFreezeToasts } from "./components/HostFreezeToastCoordinator";
 import { startLegacyThreadMigrationToast } from "./components/LegacyThreadMigrationToast";
@@ -32,6 +33,7 @@ function AppNotifications({ router }: { readonly router: AppRouter }) {
       installCommandPaletteCommands(router, { messages: m }),
       startBackgroundThreadAnnouncements(appAtomRegistry, router, m),
       startHostFreezeToasts(m),
+      startThreadVmConnections(),
       startLegacyThreadMigrationToast(m),
       startPermissionUpdateNotices(router, m),
       startGuideRunNotifications(appAtomRegistry, router, m),

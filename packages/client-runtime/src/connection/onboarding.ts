@@ -173,6 +173,7 @@ const preparePairingRegistration = Effect.fn(
       label: descriptor.label,
       httpBaseUrl: target.httpBaseUrl,
       wsBaseUrl: target.wsBaseUrl,
+      ...(descriptor.capabilities.threadMachine === true ? { threadMachine: true } : {}),
     }),
   };
   // The registry checks again under its lease; this early check keeps a refused code unspent.
@@ -473,6 +474,7 @@ export const prepareBearerConnectionUpdate = Effect.fn(
       ...(entry.profile.value.pairedOver === undefined
         ? {}
         : { pairedOver: entry.profile.value.pairedOver }),
+      ...(entry.profile.value.threadMachine === undefined ? {} : { threadMachine: true }),
     }),
     credential: credential.value,
   });

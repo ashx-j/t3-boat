@@ -175,7 +175,9 @@ Proposed:
 - The app makes up the environment id of a VM when the user picks Cloud, and the VM takes that id
   before T3 first starts there. The app and the user's machine then know which server to expect. The
   id is also Boat's idempotency key, so a repeated request finds the same VM with nothing stored on
-  the machine.
+  the machine. The app derives the id from the draft and its project, so a second window asks for
+  the same VM without having seen the first one. Only a VM that broke gets a new id, because Boat
+  would answer the old id with the broken VM.
 - Starting a VM, watching it and pairing with it are separate calls to the user's machine. A start
   returns at once and a subscription reports the progress, so a dropped connection loses nothing.
   A pairing link is made only when a client asks for one. The same call later serves a second
@@ -194,6 +196,12 @@ Proposed:
   machine list, where one entry per thread would bury the user's own machines. The VM announces
   this with a capability, and the client remembers it, so a VM that sleeps stays hidden after a
   reload. No new thread, load balancing or settings change for all machines picks a VM either.
+- A VM's project belongs to the user's project it was started from, which has the same id, in every
+  grouping mode. A VM whose project is gone from the user's machines keeps a group of its own, so
+  its thread stays reachable.
+- The Usage page leaves out the tokens that threads used on VMs, because it adds up machines.
+- Every client connected to the machine that started a VM pairs with it by itself once it is ready,
+  also when an agent or another client started it. Its thread would stay invisible otherwise.
 - An agent that starts a cloud thread gets the thread, never the pairing code. A pairing code
   gives its holder a terminal on the VM.
 - Only an agent with full access can start a cloud thread, also when an administrator allows less
@@ -303,6 +311,21 @@ Proposed:
 - Attachments and unpushed work take the first way.
 - Until the user's machine can do this, the app itself waits for the VM. A draft that was not
   delivered keeps its text.
+- Only the open draft sends. Leaving it cancels a waiting send and says so, because nothing outside
+  the draft's page can finish the send before the user's machine can do it.
+- A cloud draft stays on the user's machine until its VM is ready, so writing, attaching and picking
+  another machine work as before. It always starts in a new worktree. Its base is the branch the
+  user picked, or the repository's default branch.
+- The draft remembers the branch of its first start and repeats it. A branch that the user picks
+  later becomes the base on the same VM, because the VM has all of them. Only a branch that the VM
+  lacks gets a new VM.
+- A draft that is open on a VM that fell asleep leaves it asleep. The send wakes it. An open draft
+  would otherwise start the VM again after every idle stop.
+- A VM signs in to Claude and Codex only. Picking Cloud with another agent chosen switches the draft
+  to the user's Claude or Codex model at once, where the user sees it, and the other agents cannot
+  be picked. If the VM lacks the exact model, the draft moves with the VM's default and a waiting
+  send is cancelled. A message never goes to a model that the user did not see.
+- A message with a pasted key does not go to a VM. The key is saved on the machine it was pasted on.
 
 ## Sleep and wake
 
@@ -614,6 +637,23 @@ A seventh round on 2026-12-26 set up a template from T3 Code's Cloud page on Boa
 - With the sign-in that Boat puts on a VM, a fork could read its own sandbox and move its auto-stop.
 - A fork without a request skipped the service with the result `exec-condition` and had no
   `environment-id`.
+
+An eighth round on 2026-12-27 ran the whole flow from the web app on Boat 3 times, with release
+`0.1.18-boat.1.rc.2`, a small public repository and Haiku. It used 14 minutes of `small` VM time.
+
+- "Set up again" on the Cloud page replaced the template in 47 seconds. The old one was deleted only
+  after the new one was ready.
+- The VM starts at the first letter of the message. With the send 6 seconds later, the message went
+  out 22 seconds after the send, and the agent had committed its change after 56.
+- The service had been skipped on each fork, and exec started it. T3 answered 5 seconds later, and
+  the clone was done after 10.
+- In the first run the message stayed in the composer. The app did not know yet what it may do on
+  the VM, and T3's composer then drops a send without a word. The fake answers too fast to show it.
+- A thread VM has no Git name and address, so the agent commits as itself.
+- Boat serves `/home` through a file system of its own while it restores a disk, and swaps in the
+  real one about 15 seconds after the start. T3 logs once that its ownership lock was replaced. That
+  is a false alarm. Boat keeps SQLite's database files on the first file system for programs that
+  have them open and for new ones alike, so 2 programs see the same database.
 
 ### From Boat's docs, not tested
 

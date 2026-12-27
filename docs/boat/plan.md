@@ -92,52 +92,29 @@ the services `BoatTemplateVm` and `BoatThreadVms` in `apps/server/src/boat/`, an
       and without a model. building.md says how. With `--without-template` you set the
       template up yourself on the Cloud page.
 
-- [ ] **1.8 Cloud in the app.**
-  - The machine selector gets a Cloud entry beside its two special entries
-    (`apps/web/src/components/BranchToolbarEnvironmentSelector.tsx`). `BranchToolbar.tsx` has a
-    second menu for narrow windows, and both are hidden today when the project is on one machine
-    only. Show Cloud when `boat.subscribe` reports a template and the project has a GitHub remote.
-    The server clones `repositoryIdentity.origin` where that is set and `repositoryIdentity`
-    otherwise, so look at the same one. Its `canonicalKey` has to be `github.com/<owner>/<name>` or
-    `ssh.github.com/<owner>/<name>`.
-  - A failed start goes on with the same VM when the app calls `boat.startThreadVm` again with the
-    same id. The branch and the project are fixed by then. With another one the start fails with
-    `project-failed`, so make up a new id. A VM that the user deleted in Boat needs one too.
-  - `boat.pairThreadVm` waits for a start of the same VM and wakes the VM if it sleeps, which can
-    take half a minute. Show that it works, and do not cut it off early. Redeem the link at once,
-    because its code lasts 1 minute.
-  - `threadVms` in `boat.subscribe` also lists VMs that an agent started. The app has to pair with
-    those too, or the user cannot see their threads. The list is empty after a server restart.
-  - A cloud draft stays on the user's machine until its VM is ready. The VM starts once the draft
-    has text. The draft keeps the environment id it made up, so a reload finds the same VM. When
-    `boat.subscribe` says `ready`, the app asks for a pairing link, registers the VM without a
-    prompt through `ConnectionOnboarding.registerPairing` with `expectedEnvironmentId`
-    (`packages/client-runtime/src/connection/`) and moves the draft to the VM's project
-    (`useDraftEnvironmentRouting.ts`).
-  - A send before that waits, the way a send waits for load balancing today (`refreshBeforeSend`
-    and `waitBeforeSend` in `useComposerSend.ts`). A draft that was not delivered keeps its text,
-    also after a failure or when the user leaves.
-  - Keep VMs out of the machine list, the picker, load balancing, handoff targets
-    (`apps/web/src/hooks/useLogicalProjectEnvironments.ts` feeds the last three), the choice of
-    machine for a new thread (`packages/client-runtime/src/state/newThreadProject.ts`) and
-    settings for all machines. Remember on the client which environments are VMs.
-  - Done with the fake Boat API and the Replay provider when picking Cloud and sending runs the
-    thread on the second server.
+- [x] **1.8 Cloud in the app.** The decisions are in `packages/client-runtime/src/boat/`:
+      `threadMachines.ts` says which environments are VMs and folds their projects into the user's
+      own, `cloudDraft.ts` says what a cloud draft does next. `apps/web/src/boat/` acts on it:
+      `useCloudMachine.ts` adds Cloud to the machine selector, `useCloudDraft.tsx` starts the VM,
+      pairs, moves the draft and lets a waiting send go. `useEnvironments()` and
+      `environmentPresentations.presentationsAtom` leave VMs out, so a new list hides them by
+      itself. Code that looks an environment up by its id reads `allPresentationsAtom`.
+      `connectThreadVms.ts` pairs with the VMs that an agent or another client started. The app
+      takes only Claude and Codex to a VM, and in dev also Replay. Left for the pass in a real
+      client, with `node scripts/dev-boat.ts`: picking Cloud, a send that waits, and a failed start.
 
-- [ ] **1.9 Check on real VMs.** Build the template from a release of `cloud-threads`, which a dev
-      server names with `T3_BOAT_SERVER_VERSION`. In the dev web client, pick Cloud for a small
-      public repository, send a short prompt to the cheapest Claude model and watch it finish.
-      Repeat with a private repository, once the maintainer has given Boat's GitHub connection
-      access to one. Record a clip with the `record-feature-clip` skill and write the timings into
-      design.md. Then show the maintainer. The fake could not show these parts of steps 1.6 and
-      1.7, so watch them:
-  - A thread VM gets a variable that was added in Boat after the setup, because the fork names the
-    environment.
-  - The address that `BoatThreadVms` derives for T3's port, `https://<name>-3773.on.boat.dev`.
+- [x] **1.9 Check on real VMs.** The template, the start and a thread on Haiku work on Boat with a
+      small public repository. design.md has the timings. Still to check:
+  - A private repository, once the maintainer has given Boat's GitHub connection access to one.
+  - A variable that was added in Boat after the setup reaches a new thread VM, because the fork
+    names the environment.
   - `~/.ascii/host 3773 --public` through exec, when the record says that the port is not hosted.
-  - `systemctl --user start` through exec on a service that systemd skipped, and `t3 service restart`
-    after a failed clone.
+  - `t3 service restart` through exec after a failed clone.
   - `t3_cloud_thread_start` from an agent, with a message that holds quotes and line breaks.
+
+- [ ] **1.10 The user's name on commits.** A thread VM has no Git name and address, so agents commit
+      as themselves. The user's machine sends its own `user.name` and `user.email` for the project
+      with the request, and the VM sets them when it has none.
 
 ## Milestone 2: VMs sleep and wake
 

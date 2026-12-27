@@ -10,6 +10,7 @@ import * as Option from "effect/Option";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
 
+import { isThreadMachine } from "../boat/threadMachines.ts";
 import type { ConnectionCatalogEntry } from "../connection/catalog.ts";
 import { AVAILABLE_CONNECTION_STATE, type SupervisorConnectionState } from "../connection/model.ts";
 import {
@@ -399,9 +400,11 @@ export function createEnvironmentSummaryAtoms(input: {
         (environmentId) =>
           [
             environmentId,
-            resolveEnvironmentMachineKind(
-              get(input.presentationAtom(environmentId))?.serverConfig ?? null,
-            ),
+            isThreadMachine(get(input.catalogValueAtom).entries.get(environmentId))
+              ? ("cloud" as const)
+              : resolveEnvironmentMachineKind(
+                  get(input.presentationAtom(environmentId))?.serverConfig ?? null,
+                ),
           ] as const,
       ),
     );

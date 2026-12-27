@@ -31,6 +31,8 @@ import type { EnvironmentConnectionPhase } from "../connection/presentation.ts";
 export interface EnvironmentProject extends OrchestrationProjectShell {
   readonly environmentId: EnvironmentId;
   readonly isScratch?: true;
+  /** The copy of a project on the VM of a cloud thread. */
+  readonly threadMachine?: true;
 }
 
 /**
