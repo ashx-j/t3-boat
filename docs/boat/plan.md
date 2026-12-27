@@ -129,22 +129,11 @@ the app says "asleep" in between.
       `boat.wakeThreadVm` wakes one. A server with the key also wakes VMs whose timer is due.
       `node scripts/dev-boat.ts <new folder> --idle-seconds 30` shows a VM that sleeps.
 
-- [ ] **2.4 Asleep in the app.**
-  - A cloud thread whose VM is stopped shows as asleep, not as reconnecting. `boat.readThreadVms`
-    needs no VM and has every VM on the account. A VM that is missing there was deleted,
-    or Boat has not made it yet, and then `boat.subscribe` has it. When the call fails, Boat could
-    not be asked, and the VM's state is unknown.
-  - A wake of a `failed` VM can lose data, so only an explicit choice of the user may start it.
-    `boat.pairThreadVm` and `boat.startThreadVm` resume such a VM too.
-  - `boat.wakeThreadVm` returns once T3 answers on the VM. That can take 25 seconds after a cold
-    wake, and up to 8 minutes more when it comes during a stop that Boat does not take back. Calls
-    for one VM join, and a wake goes on when the client leaves.
-  - While a VM stops, it holds a sent message without an answer. The client must keep the message
-    and send it again with the same command id, as it does after a lost connection.
-  - Opening the thread or sending wakes the VM through the user's server. The client then
-    reconnects at once with `EnvironmentRegistry.retryNow`.
-  - Build this as two changes with no Boat names in them: a machine can be asleep, and a machine
-    can say how to wake it. Both are meant for upstream later.
+- [x] **2.4 Asleep in the app.** `connection/machineSleep.ts` in `packages/client-runtime` asks about
+      machines whose connection is gone and wakes them on request. `boat/threadVmSleep.ts` tells it
+      how to do both for cloud VMs, and `apps/web/src/components/machineSleep.tsx` shows it. The
+      supervisor does not retry a machine that rests. `awaitSession` in `operations/commands.ts`
+      wakes a machine before a send. design.md has the rules.
 
 - [ ] **2.5 Check on real VMs.** Set `T3_BOAT_IDLE_STOP_SECONDS`, `T3_BOAT_WAITING_STOP_SECONDS`,
       `T3_BOAT_SILENT_STOP_SECONDS` and `T3_BOAT_AUTO_STOP_SECONDS` in the fork request to shorten
@@ -218,6 +207,8 @@ Each gets its steps when its turn comes. This is what is known now.
 
 A finished cloud thread can be read while its VM is off.
 
+- The copy also has to show the thread on a client that never paired with its VM. Today such a
+  thread is missing there until the VM is awake, because pairing would wake it.
 - No server keeps a copy of another server's thread today. `PeerThreadRelay` stores nothing.
 - The existing move does not fit as it is. The VM would have to connect to the user's machine,
   which fails behind a home router. It always starts a new agent turn on the destination. It

@@ -37,7 +37,7 @@ import {
   useQuestionAttachmentPreparation,
 } from "../../questionAttachments";
 import type { AssistantCitation } from "@t3tools/contracts/assistantCitations";
-import { AuthOrchestrationOperateScope, AuthProvidersManageScope } from "@t3tools/contracts/auth";
+import { AuthProvidersManageScope } from "@t3tools/contracts/auth";
 import type {
   EnvironmentId,
   ProjectId,
@@ -377,11 +377,11 @@ import type { TimelineScrollKey } from "./pageScrollController";
 import { usePanelAnimationSettings } from "../../panelAnimations";
 import { readHostEnvironmentId } from "../../state/primaryEnvironment";
 import {
-  readEnvironmentScope,
   readPreparedConnection,
   useEnvironmentScope,
   usePreparedConnection,
 } from "../../state/session";
+import { readCanOperateThreads } from "../../state/threadPermission";
 import type { ReviewCommentContext } from "../../reviewCommentContext";
 import { useComposerRestingTransition } from "./useComposerRestingTransition";
 import {
@@ -3110,7 +3110,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     if (
       (activePendingProgress?.isLastQuestion && otherQuestionVoiceActive) ||
       submissionBlocked ||
-      !readEnvironmentScope(environmentId, AuthOrchestrationOperateScope)
+      !readCanOperateThreads(environmentId)
     ) {
       event?.preventDefault();
       return false;
@@ -3287,7 +3287,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   const saveCitationDraftToPromptStable = useStableCallback(saveCitationDraftToPrompt);
   const compactThreadContext = () => {
     if (
-      !readEnvironmentScope(environmentId, AuthOrchestrationOperateScope) ||
+      !readCanOperateThreads(environmentId) ||
       compactDisabled ||
       noProviderAvailable ||
       activePendingApproval !== null ||

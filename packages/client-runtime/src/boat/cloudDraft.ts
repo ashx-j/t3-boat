@@ -129,10 +129,6 @@ export interface CloudDraftInput {
   readonly machineConnected: boolean;
   /** The VM's project has arrived and its agents have reported whether they are ready. */
   readonly projectReady: boolean;
-  /** This client has paired with the VM before. */
-  readonly known: boolean;
-  /** A send waits for the VM. */
-  readonly held: boolean;
   /** The draft already lives on the VM. */
   readonly moved: boolean;
   readonly failure: CloudDraftFailure | null;
@@ -140,8 +136,9 @@ export interface CloudDraftInput {
 
 /** What to do next for a cloud draft. The caller acts on `start`, `connect` and `move`, once each. */
 export function cloudDraftStep(input: CloudDraftInput): CloudDraftStep {
-  if (input.moved && input.machineConnected) return { step: "ready" };
-  if (!input.moved && input.hasSecuredKey) {
+  // From here on the draft is like any thread on a VM, and a send wakes the VM.
+  if (input.moved) return { step: "ready" };
+  if (input.hasSecuredKey) {
     return { step: "failed", failure: { reason: "secured-key" } };
   }
   if (input.failure !== null) return { step: "failed", failure: input.failure };
@@ -150,8 +147,6 @@ export function cloudDraftStep(input: CloudDraftInput): CloudDraftStep {
   }
   if (!input.hasContent) return { step: "idle" };
   if (!input.hostConnected) return { step: "waiting", for: "host" };
-  // Such a VM fell asleep. Only a send wakes it, or an open draft would keep it running.
-  if (input.known && !input.held) return { step: "waiting", for: "connecting" };
   if (input.vm === undefined) return { step: "waiting", for: "starting" };
   if (input.vm === null) {
     return input.started ? { step: "waiting", for: "starting" } : { step: "start" };

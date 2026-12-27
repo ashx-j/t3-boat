@@ -71,13 +71,9 @@ export function createBoatEnvironmentAtoms<R, E>(
       tag: WS_METHODS.boatDiscardSend,
     }),
     /** Which thread VMs sleep. A failure means that Boat could not be asked, not that they do. */
-    threadVms: createEnvironmentRpcQueryAtomFamily(runtime, {
-      label: "environment-data:boat:thread-vms",
+    readThreadVms: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:boat:read-thread-vms",
       tag: WS_METHODS.boatReadThreadVms,
-    }),
-    wakeThreadVm: createEnvironmentRpcCommand(runtime, {
-      label: "environment-data:boat:wake-thread-vm",
-      tag: WS_METHODS.boatWakeThreadVm,
     }),
   };
 }

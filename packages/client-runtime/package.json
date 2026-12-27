@@ -165,6 +165,8 @@
     "./state/boat": "./src/state/boat.ts",
     "./boat/cloud-draft": "./src/boat/cloudDraft.ts",
     "./boat/thread-machines": "./src/boat/threadMachines.ts",
+    "./boat/thread-vm-sleep": "./src/boat/threadVmSleep.ts",
+    "./state/machine-sleep": "./src/state/machineSleep.ts",
     "./state/device": "./src/state/device.ts",
     "./state/deviceHubAccess": "./src/state/deviceHubAccess.ts",
     "./state/previewTunnel": "./src/state/previewTunnel.ts",

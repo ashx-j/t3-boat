@@ -201,7 +201,10 @@ Proposed:
   its thread stays reachable.
 - The Usage page leaves out the tokens that threads used on VMs, because it adds up machines.
 - Every client connected to the machine that started a VM pairs with it by itself once it is ready,
-  also when an agent or another client started it. Its thread would stay invisible otherwise.
+  also when an agent or another client started it. Pairing wakes a VM, so a client pairs only with
+  one that is awake, or a new device would start every VM the user has. It asks once a minute while
+  the app is visible. A VM that sleeps when a client first sees it therefore has no thread there
+  until it wakes. Milestone 4 closes that gap with a copy on the user's machine.
 - An agent that starts a cloud thread gets the thread, never the pairing code. A pairing code
   gives its holder a terminal on the VM.
 - Only an agent with full access can start a cloud thread, also when an administrator allows less
@@ -361,8 +364,8 @@ Proposed:
 - The draft remembers the branch of its first start and repeats it. A branch that the user picks
   later becomes the base on the same VM, because the VM has all of them. Only a branch that the VM
   lacks gets a new VM.
-- A draft that is open on a VM that fell asleep leaves it asleep. The send wakes it. An open draft
-  would otherwise start the VM again after every idle stop.
+- A draft on a VM that fell asleep follows the same rules as a thread: opening it, typing in it and
+  sending it wake the VM, and leaving it open does not.
 - A VM signs in to Claude and Codex only. Picking Cloud with another agent chosen switches the draft
   to the user's Claude or Codex model at once, where the user sees it, and the other agents cannot
   be picked. If the VM lacks the exact model, the draft moves with the VM's default and a waiting
@@ -439,6 +442,29 @@ Proposed:
 - A sleeping VM does not answer, so a client asks a machine with the key, and that machine asks
   Boat. One list of all thread VMs answers for every VM, and calls within 3 seconds share it. When
   Boat cannot be asked, the call fails, so nobody takes that for a sleeping VM.
+- The app wakes a VM only for something the user did: opening its thread on a visible page, typing
+  in the composer, sending, answering, or the Wake button. An open tab, a reconnect or a timer would
+  start the VM again after every idle stop.
+- A VM in `failed` wakes only from the Wake button, after the thread has said what that can lose. A
+  message to it goes back to the composer.
+- A request that finds the VM already on still calls the wake, because Boat also counts a VM as on
+  while it boots. The thread says "Waking" until the client is connected, for up to 30 seconds after
+  the wake.
+- A VM's answer on what this client may do needs a connection. On a fresh page the app lets the user
+  write to a sleeping VM unless it has refused before, and the server decides after the wake.
+- The app asks 1 second after a VM's connection is gone, once for all of them, and then less and
+  less often, down to once a minute. It asks only while the app is visible or the user waits for a
+  VM, and never while all VMs are connected. It does not try to connect to a VM that rests.
+- A stopping VM holds a message without an answer, so the app waits up to 12 minutes for it instead
+  of 1. When the connection ends, the app wakes the VM and sends the message again with the same
+  command id. Answers and approvals do the same. A message that was never sent goes back to the
+  composer when the wake fails. One that may have arrived waits for the user to try again. Its draft
+  stays saved until the VM confirms, so a reload keeps the text.
+- A VM that no reachable machine finds in Boat's list counts as gone, until another of the user's
+  machines connects and is asked too. This assumes that all of the user's machines use one Boat
+  account.
+- In the sidebar, "Asleep" stands in for Working and the connection states only. A thread that needs
+  the user, failed or finished says so while its VM sleeps.
 - Any machine with the key wakes the VM through Boat, and the client then reconnects on the same
   address. Opening a pairing link and repeating a start wake the VM in the same way.
 - A wake sends no length for the auto-stop. Boat then counts the length it has stored, which is the
@@ -536,9 +562,10 @@ Proposed:
 ## Upstream
 
 Any sandbox that sleeps needs two small changes in T3 Code, and both are planned as PRs to
-upstream. A machine can be asleep. Today the app says a stopped machine "is reconnecting" and
+upstream. A machine can be asleep. Upstream says a stopped machine "is reconnecting" and
 then that it "did not answer", with a "Retry now" button, while the thread's working timer keeps
-counting. A machine can say how to wake it, and T3 does that before it sends a message.
+counting. A machine can say how to wake it, and T3 does that before it sends a message. This fork
+has both in `packages/client-runtime/src/connection/machineSleep.ts`, without Boat in them.
 
 Upstream closes feature PRs from outside its team unless a maintainer asks for one, so a PR for
 either change needs a yes in a discussion first. That discussion is drafted and not posted.
@@ -786,7 +813,7 @@ Read on 2026-12-26 in T3 Code's main branch.
 - A VM that stops itself: which boot id and wall clock its server sees after each kind of wake, and
   whether Boat reports the finished stop to it. This was only run against the fake Boat, which
   cannot freeze a process.
-- "Retry now" after a cold wake, and answering a question while the VM is asleep.
+- Answering a question while the VM is asleep.
 - Why the T3 service restarted once right after a fork.
 - A wake within 10 minutes that lands on a different machine. Boat says it usually returns the
   same one, so T3 has to handle the cold case every time.
