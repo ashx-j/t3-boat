@@ -437,7 +437,7 @@ it.effect("a look deletes the VM of a build that a restart cut short, and starts
 
 const STUBS = {
   sudo: `[ "$2" != tee ] || cat >"$HOME/policy.json"`,
-  claude: "exit 0",
+  claude: "echo from Boat",
   codex: "exit 0",
   // Answers the check of the release, and downloads an installer that installs the `t3` below.
   curl: `case "$*" in *http_code*) printf 200 ;; *) cp "$STUBS/installer" "\${@: -1}" ;; esac`,
@@ -552,6 +552,26 @@ it.layer(NodeServices.layer)("setUpTemplate.raw.sh", (it) => {
         const policy = yield* readManagedPolicyFile(`${home}/policy.json`);
         assert.deepStrictEqual(policy?.limits, { connect: false });
       }),
+  );
+
+  it.effect("starts Boat's Claude and the user's Codex when T3's PATH has others", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const { home } = yield* setUp();
+      yield* fs.makeDirectory(`${home}/other`);
+      const start = Effect.fnUntraced(function* (agent: string) {
+        yield* fs.writeFileString(`${home}/other/${agent}`, "#!/bin/sh\necho other\n", {
+          mode: 0o755,
+        });
+        const { stdout } = yield* runBash(["-c", `"$HOME/.t3/boat/${agent}"`], {
+          HOME: home,
+          PATH: `${home}/other:/usr/bin:/bin`,
+        });
+        return stdout.trim();
+      });
+      assert.strictEqual(yield* start("claude"), "from Boat");
+      assert.strictEqual(yield* start("codex"), "other");
+    }),
   );
 
   it.effect("the last look finds what setup commands broke", () =>
