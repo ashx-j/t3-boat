@@ -8,6 +8,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
 
+import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as PeerClientPairing from "../peer/PeerClientPairing.ts";
 import * as PeerLinks from "../peer/PeerLinks.ts";
 import * as BoatThreadCopies from "./BoatThreadCopies.ts";
@@ -27,6 +28,7 @@ const layerNames = Layer.effect(
     const links = yield* PeerLinks.PeerLinks;
     const vms = yield* BoatThreadVms.BoatThreadVms;
     const copies = yield* BoatThreadCopies.BoatThreadCopies;
+    const ownId = yield* (yield* ServerEnvironment.ServerEnvironment).getEnvironmentId;
     return PeerLinks.PeerLinks.of({
       ...links,
       names: Effect.gen(function* () {
@@ -38,7 +40,9 @@ const layerNames = Layer.effect(
           ...(listed?.sandboxes.keys() ?? []),
           ...(yield* copies.read).copies.map(({ environmentId }) => environmentId),
         ]);
-        for (const { environmentId } of linked) ids.delete(environmentId);
+        // Also an expired link says that the id belongs to one of the user's machines.
+        for (const { environmentId } of yield* links.stored) ids.delete(environmentId);
+        ids.delete(ownId);
         return [
           ...linked,
           ...Array.from(ids, (id) => ({

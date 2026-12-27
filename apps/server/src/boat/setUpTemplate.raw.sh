@@ -40,6 +40,11 @@ sudo -n touch /etc/boat-exact-stop || fail "The VM did not allow a change to its
 # The user's services then start at boot, before anybody signs in.
 sudo -n loginctl enable-linger "$(id -un)" || fail "The VM could not turn on background services."
 
+# T3 Connect is for the user's own machines. This turns it off for the server and the command line.
+policy='{ "schemaVersion": 1, "organization": "Cloud", "limits": { "connect": false } }'
+{ sudo -n mkdir -p /etc/t3code && sudo -n tee /etc/t3code/policy.json <<<"$policy" >/dev/null; } ||
+  fail "The VM could not turn off T3 Connect."
+
 # --- The service starts only on a fork that was made for a thread ---
 
 # The user's services were turned on a moment ago and may still be starting.

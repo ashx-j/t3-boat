@@ -330,7 +330,7 @@ const makeWorld = Effect.gen(function* () {
     Layer.provide(Layer.succeed(BoatApi.BoatApi, boat)),
     Layer.provide(Layer.succeed(BoatThreadVms.BoatThreadVms, vms)),
     Layer.provide(Layer.succeed(PeerLinks.PeerLinks, links)),
-    Layer.provide(
+    Layer.provideMerge(
       Layer.succeed(ServerEnvironment.ServerEnvironment, {
         getEnvironmentId: Effect.succeed(HOME),
         getDescriptor: notHere,
@@ -773,7 +773,7 @@ it.layer(Layer.merge(NodeServices.layer, NodeCryptoLayer.layer))("BoatThreadCopi
     "names a VM as a link would, and gives its code only to a client that has the same",
     () =>
       Effect.gen(function* () {
-        const { layerServer, links, stop, vms } = yield* makeWorld;
+        const { layerServer, links, stop, vms, world } = yield* makeWorld;
         const laptop = { environmentId: EnvironmentId.make("laptop"), label: "Laptop" };
         const throughLink = () =>
           Effect.fail(new PeerLinkError({ reason: "unknown_link", message: "Asked the link." }));
@@ -797,7 +797,9 @@ it.layer(Layer.merge(NodeServices.layer, NodeCryptoLayer.layer))("BoatThreadCopi
           Layer.provideMerge(layerServer),
         );
         yield* Effect.gen(function* () {
-          yield* stop("vm-1", "text");
+          // The link to it has expired, so `names` lacks it.
+          world.links.set("desktop", "https://desktop.example");
+          for (const name of ["desktop", "home", "vm-1"]) yield* stop(name, name);
           yield* awaitCopy(isCurrent);
           assert.deepStrictEqual(yield* (yield* PeerLinks.PeerLinks).names, [
             laptop,

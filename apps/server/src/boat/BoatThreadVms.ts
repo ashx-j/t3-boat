@@ -352,15 +352,20 @@ const make = Effect.gen(function* () {
     Config.map((minutes) => Math.ceil(minutes * 60)),
   );
 
-  /** Labels alone do not make a thread VM, because any sandbox of the account can change its own. */
+  /**
+   * Labels alone do not make a thread VM, because any sandbox of the account can change its own. The
+   * variable proves that the VM was made for the environment that its label names.
+   */
   const listThreadVms = (wanted: Readonly<Record<string, string>>) =>
     boat.listSandboxes({ ...wanted, [BOAT_LABEL.role]: "thread" }).pipe(
       Effect.mapError(fromBoat),
       Effect.flatMap((sandboxes) =>
         sandboxes.some(({ variables }) => variables === null)
           ? Effect.fail(unexpectedAnswer())
-          : Effect.succeed(
-              sandboxes.filter(({ variables }) => variables?.includes(THREAD_VM_REQUEST_VARIABLE)),
+          : Effect.filter(sandboxes, ({ labels, variables }) =>
+              idVariable(EnvironmentId.make(labels[BOAT_LABEL.environment] ?? "")).pipe(
+                Effect.map((own) => variables?.includes(own) === true),
+              ),
             ),
       ),
     );

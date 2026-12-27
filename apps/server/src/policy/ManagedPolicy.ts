@@ -27,7 +27,6 @@ import {
   resolveRemotePolicy,
 } from "@t3tools/shared/managedPolicyFile";
 
-import { threadVmPolicy } from "../boat/threadVmPolicy.ts";
 import { telemetryChannel } from "../config.ts";
 import * as ManagedLimits from "./managedLimits.ts";
 import * as ManagedProviders from "./managedProviders.ts";
@@ -111,9 +110,7 @@ export const fromDocument = Effect.fn("ManagedPolicy.fromDocument")(function* (
   path: string,
   input: ManagedPolicyDocument | undefined,
 ) {
-  const document = yield* threadVmPolicy(
-    input === undefined ? undefined : withRetiredSettings(input),
-  );
+  const document = input === undefined ? undefined : withRetiredSettings(input);
   if (document === undefined) {
     return ManagedPolicy.of({
       path,
