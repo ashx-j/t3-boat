@@ -14,7 +14,12 @@ import * as TestClock from "effect/testing/TestClock";
 import type { PendingThreadTriages } from "../platform/threadTriageOutboxStore.ts";
 import { EMPTY_SHELL_STATE, type EnvironmentShellState } from "../state/environmentShells.ts";
 import { v2ThreadShell } from "../state/orchestrationV2TestFixtures.ts";
-import { applyQueuedTriages, makeThreadTriageOutbox } from "../state/threadTriageOutbox.ts";
+import {
+  applyQueuedTriages,
+  makeThreadTriageOutbox,
+  replacesTriage,
+  type TriageType,
+} from "../state/threadTriageOutbox.ts";
 import { withThreadCopy } from "./threadCopies.ts";
 
 const environmentId = EnvironmentId.make("cloud-thread");
@@ -115,6 +120,24 @@ const setUp = Effect.gen(function* () {
         .queueWhenOffline(thread, { type: "settle" }, wakes, from)
         .pipe(Effect.andThen(untilQueued(1))),
     unsettle: (from: ReturnType<typeof away>) => outbox.cancelQueued(thread, "settle", wakes, from),
+    act: (
+      action: TriageType,
+      send: Effect.Effect<{ readonly sequence: number }>,
+      from: ReturnType<typeof away>,
+    ) => {
+      switch (action) {
+        case "settle":
+          return outbox.queueWhenOffline(thread, { type: action }, send, from);
+        case "snooze": {
+          const snoozedUntil = "2026-01-03T00:00:00.000Z";
+          return outbox.queueWhenOffline(thread, { type: action, snoozedUntil }, send, from);
+        }
+        case "unsettle":
+          return outbox.cancelQueued(thread, "settle", send, from);
+        case "unsnooze":
+          return outbox.cancelQueued(thread, "snooze", send, from);
+      }
+    },
     untilQueued,
     shows: (row: OrchestrationV2ThreadShell) =>
       SubscriptionRef.get(queued).pipe(
@@ -171,6 +194,47 @@ describe("where the user lists a finished thread while its VM sleeps", () => {
       expect(yield* shows(settled.thread)).toBe("active");
       yield* connects({ ...finished, settledOverride: "settled", settledAt: at("02:05") });
       expect(sent).toEqual(["unsettle"]);
+    }),
+  );
+
+  it.effect.each([
+    { waits: "settle", next: "snooze" },
+    { waits: "settle", next: "unsnooze" },
+    { waits: "unsettle", next: "snooze" },
+    { waits: "unsettle", next: "unsnooze" },
+    { waits: "snooze", next: "unsettle" },
+    { waits: "unsnooze", next: "unsettle" },
+  ] as const)("gets $waits before $next, which woke it", ({ next, waits }) =>
+    Effect.gen(function* () {
+      const { act, sent, untilQueued } = yield* setUp;
+      const from = away(null, {
+        settledAt: "2026-01-01T02:05:00.000Z",
+        snoozedUntil: "2026-01-02T00:00:00.000Z",
+      });
+      yield* act(waits, Effect.die("must not wake the VM"), from);
+      yield* untilQueued(1);
+      expect(replacesTriage(next, waits)).toBe(false);
+      yield* act(
+        next,
+        Effect.sync(() => ({ sequence: sent.push(next) })),
+        from,
+      );
+      yield* untilQueued(0);
+      expect(sent).toEqual([waits, next]);
+    }),
+  );
+
+  it.effect("does not get a settle from before its last run when a snooze wakes it", () =>
+    Effect.gen(function* () {
+      const { act, sent, settle, untilQueued } = yield* setUp;
+      yield* settle(away(null));
+      yield* act(
+        "snooze",
+        Effect.sync(() => ({ sequence: sent.push("snooze") })),
+        away(null, { endedAt: "2026-01-01T02:30:00.000Z", savedAt: "2026-01-01T02:40:00.000Z" }),
+      );
+      yield* untilQueued(0);
+      expect(sent).toEqual(["snooze"]);
     }),
   );
 });

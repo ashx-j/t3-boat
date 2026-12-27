@@ -79,7 +79,7 @@ import { useClientSettings } from "./useSettings";
 import * as ThreadUndo from "@t3tools/client-runtime/state/thread-undo";
 import { showThreadUndoNotice } from "./showThreadUndoNotice";
 import { useAtomCommand } from "../state/use-atom-command";
-import { threadTriagePermitted, useOrchestrationCommand } from "../state/use-orchestration-command";
+import { triageGranted, useOrchestrationCommand } from "../state/use-orchestration-command";
 import { useAtomQueryRunner } from "../state/use-atom-query-runner";
 
 export class ThreadArchiveBlockedError extends Schema.TaggedError<ThreadArchiveBlockedError>()(
@@ -354,7 +354,7 @@ export function canTurnThreadIntoProject(threadRef: ScopedThreadRef): boolean {
 }
 
 function threadOperationFailure(target: ScopedThreadRef, m: M) {
-  return readCanChangeThread(target.environmentId)
+  return readCanChangeThread(target)
     ? null
     : AsyncResult.failure(
         Cause.fail(
@@ -387,12 +387,12 @@ export function useThreadActions() {
   const settleThreadMutation = useOrchestrationCommand(
     threadEnvironment.settle,
     { reportFailure: false },
-    threadTriagePermitted,
+    triageGranted,
   );
   const unsettleThreadMutation = useOrchestrationCommand(
     threadEnvironment.unsettle,
     { reportFailure: false },
-    threadTriagePermitted,
+    triageGranted,
   );
   const pinThreadMutation = useOrchestrationCommand(threadEnvironment.pin, {
     reportFailure: false,
@@ -412,12 +412,12 @@ export function useThreadActions() {
   const snoozeThreadMutation = useOrchestrationCommand(
     threadEnvironment.snooze,
     { reportFailure: false },
-    threadTriagePermitted,
+    triageGranted,
   );
   const unsnoozeThreadMutation = useOrchestrationCommand(
     threadEnvironment.unsnooze,
     { reportFailure: false },
-    threadTriagePermitted,
+    triageGranted,
   );
   const markThreadUnread = useMarkThreadUnread();
   const createProjectFromThread = useAtomCommand(projectEnvironment.createFromThread, {

@@ -2,7 +2,6 @@ import { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
 import {
   BoatDeleteThreadError,
   BoatThreadVmError,
-  type BoatCloudState,
   type BoatDeleteThreadResult,
   type BoatPairThreadVmInput,
   type BoatPairThreadVmResult,
@@ -232,13 +231,23 @@ export function powerOf(sandbox: BoatApi.BoatSandbox): BoatThreadVmPower["power"
   return sandbox.state === "archived" ? "asleep" : "awake";
 }
 
-/** The VMs that may have lost what they wrote last. */
-export const forcedStopsOf = (onBoat: ThreadVmsOnBoat | null): BoatCloudState["forcedStops"] =>
-  [...(onBoat?.sandboxes ?? [])].flatMap(([environmentId, { stop }]) =>
-    stop?.forced === true
-      ? [{ environmentId: EnvironmentId.make(environmentId), stopId: stop.id }]
-      : [],
-  );
+/** An ordinary stop ends within 60 milliseconds after its snapshot. */
+const SNAPSHOT_GRACE_MS = Duration.toMillis("1 minute");
+
+/**
+ * An id for the VM's last stop if what the VM wrote last may be gone. Boat does not say `forced` of
+ * every stop that falls back to an older snapshot.
+ */
+export function lossyStopOf({
+  snapshotCompletedAt,
+  stop,
+  stoppedAt,
+}: Pick<BoatApi.BoatSandbox, "snapshotCompletedAt" | "stop" | "stoppedAt">): string | null {
+  if (stop?.forced === true) return stop.id;
+  if (stoppedAt === null || snapshotCompletedAt === null) return null;
+  const isLate = Date.parse(stoppedAt) - Date.parse(snapshotCompletedAt) > SNAPSHOT_GRACE_MS;
+  return isLate ? stoppedAt : null;
+}
 
 const isLabelledFor = ({ labels }: BoatApi.BoatSandbox, environmentId: EnvironmentId) =>
   labels[BOAT_LABEL.role] === "thread" && labels[BOAT_LABEL.environment] === environmentId;

@@ -77,6 +77,7 @@ const stoppedVm = (environmentId: string, stoppedAt = STOPPED_AT): BoatApi.BoatS
   subdomain: environmentId,
   archiveAfter: null,
   stoppedAt,
+  snapshotCompletedAt: stoppedAt,
   dataExpiredAt: null,
   error: null,
   stop: { id: `stop-${stoppedAt}`, status: "completed" },
@@ -388,6 +389,25 @@ const readText = Effect.gen(function* () {
   return item.kind === "snapshot" ? item.projection.thread.title : null;
 });
 
+it("counts a stop as one that lost something when Boat says so or its snapshot is old", () => {
+  const stop = { id: "stop-1", status: "completed" };
+  const lossyStopOf = (snapshotCompletedAt: string | null, forced = false) =>
+    BoatThreadVms.lossyStopOf({
+      stop: { ...stop, forced },
+      stoppedAt: "2026-12-01T10:01:00.000Z",
+      snapshotCompletedAt,
+    });
+  assert.deepStrictEqual(
+    {
+      normal: lossyStopOf("2026-12-01T10:00:59.940Z"),
+      forced: lossyStopOf("2026-12-01T10:00:59.940Z", true),
+      olderDisk: lossyStopOf("2026-12-01T09:59:59.000Z"),
+      noTime: lossyStopOf(null),
+    },
+    { normal: null, forced: "stop-1", olderDisk: "2026-12-01T10:01:00.000Z", noTime: null },
+  );
+});
+
 it("calls a copy current only when nothing says that the VM ran on", () => {
   const completed = { id: "stop-1", status: "completed", requestedAt: REQUESTED_AT };
   const manifest = { isLast: true, writtenAt: DateTime.makeUnsafe(WRITTEN_AT) };
@@ -503,7 +523,7 @@ it.layer(Layer.merge(NodeServices.layer, NodeCryptoLayer.layer))("BoatThreadCopi
       }),
   );
 
-  it.effect("keeps work that the VM has on another branch now, until GitHub has it", () =>
+  it.effect("keeps work while the VM says that it left some out, until GitHub has it", () =>
     Effect.gen(function* () {
       const { layerServer, stop, world } = yield* makeWorld;
       yield* Effect.gen(function* () {
@@ -514,15 +534,15 @@ it.layer(Layer.merge(NodeServices.layer, NodeCryptoLayer.layer))("BoatThreadCopi
         yield* awaitCopy(({ work }) => work?.state === "saved");
         world.work = null;
         const nothing = { ...SAVED_WORK, state: "none" as const, commits: 0 };
-        const leftOut = [{ reason: "other-branches" as const, count: 1, paths: [] }];
-        world.noWork = { ...nothing, leftOut };
+        const leftOut = (reason: "conflict" | "ignored") => [{ reason, count: 1, paths: ["a"] }];
+        world.noWork = { ...nothing, leftOut: leftOut("conflict") };
         yield* stop("vm-1", "second", NEXT_DAY);
         yield* awaitCopy(({ title }) => title === "second");
         const { bundlePath, isNewest } = yield* copies.takeWork(INPUT);
         assert.isFalse(isNewest);
         assert.strictEqual(yield* fs.readFileString(bundlePath), bundleOf("first"));
 
-        world.noWork = nothing;
+        world.noWork = { ...nothing, leftOut: leftOut("ignored") };
         yield* stop("vm-1", "third", THIRD_DAY);
         yield* awaitCopy(({ title }) => title === "third");
         const none = yield* Effect.flip(copies.takeWork(INPUT));
@@ -573,6 +593,40 @@ it.layer(Layer.merge(NodeServices.layer, NodeCryptoLayer.layer))("BoatThreadCopi
           assert.deepStrictEqual(yield* take, { isNewest: true, text: bundleOf("third") });
         }).pipe(Effect.provide(layerServer));
       }),
+  );
+
+  it.effect("remembers a stop that lost something after the next one, also after a restart", () =>
+    Effect.gen(function* () {
+      const { layerServer, onBoat, stop } = yield* makeWorld;
+      const awaitForcedStop = BoatThreadCopies.BoatThreadCopies.use(({ forcedStops }) =>
+        forcedStops.pipe(
+          Stream.filter((stops) => stops.length > 0),
+          Stream.runHead,
+          Effect.map(Option.getOrNull),
+        ),
+      );
+      const forcedStop = [{ environmentId: ENVIRONMENT, stopId: "forced" }];
+      yield* Effect.gen(function* () {
+        yield* SubscriptionRef.set(onBoat, {
+          at: 0,
+          environmentIds: new Set(["vm-1"]),
+          sandboxes: new Map([
+            [
+              "vm-1",
+              {
+                ...stoppedVm("vm-1"),
+                state: "idle",
+                stop: { id: "forced", status: "superseded", forced: true },
+              },
+            ],
+          ]),
+        });
+        assert.deepStrictEqual(yield* awaitForcedStop, forcedStop);
+        yield* stop("vm-1", "second", NEXT_DAY);
+        yield* awaitCopy(({ title }) => title === "second");
+      }).pipe(Effect.provide(layerServer));
+      assert.deepStrictEqual(yield* awaitForcedStop.pipe(Effect.provide(layerServer)), forcedStop);
+    }),
   );
 
   it.effect("takes a copy whose model or times it cannot read, without those", () =>

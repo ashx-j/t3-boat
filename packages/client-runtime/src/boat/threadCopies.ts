@@ -19,7 +19,7 @@ import { NO_MODEL, standInShell } from "./standInShell.ts";
 import { isThreadMachine } from "./threadMachines.ts";
 
 export interface CloudThreadCopy {
-  /** The user's machine that the page reads the copy from. */
+  /** The user's machine that has the copy. */
   readonly hostId: EnvironmentId;
   readonly copy: BoatThreadCopy;
 }
@@ -109,7 +109,17 @@ export function createThreadCopyAtoms<E>(input: {
     }),
   );
 
-  return { copiesAtom, askedAtAtom };
+  /** The connected machines that have a copy of this VM's thread, with what each of them has. */
+  const keptByAtom = Atom.family((environmentId: EnvironmentId) =>
+    Atom.make((get): ReadonlyArray<CloudThreadCopy> =>
+      get(keepersAtom).flatMap(({ copies, hostId }) => {
+        const copy = copies.find((candidate) => candidate.environmentId === environmentId);
+        return copy !== undefined && get(isConnectedAtom(hostId)) ? [{ hostId, copy }] : [];
+      }),
+    ).pipe(Atom.withEquality(sameData)),
+  );
+
+  return { copiesAtom, askedAtAtom, keptByAtom };
 }
 
 /** What the copy tells about a VM that nobody asked about since. */

@@ -354,6 +354,7 @@ export const watch = Effect.gen(function* () {
             if (refusals.has(environmentId) && !signedInAfter.has(environmentId)) {
               refusals.delete(environmentId);
               signInOnceOn.add(environmentId);
+              yield* update(environmentId, (current) => ({ ...current, wakeProblem: null }));
             }
           }
           readAt = Math.min(readAt, (yield* Clock.currentTimeMillis) + SETTLE_MS);

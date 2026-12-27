@@ -24,7 +24,13 @@ import {
   ThreadCommandQueue,
   type ThreadShellUpdate,
 } from "./threadCommandQueue.ts";
-import { applyQueuedTriages, type AwayThread, queuedThreadIds } from "./threadTriageOutbox.ts";
+import {
+  applyQueuedTriages,
+  type AwayThread,
+  queuedThreadIds,
+  replacesTriage,
+  type TriageType,
+} from "./threadTriageOutbox.ts";
 
 type Target<Input> = { readonly environmentId: EnvironmentId; readonly input: Input };
 
@@ -147,6 +153,14 @@ export function createOptimisticThreadLifecycle<R, E>(
     ),
   );
 
+  /** Whether `next` can wait on the device with what already waits for the thread. */
+  const canQueueAtom = (thread: ScopedThreadRef, next: TriageType) =>
+    Atom.make((get) =>
+      get(queuedAtom(thread.environmentId)).every(
+        ({ action, threadId }) => threadId !== thread.threadId || replacesTriage(next, action.type),
+      ),
+    );
+
   /** Threads with a change kept on the device until the environment is reachable. */
   const pendingSyncAtom = Atom.family((environmentId: EnvironmentId) =>
     Atom.make((get) => queuedThreadIds(get(queuedAtom(environmentId)))),
@@ -223,6 +237,7 @@ export function createOptimisticThreadLifecycle<R, E>(
     snapshotAtom,
     pendingThreadIdsAtom,
     pendingSyncAtom,
+    canQueueAtom,
     wrap,
     queueWhenOffline,
     cancelQueued,

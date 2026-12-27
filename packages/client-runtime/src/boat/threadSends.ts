@@ -1,17 +1,18 @@
 import { type EnvironmentId, RunId, type ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   type BoatThreadSend,
+  type BoatThreadPresence,
   type BoatThreadSendFailure,
   BoatThreadVmError,
 } from "@t3tools/contracts/boat";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
-import {
-  ORCHESTRATION_V2_WS_METHODS,
-  type OrchestrationV2ShellSnapshot,
-  type OrchestrationV2ThreadFamily,
-  type OrchestrationV2ThreadShell,
+import type {
+  OrchestrationV2ShellSnapshot,
+  OrchestrationV2ThreadFamily,
+  OrchestrationV2ThreadShell,
 } from "@t3tools/contracts/orchestrationV2";
+import { WS_METHODS } from "@t3tools/contracts/rpc";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -296,23 +297,22 @@ export function createThreadSendAtoms<E>(input: {
 }
 
 /**
- * Whether a connected VM that once had the thread is on a disk without it. Each new connection asks
- * again, because the VM can have come back on an older disk.
+ * What a connected VM says of a thread that it no longer lists. Each new connection asks again, because
+ * the VM can have come back on another disk. An older VM does not know the call, so it fails.
  */
-export function createLostThreadAtoms<R, ER, E>(
+export function createThreadPresenceAtoms<R, ER, E>(
   runtime: Atom.AtomRuntime<EnvironmentRegistry.EnvironmentRegistry | R, ER>,
   shellStateAtom: (
     environmentId: EnvironmentId,
   ) => Atom.Atom<AsyncResult.AsyncResult<EnvironmentShellState, E>>,
 ) {
   const queryAtom = createEnvironmentQueryAtomFamily(runtime, {
-    label: "boat-lost-thread",
+    label: "boat-thread-presence",
     staleTimeMs: Number.POSITIVE_INFINITY,
     idleTtlMs: 60_000,
     execute: ({ threadId }: { readonly threadId: ThreadId; readonly generation: number }) =>
-      request(ORCHESTRATION_V2_WS_METHODS.getThreadTitles, { threadIds: [threadId] }).pipe(
-        // It names archived ones too.
-        Effect.map((titles) => titles[threadId] === undefined),
+      request(WS_METHODS.boatReadThreadPresence, { threadId }).pipe(
+        Effect.map(({ state }) => state),
       ),
   });
   return (environmentId: EnvironmentId, threadId: ThreadId) =>
@@ -320,7 +320,7 @@ export function createLostThreadAtoms<R, ER, E>(
       const shell = AsyncResult.getOrElse(get(shellStateAtom(environmentId)), () => null);
       if (shell === null || shell.generation === 0) return AsyncResult.initial<never, never>(true);
       // Somebody deleted, archived or settled it just now.
-      if (shell.removedAt.has(threadId)) return AsyncResult.success(false);
+      if (shell.removedAt.has(threadId)) return AsyncResult.success("here" as const);
       return get(queryAtom({ environmentId, input: { threadId, generation: shell.generation } }));
     });
 }
@@ -341,16 +341,34 @@ export function createSentThreadAtoms<E>(input: {
     environmentId: EnvironmentId,
     threadId: ThreadId,
   ) => Atom.Atom<AsyncResult.AsyncResult<OrchestrationV2ThreadFamily, unknown>>;
-  readonly isLostAtom: (
+  readonly presenceAtom: (
     environmentId: EnvironmentId,
     threadId: ThreadId,
-  ) => Atom.Atom<AsyncResult.AsyncResult<boolean, unknown>>;
+  ) => Atom.Atom<AsyncResult.AsyncResult<BoatThreadPresence["state"], unknown>>;
   /** The threads that this client once saw on their VMs. Saved, so a reload still knows them. */
   readonly arrivedAtom: Atom.Atom<ReadonlyArray<ThreadId>>;
   /** The threads that are gone from their VMs. Saved as well, because a VM that sleeps cannot tell. */
   readonly lostAtom: Atom.Atom<ReadonlyArray<ThreadId>>;
 }) {
   const { sends } = input;
+
+  const presenceAtom = Atom.family((environmentId: EnvironmentId) =>
+    Atom.make((get) => {
+      const send = get(sends.sendAtom(environmentId))?.send;
+      const snapshot = get(input.snapshotAtom(environmentId));
+      if (
+        send?.state.phase !== "sent" ||
+        get(input.shellStatusAtom(environmentId)) !== "live" ||
+        snapshot === null ||
+        snapshot.threads.some(({ id }) => id === send.threadId)
+      ) {
+        return null;
+      }
+      const answer = get(input.presenceAtom(environmentId, send.threadId));
+      if (answer.waiting) return "waiting";
+      return AsyncResult.isSuccess(answer) ? answer.value : null;
+    }),
+  );
 
   /**
    * The send while it stands in for its thread, `arrived` once the VM's list decides, else null. It is
@@ -365,14 +383,15 @@ export function createSentThreadAtoms<E>(input: {
       if (snapshot?.threads.some((thread) => thread.id === threadId)) return "arrived";
       const hasArrived = get(input.arrivedAtom).includes(threadId);
       if (state.phase !== "sent") return hasArrived ? "arrived" : entry;
-      if (get(input.lostAtom).includes(threadId)) return "lost";
+      const presence = get(presenceAtom(environmentId));
+      if (presence === "missing") return "lost";
+      if (presence === "deleted") return "arrived";
+      if (presence !== "here" && get(input.lostAtom).includes(threadId)) return "lost";
       if (snapshot === null) return entry;
-      const isLive = get(input.shellStatusAtom(environmentId)) === "live";
-      const isLost = isLive ? get(input.isLostAtom(environmentId, threadId)) : null;
-      if (isLost && !isLost.waiting && AsyncResult.isSuccess(isLost) && isLost.value) return "lost";
       if (hasArrived) return "arrived";
       // A saved list can be from before the thread, and even a live one can be a moment behind.
-      if (!isLive || isLost?.waiting) return entry;
+      const isLive = get(input.shellStatusAtom(environmentId)) === "live";
+      if (!isLive || presence === "waiting") return entry;
       const family = get(input.threadFamilyAtom(environmentId, threadId));
       if (family.waiting || !AsyncResult.isSuccess(family)) return entry;
       const thread = family.value.threads.find(({ id }) => id === threadId);
@@ -394,6 +413,13 @@ export function createSentThreadAtoms<E>(input: {
   const lostIdsAtom = Atom.make((get) =>
     [...get(sends.sendsAtom).values()].flatMap(({ send }) =>
       get(standInAtom(send.environmentId)) === "lost" ? [send.threadId] : [],
+    ),
+  );
+
+  /** The threads that somebody deleted on their VMs while the user's machines still have the message. */
+  const deletedOnVmAtom = Atom.make((get) =>
+    [...get(sends.sendsAtom).values()].flatMap(({ send: { environmentId, threadId } }) =>
+      get(presenceAtom(environmentId)) === "deleted" ? [{ environmentId, threadId }] : [],
     ),
   );
 
@@ -595,6 +621,7 @@ export function createSentThreadAtoms<E>(input: {
     messageStartAtom,
     arrivedIdsAtom,
     lostIdsAtom,
+    deletedOnVmAtom,
     snapshotAtom,
     awayThreadAtom,
     canSortWhileAwayAtom,
@@ -603,9 +630,13 @@ export function createSentThreadAtoms<E>(input: {
   };
 }
 
-/** Whether another try needs a new VM, because this one started and is broken. */
+/** Whether another try needs a new VM, because this one is broken or can keep an old sign-in. */
 export const needsNewVm = ({ reason }: BoatThreadSendFailure) =>
-  reason === "vm-failed" || reason === "project-failed";
+  reason === "vm-failed" || reason === "project-failed" || needsAgentSignIn({ reason });
+
+/** Whether the user can only solve it where Boat has the agents' sign-ins. */
+export const needsAgentSignIn = ({ reason }: Pick<BoatThreadSendFailure, "reason">) =>
+  reason === "agent-unavailable";
 
 /** Whether the user can only solve it on the Cloud page. */
 export const needsCloudSettings = ({ reason }: BoatThreadSendFailure) =>
@@ -652,6 +683,10 @@ export function threadSendFailureText(
       return resolve(msg("The cloud machine did not answer in time."));
     case "model-unavailable":
       return resolve(msg`${{ model: failure.model }} is not available in Cloud`);
+    case "agent-unavailable":
+      return resolve(
+        msg`${{ agent: failure.agent }} cannot run in Cloud. Check its sign-in in Boat.`,
+      );
     case "no-answer":
       return resolve(msg("It may have the message. Another try does not send it twice."));
     case "unknown":

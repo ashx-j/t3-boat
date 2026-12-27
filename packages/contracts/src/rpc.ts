@@ -126,6 +126,7 @@ import {
   BoatPairThreadVmResult,
   BoatReadLocalWorkInput,
   BoatReadThreadLossesInput,
+  BoatReadThreadPresenceInput,
   BoatReadThreadVmsResult,
   BoatRetrySendInput,
   BoatSendThreadInput,
@@ -137,6 +138,7 @@ import {
   BoatThreadCopiesUpdate,
   BoatThreadCopyError,
   BoatThreadLosses,
+  BoatThreadPresence,
   BoatThreadSendError,
   BoatThreadVmError,
   BoatWakeThreadVmInput,
@@ -735,6 +737,7 @@ export const WS_METHODS = {
   boatDeleteThreadCopy: "boat.deleteThreadCopy",
   boatDeleteThread: "boat.deleteThread",
   boatReadThreadLosses: "boat.readThreadLosses",
+  boatReadThreadPresence: "boat.readThreadPresence",
   boatCreateThreadBranch: "boat.createThreadBranch",
   serverSearchAcpRegistry: "server.searchAcpRegistry",
   serverPrepareAcpRegistryAgent: "server.prepareAcpRegistryAgent",
@@ -1399,6 +1402,14 @@ const WsBoatReadThreadLossesRpc = Rpc.make(WS_METHODS.boatReadThreadLosses, {
   payload: BoatReadThreadLossesInput,
   success: BoatThreadLosses,
   error: EnvironmentAuthorizationError,
+});
+
+// To a VM that no longer lists a thread which another machine sent to it. An older VM does not know the
+// call, and then nobody can tell a deleted thread from a lost one.
+const WsBoatReadThreadPresenceRpc = Rpc.make(WS_METHODS.boatReadThreadPresence, {
+  payload: BoatReadThreadPresenceInput,
+  success: BoatThreadPresence,
+  error: Schema.Union([OrchestrationV2GetShellSnapshotError, EnvironmentAuthorizationError]),
 });
 
 // Makes a branch of what the thread's copy has and GitHub lacks. It changes no file, index or existing
@@ -3081,6 +3092,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsBoatDeleteThreadCopyRpc,
   WsBoatDeleteThreadRpc,
   WsBoatReadThreadLossesRpc,
+  WsBoatReadThreadPresenceRpc,
   WsBoatCreateThreadBranchRpc,
   WsServerSearchAcpRegistryRpc,
   WsServerPrepareAcpRegistryAgentRpc,

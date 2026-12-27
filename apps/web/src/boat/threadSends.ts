@@ -1,3 +1,4 @@
+import type { CloudDraft } from "@t3tools/client-runtime/boat/cloud-draft";
 import {
   createThreadSendAtoms,
   type createSentThreadAtoms,
@@ -11,6 +12,7 @@ import { type EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { BoatThreadCopies, BoatThreadSend } from "@t3tools/contracts/boat";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { ServerConfig } from "@t3tools/contracts/server";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
@@ -23,6 +25,7 @@ import { serverEnvironment } from "../state/server";
 import { environmentSnapshotAtom } from "../state/shell";
 
 const NO_SENDS: ReadonlyArray<BoatThreadSend> = [];
+const NO_VMS: ReadonlyArray<EnvironmentId> = [];
 const ARRIVED_KEY = "t3code:cloud-threads-arrived:v1";
 const LOST_KEY = "t3code:cloud-threads-lost:v1";
 const DELETED_KEY = "t3code:cloud-threads-deleted:v1";
@@ -42,7 +45,7 @@ export const unpairedSleepAtom = Atom.family((_environmentId: EnvironmentId) =>
 );
 
 // Asks for the connection nowhere, so a thread stays in the list while its host reconnects.
-const sendsOfHostAtom = Atom.family((environmentId: EnvironmentId) =>
+const cloudOfHostAtom = Atom.family((environmentId: EnvironmentId) =>
   Atom.make((get) => {
     const config = get(serverEnvironment.configValueAtom(environmentId));
     if (
@@ -50,11 +53,21 @@ const sendsOfHostAtom = Atom.family((environmentId: EnvironmentId) =>
       !get(boatEnvironment.startThreadVm.permissionAtom(environmentId)) ||
       !get(boatEnvironment.pairThreadVm.permissionAtom(environmentId))
     ) {
-      return NO_SENDS;
+      return null;
     }
     const cloud = get(boatEnvironment.cloud({ environmentId, input: {} }));
-    return AsyncResult.getOrElse(cloud, () => null)?.sends ?? NO_SENDS;
+    return AsyncResult.getOrElse(cloud, () => null);
   }),
+);
+const sendsOfHostAtom = Atom.family((environmentId: EnvironmentId) =>
+  Atom.make((get) => get(cloudOfHostAtom(environmentId))?.sends ?? NO_SENDS),
+);
+
+/** The VMs of messages that this machine packs before it takes them. */
+export const packingOfHostAtom = Atom.family((environmentId: EnvironmentId | null) =>
+  Atom.make((get) =>
+    environmentId === null ? NO_VMS : (get(cloudOfHostAtom(environmentId))?.packing ?? NO_VMS),
+  ),
 );
 
 const copiesOfHostAtom = Atom.family((environmentId: EnvironmentId) =>
@@ -114,6 +127,17 @@ export function listsSends(environmentId: EnvironmentId): boolean {
   );
 }
 
+/** Whether a machine has a message of this draft, or cannot be asked. */
+export function canHaveSend({ environmentId, host }: CloudDraft, threadId: ThreadId): boolean {
+  return (
+    !listsSends(host.environmentId) ||
+    appAtomRegistry.get(packingOfHostAtom(host.environmentId)).includes(environmentId) ||
+    [...appAtomRegistry.get(threadSends.sendsAtom).values()].some(
+      ({ send }) => send.environmentId === environmentId || send.threadId === threadId,
+    )
+  );
+}
+
 const threadCopies = createThreadCopyAtoms({
   catalogValueAtom: environmentCatalog.catalogValueAtom,
   copiesAtom: copiesOfHostAtom,
@@ -122,6 +146,9 @@ const threadCopies = createThreadCopyAtoms({
 
 /** When the user's machines last heard from Boat what this VM does. */
 export const copyAskedAtAtom = threadCopies.askedAtAtom;
+
+/** Which of the user's connected machines have a copy of this VM's thread. */
+export const threadKeptByAtom = threadCopies.keptByAtom;
 
 /** Read the catalog, a connection or a snapshot here wherever a thread that still starts has to show. */
 export const threadSends = createThreadSendAtoms({
@@ -190,6 +217,15 @@ export const awaitsSendAtom = Atom.family((vmId: EnvironmentId | null) =>
   }),
 );
 
+export const isConnectedAtom = Atom.family((environmentId: EnvironmentId) =>
+  Atom.make((get) =>
+    Option.exists(
+      AsyncResult.value(get(threadSends.connectionStateAtom(environmentId))),
+      ({ phase }) => phase === "connected",
+    ),
+  ),
+);
+
 /** Whether this client knows the VM's thread from a copy alone, so nothing about its checkout. */
 export const isCopyOnlyAtom = Atom.family((environmentId: EnvironmentId) =>
   Atom.make(
@@ -200,7 +236,7 @@ export const isCopyOnlyAtom = Atom.family((environmentId: EnvironmentId) =>
 );
 
 /** Whether Boat no longer has the thread's VM, so that the thread can only be read. */
-export const isMachineGoneAtom = Atom.family((environmentId: EnvironmentId) =>
+const isMachineGoneAtom = Atom.family((environmentId: EnvironmentId) =>
   Atom.make((get) => {
     const { phase, sleep } = AsyncResult.getOrElse(
       get(threadSends.connectionStateAtom(environmentId)),
@@ -209,9 +245,6 @@ export const isMachineGoneAtom = Atom.family((environmentId: EnvironmentId) =>
     return phase !== "connected" && sleep?.power === "gone";
   }),
 );
-
-export const isMachineGone = (environmentId: EnvironmentId) =>
-  appAtomRegistry.get(isMachineGoneAtom(environmentId));
 
 /** The threads that are gone from VMs that still work. */
 export const lostThreadsAtom = Atom.make<ReadonlyArray<ThreadId>>([]).pipe(Atom.keepAlive);
@@ -255,9 +288,22 @@ export function startSavingSentThreads({
 }: Pick<ReturnType<typeof createSentThreadAtoms>, "arrivedIdsAtom" | "lostIdsAtom">): () => void {
   const stopArrived = startSavingIds(ARRIVED_KEY, arrivedIdsAtom, arrivedThreadsAtom);
   const stopLost = startSavingIds(LOST_KEY, lostIdsAtom, lostThreadsAtom);
+  // Boat can bring a disk back, and then the VM has the thread again.
+  const stopFound = appAtomRegistry.subscribe(
+    arrivedIdsAtom,
+    (arrived) => {
+      const lost = appAtomRegistry.get(lostThreadsAtom);
+      const next = lost.filter((id) => !arrived.includes(id));
+      if (next.length === lost.length) return;
+      appAtomRegistry.set(lostThreadsAtom, next);
+      saveIds(LOST_KEY, next);
+    },
+    { immediate: true },
+  );
   return () => {
     stopArrived();
     stopLost();
+    stopFound();
   };
 }
 

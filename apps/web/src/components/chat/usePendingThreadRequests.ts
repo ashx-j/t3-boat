@@ -62,7 +62,11 @@ import {
   derivePendingUserInputs,
   type PendingUserInput,
 } from "../../session-logic";
-import { awaitSleepingMachine } from "../../state/machineSleep";
+import {
+  awaitSleepingMachine,
+  readIsMachineAway,
+  useIsMachineAway,
+} from "../../state/machineSleep";
 import { readCanOperateThreads } from "../../state/threadPermission";
 import { threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -113,6 +117,7 @@ const selectQuestionUploadsBlocked =
     keys: ReadonlyArray<string>,
     questionComposerDrafts: Record<string, ComposerThreadDraftState | undefined>,
     environmentId: EnvironmentId,
+    isMachineAway: boolean,
   ) =>
   (state: ReturnType<typeof useAttachmentUploadStore.getState>) =>
     Object.fromEntries(
@@ -123,7 +128,9 @@ const selectQuestionUploadsBlocked =
           key,
           attachments.some((attachment) => {
             const upload = state.uploadsByImageId[attachment.id];
-            return upload?.status !== "ready" || upload.environmentId !== environmentId;
+            // Submitting wakes a machine that sleeps and only then uploads.
+            if (upload === undefined) return !isMachineAway;
+            return upload.status !== "ready" || upload.environmentId !== environmentId;
           }),
         ];
       }),
@@ -207,8 +214,16 @@ export function usePendingUserInputDraft(scope: PendingUserInputDraftScope) {
   const questionComposerDrafts = useComposerDraftStore(
     useShallow(selectQuestionComposerDrafts(keys)),
   );
+  const isMachineAway = useIsMachineAway(scope.environmentId);
   const questionUploadsBlocked = useAttachmentUploadStore(
-    useShallow(selectQuestionUploadsBlocked(keys, questionComposerDrafts, scope.environmentId)),
+    useShallow(
+      selectQuestionUploadsBlocked(
+        keys,
+        questionComposerDrafts,
+        scope.environmentId,
+        isMachineAway,
+      ),
+    ),
   );
   const questionPreparations = useQuestionAttachmentPreparation(
     useShallow(selectQuestionPreparations(keys)),
@@ -238,6 +253,7 @@ function readPendingUserInputDraft(scope: PendingUserInputDraftScope) {
       keys,
       questionComposerDrafts,
       scope.environmentId,
+      readIsMachineAway(scope.environmentId),
     )(useAttachmentUploadStore.getState()),
     selectQuestionPreparations(keys)(useQuestionAttachmentPreparation.getState()),
   );

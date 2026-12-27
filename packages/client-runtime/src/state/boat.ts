@@ -53,6 +53,7 @@ const noThreadCopies = (): BoatThreadCopies => ({
 });
 
 export const BOAT_API_KEYS_URL = "https://boat.dev/dashboard?tab=api-keys";
+export const BOAT_AGENTS_URL = "https://boat.dev/dashboard?tab=agents";
 export const BOAT_BILLING_URL = "https://boat.dev/dashboard?tab=billing";
 /** Creates a key that can do what cloud threads need and nothing else. */
 export const BOAT_KEY_COMMAND = `boat api-key create t3-code --ttl 365d --actions ${BOAT_KEY_ACTIONS.join(",")}`;
@@ -142,6 +143,10 @@ export function createBoatEnvironmentAtoms<R, E>(
       label: "environment-data:boat:delete-thread-copy",
       tag: WS_METHODS.boatDeleteThreadCopy,
     }),
+    createThreadBranch: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:boat:create-thread-branch",
+      tag: WS_METHODS.boatCreateThreadBranch,
+    }),
     /** What GitHub lacks of a draft's base. Runs Git, so only for a draft that goes to Cloud, on each mount. */
     localWork: createEnvironmentRpcQueryAtomFamily(runtime, {
       label: "environment-data:boat:local-work",
@@ -219,7 +224,9 @@ function threadSendErrorText({ failure }: BoatThreadSendError): Marked {
     case "no-commit-on-github":
       return msg("This branch shares no commit with GitHub. Push it, then send again.");
     case "local-work-conflicts":
-      return msg("A merge has conflicts. Resolve them and stage the files, then send again.");
+      return msg(
+        "Your checkout has unresolved conflicts or an unfinished merge. Finish that, then send again.",
+      );
     case "local-work-too-large": {
       const size = Math.ceil(failure.bytes / 1024 / 1024);
       const limit = Math.floor(failure.maxBytes / 1024 / 1024);

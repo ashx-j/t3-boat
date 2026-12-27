@@ -18,7 +18,7 @@ import { appAtomRegistry } from "../rpc/atomRegistry";
 import { boatEnvironment } from "../state/boat";
 import { serverEnvironment } from "../state/server";
 import { sentThreads } from "../state/threads";
-import { hideDeletedThread } from "./threadSends";
+import { hideDeletedThread, threadSends } from "./threadSends";
 
 const QUIET = { reportFailure: false, reportDefect: false };
 
@@ -85,6 +85,27 @@ export async function deleteCopiesAfterVm(target: ScopedThreadRef) {
       title: m(msg("One of your machines may still have a copy of the thread")),
       description: m(msg("Other devices can show it again.")),
     }),
+  );
+}
+
+/**
+ * Deletes what the user's machines keep of a thread that somebody deleted on its VM while they were away.
+ * A copy with work that GitHub lacks stays, because nobody was asked about losing that.
+ */
+export function startForgettingDeletedThreads(): () => void {
+  const handled = new Set<string>();
+  return appAtomRegistry.subscribe(
+    sentThreads.deletedOnVmAtom,
+    (deleted) => {
+      for (const ref of deleted) {
+        const copy = appAtomRegistry.get(threadSends.copyAtom(ref.environmentId))?.copy;
+        const hasWork = copy?.threadId === ref.threadId && copy.work?.savedAt != null;
+        if (hasWork || handled.has(ref.threadId)) continue;
+        handled.add(ref.threadId);
+        void deleteLeftCopies(copiesOf(ref));
+      }
+    },
+    { immediate: true },
   );
 }
 

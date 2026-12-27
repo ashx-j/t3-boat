@@ -18,6 +18,7 @@ import {
 import { ChatAttachmentId, type ChatAttachment } from "@t3tools/contracts/chatAttachment";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -72,26 +73,29 @@ const LOCAL_WORK: BoatLocalWork = {
   untrackedFiles: 0,
   untrackedPaths: [],
   conflictedFiles: 0,
+  hasUnfinishedMerge: false,
   githubBranch: "main",
   leftBehind: { ignoredFiles: 1, ignoredPaths: [".env"], lfsPaths: [], submodulePaths: [] },
 };
-const layerLocalWork = Layer.effect(
-  LocalWork.LocalWork,
-  Effect.map(FileSystem.FileSystem, (fs) => ({
-    read: () => Effect.never,
-    pack: () =>
-      Effect.gen(function* () {
-        const bundlePath = yield* fs.makeTempFileScoped();
-        yield* fs.writeFileString(bundlePath, "bundle");
-        return {
-          sent: LOCAL_WORK,
-          branch: "main",
-          start: { commit: "a", parents: ["b"], hasBundle: true, hasUncommitted: true },
-          bundlePath,
-        };
-      }).pipe(Effect.orDie),
-  })),
-);
+const layerLocalWork = (beforePack: Effect.Effect<void>) =>
+  Layer.effect(
+    LocalWork.LocalWork,
+    Effect.map(FileSystem.FileSystem, (fs) => ({
+      read: () => Effect.never,
+      pack: () =>
+        Effect.gen(function* () {
+          yield* beforePack;
+          const bundlePath = yield* fs.makeTempFileScoped();
+          yield* fs.writeFileString(bundlePath, "bundle");
+          return {
+            sent: LOCAL_WORK,
+            branch: "main",
+            start: { commit: "a", parents: ["b"], hasBundle: true, hasUncommitted: true },
+            bundlePath,
+          };
+        }).pipe(Effect.orDie),
+    })),
+  );
 
 /** VMs that never take a message. A new `server` on the same disk is a restarted one. */
 const fakeVms = Effect.gen(function* () {
@@ -101,9 +105,11 @@ const fakeVms = Effect.gen(function* () {
     outcome: Outcome,
     {
       ready = outcome,
+      beforePack = Effect.void,
       removed = Effect.never,
     }: {
       readonly ready?: Effect.Effect<void, BoatThreadVmError>;
+      readonly beforePack?: Effect.Effect<void>;
       readonly removed?: ReturnType<BoatThreadVms.BoatThreadVms["Service"]["remove"]>;
     } = {},
   ) =>
@@ -132,7 +138,7 @@ const fakeVms = Effect.gen(function* () {
           forget: () => Effect.void,
         }),
       ),
-      Layer.provide(layerLocalWork),
+      Layer.provide(layerLocalWork(beforePack)),
     );
   return { calls, removals, server };
 });
@@ -255,6 +261,49 @@ it.effect("keeps an accepted message through a restart, a failure, a repeat and 
       assert.strictEqual(edited.launch.workspaceStrategy.baseRef, "main");
       assert.deepStrictEqual(edited.localWork, heldBack);
     }).pipe(Effect.provide(server(templateMissing)));
+  }).pipe(Effect.provide(layerServerDisk)),
+);
+
+it.effect("lists a message while its local work is packed, and only a cancel stops that", () =>
+  Effect.gen(function* () {
+    yield* saveNotes;
+    const { server } = yield* fakeVms;
+    const gate = yield* Queue.unbounded<void>();
+    yield* Effect.gen(function* () {
+      const sends = yield* BoatThreadSends.BoatThreadSends;
+      const message = { ...input(), localWork: { includeUncommitted: true } };
+      const cancelledSend = sends.send(message);
+      const send = sends.send({
+        ...message,
+        launch: { ...message.launch, commandId: CommandId.make("pressed-again") },
+      });
+      const cancel = sends.discard({ environmentId: ENVIRONMENT, onlyPacking: true });
+      const awaitPacking = (ids: ReadonlyArray<EnvironmentId>) =>
+        sends.changes.pipe(
+          Stream.filter(({ packing }) => packing.length === ids.length),
+          Stream.runHead,
+          Effect.map(Option.getOrThrow),
+          Effect.tap(({ packing }) => Effect.sync(() => assert.deepStrictEqual(packing, ids))),
+        );
+      assert.strictEqual(yield* reasonOf(cancel), "not-found");
+
+      const cancelled = yield* Effect.forkScoped(reasonOf(cancelledSend));
+      assert.deepStrictEqual((yield* awaitPacking([ENVIRONMENT])).sends, []);
+      yield* cancel;
+      assert.strictEqual(yield* Fiber.join(cancelled), "discarded");
+      yield* awaitPacking([]);
+      // The client lost its connection and repeats the call.
+      assert.strictEqual(yield* reasonOf(cancelledSend), "discarded");
+
+      // The page that sent it reloads, and the send goes on.
+      const left = yield* Effect.forkScoped(send);
+      yield* awaitPacking([ENVIRONMENT]);
+      const leaving = yield* Effect.forkScoped(Fiber.interrupt(left));
+      yield* Queue.offer(gate, undefined);
+      yield* Fiber.join(leaving);
+      assert.lengthOf((yield* awaitPacking([])).sends, 1);
+      assert.strictEqual(yield* reasonOf(cancel), "not-found");
+    }).pipe(Effect.scoped, Effect.provide(server(Effect.never, { beforePack: Queue.take(gate) })));
   }).pipe(Effect.provide(layerServerDisk)),
 );
 

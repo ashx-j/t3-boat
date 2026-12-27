@@ -6,8 +6,8 @@ import {
 } from "@t3tools/client-runtime/state/connections";
 import { createCopiedThreadAtoms } from "@t3tools/client-runtime/boat/copied-threads";
 import {
-  createLostThreadAtoms,
   createSentThreadAtoms,
+  createThreadPresenceAtoms,
 } from "@t3tools/client-runtime/boat/thread-sends";
 import { arrayElementsEqual } from "@t3tools/client-runtime/state/entities";
 import { createPeerLinkEnvironmentAtoms } from "@t3tools/client-runtime/state/peerLinks";
@@ -56,7 +56,7 @@ export const sentThreads = createSentThreadAtoms({
   snapshotAtom: threadFamilies.snapshotAtom,
   shellStatusAtom: environmentShell.statusAtom,
   threadFamilyAtom: threadFamilies.familyAtom,
-  isLostAtom: createLostThreadAtoms(connectionAtomRuntime, environmentShell.stateAtom),
+  presenceAtom: createThreadPresenceAtoms(connectionAtomRuntime, environmentShell.stateAtom),
   arrivedAtom: arrivedThreadsAtom,
   lostAtom: lostThreadsAtom,
 });

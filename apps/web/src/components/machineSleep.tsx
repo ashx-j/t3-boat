@@ -78,16 +78,22 @@ export function useWakeForThread(threadKey: string, environment: EnvironmentPres
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the draft also changes without the user, so only the browser's input events tell that someone types
   useEffect(() => {
     if (environmentId === null || !wakesByTyping) return;
-    const onInput = ({ target }: Event) => {
-      if (isElementOfAnyWindow(target) && target.closest("[data-chat-composer-form]")) {
+    const onInput = ({ target, type }: Event) => {
+      // Files that land on the messages go into the composer.
+      const area =
+        type === "drop"
+          ? "[data-chat-workspace-drop-target], [data-chat-composer-form]"
+          : "[data-chat-composer-form]";
+      if (isElementOfAnyWindow(target) && target.closest(area)) {
         void wake({ environmentId });
       }
     };
     const view = ownerWindow.document;
     const events = ["beforeinput", "paste", "drop", "change"] as const;
-    for (const event of events) view.addEventListener(event, onInput);
+    // Captures, because the composer stops the paste of a picture.
+    for (const event of events) view.addEventListener(event, onInput, true);
     return () => {
-      for (const event of events) view.removeEventListener(event, onInput);
+      for (const event of events) view.removeEventListener(event, onInput, true);
     };
   }, [environmentId, ownerWindow, wakesByTyping]);
 }

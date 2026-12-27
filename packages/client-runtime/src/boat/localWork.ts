@@ -13,8 +13,12 @@ export const uncommittedFiles = ({ changedFiles, untrackedFiles }: BoatLocalWork
 /** Whether GitHub lacks something of the base that a VM could get. */
 export const hasLocalWork = (work: BoatLocalWork) => work.commits > 0 || uncommittedFiles(work) > 0;
 
+/** Whether an unfinished merge keeps the uncommitted changes here. The VM would not know about it. */
+export const keepsChangesHere = ({ conflictedFiles, hasUnfinishedMerge }: BoatLocalWork) =>
+  conflictedFiles > 0 || hasUnfinishedMerge;
+
 export const takesUncommitted = (work: BoatLocalWork, choice: LocalWorkChoice) =>
-  choice === "all" && work.conflictedFiles === 0;
+  choice === "all" && !keepsChangesHere(work);
 
 /** How many commits and files go along. */
 export const countTaken = (work: BoatLocalWork, choice: LocalWorkChoice) =>

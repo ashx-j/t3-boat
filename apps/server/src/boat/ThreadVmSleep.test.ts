@@ -93,6 +93,7 @@ const makeVm = Effect.gen(function* () {
         subdomain: null,
         archiveAfter: null,
         stoppedAt: null,
+        snapshotCompletedAt: null,
         dataExpiredAt: null,
         error: null,
         stop: vm.stop,

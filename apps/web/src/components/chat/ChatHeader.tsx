@@ -198,7 +198,7 @@ export const ChatHeader = memo(function ChatHeader({
   const renameCommittedRef = useRef(false);
   const titleButtonRef = useRef<HTMLButtonElement>(null);
   const startRename = () => {
-    if (!isServerThread || !readCanChangeThread(activeThreadEnvironmentId)) return;
+    if (!isServerThread || !readCanChangeThread(activeThreadRef)) return;
     renameCommittedRef.current = false;
     setRenaming({
       environmentId: activeThreadEnvironmentId,
@@ -212,7 +212,7 @@ export const ChatHeader = memo(function ChatHeader({
   };
   const commitRename = (title: string) => {
     setRenaming(null);
-    if (!readCanChangeThread(activeThreadEnvironmentId)) return;
+    if (!readCanChangeThread(activeThreadRef)) return;
     const resolution = resolveRenameCommit({
       title,
       originalTitle: renamingTitle ?? activeThreadTitle,

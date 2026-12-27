@@ -256,22 +256,42 @@ const make = Effect.gen(function* () {
     if (base === null) {
       const remote = remotes.find((name) => baseRef?.startsWith(`${name}/`));
       const branch = remote === undefined ? baseRef : baseRef!.slice(remote.length + 1);
-      return { base, branch, folder, githubBranch: null, status: CheckoutWork.NO_STATUS };
+      return {
+        base,
+        branch,
+        folder,
+        githubBranch: null,
+        hasUnfinishedMerge: false,
+        status: CheckoutWork.NO_STATUS,
+      };
     }
     const githubBranch = yield* findGitHubBranch(cwd, remotes, base.branch);
-    const [commits, status] = yield* Effect.all(
+    const [commits, status, mergeHead] = yield* Effect.all(
       [
         work.readCommits(cwd, base.commit, remotes),
         base.checkout === null
           ? Effect.succeed(CheckoutWork.NO_STATUS)
           : work.readStatus(base.checkout, work.readsFiles(folder)),
+        base.checkout === null
+          ? Effect.succeed(null)
+          : find(base.checkout, ["rev-parse", "--verify", "--quiet", "MERGE_HEAD"]),
       ],
-      { concurrency: 2 },
+      { concurrency: 3 },
     ).pipe(asSendError, namesGitHubBranch(githubBranch));
     if (commits.count > 0 && commits.parents.length === 0) {
       return yield* failed({ reason: "no-commit-on-github", githubBranch });
     }
-    return { base, branch: base.branch, commits, cwd, folder, githubBranch, remotes, status };
+    return {
+      base,
+      branch: base.branch,
+      commits,
+      cwd,
+      folder,
+      githubBranch,
+      hasUnfinishedMerge: mergeHead !== null,
+      remotes,
+      status,
+    };
   });
 
   const describe = (
@@ -288,6 +308,7 @@ const make = Effect.gen(function* () {
       untrackedFiles: goesAlong ? untracked.length : 0,
       untrackedPaths: goesAlong ? CheckoutWork.firstPaths(untracked) : [],
       conflictedFiles: conflicts.length,
+      hasUnfinishedMerge: found.hasUnfinishedMerge,
       githubBranch: found.githubBranch,
       leftBehind: {
         ignoredFiles: ignoredFiles.length,
@@ -333,11 +354,15 @@ const make = Effect.gen(function* () {
     const { base, branch, folder, status } = found;
     const bundlePath = path.join(folder, "bundle");
     if (base === null) return { sent: describe(found), branch, start: null, bundlePath };
-    if (includeUncommitted && status.conflicts.length > 0) {
+    const { commits, cwd, hasUnfinishedMerge, remotes } = found;
+    const files = [...status.changed, ...status.untracked];
+    // A merge that resolved to the last commit's files leaves nothing here that could go along.
+    if (
+      includeUncommitted &&
+      (status.conflicts.length > 0 || (hasUnfinishedMerge && files.length > 0))
+    ) {
       return yield* failed({ reason: "local-work-conflicts" });
     }
-    const { commits, cwd, remotes } = found;
-    const files = [...status.changed, ...status.untracked];
     const store = yield* makeStore(cwd, folder);
     let uncommitted: string | null = null;
     if (includeUncommitted && base.checkout !== null && files.length > 0) {
