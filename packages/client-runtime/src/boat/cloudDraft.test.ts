@@ -5,14 +5,15 @@ import {
   ProjectId,
   ThreadId,
 } from "@t3tools/contracts/baseSchemas";
+import type { BoatLocalWork } from "@t3tools/contracts/boat";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  askedLocalWork,
   cloudDraftAfterChange,
   cloudDraftEnvironmentId,
   cloudThreadSend,
-  localWorkChoice,
   withLocalWork,
   type CloudDraft,
 } from "./cloudDraft.ts";
@@ -36,12 +37,22 @@ describe("the VM of a cloud draft", () => {
 
 describe("the local work of a cloud draft", () => {
   const draft = { envMode: "worktree", branch: "origin/main", worktreePath: null } as const;
+  const work: BoatLocalWork = {
+    commits: 1,
+    checkout: "/app",
+    changedFiles: 1,
+    untrackedFiles: 0,
+    untrackedPaths: [],
+    conflictedFiles: 0,
+    githubBranch: "main",
+    leftBehind: { ignoredFiles: 0, ignoredPaths: [], lfsPaths: [], submodulePaths: [] },
+  };
   const send = (input: Partial<Parameters<typeof cloudThreadSend>[0]>) => {
     const { launch, localWork, ref } = cloudThreadSend({
       cloud,
       draft,
       takesLocalWork: true,
-      hasConflicts: false,
+      work: null,
       commandId: CommandId.make("command"),
       turn: {
         threadId: ThreadId.make("thread"),
@@ -64,8 +75,24 @@ describe("the local work of a cloud draft", () => {
     const all = { ref: null, localWork: { includeUncommitted: true }, baseRef: "origin/main" };
     expect(send({})).toEqual(all);
     const commits = { ...all, localWork: { includeUncommitted: false } };
-    expect(send({ hasConflicts: true })).toEqual(commits);
+    const heldBack = { includeUncommitted: false, wantsUncommitted: true };
+    expect(send({ work: { ...work, conflictedFiles: 1 } })).toEqual({
+      ...all,
+      localWork: heldBack,
+    });
+    expect([heldBack, commits.localWork, undefined].map(askedLocalWork)).toEqual([
+      "all",
+      "commits",
+      "none",
+    ]);
     expect(send({ cloud: withLocalWork(cloud, "commits") })).toEqual(commits);
+    const none = withLocalWork(cloud, "none");
+    expect(send({ cloud: none, work: { ...work, githubBranch: null } })).toEqual(commits);
+    expect(send({ cloud: none, work })).toEqual({
+      ref: null,
+      localWork: undefined,
+      baseRef: "main",
+    });
     const without = { ref: "main", localWork: undefined, baseRef: "main" };
     expect(send({ takesLocalWork: false })).toEqual(without);
     const started = { ...cloud, ref: "main" };
@@ -73,13 +100,5 @@ describe("the local work of a cloud draft", () => {
     const moved = withLocalWork(started, "all");
     expect(moved.environmentId).not.toBe(cloud.environmentId);
     expect(send({ cloud: moved })).toEqual(all);
-  });
-
-  it("goes along again once the draft has another base", () => {
-    const existing = { ...host, branch: "main", cloud: withLocalWork(cloud, "none") };
-    const choiceAfter = (branch: string) =>
-      localWorkChoice(cloudDraftAfterChange(existing, { branch })!);
-    expect(choiceAfter("main")).toBe("none");
-    expect(choiceAfter("feature")).toBe("all");
   });
 });

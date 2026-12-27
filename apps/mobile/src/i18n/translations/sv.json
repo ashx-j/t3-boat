@@ -3994,7 +3994,7 @@
   "e18db33dac362ae3": "Projektet finns inte längre på din dator. Lägg till det igen och skicka sedan på nytt.",
   "007af2d12459b1d7": "Projektet har inget GitHub-repo. Publicera det och skicka sedan på nytt.",
   "82c541ccad2b0130": "Den här grenen har ingen gemensam commit med GitHub. Pusha den och skicka sedan på nytt.",
-  "3be8472027ca0b77": "Merge-konflikterna är inte lösta.",
+  "42c8578a43af5f2c": "En merge har konflikter. Lös dem, stagea filerna och skicka sedan igen.",
   "49382ae91a251792": ["Det lokala arbetet är ", ["size"], " MB. Gränsen är ", ["limit"], " MB."],
   "1b7c11157fcd4f79": ["De opushade commitsen är ", ["size"], " MB. Gränsen är ", ["limit"], " MB. Pusha grenen och skicka sedan på nytt."],
   "d5a4ede36e846ab7": ["De opushade commitsen är ", ["size"], " MB. Gränsen är ", ["limit"], " MB."],

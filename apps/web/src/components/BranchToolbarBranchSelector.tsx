@@ -1,3 +1,4 @@
+import { startsFromCheckout } from "../boat/localWork";
 import { ThreadDetailsControl } from "./chat/ThreadDetailsControl";
 import { contextMenuSourceOf } from "../contextMenuSource";
 import { ComposerContextLabel } from "./ComposerContextLabel";
@@ -721,7 +722,8 @@ export function BranchToolbarBranchSelector({
 
   const worktreeBaseBranchCandidate = isInitialBranchesLoadPending
     ? null
-    : resolveDefaultWorktreeBaseBranch(refs);
+    : ((startsFromCheckout(draftThread) ? currentGitBranch : null) ??
+      resolveDefaultWorktreeBaseBranch(refs));
 
   const projectCloneDone = useProjectClone(activeProjectRef)?.phase === "done";
   const refreshStaleRefs = useEffectEvent(() => {

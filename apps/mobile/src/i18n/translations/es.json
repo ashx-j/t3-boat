@@ -3990,7 +3990,7 @@
   "e18db33dac362ae3": "Este proyecto ya no está en tu equipo. Añádelo de nuevo y vuelve a enviar.",
   "007af2d12459b1d7": "Este proyecto no tiene un repositorio de GitHub. Publícalo y vuelve a enviar.",
   "82c541ccad2b0130": "Esta rama no comparte ningún commit con GitHub. Haz push y vuelve a enviar.",
-  "3be8472027ca0b77": "Los conflictos de merge no están resueltos.",
+  "42c8578a43af5f2c": "Un merge tiene conflictos. Resuélvelos, añade los archivos al área de staging y vuelve a enviar.",
   "49382ae91a251792": ["El trabajo local ocupa ", ["size"], " MB. El límite es de ", ["limit"], " MB."],
   "1b7c11157fcd4f79": ["Los commits sin push ocupan ", ["size"], " MB. El límite es de ", ["limit"], " MB. Haz push de la rama y vuelve a enviar."],
   "d5a4ede36e846ab7": ["Los commits sin push ocupan ", ["size"], " MB. El límite es de ", ["limit"], " MB."],

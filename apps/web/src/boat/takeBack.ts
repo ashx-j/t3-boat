@@ -1,4 +1,5 @@
 import {
+  askedLocalWork,
   type CloudDraft,
   cloudDraftEnvironmentId,
   withLocalWork,
@@ -191,10 +192,8 @@ async function putInDraft(
       entry.keepsVm && !mayHaveArrived
         ? { environmentId, host, ref }
         : { environmentId: cloudDraftEnvironmentId(threadId, projectId), host };
-    const choice =
-      localWork === undefined ? "none" : localWork.includeUncommitted ? "all" : "commits";
     store.setDraftThreadContext(draftId, {
-      cloud: takesLocalWork(hostId) ? withLocalWork(cloud, choice) : cloud,
+      cloud: takesLocalWork(hostId) ? withLocalWork(cloud, askedLocalWork(localWork)) : cloud,
     });
     store.setRuntimeMode(draftId, launch.runtimeMode);
     if (launch.modelSelection !== null) {

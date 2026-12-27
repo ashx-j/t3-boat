@@ -3983,7 +3983,7 @@
   "e18db33dac362ae3": "This project is no longer on your machine. Add it again, then send again.",
   "007af2d12459b1d7": "This project has no GitHub repository. Publish it, then send again.",
   "82c541ccad2b0130": "This branch shares no commit with GitHub. Push it, then send again.",
-  "3be8472027ca0b77": "The merge conflicts are not resolved.",
+  "42c8578a43af5f2c": "A merge has conflicts. Resolve them and stage the files, then send again.",
   "49382ae91a251792": ["Local work is ", ["size"], " MB. The limit is ", ["limit"], " MB."],
   "1b7c11157fcd4f79": ["Unpushed commits are ", ["size"], " MB. The limit is ", ["limit"], " MB. Push the branch, then send again."],
   "d5a4ede36e846ab7": ["Unpushed commits are ", ["size"], " MB. The limit is ", ["limit"], " MB."],

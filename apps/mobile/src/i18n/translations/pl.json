@@ -4300,7 +4300,7 @@
   "e18db33dac362ae3": "Tego projektu nie ma już na Twoim komputerze. Dodaj go ponownie i wyślij jeszcze raz.",
   "007af2d12459b1d7": "Ten projekt nie ma repozytorium GitHub. Opublikuj go i wyślij jeszcze raz.",
   "82c541ccad2b0130": "Ta gałąź nie ma wspólnego commita z GitHubem. Wypchnij ją i wyślij jeszcze raz.",
-  "3be8472027ca0b77": "Konflikty scalania nie są rozwiązane.",
+  "42c8578a43af5f2c": "Scalanie ma konflikty. Rozwiąż je, dodaj pliki do indeksu, a potem wyślij ponownie.",
   "49382ae91a251792": ["Lokalna praca ma ", ["size"], " MB. Limit to ", ["limit"], " MB."],
   "1b7c11157fcd4f79": ["Niewypchnięte commity mają ", ["size"], " MB. Limit to ", ["limit"], " MB. Wypchnij gałąź i wyślij jeszcze raz."],
   "d5a4ede36e846ab7": ["Niewypchnięte commity mają ", ["size"], " MB. Limit to ", ["limit"], " MB."],

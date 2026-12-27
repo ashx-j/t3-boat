@@ -4,7 +4,12 @@ import {
   ProjectId,
   type ThreadId,
 } from "@t3tools/contracts/baseSchemas";
-import type { BoatSendThreadInput, BoatTemplate } from "@t3tools/contracts/boat";
+import type {
+  BoatLocalWork,
+  BoatLocalWorkInput,
+  BoatSendThreadInput,
+  BoatTemplate,
+} from "@t3tools/contracts/boat";
 import type { ChatAttachment } from "@t3tools/contracts/chatAttachment";
 import {
   repositoryGroupingKeyOf,
@@ -51,9 +56,17 @@ export function nextVmId(environmentId: EnvironmentId): EnvironmentId {
 
 export type LocalWorkChoice = "all" | NonNullable<CloudDraft["localWork"]>;
 
-/** A VM that started from a named branch cannot take local work. */
-export const localWorkChoice = ({ localWork, ref }: CloudDraft): LocalWorkChoice =>
-  typeof ref === "string" ? "none" : (localWork ?? "all");
+/**
+ * What goes along of the base's `work`, null while that is not known. A VM that started from a named
+ * branch cannot take local work, and a base that GitHub lacks needs its commits.
+ */
+export function localWorkChoice(
+  { localWork, ref }: CloudDraft,
+  work: BoatLocalWork | null,
+): LocalWorkChoice {
+  if (typeof ref === "string") return "none";
+  return localWork === "none" && work?.githubBranch === null ? "commits" : (localWork ?? "all");
+}
 
 export function withLocalWork(cloud: CloudDraft, choice: LocalWorkChoice): CloudDraft {
   const { localWork: _localWork, ref, ...rest } = cloud;
@@ -66,18 +79,20 @@ export function withLocalWork(cloud: CloudDraft, choice: LocalWorkChoice): Cloud
   };
 }
 
-/**
- * A draft stops being a cloud draft when it goes to another project or machine. Leaving all local
- * work behind was a choice for one base, and GitHub may lack the next one.
- */
+/** The choice behind a send that was taken back. */
+export const askedLocalWork = (asked: BoatLocalWorkInput | undefined): LocalWorkChoice =>
+  asked === undefined
+    ? "none"
+    : asked.includeUncommitted || asked.wantsUncommitted
+      ? "all"
+      : "commits";
+
+/** A draft stops being a cloud draft when it goes to another project or machine. */
 export function cloudDraftAfterChange(
-  existing:
-    | (ScopedProjectRef & { readonly branch?: string | null; readonly cloud?: CloudDraft })
-    | undefined,
+  existing: (ScopedProjectRef & { readonly cloud?: CloudDraft }) | undefined,
   change: {
     readonly cloud?: CloudDraft | null | undefined;
     readonly projectRef?: ScopedProjectRef | undefined;
-    readonly branch?: string | null | undefined;
     readonly environmentSelection?: "auto" | "manual" | undefined;
   },
 ): CloudDraft | undefined {
@@ -88,13 +103,7 @@ export function cloudDraftAfterChange(
     projectRef !== undefined &&
     (projectRef.environmentId !== existing?.environmentId ||
       projectRef.projectId !== existing.projectId);
-  const cloud = existing?.cloud;
-  if (moves || cloud === undefined) return undefined;
-  const changesBase =
-    change.branch !== undefined && existing?.branch != null && change.branch !== existing.branch;
-  if (!changesBase || cloud.localWork !== "none") return cloud;
-  const { localWork: _localWork, ...rest } = cloud;
-  return rest;
+  return moves ? undefined : existing?.cloud;
 }
 
 export function isOnGitHub(identity: RepositoryIdentity | null | undefined): boolean {
@@ -144,15 +153,16 @@ export function cloudThreadSend(input: {
   readonly draft: DraftBase;
   /** Whether the machine that sends it can pack local work. */
   readonly takesLocalWork: boolean;
-  /** The machine refuses to pack files with merge conflicts. */
-  readonly hasConflicts: boolean;
+  /** What the last read found. Null if there was none. */
+  readonly work: BoatLocalWork | null;
   readonly commandId: CommandId;
   readonly turn: CloudTurn;
 }): BoatSendThreadInput {
-  const { cloud, draft, takesLocalWork, turn } = input;
-  const choice = takesLocalWork ? localWorkChoice(cloud) : "none";
+  const { cloud, draft, takesLocalWork, turn, work } = input;
+  const choice = takesLocalWork ? localWorkChoice(cloud, work) : "none";
   // With `origin/` the machine finds no local work, and without it the local branch of that name.
   const baseRef = choice === "none" ? cloudRef(draft) : draft.branch;
+  const isHeldBack = choice === "all" && !!work?.conflictedFiles;
   const { messageId, text, context } = turn.message;
   const group = turn.bootstrap?.createThread?.group;
   // The machine only takes uploads, and one that takes sends always had them.
@@ -165,7 +175,12 @@ export function cloudThreadSend(input: {
     ref: cloud.ref === undefined ? (takesLocalWork ? null : baseRef) : cloud.ref,
     ...(choice === "none"
       ? {}
-      : { localWork: { includeUncommitted: choice === "all" && !input.hasConflicts } }),
+      : {
+          localWork: {
+            includeUncommitted: choice === "all" && !isHeldBack,
+            ...(isHeldBack ? { wantsUncommitted: true } : {}),
+          },
+        }),
     launch: {
       commandId: input.commandId,
       creationSource: "web",

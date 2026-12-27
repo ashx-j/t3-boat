@@ -3993,7 +3993,7 @@
   "e18db33dac362ae3": "Ce projet n’est plus sur votre machine. Ajoutez-le de nouveau, puis renvoyez le message.",
   "007af2d12459b1d7": "Ce projet n’a pas de dépôt GitHub. Publiez-le, puis renvoyez le message.",
   "82c541ccad2b0130": "Cette branche n’a aucun commit en commun avec GitHub. Poussez-la, puis renvoyez le message.",
-  "3be8472027ca0b77": "Les conflits de fusion ne sont pas résolus.",
+  "42c8578a43af5f2c": "Une fusion a des conflits. Résolvez-les, indexez les fichiers, puis renvoyez.",
   "49382ae91a251792": ["Le travail local fait ", ["size"], " Mo. La limite est de ", ["limit"], " Mo."],
   "1b7c11157fcd4f79": ["Les commits non poussés font ", ["size"], " Mo. La limite est de ", ["limit"], " Mo. Poussez la branche, puis renvoyez le message."],
   "d5a4ede36e846ab7": ["Les commits non poussés font ", ["size"], " Mo. La limite est de ", ["limit"], " Mo."],

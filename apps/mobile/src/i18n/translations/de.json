@@ -4028,7 +4028,7 @@
   "e18db33dac362ae3": "Dieses Projekt ist nicht mehr auf deinem Rechner. Füge es wieder hinzu und sende dann erneut.",
   "007af2d12459b1d7": "Dieses Projekt hat kein GitHub-Repository. Veröffentliche es und sende dann erneut.",
   "82c541ccad2b0130": "Dieser Branch hat keinen gemeinsamen Commit mit GitHub. Pushe ihn und sende dann erneut.",
-  "3be8472027ca0b77": "Die Merge-Konflikte sind nicht gelöst.",
+  "42c8578a43af5f2c": "Ein Merge hat Konflikte. Löse sie, stage die Dateien und sende dann erneut.",
   "49382ae91a251792": ["Die lokale Arbeit hat ", ["size"], " MB. Das Limit liegt bei ", ["limit"], " MB."],
   "1b7c11157fcd4f79": ["Die nicht gepushten Commits haben ", ["size"], " MB. Das Limit liegt bei ", ["limit"], " MB. Pushe den Branch und sende dann erneut."],
   "d5a4ede36e846ab7": ["Die nicht gepushten Commits haben ", ["size"], " MB. Das Limit liegt bei ", ["limit"], " MB."],

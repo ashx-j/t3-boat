@@ -2,17 +2,23 @@ import { useAtomValue } from "@effect/atom-react";
 import {
   cloudRef,
   cloudThreadSend,
+  localWorkChoice,
   runsInCloud,
-  withLocalWork,
   type CloudDraft,
   type CloudTurn,
+  type LocalWorkChoice,
 } from "@t3tools/client-runtime/boat/cloud-draft";
-import { isLocalWorkRefusal, smallerLocalWork } from "@t3tools/client-runtime/boat/local-work";
+import {
+  countTaken,
+  isLocalWorkRefusal,
+  localWorkText,
+  smallerLocalWork,
+} from "@t3tools/client-runtime/boat/local-work";
 import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { runAtomCommand, squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import { CommandId, type EnvironmentId } from "@t3tools/contracts/baseSchemas";
-import { BoatThreadSendError } from "@t3tools/contracts/boat";
+import { type BoatLocalWork, BoatThreadSendError } from "@t3tools/contracts/boat";
 import type { ScopedProjectRef } from "@t3tools/contracts/environment";
 import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { ServerProvider } from "@t3tools/contracts/server";
@@ -28,6 +34,7 @@ import type { ChatComposerHandle } from "../components/chat/ChatComposer";
 import { draftFanoutSelectionsAtom } from "../components/chat/chatViewSend";
 import { usePreparingComposerImages } from "../components/chat/preparingComposerImages";
 import { Button } from "../components/ui/button";
+import { Spinner } from "../components/ui/spinner";
 import { toastManager } from "../components/ui/toast";
 import {
   composerDraftHasUserContent,
@@ -42,7 +49,8 @@ import { appAtomRegistry } from "../rpc/atomRegistry";
 import { boatEnvironment } from "../state/boat";
 import { readEnvironment, useEnvironmentConnectedWithConfig } from "../state/environments";
 import { serverEnvironment } from "../state/server";
-import { hasConflicts, takesLocalWork } from "./localWork";
+import { settleLocalWork, takesLocalWork } from "./localWork";
+import { chooseLocalWork, leaveCloud, ownLocalWork } from "./localWorkChoice";
 import { isRestoringAtom } from "./takeBack";
 
 const QUIET = { reportFailure: false, reportDefect: false };
@@ -58,9 +66,26 @@ const isSendError = Schema.is(BoatThreadSendError);
 
 /** Why the user's machine did not take the message, for the base that the draft had then. */
 const refusalAtom = Atom.family((_draftId: DraftId | null) =>
-  Atom.make<{ readonly error: BoatThreadSendError; readonly branch: string | null } | null>(
-    null,
-  ).pipe(Atom.keepAlive),
+  Atom.make<{
+    readonly error: BoatThreadSendError;
+    /** Null if the draft had none yet. It gets one afterwards, which is no other base. */
+    readonly branch: string | null;
+    readonly askedForUncommitted: boolean;
+  } | null>(null).pipe(Atom.keepAlive),
+);
+
+/** The message on its way to the user's machine, which first packs the local work. */
+const handOverAtom = Atom.family((_draftId: DraftId | null) =>
+  Atom.make<{
+    readonly title: string;
+    readonly environmentId: EnvironmentId;
+    /** Null when none goes along. Its `work` is null when the checkout could not be read before. */
+    readonly packs: {
+      readonly work: BoatLocalWork | null;
+      readonly choice: LocalWorkChoice;
+    } | null;
+    readonly isDone: boolean;
+  } | null>(null).pipe(Atom.keepAlive),
 );
 
 const isRefusal = (error: unknown) => isSendError(error) && isLocalWorkRefusal(error.failure);
@@ -93,6 +118,7 @@ export function useCloudDraft(input: {
   readonly providers: ReadonlyArray<ServerProvider>;
   readonly composerRef: { readonly current: ChatComposerHandle | null };
   readonly onEnvironmentChange: (environmentId: EnvironmentId) => void;
+  readonly isSending: boolean;
   /** Sends what is in the composer. */
   readonly sendRef: RefObject<(() => void) | null>;
 }) {
@@ -123,7 +149,8 @@ export function useCloudDraft(input: {
 
   const isRestoring = useAtomValue(isRestoringAtom(draftId));
   const lastRefusal = useAtomValue(refusalAtom(draftId));
-  const refusal = lastRefusal?.branch === draft?.branch ? lastRefusal : null;
+  const refusal =
+    lastRefusal?.branch === null || lastRefusal?.branch === draft?.branch ? lastRefusal : null;
 
   const start = useEffectEvent(() => {
     if (draftId !== null && draft !== null && cloud !== null) startVm(draftId, draft, cloud);
@@ -144,7 +171,7 @@ export function useCloudDraft(input: {
     const store = useComposerDraftStore.getState();
     store.setDraftThreadContext(draftId, {
       projectRef: host,
-      cloud: { environmentId: machine.environmentId, host },
+      cloud: { environmentId: machine.environmentId, host, ...ownLocalWork(draftId, host) },
       environmentSelection: "manual",
       loadBalancedEnvironmentId: null,
     });
@@ -177,26 +204,42 @@ export function useCloudDraft(input: {
       pickCloud();
       return;
     }
-    if (cloud !== null && draftId !== null) {
-      useComposerDraftStore.getState().setDraftThreadContext(draftId, { cloud: null });
-    }
+    if (cloud !== null && draftId !== null) leaveCloud(draftId, cloud);
     input.onEnvironmentChange(environmentId);
   });
 
-  const smaller = refusal && smallerLocalWork(refusal.error.failure);
+  const smaller = refusal && smallerLocalWork(refusal.error.failure, refusal.askedForUncommitted);
   const sendSmaller = () => {
-    if (cloud === null || draftId === null || smaller === null) return;
+    if (draftId === null || smaller === null) return;
     appAtomRegistry.set(refusalAtom(draftId), null);
-    useComposerDraftStore.getState().setDraftThreadContext(draftId, {
-      cloud: withLocalWork(cloud, smaller.choice),
-      ...(smaller.choice === "none"
-        ? { branch: smaller.githubBranch, worktreePath: null, envMode: "worktree" }
-        : {}),
-    });
+    chooseLocalWork(
+      draftId,
+      smaller.choice,
+      smaller.choice === "none" ? smaller.githubBranch : null,
+    );
     input.sendRef.current?.();
   };
 
-  const bannerItem: ComposerBannerStackItem | null =
+  const handOver = useAtomValue(handOverAtom(draftId));
+  const packs = handOver?.packs ?? null;
+  const progressItem: ComposerBannerStackItem | null =
+    draft?.cloud && (input.isSending || handOver !== null)
+      ? {
+          // The thread's page goes on with the same banner.
+          id: "cloud-send",
+          variant: "info",
+          icon: <Spinner size="xs" aria-hidden="true" />,
+          title: (
+            <span aria-live="polite">
+              {packs !== null && !handOver?.isDone
+                ? m(msg("Packing local work"))
+                : m(msg("Sending"))}
+            </span>
+          ),
+          description: packs?.work && localWorkText(packs.work, packs.choice, m),
+        }
+      : null;
+  const problemItem: ComposerBannerStackItem | null =
     blockReason === null
       ? cloud === null || refusal === null
         ? null
@@ -225,7 +268,10 @@ export function useCloudDraft(input: {
         };
 
   return {
-    active: cloud !== null,
+    /** Also while the message is on its way, so that the page looks as the thread will. */
+    active: draft?.cloud !== undefined,
+    /** The thread that the draft is becoming. */
+    handOver,
     onEnvironmentChange,
     /** Sends the draft to its VM through the user's machine. Null when it runs elsewhere. */
     send:
@@ -237,26 +283,46 @@ export function useCloudDraft(input: {
             start: async ({ input: turn }: { readonly input: CloudTurn }) => {
               const latest = useComposerDraftStore.getState().getDraftSession(draftId) ?? draft;
               const latestCloud = latest.cloud ?? cloud;
+              const thread = {
+                title: turn.titleSeed ?? turn.message.text,
+                environmentId: latestCloud.environmentId,
+                packs: null,
+                isDone: false,
+              };
               appAtomRegistry.set(refusalAtom(draftId), null);
+              appAtomRegistry.set(handOverAtom(draftId), thread);
+              const work = await settleLocalWork(latestCloud, latest.branch);
+              const takes = takesLocalWork(cloud.host.environmentId);
+              const choice = takes ? localWorkChoice(latestCloud, work) : "none";
+              const goesAlong =
+                choice !== "none" && (work === null || countTaken(work, choice) > 0);
+              const handOver = { ...thread, packs: goesAlong ? { work, choice } : null };
+              appAtomRegistry.set(handOverAtom(draftId), handOver);
+              const input = cloudThreadSend({
+                cloud: latestCloud,
+                draft: latest,
+                takesLocalWork: takes,
+                work,
+                commandId: CommandId.make(randomUUID()),
+                turn,
+              });
               const result = await runAtomCommand(
                 appAtomRegistry,
                 boatEnvironment.sendThread,
-                {
-                  environmentId: cloud.host.environmentId,
-                  input: cloudThreadSend({
-                    cloud: latestCloud,
-                    draft: latest,
-                    takesLocalWork: takesLocalWork(cloud.host.environmentId),
-                    hasConflicts: hasConflicts(latestCloud, latest.branch),
-                    commandId: CommandId.make(randomUUID()),
-                    turn,
-                  }),
-                },
+                { environmentId: cloud.host.environmentId, input },
                 QUIET,
+              );
+              appAtomRegistry.set(
+                handOverAtom(draftId),
+                result._tag === "Success" ? { ...handOver, isDone: true } : null,
               );
               const error = result._tag === "Failure" ? squashAtomCommandFailure(result) : null;
               if (isSendError(error) && isLocalWorkRefusal(error.failure)) {
-                appAtomRegistry.set(refusalAtom(draftId), { error, branch: latest.branch });
+                appAtomRegistry.set(refusalAtom(draftId), {
+                  error,
+                  branch: latest.branch,
+                  askedForUncommitted: input.localWork?.includeUncommitted === true,
+                });
               }
               return result;
             },
@@ -264,7 +330,7 @@ export function useCloudDraft(input: {
             isRefusal,
           },
     sendBlockReason: blockReason ?? (isRestoring ? m(msg("Restoring attachments")) : null),
-    bannerItem,
+    bannerItem: progressItem ?? problemItem,
     modelDisabledReason: (instanceId: ProviderInstanceId) => {
       const driver = providers.find((provider) => provider.instanceId === instanceId)?.driver;
       return cloud !== null && driver !== undefined && !canRunInCloud(driver)
