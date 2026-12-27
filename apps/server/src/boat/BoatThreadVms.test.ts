@@ -87,8 +87,12 @@ interface FakeVm {
   stoppedAt?: string;
   /** Boat takes a resume and never starts the VM. */
   ignoresResume?: boolean;
+  /** It stops right after the next look at the list. */
+  stopsAfterList?: boolean;
   readonly commands: Array<string>;
   handOvers: number;
+  /** For each hand-over of settings, whether it was for the project that the VM was forked for. */
+  readonly settings: Array<boolean>;
 }
 
 /**
@@ -122,7 +126,7 @@ const fakeBoat = (options: {
     stop: null,
     access: "owner",
     environment: "base",
-    variables: null,
+    variables: Object.keys(sandboxes.get(id)!.fork.env ?? {}),
   });
   const boat = BoatApi.BoatApi.of({
     limits: () => Effect.fail(new BoatApi.BoatKeyMissingError()),
@@ -135,11 +139,16 @@ const fakeBoat = (options: {
     listSandboxes: (labels) =>
       Effect.sync(() => {
         calls.lists++;
-        return [...sandboxes.keys()]
+        const listed = [...sandboxes.keys()]
           .map(describeVm)
           .filter((sandbox) =>
             Object.entries(labels).every(([key, value]) => sandbox.labels[key] === value),
           );
+        for (const sandbox of sandboxes.values()) {
+          if (sandbox.stopsAfterList) sandbox.state = "archived";
+          delete sandbox.stopsAfterList;
+        }
+        return listed;
       }),
     getSandbox: (id) => Effect.sync(() => describeVm(id)),
     forkSandbox: (fork) =>
@@ -159,6 +168,7 @@ const fakeBoat = (options: {
           record: {},
           commands: [],
           handOvers: 0,
+          settings: [],
         });
         startServer(id);
         return { id };
@@ -234,13 +244,14 @@ const fakeBoat = (options: {
         Layer.succeed(HttpClient.HttpClient, http),
         Layer.succeed(AgentFiles.AgentFiles, {
           report: Effect.never,
-          settingsFor: () => Effect.succeed(null),
           handOver: ({ sandboxId }) =>
             Effect.sync(() => {
               sandboxes.get(sandboxId)!.handOvers++;
             }),
-          missing: Stream.empty,
-          noteMissing: () => Effect.void,
+          needsSettings: () => Effect.succeed(false),
+          handOverSettings: ({ sandboxId, isProjectConfirmed }) =>
+            Effect.sync(() => void sandboxes.get(sandboxId)!.settings.push(isProjectConfirmed)),
+          problems: Stream.empty,
         }),
         Layer.succeed(BoatTemplateVm.BoatTemplateVm, {
           changes: Stream.empty,
@@ -569,7 +580,13 @@ it.layer(layerProject)("BoatThreadVms", (it) => {
   });
 
   it.effect("wakes a VM once for all who ask, after the stop that was under way", () => {
-    const { sandboxes, calls, layer } = fakeBoat({ onServerStart: becomesReady });
+    const { sandboxes, calls, layer } = fakeBoat({
+      onServerStart: (sandbox, starts) => {
+        becomesReady(sandbox);
+        if (starts < 3) return;
+        sandbox.record = { ...sandbox.record, projectId: ProjectId.make("somebody-elses") };
+      },
+    });
     return Effect.gen(function* () {
       const { read, wake } = yield* BoatThreadVms.BoatThreadVms;
       yield* startVm("vm-1");
@@ -596,10 +613,16 @@ it.layer(layerProject)("BoatThreadVms", (it) => {
         { environmentId: vm("vm-1"), power: "awake", wakesAt: null },
       ]);
 
+      // It stops between the look at the list and the wake. Its record names another project now.
+      sandbox.stopsAfterList = true;
+      yield* within(1, wake({ environmentId: vm("vm-1") }));
+      assert.strictEqual(sandbox.handOvers, 3);
+      assert.deepStrictEqual(sandbox.settings, [true, false]);
+
       Object.assign(sandbox, { state: "archived", ignoresResume: true });
       const stuck = yield* Effect.flip(within(4, wake({ environmentId: vm("vm-1") })));
       assert.deepStrictEqual(stuck.failure, { reason: "timed-out" });
-      assert.strictEqual(calls.resumes.length, 2);
+      assert.strictEqual(calls.resumes.length, 3);
     }).pipe(Effect.provide(layer));
   });
 

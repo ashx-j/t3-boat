@@ -1,10 +1,14 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
-import type { McpServerConfig } from "@t3tools/contracts/agentTools";
 import { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
-import { DEFAULT_SERVER_SETTINGS, type ServerSettings } from "@t3tools/contracts/settings";
+import { WS_METHODS } from "@t3tools/contracts/rpc";
+import {
+  DEFAULT_SERVER_SETTINGS,
+  type ServerSettings,
+  type ServerSettingsPatch,
+} from "@t3tools/contracts/settings";
 import * as SecretResolver from "@t3tools/secret-provider-core/server/SecretResolver";
 import { mcpServerStartsEagerly } from "@t3tools/shared/agentTools";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
@@ -12,10 +16,13 @@ import { applyServerSettingsPatch } from "@t3tools/shared/serverSettings";
 import * as ConfigProvider from "effect/ConfigProvider";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
+import * as Stream from "effect/Stream";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientResponse from "effect/http/HttpClientResponse";
@@ -27,9 +34,11 @@ import * as ServerSettingsService from "../serverSettings.ts";
 import { hasSecret, isLocalData, isLocalDataName, isSecretFileName } from "./agentFileSecrets.ts";
 import * as AgentFiles from "./AgentFiles.ts";
 import { packAgentFiles, toVmPaths } from "./AgentFilesPack.ts";
+import { AGENT_SOURCE_CONSENT_FILE } from "./agentSourceConsent.ts";
 import { agentSettingsPatch, reportAgentSettings } from "./AgentSettings.ts";
 import * as BoatApi from "./BoatApi.ts";
 import * as BoatTemplateVm from "./BoatTemplateVm.ts";
+import type { VmClient } from "./VmClient.ts";
 
 /** In everything that must stay behind. */
 const POISON = "must-stay-behind";
@@ -355,6 +364,7 @@ const layerVm = (input: {
   readonly agentHome: string;
   readonly commands: Array<string>;
   readonly templateLabels: Record<string, string>;
+  readonly onLook?: () => void;
 }) => {
   const readTemplate = () => ({
     id: "template",
@@ -371,10 +381,13 @@ const layerVm = (input: {
         Effect.gen(function* () {
           const sent = request.body.toJSON() as { readonly body: string };
           if (request.method === "PATCH") {
+            for (const label of Object.keys(input.templateLabels))
+              delete input.templateLabels[label];
             Object.assign(input.templateLabels, JSON.parse(sent.body).labels);
             return Response.json({ ok: true });
           }
           if (!request.url.endsWith("/sandboxes/box-1/commands")) {
+            input.onLook?.();
             return Response.json({ sandboxes: [readTemplate()] });
           }
           const { command, env, stdin } = decodeCommand(JSON.parse(sent.body));
@@ -406,7 +419,6 @@ const layerVm = (input: {
             label: Effect.succeed,
           }),
         ),
-        ServerConfig.layerTest(process.cwd(), { prefix: "t3-agent-files-" }),
         Layer.succeed(
           ServerEnvironment.ServerEnvironment,
           ServerEnvironment.ServerEnvironment.of({
@@ -425,6 +437,7 @@ const layerVm = (input: {
     ),
     Layer.provide(ProcessRunner.layer),
     Layer.provideMerge(ServerSettingsService.layerTest({ boat: { apiKey: "boat_key" } })),
+    Layer.provideMerge(ServerConfig.layerTest(process.cwd(), { prefix: "t3-agent-files-" })),
     Layer.provideMerge(layerNode),
   );
 };
@@ -459,32 +472,15 @@ it.live("keeps a VM's files in step with the source, and leaves what somebody el
     const templates = Context.get(context, BoatTemplateVm.BoatTemplateVm);
     const environmentId = EnvironmentId.make("cloud-1");
     const handOver = agentFiles.handOver({ sandboxId: "box-1", environmentId, isNew: false });
-    /** As a wake does it with a session, and which servers the VM has after it. */
-    const vmServers: Record<string, McpServerConfig> = { "of-the-vm": httpServer("vm") };
-    const handOverSettings = Effect.gen(function* () {
-      const settings = yield* agentFiles.settingsFor(ProjectId.make("project-1"));
-      if (settings === null || (yield* settings.isOnVm("box-1"))) return "nothing to do";
-      const vm = { settings: settingsWith({ mcpServers: vmServers }) };
-      const { patch, finish } = yield* settings.begin("box-1", vm);
-      for (const [name, server] of Object.entries(patch.mcpServers ?? {})) {
-        if (server === null) delete vmServers[name];
-        else vmServers[name] = server;
-      }
-      yield* finish;
-      return Object.keys(vmServers).toSorted();
-    });
-    const { updateSettings } = Context.get(context, ServerSettingsService.ServerSettingsService);
     const onVm = (file: string) =>
       fs.readFileString(`${vmHome}/.claude/${file}`).pipe(Effect.orElseSucceed(() => null));
 
     templateLabels["t3.agent-source"] = "server-2";
     yield* handOver;
-    assert.strictEqual(yield* handOverSettings, "nothing to do");
     assert.deepStrictEqual(commands, []);
     // Somebody else set it, and the user of this server never agreed.
     templateLabels["t3.agent-source"] = SERVER;
     yield* handOver;
-    assert.strictEqual(yield* handOverSettings, "nothing to do");
     assert.isNull(yield* onVm("skills/private-name/SKILL.md"));
 
     yield* templates.setAgentSource({ enabled: true });
@@ -542,30 +538,151 @@ it.live("keeps a VM's files in step with the source, and leaves what somebody el
     yield* handOver;
     assert.strictEqual(yield* onVm("skills/private-name/SKILL.md"), "Back");
 
-    yield* updateSettings({
-      mcpServers: { tracker: httpServer("tracker"), "of-the-vm": httpServer("source") },
-    });
-    assert.deepStrictEqual(yield* handOverSettings, ["of-the-vm", "tracker"]);
-    assert.strictEqual(yield* handOverSettings, "nothing to do");
-    yield* updateSettings({ mcpServers: { tracker: null, notes: httpServer("notes") } });
-    assert.deepStrictEqual(yield* handOverSettings, ["notes", "of-the-vm"]);
-
     yield* templates.setAgentSource({ enabled: false });
     yield* handOver;
-    assert.deepStrictEqual(yield* handOverSettings, ["of-the-vm"]);
-    assert.deepStrictEqual(vmServers["of-the-vm"], httpServer("vm"));
     assert.isNull(yield* onVm("CLAUDE.md"));
     assert.isNull(yield* onVm("skills/private-name/SKILL.md"));
     assert.strictEqual(yield* onVm("skills/boat/SKILL.md"), "Boat's");
     assert.strictEqual(yield* onVm("skills/gone/edited.md"), "Edited on the VM");
     const before = commands.length;
     yield* handOver;
-    assert.strictEqual(yield* handOverSettings, "nothing to do");
-    assert.strictEqual(commands.length, before + 2);
+    assert.strictEqual(commands.length, before + 1);
 
     // Boat keeps commands and their output.
-    assert.notInclude(commands.join("\n"), "of-the-vm");
     assert.notInclude(commands.join("\n"), "private-name");
+  }).pipe(Effect.scoped, Effect.provide(layerNode)),
+);
+
+it.live("changes a VM's settings one after the other, and takes back only what T3 Code wrote", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const commands: Array<string> = [];
+    const templateLabels: Record<string, string> = { "t3.role": "template" };
+    const homes = { vmHome: yield* makeHome({}), agentHome: yield* makeHome({}) };
+    let looks = 0;
+    const onLook = () => void looks++;
+    const context = yield* Layer.build(layerVm({ ...homes, templateLabels, commands, onLook }));
+    const agentFiles = Context.get(context, AgentFiles.AgentFiles);
+    const templates = Context.get(context, BoatTemplateVm.BoatTemplateVm);
+    const { stateDir } = Context.get(context, ServerConfig.ServerConfig);
+    const { updateSettings } = Context.get(context, ServerSettingsService.ServerSettingsService);
+    const project = ProjectId.make("project-1");
+
+    let vm = settingsWith({ mcpServers: { "of-the-vm": httpServer("vm") } });
+    const takes = (patch: ServerSettingsPatch) =>
+      Effect.sync(() => {
+        vm = applyServerSettingsPatch(vm, patch);
+      });
+    let update: (patch: ServerSettingsPatch) => Effect.Effect<void, string> = takes;
+    const client = {
+      [WS_METHODS.serverGetConfig]: () => Effect.sync(() => ({ settings: vm })),
+      [WS_METHODS.serverUpdateSettings]: ({ patch }: { readonly patch: ServerSettingsPatch }) =>
+        update(patch),
+    } as unknown as VmClient;
+    /** Whether it had to connect to the VM. */
+    const handOver = Effect.gen(function* () {
+      let connected = false;
+      yield* agentFiles.handOverSettings({
+        sandboxId: "box-1",
+        environmentId: EnvironmentId.make("cloud-1"),
+        projectId: project,
+        isProjectConfirmed: true,
+        connect: Effect.sync(() => {
+          connected = true;
+          return client;
+        }),
+      });
+      return connected;
+    });
+    const problem = agentFiles.problems.pipe(
+      Stream.runHead,
+      Effect.map((all) => Option.getOrThrow(all)[0]),
+    );
+    const names = () => Object.keys(vm.mcpServers).toSorted();
+
+    yield* templates.setAgentSource({ enabled: true });
+    yield* updateSettings({
+      mcpServers: { tracker: httpServer("tracker"), "of-the-vm": httpServer("source") },
+    });
+    assert.isTrue(yield* handOver);
+    assert.deepStrictEqual(names(), ["of-the-vm", "tracker"]);
+    assert.isFalse(yield* handOver);
+    yield* updateSettings({
+      providerInstances: {
+        [ProviderInstanceId.make("claudeAgent")]: {
+          driver: ProviderDriverKind.make("claudeAgent"),
+          config: { customModels: ["my-model"] },
+        },
+      },
+    });
+    assert.isTrue(yield* handOver);
+
+    // It stops before the VM takes the new server, and somebody there adds one of that name.
+    yield* updateSettings({ mcpServers: { tracker: null, later: httpServer("later") } });
+    update = () => Effect.fail("lost");
+    yield* handOver;
+    assert.include(yield* problem, { settings: "missing" });
+    vm = applyServerSettingsPatch(vm, { mcpServers: { later: httpServer("of-the-vm-too") } });
+    update = takes;
+    yield* handOver;
+    assert.isUndefined(yield* problem);
+    assert.deepStrictEqual(names(), ["later", "of-the-vm"]);
+
+    // It stops after the VM took it, so nobody knows here that the VM has it.
+    yield* updateSettings({ mcpServers: { notes: httpServer("notes") } });
+    update = (patch) => Effect.andThen(takes(patch), Effect.fail("lost"));
+    yield* handOver;
+    update = takes;
+    yield* updateSettings({ mcpServers: { notes: httpServer("notes-2") } });
+    yield* handOver;
+    assert.deepStrictEqual(vm.mcpServers["notes"], httpServer("notes-2"));
+
+    // A wake while a delivery still writes. It may not even ask for the source before its turn.
+    yield* updateSettings({ mcpServers: { first: httpServer("first") } });
+    let looksMeanwhile = 0;
+    let wake: Fiber.Fiber<unknown> | undefined;
+    update = Effect.fnUntraced(function* (patch) {
+      update = takes;
+      yield* updateSettings({ mcpServers: { first: null, second: httpServer("second") } }).pipe(
+        Effect.orDie,
+      );
+      const before = looks;
+      wake = yield* Effect.forkDetach(handOver);
+      for (let turn = 0; turn < 200; turn++) yield* Effect.yieldNow;
+      looksMeanwhile = looks - before;
+      yield* takes(patch);
+    });
+    yield* handOver;
+    yield* Fiber.join(wake!);
+    assert.strictEqual(looksMeanwhile, 0);
+    assert.deepStrictEqual(names(), ["later", "notes", "of-the-vm", "second"]);
+
+    // An agreement that cannot be read is no withdrawal.
+    const agreement = `${stateDir}/${AGENT_SOURCE_CONSENT_FILE}`;
+    const agreed = yield* fs.readFileString(agreement);
+    yield* fs.writeFileString(agreement, "{");
+    assert.isUndefined(yield* templates.agentSource);
+    assert.isFalse(yield* handOver);
+    yield* fs.writeFileString(agreement, agreed);
+    assert.strictEqual(yield* templates.agentSource, SERVER);
+
+    yield* templates.setAgentSource({ enabled: false });
+    update = () => Effect.fail("lost");
+    yield* handOver;
+    const notRemoved = yield* problem;
+    assert.include(notRemoved, { settings: "not-removed" });
+    yield* handOver;
+    assert.strictEqual(yield* problem, notRemoved);
+    update = takes;
+    yield* handOver;
+    assert.isUndefined(yield* problem);
+    assert.deepStrictEqual(vm.mcpServers, {
+      later: httpServer("of-the-vm-too"),
+      "of-the-vm": httpServer("vm"),
+    });
+    assert.isFalse(yield* handOver);
+    // Boat keeps commands and their output.
+    assert.notInclude(commands.join("\n"), "of-the-vm");
   }).pipe(Effect.scoped, Effect.provide(layerNode)),
 );
 

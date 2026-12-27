@@ -4503,16 +4503,18 @@ const layerWsRpc = (
             Stream.zipLatestAll(
               boatTemplateVm.changes,
               boatThreadSends.changes,
-              agentFiles.missing,
+              agentFiles.problems,
             ).pipe(
-              Stream.map(([template, threads, agentFilesMissing]) => ({
+              Stream.map(([template, threads, agentFilesProblems]) => ({
                 template,
                 ...threads,
-                agentFilesMissing,
+                agentFilesProblems,
               })),
             ),
           [WS_METHODS.boatSetUpTemplate]: (input) => boatTemplateVm.setUp(input),
-          [WS_METHODS.boatReadAgentFiles]: () => agentFiles.report,
+          [WS_METHODS.boatReadAgentFiles]: () =>
+            // The page also shows the source, which another machine can have changed.
+            Effect.andThen(Effect.forkDetach(boatTemplateVm.read), agentFiles.report),
           [WS_METHODS.boatSetAgentSource]: (input) => boatTemplateVm.setAgentSource(input),
           [WS_METHODS.boatStartThreadVm]: (input) => boatThreadVms.start(input),
           [WS_METHODS.boatPairThreadVm]: (input) => boatThreadVms.pair(input),

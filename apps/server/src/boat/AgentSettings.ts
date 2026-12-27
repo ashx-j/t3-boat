@@ -89,6 +89,14 @@ function transportOnVm(
   };
 }
 
+/** Tells a server from another one of the same name. Without secrets, which a VM does not show. */
+export const looksOf = ({ transport }: McpServerConfig) =>
+  JSON.stringify(
+    transport.type === "stdio"
+      ? [transport.command, transport.args, transport.env.map(({ name }) => name)]
+      : [transport.url, transport.headers.map(({ name }) => name), transport.oauth?.clientId],
+  );
+
 const serversOnVm = (
   servers: ServerSettings["mcpServers"],
   fitText: (text: string) => string,
@@ -116,6 +124,18 @@ const decodeWithModels = Schema.decodeUnknownOption(
 const slugOf = (model: CustomModelSetting) =>
   (typeof model === "string" ? model : model.slug).trim();
 
+/** The MCP servers that a VM gets for the thread's project. */
+export const serversForVm = (
+  settings: ServerSettings,
+  projectId: ProjectId,
+  homes: AgentHomes,
+  { homeDirectory }: Pick<ServerConfig, "homeDirectory">,
+) =>
+  serversOnVm(
+    resolveProjectSettings(settings, projectId).settings.mcpServers,
+    homeDirectory === undefined ? (text) => text : toVmPaths(homes, homeDirectory),
+  );
+
 const customModels = (settings: ServerSettings, driver: string) => {
   const models = Object.values(settings.providerInstances).flatMap((instance) =>
     instance.driver === driver
@@ -127,6 +147,10 @@ const customModels = (settings: ServerSettings, driver: string) => {
   );
   return [...new Map(models.map((model) => [slugOf(model), model])).values()];
 };
+
+/** The custom models that a VM gets, for each agent. */
+export const modelsForVm = (settings: ServerSettings) =>
+  DRIVERS.map((driver) => customModels(settings, driver));
 
 /**
  * What a VM's server is told with `server.updateSettings`. Takes only the settings that are named
@@ -141,14 +165,9 @@ export function agentSettingsPatch(
   /** The VM's MCP servers that came from the source earlier. The others are somebody's on the VM. */
   fromSource: ReadonlyArray<string>,
 ): ServerSettingsPatch {
-  const fitText =
-    vm.homeDirectory === undefined ? (text: string) => text : toVmPaths(homes, vm.homeDirectory);
   // A thread's VM has one project, so it gets the servers of this project as its own.
   const ownOnVm = Object.keys(vm.settings.mcpServers).filter((name) => !fromSource.includes(name));
-  const mcpServers = Struct.omit(
-    serversOnVm(resolveProjectSettings(settings, projectId).settings.mcpServers, fitText),
-    ownOnVm,
-  );
+  const mcpServers = Struct.omit(serversForVm(settings, projectId, homes, vm), ownOnVm);
   const removedServers = fromSource.filter((name) => !Object.hasOwn(mcpServers, name));
   const overrides = settings.projectSettingsOverrides[projectId] ?? {};
   const forProject = {

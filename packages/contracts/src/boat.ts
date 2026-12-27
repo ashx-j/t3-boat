@@ -318,17 +318,26 @@ export const BoatThreadSend = Schema.Struct({
 export type BoatThreadSend = typeof BoatThreadSend.Type;
 
 /**
- * A VM that this server, as the source, could not give everything. Its thread works without it, and
- * the next wake through this server tries again.
+ * `missing` means that the source could not give the VM its latest version. `not-removed` means that
+ * no server is the source any more, and what one brought is still there.
  */
-export const BoatAgentFilesMissing = Schema.Struct({
+export const BoatAgentFilesProblemKind = readUnknownAs(
+  Schema.Literals(["missing", "not-removed"]),
+  "missing",
+);
+export type BoatAgentFilesProblemKind = typeof BoatAgentFilesProblemKind.Type;
+
+/** A VM that this server could not bring up to date. Its next wake through this server tries again. */
+export const BoatAgentFilesProblem = Schema.Struct({
   environmentId: EnvironmentId,
   /** The instructions, skills and other files. */
-  files: Schema.Boolean,
+  files: Schema.optionalKey(BoatAgentFilesProblemKind),
   /** T3 Code's settings, such as the MCP servers. */
-  settings: Schema.Boolean,
+  settings: Schema.optionalKey(BoatAgentFilesProblemKind),
+  /** When the newest of the two began. A repeat that fails in the same way does not change it. */
+  since: IsoDateTime,
 });
-export type BoatAgentFilesMissing = typeof BoatAgentFilesMissing.Type;
+export type BoatAgentFilesProblem = typeof BoatAgentFilesProblem.Type;
 
 /** Sent whole at the start and after each change. */
 export const BoatCloudState = Schema.Struct({
@@ -341,7 +350,7 @@ export const BoatCloudState = Schema.Struct({
    */
   sends: Schema.Array(BoatThreadSend).pipe(Schema.withDecodingDefault(Effect.succeed([]))),
   /** What this server knows since it started. */
-  agentFilesMissing: Schema.Array(BoatAgentFilesMissing).pipe(
+  agentFilesProblems: Schema.Array(BoatAgentFilesProblem).pipe(
     Schema.withDecodingDefault(Effect.succeed([])),
   ),
 });

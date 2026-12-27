@@ -1,47 +1,57 @@
 import { useAtomValue } from "@effect/atom-react";
-import { agentFilesMissingText } from "@t3tools/client-runtime/boat/agent-files";
+import { agentFilesProblemText } from "@t3tools/client-runtime/boat/agent-files";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
-import type { BoatAgentFilesMissing } from "@t3tools/contracts/boat";
+import type { BoatAgentFilesProblem } from "@t3tools/contracts/boat";
 import * as Atom from "effect/reactivity/Atom";
 import { msg, useMessages } from "gt-react";
 import { CloudIcon } from "lucide-react";
-import { useState } from "react";
 
 import type { ComposerBannerStackItem } from "../components/chat/ComposerBannerStack";
+import { appAtomRegistry } from "../rpc/atomRegistry";
 import { environmentPresentations } from "../state/presentation";
 import { cloudStateAtom } from "./cloudState";
 
-/** What the machine that is the source could not give this VM. */
-const missingAtom = Atom.family((vmId: EnvironmentId) =>
-  Atom.make((get): BoatAgentFilesMissing | null => {
-    for (const hostId of get(environmentPresentations.presentationsAtom).keys()) {
-      const missing = get(cloudStateAtom(hostId))?.agentFilesMissing.find(
+const dismissedAtom = Atom.make<ReadonlySet<string>>(new Set<string>()).pipe(Atom.keepAlive);
+const keyOf = ({ environmentId, since }: BoatAgentFilesProblem) => `${environmentId} ${since}`;
+
+/** What a machine could not give this VM or take back from it. */
+const problemAtom = Atom.family((vmId: EnvironmentId) =>
+  Atom.make((get) => {
+    const dismissed = get(dismissedAtom);
+    for (const [hostId, { entry }] of get(environmentPresentations.presentationsAtom)) {
+      const problem = get(cloudStateAtom(hostId))?.agentFilesProblems.find(
         ({ environmentId }) => environmentId === vmId,
       );
-      if (missing !== undefined) return missing;
+      if (problem !== undefined && !dismissed.has(keyOf(problem))) {
+        return { problem, machine: entry.target.label };
+      }
     }
     return null;
   }),
 );
 
-/** Says in a cloud thread that its agents work without the user's instructions or tools. */
+/**
+ * Says in a cloud thread that its agents work without the user's instructions or tools, or that they
+ * still have them after the user stopped sharing.
+ */
 export function useAgentFilesNotice(
   environmentId: EnvironmentId,
 ): ReadonlyArray<ComposerBannerStackItem> {
   const m = useMessages();
-  const missing = useAtomValue(missingAtom(environmentId));
-  const [dismissed, setDismissed] = useState<BoatAgentFilesMissing | null>(null);
-  if (missing === null || missing === dismissed) return [];
+  const found = useAtomValue(problemAtom(environmentId));
+  if (found === null) return [];
+  const { title, description, isLeftover } = agentFilesProblemText(found.problem, found.machine, m);
   return [
     {
       id: "cloud-agent-files",
-      variant: "default",
+      variant: isLeftover ? "warning" : "default",
       group: "environment",
       icon: <CloudIcon />,
-      title: agentFilesMissingText(missing, m),
-      description: m(msg("T3 Code tries again the next time this thread wakes.")),
+      title,
+      description,
       dismissLabel: m(msg("Dismiss")),
-      onDismiss: () => setDismissed(missing),
+      onDismiss: () =>
+        appAtomRegistry.update(dismissedAtom, (keys) => new Set(keys).add(keyOf(found.problem))),
     },
   ];
 }

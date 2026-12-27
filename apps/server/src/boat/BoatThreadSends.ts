@@ -347,31 +347,26 @@ const make = Effect.gen(function* () {
       : null;
     // A repair can lose the thread's work, so only the user decides on one. A VM without a thread
     // has none.
-    const settings = launched
-      ? null
-      : yield* agentFiles.settingsFor(projectId).pipe(
-          // A new VM has nothing to take back.
-          Effect.map((settings) => (settings?.takesBack ? null : settings)),
-          Effect.catch(({ failure }) =>
-            Effect.logWarning("A cloud thread starts without the user's settings", {
-              threadId,
-              reason: failure.reason,
-            }).pipe(
-              Effect.andThen(agentFiles.noteMissing(environmentId, { settings: true })),
-              Effect.as(null),
-            ),
-          ),
-        );
+    const needsSettings = !launched && (yield* agentFiles.needsSettings(environmentId));
     const session = yield* signIn(
       record,
       payload,
       asked || !launched,
       bundle?.sizeBytes,
-      settings !== null,
+      needsSettings,
     );
     yield* ThreadDelivery.deliver({
       session,
-      settings,
+      handOverSettings: (client) =>
+        needsSettings
+          ? agentFiles.handOverSettings({
+              sandboxId: session.sandboxId,
+              environmentId,
+              projectId,
+              isProjectConfirmed: true,
+              connect: Effect.succeed(client),
+            })
+          : Effect.void,
       projectId,
       launch,
       driver,
@@ -394,15 +389,10 @@ const make = Effect.gen(function* () {
         },
         formerBranches: payload.followsDiscarded?.branches ?? null,
       },
-      beforeLaunch: ({ hasSettings }) =>
-        (settings === null
-          ? Effect.void
-          : agentFiles.noteMissing(environmentId, { settings: !hasSettings })
-        ).pipe(
-          Effect.andThen(save({ ...record, payload: { ...payload, launched: true } })),
-          Effect.tapError((cause) => Effect.logError("Could not save a send", { cause })),
-          Effect.mapError(() => new ThreadDeliveryError({ failure: { reason: "no-answer" } })),
-        ),
+      beforeLaunch: save({ ...record, payload: { ...payload, launched: true } }).pipe(
+        Effect.tapError((cause) => Effect.logError("Could not save a send", { cause })),
+        Effect.mapError(() => new ThreadDeliveryError({ failure: { reason: "no-answer" } })),
+      ),
     });
     // Before the sign-in ends, which takes another command on the VM.
     yield* markSent((yield* current(threadId)) ?? record).pipe(Effect.orDie);

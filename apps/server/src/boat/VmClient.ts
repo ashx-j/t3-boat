@@ -5,6 +5,7 @@ import {
   ORCHESTRATION_PROTOCOL_VERSION,
 } from "@t3tools/contracts/environment";
 import { WS_METHODS, WsRpcGroup } from "@t3tools/contracts/rpc";
+import type { ServerSettingsPatch } from "@t3tools/contracts/settings";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Predicate from "effect/Predicate";
@@ -15,7 +16,6 @@ import * as RpcClient from "effect/rpc/RpcClient";
 import * as RpcSerialization from "effect/rpc/RpcSerialization";
 import * as Socket from "effect/socket/Socket";
 
-import type { SettingsHandOver } from "./AgentFiles.ts";
 import type { BoatVmSession } from "./BoatThreadVms.ts";
 
 export const CALL_TIMEOUT = "30 seconds";
@@ -73,31 +73,12 @@ export const connect = Effect.fnUntraced(function* (
 });
 export type VmClient = Effect.Success<ReturnType<typeof connect>>;
 
-/** Changes the settings of the VM's T3 Code. False when the VM refused or could not note them. */
-export const handOverSettings = Effect.fn("VmClient.handOverSettings")(function* (
-  client: VmClient,
-  sandboxId: string,
-  settings: SettingsHandOver,
-) {
-  const config = yield* client[WS_METHODS.serverGetConfig]({}).pipe(
-    Effect.timeout(CALL_TIMEOUT),
-    Effect.catch(noAnswer),
-  );
-  return yield* Effect.gen(function* () {
-    const { patch, finish } = yield* settings.begin(sandboxId, config);
-    yield* client[WS_METHODS.serverUpdateSettings]({ patch }).pipe(
-      Effect.timeout(CALL_TIMEOUT),
-      Effect.catchTags({ RpcClientError: noAnswer, TimeoutError: noAnswer }),
-    );
-    yield* finish;
-    return true;
-  }).pipe(
-    Effect.catchIf(
-      (error) => error._tag !== "ThreadDeliveryError",
-      ({ _tag }) =>
-        Effect.logWarning("A cloud VM did not take the user's settings", { error: _tag }).pipe(
-          Effect.as(false),
-        ),
-    ),
-  );
-});
+/** A lost connection reaches some calls as a defect. */
+const answered = <A, E>(call: Effect.Effect<A, E>) =>
+  call.pipe(Effect.timeout(CALL_TIMEOUT), Effect.catch(noAnswer), Effect.catchDefect(noAnswer));
+
+export const readVmConfig = (client: VmClient) => answered(client[WS_METHODS.serverGetConfig]({}));
+
+/** Needs a sign-in that may change settings. */
+export const updateVmSettings = (client: VmClient, patch: ServerSettingsPatch) =>
+  answered(client[WS_METHODS.serverUpdateSettings]({ patch }));

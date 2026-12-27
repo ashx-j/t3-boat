@@ -63,9 +63,11 @@ export function AgentFilesSettings({
   const isOther = isOn && agentSource !== environmentId;
   const otherLabel = useEnvironmentLabel(isOther ? agentSource : null);
   const report = useEnvironmentQuery(
-    canRead && !isOther ? boatEnvironment.agentFiles({ environmentId, input: {} }) : null,
+    canRead ? boatEnvironment.agentFiles({ environmentId, input: {} }) : null,
     m,
   );
+  // The one from before a failed refresh can be out of date.
+  const shownReport = report.isSuccess ? report.data : null;
 
   const change = async (enabled: boolean) => {
     setBusy(true);
@@ -88,7 +90,7 @@ export function AgentFilesSettings({
       gt`On from ${{ other: otherLabel }}. To share from ${{ machine: label }} instead, turn it off and on again.`
     )
   ) : isOn ? (
-    gt`On from ${{ machine: label }}. Changes reach a cloud thread the next time it wakes.`
+    gt`On from ${{ machine: label }}. Cloud threads get changes when they wake while it is connected.`
   ) : agentSourceEnded !== undefined ? (
     <span className="text-warning-foreground">{agentSourceEndText(agentSourceEnded, m)}</span>
   ) : wasTurnedOff ? (
@@ -99,7 +101,7 @@ export function AgentFilesSettings({
     <SettingsSection
       {...setting("cloud-agent-files")}
       headerAction={
-        report.data === null ? null : (
+        shownReport === null ? null : (
           <SharedTooltipTrigger
             render={
               <Button
@@ -135,14 +137,14 @@ export function AgentFilesSettings({
           <Switch
             checked={isOn}
             // Nobody should turn it on without having seen what goes along.
-            disabled={busy || (!isOn && report.data === null)}
+            disabled={busy || (!isOn && shownReport === null)}
             aria-label={gt`Share with cloud agents`}
             onCheckedChange={(enabled) => void change(enabled)}
           />
         }
       />
-      {!canRead || isOther ? null : report.data !== null ? (
-        <Overview machine={label} report={report.data} />
+      {!canRead || isOther ? null : shownReport !== null ? (
+        <Overview machine={label} report={shownReport} />
       ) : report.error !== null ? (
         <SettingsRow
           title={gt`Files not loaded`}

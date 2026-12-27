@@ -360,17 +360,35 @@ Proposed:
   through exec's standard input was rejected. T3 on the VM runs by then and writes the same settings
   file, and it keeps the secrets of MCP servers in a store of its own, so a script would have to repeat
   how it does both. The session costs a sign-in, so T3 first asks a small list on the VM through exec
-  whether anything differs. That list holds a checksum and the ids of the servers that T3 brought, which
-  tells them from the user's own. It is written before the settings change and again after that, so a
-  hand-over that was cut short is repeated.
+  whether anything differs.
+- That list says for each MCP server which versions T3 wrote or was about to write, as checksums. T3
+  adds the new version before the settings change, and drops the older ones after it. A server on the VM
+  is T3's only if it looks like one of them. A change that was cut short is therefore repeated, and it
+  never takes a server that somebody on the VM gave the same name. A name alone was not enough for that.
+  One that somebody edited on the VM is theirs, and stays when the user stops sharing. A VM shows no
+  secrets, so a new secret alone does not count as an edit.
+- One lock for each VM covers every change of it, of the files and of the settings, by a delivery and by
+  a wake. Whoever has the lock asks for the source only then. So the last change that runs follows
+  the user's last decision, and an older one cannot overwrite it.
+- The list on the VM decides only what T3 replaces or removes there. An agent on the VM can change it, so
+  it never decides what the source sends. That is also why a wake does not believe the VM about its
+  project, whose MCP servers can have secrets. The fork request has a variable whose name stands for the
+  project, and Boat lists the names of variables, which a VM cannot change. A VM from before that
+  variable gets the files when it wakes, and no settings. Taking back needs no such proof.
 - Apart from added MCP servers, the settings of the source replace what somebody changed on the VM, once
   they differ from the last ones that arrived.
 - A hand-over that fails does not stop the thread, because an agent without the user's files is more
-  useful than none. The cloud state of the source has a list `agentFilesMissing` with those VMs, the
-  thread says what is missing, and the next wake tries again. The list is in memory. After a restart of
-  the source, the thread says nothing until the next wake that fails.
-- Only the source changes a VM when it wakes, or any machine if there is no source. A client wakes a VM
-  through any connected machine with the key. If that is not the source, nothing changes on that wake.
+  useful than none. The cloud state has a list `agentFilesProblems` with those VMs, the thread says it,
+  and the next wake tries again. What could not be taken back is a case of its own with a stronger note,
+  because the user relies on it. The list is in memory. After a restart of the server, the thread says
+  nothing until the next wake that fails.
+- Only the source changes a VM when it wakes, or any machine if there is no source. A client therefore
+  wakes a VM through the source if that is connected. Otherwise it takes any machine with the key, and
+  nothing changes on that wake.
+- An agreement that cannot be read, or a Boat key whose store is locked, is not a withdrawal. VMs stay as
+  they are until the answer is clear, and the page still shows the machine as the source.
+- The template's label and the agreement are read and changed under one lock. An answer of Boat from
+  before the user turned sharing on would otherwise end the new agreement.
 - A VM that is awake keeps what it has until it sleeps and wakes. Nothing runs on a timer for this.
 - The list on the VM is written before the files and again after them. The version of the set goes in
   last, so a hand-over that was cut short is repeated. Until then the list keeps the last finished
@@ -407,7 +425,7 @@ Proposed:
   `t3 thread start` through exec was rejected because it takes no attachments, no modes and no ids
   to recognise a repeat by.
 - It gets in with a session that it creates through exec, with the right to read and run threads
-  and nothing else. The source of the agent files also gets the right to change settings. The session
+  and nothing else. If the VM's settings may have to change, it also gets the right to do that. The session
   stays in memory and is revoked after the delivery. If the machine dies in between, the session ends
   by itself, 5 minutes after it was made plus time for the uploads. Boat keeps what a command printed
   for 24 hours, so the short life matters.
