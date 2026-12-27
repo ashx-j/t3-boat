@@ -32,6 +32,8 @@ import * as ServerSettings from "../serverSettings.ts";
 import * as BoatApi from "./BoatApi.ts";
 import * as BoatThreadCopies from "./BoatThreadCopies.ts";
 import * as BoatThreadCopyRelay from "./BoatThreadCopyRelay.ts";
+import * as BoatThreadDeletes from "./BoatThreadDeletes.ts";
+import * as BoatThreadSends from "./BoatThreadSends.ts";
 import * as BoatThreadVms from "./BoatThreadVms.ts";
 import {
   decodeSnapshotLine,
@@ -133,6 +135,9 @@ const makeWorld = Effect.gen(function* () {
     changeManifest: (text: string) => text,
     /** The file with the thread's work, which the next stops leave next to the conversation. */
     work: null as string | null,
+    unlinked: yield* Deferred.make<EnvironmentId>(),
+    /** The VMs that nothing may wake any more. */
+    forgotten: new Array<string>(),
   };
   /** The VM of an environment wrote a copy with these lines and stopped. */
   const stop = Effect.fnUntraced(function* (
@@ -145,6 +150,7 @@ const makeWorld = Effect.gen(function* () {
       stoppedAt: STOPPED_AT,
     },
     lines: Effect.Effect<string, Schema.SchemaError> = snapshotLine(text),
+    threadId = THREAD,
   ) {
     const conversation = new TextEncoder().encode(`${yield* lines}\n`);
     const writtenAt = DateTime.makeUnsafe(at.writtenAt);
@@ -159,7 +165,7 @@ const makeWorld = Effect.gen(function* () {
       project: { id: ProjectId.make("project-1"), title: "App" },
       repository: "someone/app",
       thread: {
-        id: THREAD,
+        id: threadId,
         title: text,
         outcome: "completed",
         needsAnswer: false,
@@ -280,7 +286,10 @@ const makeWorld = Effect.gen(function* () {
     linkUnlessLinked: () => notHere,
     list: notHere,
     names: notHere,
-    unlink: () => notHere,
+    unlink: (environmentId) =>
+      Deferred.succeed(world.unlinked, environmentId).pipe(
+        Effect.as({ removed: true, endedThere: false }),
+      ),
     resolve: () => notHere,
     recordOutcome: () => notHere,
     recordExpiry: () => notHere,
@@ -303,6 +312,11 @@ const makeWorld = Effect.gen(function* () {
     pair: () => wakesOrChanges,
     ready: () => wakesOrChanges,
     signIn: () => wakesOrChanges,
+    remove: () => wakesOrChanges,
+    forget: (environmentId, options) =>
+      Effect.sync(() => {
+        world.forgotten.push(`${environmentId}, ${options?.isVmDeleted ? "deleted" : "kept"}`);
+      }),
   });
   const layerServer = BoatThreadCopies.layer.pipe(
     Layer.provide(Layer.succeed(BoatApi.BoatApi, boat)),
@@ -331,7 +345,25 @@ const makeWorld = Effect.gen(function* () {
     const [name] = yield* fs.readDirectory(root);
     return path.join(root, name!);
   });
-  return { world, onBoat, stop, wake, layerServer, readFolder };
+  /** The service that the app calls, on a server that sent the first thread. */
+  const layerDeletes = BoatThreadDeletes.layer.pipe(
+    Layer.provide(Layer.succeed(BoatThreadVms.BoatThreadVms, vms)),
+    Layer.provide(Layer.succeed(PeerLinks.PeerLinks, links)),
+    Layer.provide(
+      Layer.succeed(BoatThreadSends.BoatThreadSends, {
+        changes: Stream.never,
+        send: () => wakesOrChanges,
+        retry: () => wakesOrChanges,
+        discard: () => wakesOrChanges,
+        deliver: () => wakesOrChanges,
+        localWorkOf: () => wakesOrChanges,
+        threadOf: () => Effect.succeed(THREAD),
+        end: (_input, removeVm) => removeVm,
+      }),
+    ),
+    Layer.provideMerge(layerServer),
+  );
+  return { world, onBoat, stop, wake, layerServer, layerDeletes, readFolder };
 });
 
 const awaitCopy = (matches: (copy: BoatThreadCopy) => boolean) =>
@@ -665,7 +697,7 @@ it.layer(Layer.merge(NodeServices.layer, NodeCryptoLayer.layer))("BoatThreadCopi
     }),
   );
 
-  it.effect("leaves the copy of a newer version alone when the user deletes a thread", () =>
+  it.effect("knows whose copy a newer version wrote, and keeps nothing of it after a delete", () =>
     Effect.gen(function* () {
       const { layerServer, readFolder, stop } = yield* makeWorld;
       const fs = yield* FileSystem.FileSystem;
@@ -677,12 +709,10 @@ it.layer(Layer.merge(NodeServices.layer, NodeCryptoLayer.layer))("BoatThreadCopi
         yield* fs.writeFileString(record, newer);
       }).pipe(Effect.provide(layerServer));
       yield* Effect.gen(function* () {
-        const folder = yield* readFolder;
-        const before = yield* fs.readDirectory(folder, { recursive: true });
         const copies = yield* BoatThreadCopies.BoatThreadCopies;
-        yield* Effect.flip(copies.remove({ ...INPUT, threadId: ThreadId.make("thread-2") }));
-        assert.deepStrictEqual(yield* fs.readDirectory(folder, { recursive: true }), before);
-        assert.include(yield* fs.readFileString(`${folder}/record.json`), '"version":2');
+        assert.strictEqual(yield* copies.threadOf(INPUT.environmentId), INPUT.threadId);
+        yield* copies.forget(INPUT, { isVmDeleted: false });
+        assert.deepStrictEqual(yield* fs.readDirectory(yield* readFolder), ["record.json"]);
       }).pipe(Effect.provide(layerServer));
     }),
   );
@@ -779,19 +809,22 @@ it.layer(Layer.merge(NodeServices.layer, NodeCryptoLayer.layer))("BoatThreadCopi
 
   it.effect("downloads nothing twice after a restart, and never a deleted thread", () =>
     Effect.gen(function* () {
-      const { layerServer, stop, world } = yield* makeWorld;
+      const { layerServer, onBoat, stop, world } = yield* makeWorld;
       yield* Effect.gen(function* () {
         yield* stop("vm-1", "deleted");
         yield* awaitCopy(isCurrent);
         const copies = yield* BoatThreadCopies.BoatThreadCopies;
-        yield* copies.remove(INPUT);
-        yield* copies.remove({ ...INPUT, threadId: ThreadId.make("thread-2") });
+        yield* copies.forget(INPUT, { isVmDeleted: true });
+        yield* copies.forget(INPUT, { isVmDeleted: false });
         yield* stop("vm-2", "kept");
         yield* awaitCopy(isCurrent);
       }).pipe(Effect.provide(layerServer));
       world.reads.length = 0;
       yield* Effect.gen(function* () {
         const copies = yield* BoatThreadCopies.BoatThreadCopies;
+        const fs = yield* FileSystem.FileSystem;
+        yield* copies.read;
+        assert.deepStrictEqual(world.forgotten, ["vm-1, deleted"]);
         yield* stop("vm-3", "new");
         yield* awaitCopy(({ environmentId }) => environmentId === "vm-3");
         assert.deepStrictEqual(world.reads, [
@@ -807,8 +840,62 @@ it.layer(Layer.merge(NodeServices.layer, NodeCryptoLayer.layer))("BoatThreadCopi
         assert.deepStrictEqual(ids.toSorted(), ["vm-2", "vm-3", "vm-4"]);
         const deleted = yield* copies.follow(INPUT).pipe(Stream.runHead, Effect.flip);
         assert.strictEqual(deleted.reason, "deleted");
+
+        // The copies stay when Boat has none of the VMs, and only the note goes, once it is old.
+        const { stateDir } = yield* ServerConfig.ServerConfig;
+        const records = fs.readDirectory(`${stateDir}/boat-thread-copies`);
+        assert.lengthOf(yield* records, 4);
+        const listNone = Effect.fnUntraced(function* (at: number) {
+          const none = { environmentIds: new Set<string>(), sandboxes: new Map() };
+          yield* SubscriptionRef.set(onBoat, { at, ...none });
+          const askedAt = DateTime.formatIso(DateTime.makeUnsafe(at));
+          yield* copies.changes.pipe(
+            Stream.filter((state) => state.askedAt === askedAt),
+            Stream.runHead,
+          );
+          // Waits for its turn on this VM's record.
+          yield* copies.noteUnreadable(INPUT, "none");
+          return (yield* records).length;
+        });
+        assert.strictEqual(yield* listNone(1), 4);
+        yield* TestClock.adjust("31 days");
+        assert.strictEqual(yield* listNone(2), 3);
       }).pipe(Effect.provide(layerServer));
     }),
+  );
+
+  it.effect(
+    "forgets a VM only when the app says that it goes, and not with one of its threads",
+    () =>
+      Effect.gen(function* () {
+        const { layerDeletes, stop, world } = yield* makeWorld;
+        const second = { ...INPUT, threadId: ThreadId.make("thread-2") };
+        yield* Effect.gen(function* () {
+          const copies = yield* BoatThreadCopies.BoatThreadCopies;
+          const deletes = yield* BoatThreadDeletes.BoatThreadDeletes;
+          yield* stop("vm-1", "first");
+          yield* awaitCopy(isCurrent);
+          yield* deletes.forget(INPUT);
+          assert.deepStrictEqual((yield* copies.read).copies, []);
+          // The one that is left there still comes home.
+          const lines = snapshotLine("second", second.threadId);
+          yield* stop("vm-1", "second", NEXT_DAY, lines, second.threadId);
+          yield* awaitCopy(({ title }) => title === "second");
+          assert.deepStrictEqual(world.forgotten, []);
+
+          const other = yield* Effect.flip(deletes.remove(INPUT));
+          assert.strictEqual(other.failure.reason, "other-thread");
+          yield* deletes.forget({ ...INPUT, forgetsVm: true });
+          assert.lengthOf((yield* copies.read).copies, 1);
+          assert.deepStrictEqual(world.forgotten, []);
+
+          world.links.set("vm-1", "https://vm-1-3773.on.boat.dev");
+          yield* deletes.forget({ ...second, forgetsVm: true });
+          assert.deepStrictEqual((yield* copies.read).copies, []);
+          assert.deepStrictEqual(world.forgotten, ["vm-1, kept"]);
+          assert.strictEqual(yield* Deferred.await(world.unlinked), ENVIRONMENT);
+        }).pipe(Effect.provide(layerDeletes));
+      }),
   );
 
   it.effect("asks once with a key that lacks the action, until the key changes", () =>

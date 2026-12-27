@@ -3,10 +3,7 @@ import * as NodeCrypto from "node:crypto";
 
 import type { ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { BoatThreadCopy } from "@t3tools/contracts/boat";
-import {
-  isListedThreadLineage,
-  type OrchestrationV2ThreadShell,
-} from "@t3tools/contracts/orchestrationV2";
+import type { OrchestrationV2ThreadShell } from "@t3tools/contracts/orchestrationV2";
 import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
 import { backgroundWorkNeedsUserAction } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import * as Cause from "effect/Cause";
@@ -23,7 +20,6 @@ import * as SecureRandom from "effect/crypto/SecureRandom";
 
 import packageJson from "../../package.json" with { type: "json" };
 import * as ServerConfig from "../config.ts";
-import * as ProjectService from "../project/ProjectService.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import {
   THREAD_HISTORY_PAGE_POLICY,
@@ -43,6 +39,7 @@ import {
   type ThreadCopyManifest,
 } from "./ThreadCopyFormat.ts";
 import type { ThreadVmRequest } from "./ThreadVmRequest.ts";
+import { makeThreadVmThreads } from "./ThreadVmThreads.ts";
 import * as ThreadWorkPack from "./ThreadWorkPack.ts";
 
 /** A client's command waits for this long at most before the VM stops. */
@@ -117,7 +114,7 @@ export const make = Effect.fn("ThreadVmCopy.make")(function* (request: ThreadVmR
   const path = yield* Path.Path;
   const random = yield* SecureRandom.SecureRandom;
   const threads = yield* ThreadManagement.ThreadManagementService;
-  const projects = yield* ProjectService.ProjectService;
+  const { findCheckout, listThreads } = yield* makeThreadVmThreads;
   const packWork = yield* ThreadWorkPack.make;
   const context = yield* Effect.context<FileSystem.FileSystem | Path.Path>();
   const { stateDir } = yield* ServerConfig.ServerConfig;
@@ -135,18 +132,6 @@ export const make = Effect.fn("ThreadVmCopy.make")(function* (request: ThreadVmR
     yield* writeFileStringAtomically({ filePath: manifestPath, contents });
     written = manifest;
   }, Effect.provideContext(context));
-
-  /** The thread the VM was made for. A user can start others there, which come later. */
-  const findThread = Effect.gen(function* () {
-    const [active, archive] = yield* Effect.all([
-      threads.getShellSnapshot({ location: "active" }),
-      threads.getShellSnapshot({ location: "archive" }),
-    ]);
-    const [thread, ...others] = [...active.threads, ...archive.archivedThreads]
-      .filter(({ deletedAt, lineage }) => deletedAt === null && isListedThreadLineage(lineage))
-      .toSorted((a, b) => a.createdAt.epochMilliseconds - b.createdAt.epochMilliseconds);
-    return { thread, hasOthers: others.length > 0 };
-  });
 
   /** The lines that a linked environment would read one by one. This read is no viewer. */
   const writeConversation = Effect.fn("ThreadVmCopy.writeConversation")(function* (
@@ -201,9 +186,7 @@ export const make = Effect.fn("ThreadVmCopy.make")(function* (request: ThreadVmR
     thread: OrchestrationV2ThreadShell,
     last: ThreadCopyManifest | null,
   ) {
-    const cwd =
-      thread.worktreePath ??
-      Option.getOrNull(yield* projects.getById(thread.projectId))?.workspaceRoot;
+    const cwd = yield* findCheckout(thread);
     if (cwd === undefined) return ThreadWorkPack.unreadableWork("no-checkout");
     const file = last?.files.find(({ kind }) => kind === "work") ?? null;
     return yield* packWork({
@@ -243,7 +226,7 @@ export const make = Effect.fn("ThreadVmCopy.make")(function* (request: ThreadVmR
   /** Returns the thread, or null when the VM has none. */
   const writeCopy = Effect.fn("ThreadVmCopy.write")(function* (startedAt: number) {
     yield* fs.makeDirectory(folder, { recursive: true, mode: 0o700 });
-    const { id } = (yield* findThread).thread ?? {};
+    const { id } = (yield* listThreads)[0] ?? {};
     const manifest = { ...base, isLast: true, failure: null };
     if (id === undefined) {
       const writtenAt = yield* DateTime.now;
@@ -252,7 +235,7 @@ export const make = Effect.fn("ThreadVmCopy.make")(function* (request: ThreadVmR
     }
     // Before every read, so an event that comes during them counts as one after the copy.
     const sequence = yield* threads.getThreadEventSequence(id);
-    const { thread, hasOthers } = yield* findThread;
+    const [thread, ...others] = yield* listThreads;
     if (thread?.id !== id) return yield* new ThreadGoneError();
     const writtenAt = yield* DateTime.now;
     const conversation =
@@ -282,7 +265,7 @@ export const make = Effect.fn("ThreadVmCopy.make")(function* (request: ThreadVmR
       missing: [
         ...LEFT_ON_VM,
         ...(conversation.isWhole ? [] : ["earlier-turns"]),
-        ...(hasOthers ? [OTHER_THREADS] : []),
+        ...(others.length > 0 ? [OTHER_THREADS] : []),
       ],
       // `addWork` replaces it, unless the VM ends first.
       work: ThreadWorkPack.unreadableWork("not-finished").work,
@@ -362,13 +345,13 @@ export const make = Effect.fn("ThreadVmCopy.make")(function* (request: ThreadVmR
   const check = Effect.gen(function* () {
     const manifest = written;
     if (!manifest?.isLast) return;
-    const { thread, hasOthers } = yield* findThread;
+    const [thread, ...others] = yield* listThreads;
     if (thread?.id !== manifest.thread?.id) return yield* mark();
     if (thread === undefined || manifest.thread === null) return;
     if ((yield* threads.getThreadEventSequence(thread.id)) > manifest.thread.sequence) {
       return yield* mark();
     }
-    if (hasOthers && !manifest.missing.includes(OTHER_THREADS)) {
+    if (others.length > 0 && !manifest.missing.includes(OTHER_THREADS)) {
       yield* writeManifest({ ...manifest, missing: [...manifest.missing, OTHER_THREADS] });
     }
   }).pipe(

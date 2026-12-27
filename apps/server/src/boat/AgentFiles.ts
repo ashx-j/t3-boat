@@ -173,6 +173,8 @@ export class AgentFiles extends Context.Service<
     ) => Effect.Effect<void>;
     /** The VMs that are not up to date, as far as this server knows since it started. */
     readonly problems: Stream.Stream<ReadonlyArray<BoatAgentFilesProblem>>;
+    /** Ends what `problems` says about a VM whose thread is deleted. */
+    readonly forget: (environmentId: EnvironmentId) => Effect.Effect<void>;
   }
 >()("t3/boat/AgentFiles") {}
 
@@ -267,6 +269,7 @@ const make = Effect.gen(function* () {
   const problems = yield* SubscriptionRef.make<ReadonlyMap<EnvironmentId, BoatAgentFilesProblem>>(
     new Map(),
   );
+  const forgotten = new Set<EnvironmentId>();
   const noteProblem = Effect.fn("AgentFiles.noteProblem")(function* (
     environmentId: EnvironmentId,
     part: Part,
@@ -274,6 +277,7 @@ const make = Effect.gen(function* () {
   ) {
     const now = DateTime.formatIso(yield* DateTime.now);
     yield* SubscriptionRef.update(problems, (current) => {
+      if (forgotten.has(environmentId)) return current;
       const before: BoatAgentFilesProblem = current.get(environmentId) ?? {
         environmentId,
         since: now,
@@ -488,6 +492,13 @@ const make = Effect.gen(function* () {
       yield* change(vm, "settings", SETTINGS_LIMIT, (from) => syncSettings(vm, from));
     }),
     problems: SubscriptionRef.changes(problems).pipe(Stream.map((all) => [...all.values()])),
+    forget: Effect.fn("AgentFiles.forget")((environmentId) =>
+      SubscriptionRef.update(problems, (current) => {
+        forgotten.add(environmentId);
+        const others = new Map(current);
+        return others.delete(environmentId) ? others : current;
+      }),
+    ),
   });
 });
 

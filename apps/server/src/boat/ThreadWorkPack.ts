@@ -58,8 +58,8 @@ interface PackInput {
   /** A folder in the thread's checkout. */
   readonly cwd: string;
   readonly threadId: ThreadId;
-  /** Gets the bundle. */
-  readonly folder: string;
+  /** Gets the bundle. Null for no bundle, only a look at what there is. */
+  readonly folder: string | null;
   /** What the last call returned. Its file stays when nothing changed. */
   readonly previous: PackedWork | null;
 }
@@ -167,7 +167,7 @@ export const make = Effect.gen(function* () {
       (folder) =>
         filtersOff(folder).pipe(
           Effect.flatMap((off) => git.readStatus(folder, [...git.readsFiles(scratch), ...off])),
-          Effect.map(({ ignoredFiles: _ignored, ...status }) =>
+          Effect.map(({ ignoredFiles: _files, ignoredFolders: _folders, ...status }) =>
             Object.values(status).some((paths) => paths.length > 0),
           ),
           Effect.orElseSucceed(() => true),
@@ -193,7 +193,7 @@ export const make = Effect.gen(function* () {
     CheckoutWork.CheckoutWorkError | PlatformError.PlatformError,
     Scope.Scope
   > {
-    const { cwd, previous, threadId } = input;
+    const { cwd, folder, previous, threadId } = input;
     const [checkout, head, branch, start, sentChanges] = yield* Effect.all([
       find(cwd, ["rev-parse", "--show-toplevel"]),
       find(cwd, ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]),
@@ -253,11 +253,15 @@ export const make = Effect.gen(function* () {
     const hasChanges =
       uncommitted !== null && (yield* treeOf(uncommitted)) !== (yield* treeOf(before));
 
+    const detached = (yield* git.readWorktrees(checkout)).flatMap((worktree) =>
+      worktree.branch === null && !/^0*$/.test(worktree.head ?? "") ? [worktree.head!] : [],
+    );
     const branches = Number(
       yield* find(checkout, [
         "rev-list",
         "--count",
         "--branches",
+        ...detached,
         "--not",
         head,
         ...(start === null ? [] : [start]),
@@ -277,6 +281,7 @@ export const make = Effect.gen(function* () {
         ["filter", chosen?.filter],
         ["staged", status.staged],
         ["other-worktrees", yield* findOtherWork(checkout, scratch)],
+        ["ignored", [...status.ignoredFiles, ...status.ignoredFolders]],
       ] as const
     ).flatMap(([reason, paths = []]): ReadonlyArray<LeftOut> =>
       paths.length === 0
@@ -353,13 +358,14 @@ export const make = Effect.gen(function* () {
       deletions: all.deletions,
       fingerprint,
     };
+    if (folder === null) return { work: { ...found, state: "saved" as const }, file: null };
     if (previous?.work.fingerprint === fingerprint) {
       const { file, work } = previous;
       // Git gives another commit each time, so the user would get a second branch of the same work.
       if (work.state === "too-large") return { work: { ...found, state: work.state }, file: null };
       const size =
         file &&
-        (yield* fs.stat(path.join(input.folder, file.name)).pipe(
+        (yield* fs.stat(path.join(folder, file.name)).pipe(
           Effect.map((stat) => Number(stat.size)),
           Effect.orElseSucceed(() => null),
         ));
@@ -383,7 +389,7 @@ export const make = Effect.gen(function* () {
       Effect.flatMap((open) => open.sync),
       Effect.scoped,
     );
-    yield* fs.rename(packed, path.join(input.folder, name));
+    yield* fs.rename(packed, path.join(folder, name));
     return {
       work: { ...found, state: "saved" as const },
       file: { kind: "work", name, bytes, sha256 },
@@ -391,9 +397,14 @@ export const make = Effect.gen(function* () {
   });
 
   return Effect.fn("ThreadWorkPack.pack")((input: PackInput) =>
-    fs.makeTempDirectoryScoped({ directory: input.folder, prefix: "packing-" }).pipe(
-      Effect.flatMap((scratch) => inspect(input, scratch)),
-      Effect.scoped,
-    ),
+    fs
+      .makeTempDirectoryScoped({
+        prefix: "packing-",
+        ...(input.folder !== null && { directory: input.folder }),
+      })
+      .pipe(
+        Effect.flatMap((scratch) => inspect(input, scratch)),
+        Effect.scoped,
+      ),
   );
 });

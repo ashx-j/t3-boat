@@ -266,6 +266,8 @@ import * as AgentFiles from "./boat/AgentFiles.ts";
 import * as BoatAccount from "./boat/BoatAccount.ts";
 import * as BoatTemplateVm from "./boat/BoatTemplateVm.ts";
 import * as BoatThreadBranches from "./boat/BoatThreadBranches.ts";
+import * as BoatThreadDeletes from "./boat/BoatThreadDeletes.ts";
+import * as ThreadVmLosses from "./boat/ThreadVmLosses.ts";
 import * as BoatThreadCopies from "./boat/BoatThreadCopies.ts";
 import * as BoatThreadSends from "./boat/BoatThreadSends.ts";
 import * as BoatThreadVms from "./boat/BoatThreadVms.ts";
@@ -3594,6 +3596,8 @@ const layerWsRpc = (
         const boatThreadSends = yield* BoatThreadSends.BoatThreadSends;
         const boatThreadCopies = yield* BoatThreadCopies.BoatThreadCopies;
         const boatThreadBranches = yield* BoatThreadBranches.BoatThreadBranches;
+        const boatThreadDeletes = yield* BoatThreadDeletes.BoatThreadDeletes;
+        const threadVmLosses = yield* ThreadVmLosses.ThreadVmLosses;
         const boatLocalWork = yield* BoatLocalWork.LocalWork;
         const otlpEndpointCheck = yield* OtlpEndpointCheck.OtlpEndpointCheck;
         const textGenerators = yield* TextGenerators.TextGenerators;
@@ -4553,7 +4557,9 @@ const layerWsRpc = (
               }),
             ),
           [WS_METHODS.boatReadThreadCopies]: () => boatThreadCopies.read,
-          [WS_METHODS.boatDeleteThreadCopy]: (input) => boatThreadCopies.remove(input),
+          [WS_METHODS.boatDeleteThreadCopy]: (input) => boatThreadDeletes.forget(input),
+          [WS_METHODS.boatDeleteThread]: (input) => boatThreadDeletes.remove(input),
+          [WS_METHODS.boatReadThreadLosses]: (input) => threadVmLosses.read(input),
           [WS_METHODS.boatCreateThreadBranch]: (input) => boatThreadBranches.create(input),
           [WS_METHODS.serverGetTraceDiagnostics]: (_input) =>
             TraceDiagnostics.readTraceDiagnostics({
@@ -5403,6 +5409,8 @@ export const layer = Layer.unwrap(
     const boatThreadSends = yield* BoatThreadSends.BoatThreadSends;
     const boatThreadCopies = yield* BoatThreadCopies.BoatThreadCopies;
     const boatThreadBranches = yield* BoatThreadBranches.BoatThreadBranches;
+    const boatThreadDeletes = yield* BoatThreadDeletes.BoatThreadDeletes;
+    const threadVmLosses = yield* ThreadVmLosses.ThreadVmLosses;
     const boatLocalWork = yield* BoatLocalWork.LocalWork;
     const sql = yield* SqlClient.SqlClient;
     return makeWsRoute((connection) =>
@@ -5461,6 +5469,8 @@ export const layer = Layer.unwrap(
                   Layer.succeed(BoatThreadSends.BoatThreadSends, boatThreadSends),
                   Layer.succeed(BoatThreadCopies.BoatThreadCopies, boatThreadCopies),
                   Layer.succeed(BoatThreadBranches.BoatThreadBranches, boatThreadBranches),
+                  Layer.succeed(BoatThreadDeletes.BoatThreadDeletes, boatThreadDeletes),
+                  Layer.succeed(ThreadVmLosses.ThreadVmLosses, threadVmLosses),
                   Layer.succeed(BoatLocalWork.LocalWork, boatLocalWork),
                 ),
               ),

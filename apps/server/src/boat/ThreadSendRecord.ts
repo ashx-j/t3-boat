@@ -6,6 +6,7 @@ import {
   BoatThreadSend,
   BoatThreadSendFailure,
 } from "@t3tools/contracts/boat";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { ChatAttachment } from "@t3tools/contracts/chatAttachment";
 import * as Schema from "effect/Schema";
 
@@ -27,6 +28,11 @@ export const ThreadSendRecord = Schema.Struct({
   ...ListedFields,
   /** A hash of the first call, which tells a repeated one from another message. */
   fingerprint: Schema.String,
+  /**
+   * The VMs that never got the message, because the user had it sent to a new one. This server deletes
+   * them once the message is sent, taken back or deleted.
+   */
+  replacedVms: Schema.optionalKey(Schema.Array(EnvironmentId)),
   state: Schema.Union([
     Schema.Struct({ phase: Schema.Literal("pending") }),
     Schema.Struct({ phase: Schema.Literal("failed"), failure: BoatThreadSendFailure }),
@@ -37,7 +43,7 @@ export const ThreadSendRecord = Schema.Struct({
       mayHaveArrived: Schema.Boolean,
     }),
   ]),
-  /** Null once the VM has the thread, and a day after a discard. */
+  /** Null once the VM has the thread, after its deletion, and a day after a discard. */
   payload: Schema.NullOr(
     Schema.Struct({
       ref: BoatStartThreadVmInput.fields.ref,

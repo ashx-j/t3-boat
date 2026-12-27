@@ -5,6 +5,7 @@ import { CommandId, EnvironmentId, ProjectId } from "@t3tools/contracts/baseSche
 import type { BoatThreadVm } from "@t3tools/contracts/boat";
 import * as ConfigProvider from "effect/ConfigProvider";
 import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
@@ -88,6 +89,10 @@ interface FakeVm {
   stoppedAt?: string;
   /** Boat takes a resume and never starts the VM. */
   ignoresResume?: boolean;
+  /** Boat does not say which variables it has. */
+  hidesVariables?: boolean;
+  /** Boat's answer to a delete with a key that did not create it. */
+  isOfAnotherKey?: boolean;
   /** It stops right after the next look at the list. */
   stopsAfterList?: boolean;
   readonly commands: Array<string>;
@@ -104,6 +109,8 @@ const fakeBoat = (options: {
   readonly onServerStart: (sandbox: FakeVm, starts: number) => void;
   /** The Boat environment of the template. Boat no longer knows `deleted`. */
   readonly environment?: string;
+  /** Runs once the new VM is there, before Boat's answer to the fork. */
+  readonly beforeForkAnswer?: Effect.Effect<void>;
 }) => {
   const sandboxes = new Map<string, FakeVm>();
   const calls = { lists: 0, resumes: new Array<ResumeInput>() };
@@ -128,7 +135,9 @@ const fakeBoat = (options: {
     stop: null,
     access: "owner",
     environment: "base",
-    variables: Object.keys(sandboxes.get(id)!.fork.env ?? {}),
+    variables: sandboxes.get(id)!.hidesVariables
+      ? null
+      : Object.keys(sandboxes.get(id)!.fork.env ?? {}),
   });
   const boat = BoatApi.BoatApi.of({
     limits: () => Effect.fail(new BoatApi.BoatKeyMissingError()),
@@ -138,7 +147,16 @@ const fakeBoat = (options: {
       Effect.sync(() => {
         sandboxes.get(sandboxId)!.state = "archived";
       }),
-    deleteSandbox: (id) => Effect.sync(() => void sandboxes.delete(id)),
+    deleteSandbox: (id) =>
+      sandboxes.get(id)?.isOfAnotherKey
+        ? Effect.fail(
+            new BoatApi.BoatKeyNotAllowedError({
+              operation: "deleteSandbox",
+              code: "api_key_action_forbidden",
+              actions: ["sandbox.delete-own"],
+            }),
+          )
+        : Effect.sync(() => void sandboxes.delete(id)),
     listSandboxes: (labels) =>
       Effect.sync(() => {
         calls.lists++;
@@ -174,6 +192,7 @@ const fakeBoat = (options: {
           settings: [],
         });
         startServer(id);
+        yield* options.beforeForkAnswer ?? Effect.void;
         return { id };
       }),
     updateSandbox: () => Effect.void,
@@ -258,6 +277,7 @@ const fakeBoat = (options: {
           handOverSettings: ({ sandboxId, isProjectConfirmed }) =>
             Effect.sync(() => void sandboxes.get(sandboxId)!.settings.push(isProjectConfirmed)),
           problems: Stream.empty,
+          forget: () => Effect.void,
         }),
         Layer.succeed(BoatTemplateVm.BoatTemplateVm, {
           changes: Stream.empty,
@@ -687,6 +707,127 @@ it.layer(layerProject)("BoatThreadVms", (it) => {
       }).pipe(Effect.provide(layer));
     });
   });
+
+  it.effect(
+    "deletes the VM that was made for a thread, whatever the VMs say about themselves",
+    () => {
+      const { sandboxes, layer } = fakeBoat({ onServerStart: becomesReady });
+      return Effect.gen(function* () {
+        const { read, remove } = yield* BoatThreadVms.BoatThreadVms;
+        yield* startVm("vm-1");
+        yield* startVm("vm-2");
+        const made = sandboxes.get("box-1")!;
+        const add = (id: string, labels: Record<string, string>, ...variables: Array<string>) =>
+          sandboxes.set(id, {
+            ...made,
+            labels: {},
+            fork: {
+              ...made.fork,
+              labels: { "t3.role": "thread", ...labels },
+              env: Object.fromEntries(variables.map((name) => [name, "1"])),
+            },
+          });
+        const deleteOf = Effect.fnUntraced(function* (name: string) {
+          const before = [...sandboxes.keys()];
+          const { keptBecause, vm: outcome } = yield* remove(vm(name));
+          return [keptBecause ?? outcome, before.filter((id) => !sandboxes.has(id))];
+        });
+
+        // A fork without variables of its own gets those of its source, but no label.
+        const copy = { ...made, fork: { ...made.fork, labels: {} } };
+        sandboxes.set("copy", copy);
+        const second = sandboxes.get("box-2")!;
+        second.labels = { "t3.environment": "vm-1" };
+        assert.deepStrictEqual(yield* deleteOf("vm-1"), ["deleted", ["box-1"]]);
+        assert.deepStrictEqual(yield* deleteOf("vm-1"), ["not-certain", []]);
+        sandboxes.delete("copy");
+        assert.deepStrictEqual(yield* deleteOf("vm-1"), ["not-found", []]);
+
+        // From before T3 Code gave each VM a variable of its own.
+        add("old", { "t3.environment": "vm-old" }, "T3_BOAT_VM");
+        assert.deepStrictEqual(yield* deleteOf("vm-old"), ["deleted", ["old"]]);
+        add("old-1", { "t3.environment": "vm-twice" }, "T3_BOAT_VM");
+        add("old-2", { "t3.environment": "vm-twice" }, "T3_BOAT_VM");
+        assert.deepStrictEqual(yield* deleteOf("vm-twice"), ["not-certain", []]);
+        add("template", { "t3.environment": "vm-3", "t3.role": "template" }, "T3_BOAT_TEMPLATE");
+        assert.deepStrictEqual(yield* deleteOf("vm-3"), ["not-certain", []]);
+        add("by-hand", { "t3.environment": "vm-4" });
+        assert.deepStrictEqual(yield* deleteOf("vm-4"), ["not-certain", []]);
+
+        const unsure = { ...second, hidesVariables: true };
+        sandboxes.set("box-2", unsure);
+        const failure = yield* Effect.flip(remove(vm("vm-2")));
+        assert.deepStrictEqual(failure.failure, {
+          reason: "boat",
+          problem: { reason: "unexpected-answer" },
+        });
+        sandboxes.set("box-2", { ...second, labels: {} });
+        assert.isTrue((yield* read).some(({ environmentId }) => environmentId === "vm-2"));
+        sandboxes.set("box-2", second);
+        assert.deepStrictEqual(yield* deleteOf("vm-2"), ["not-certain", []]);
+        sandboxes.set("box-2", { ...second, labels: {} });
+        sandboxes.set("twin", { ...second, labels: {} });
+        assert.deepStrictEqual(yield* deleteOf("vm-2"), ["not-certain", []]);
+      }).pipe(Effect.provide(layer));
+    },
+  );
+
+  it.effect(
+    "never shows or wakes a VM again whose thread is deleted, also when Boat keeps it",
+    () => {
+      const { sandboxes, calls, layer } = fakeBoat({ onServerStart: becomesReady });
+      return Effect.gen(function* () {
+        const { read, ready, remove, wake } = yield* BoatThreadVms.BoatThreadVms;
+        yield* startVm("vm-1");
+        Object.assign(sandboxes.get("box-1")!, { state: "archiving", isOfAnotherKey: true });
+        const waking = yield* Effect.forkChild(Effect.flip(wake({ environmentId: vm("vm-1") })), {
+          startImmediately: true,
+        });
+        assert.deepStrictEqual(yield* remove(vm("vm-1")), {
+          vm: "kept",
+          keptBecause: "key-not-allowed",
+        });
+        yield* Fiber.join(waking);
+        sandboxes.get("box-1")!.state = "archived";
+        assert.deepStrictEqual(yield* read, []);
+        yield* Effect.flip(wake({ environmentId: vm("vm-1") }));
+        yield* Effect.flip(ready(input("vm-1")));
+        assert.deepStrictEqual(calls.resumes, []);
+        assert.strictEqual(sandboxes.size, 1);
+      }).pipe(Effect.provide(layer));
+    },
+  );
+
+  it.effect("deletes a VM that Boat is just making, also when it turns up later", () =>
+    Effect.gen(function* () {
+      const isMade = yield* Deferred.make<void>();
+      const answers = yield* Deferred.make<void>();
+      const { sandboxes, layer } = fakeBoat({
+        onServerStart: becomesReady,
+        beforeForkAnswer: Effect.andThen(
+          Deferred.succeed(isMade, undefined),
+          Deferred.await(answers),
+        ),
+      });
+      yield* Effect.gen(function* () {
+        const { read, remove, start } = yield* BoatThreadVms.BoatThreadVms;
+        yield* start(input("vm-1"));
+        yield* Deferred.await(isMade);
+        const late = sandboxes.get("box-1")!;
+        const removing = yield* Effect.forkChild(remove(vm("vm-1")), { startImmediately: true });
+        yield* Deferred.succeed(answers, undefined);
+        assert.strictEqual((yield* Fiber.join(removing)).vm, "deleted");
+        assert.strictEqual(sandboxes.size, 0);
+
+        // As after a fork whose answer got lost.
+        sandboxes.set("box-late", late);
+        yield* TestClock.adjust("1 minute");
+        assert.deepStrictEqual(yield* read, []);
+        yield* Effect.yieldNow;
+        assert.strictEqual(sandboxes.size, 0);
+      }).pipe(Effect.provide(layer));
+    }),
+  );
 
   it.effect("reads this server's VMs from one list and wakes none", () => {
     const { sandboxes, calls, layer } = fakeBoat({ onServerStart: becomesReady });
