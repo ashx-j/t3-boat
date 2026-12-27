@@ -136,7 +136,6 @@ describe("the work of a cloud thread that GitHub lacks", () => {
       branch: "t3code/cloud/fix",
       created: true,
       savedAt,
-      isNewest: true,
     };
     const later = {
       ...copy,

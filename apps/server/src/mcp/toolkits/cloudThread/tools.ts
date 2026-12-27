@@ -28,7 +28,20 @@ import * as ProviderRegistry from "../../../provider/ProviderRegistry.ts";
 import * as ServerSettings from "../../../serverSettings.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 
-/** Without a key nobody can use them, and every thread would carry their schemas. */
+// The rules of `git check-ref-format --branch`. A name that breaks them would cost a VM first.
+const isBranchName = (name: string) =>
+  name !== "HEAD" &&
+  name !== "@" &&
+  !name.startsWith("-") &&
+  !name.endsWith(".") &&
+  !name.includes("..") &&
+  !name.includes("@{") &&
+  !/[~^:?*[\\\s\p{Cc}]/u.test(name) &&
+  name
+    .split("/")
+    .every((part) => part.length > 0 && !part.startsWith(".") && !part.endsWith(".lock"));
+
+/** Without a key nobody can use it, and every thread would carry its schema. */
 const whileKeyIsSaved = (): boolean => {
   const fiber = Fiber.getCurrent();
   const scope =
@@ -43,11 +56,12 @@ const CloudThreadStartTool = Tool.make("t3_cloud_thread_start", {
     projectId: Schema.optional(ProjectId),
     message: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(120_000)),
     title: Schema.optional(TrimmedNonEmptyString),
+    // Agents do not get the description of a trimmed string.
     branch: Schema.optional(
-      TrimmedNonEmptyString.annotate({
+      Schema.String.annotate({
         description:
           "On GitHub, without `origin/`; with `localWork` a local one. Default: GitHub's default branch, with `localWork` yours.",
-      }),
+      }).check(Schema.makeFilter(isBranchName, { expected: "a Git branch name" })),
     ),
     localWork: Schema.optional(
       Schema.Literals(["commits", "all"]).annotate({
@@ -103,8 +117,6 @@ const CloudSetUpTool = Tool.make("t3_cloud_set_up", {
     ThreadManagementService.ThreadManagementService,
     BoatTemplateVm.BoatTemplateVm,
   ],
-})
-  .annotate(Tool.Destructive, false)
-  .annotate(McpSchema.EnabledWhen, whileKeyIsSaved);
+}).annotate(Tool.Destructive, false);
 
 export const CloudThreadToolkit = Toolkit.make(CloudThreadStartTool, CloudSetUpTool);
