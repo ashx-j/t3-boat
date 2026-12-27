@@ -1,4 +1,9 @@
-import { cloudDraftEnvironmentId } from "@t3tools/client-runtime/boat/cloud-draft";
+import {
+  askedLocalWork,
+  type CloudDraft,
+  cloudDraftEnvironmentId,
+  withLocalWork,
+} from "@t3tools/client-runtime/boat/cloud-draft";
 import { type CloudThreadSend, needsNewVm } from "@t3tools/client-runtime/boat/thread-sends";
 import { parseScopedThreadKey, scopedProjectKey } from "@t3tools/client-runtime/environment";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
@@ -32,6 +37,7 @@ import { boatEnvironment } from "../state/boat";
 import { readProject } from "../state/entities";
 import { environmentPresentations } from "../state/presentation";
 import { isThreadRoutePathname } from "../threadRoutes";
+import { takesLocalWork } from "./localWork";
 import { leavingVmsAtom, listsSends, threadSends } from "./threadSends";
 
 const QUIET = { reportFailure: false, reportDefect: false };
@@ -162,7 +168,7 @@ async function saveAttachments(
 /** False if the attachments have to wait until the machine answers again. */
 async function putInDraft(
   entry: TakeBack,
-  { launch, mayHaveArrived, ref }: BoatDiscardSendResult,
+  { launch, localWork, mayHaveArrived, ref }: BoatDiscardSendResult,
   router: AppRouter,
 ) {
   const { draftId, environmentId, hostId, newThreadId: threadId, projectId } = entry;
@@ -182,11 +188,12 @@ async function putInDraft(
       ...(launch.runtimeMode === null ? {} : { runtimeMode: launch.runtimeMode }),
       ...(launch.group ? { group: launch.group } : {}),
     });
+    const cloud: CloudDraft =
+      entry.keepsVm && !mayHaveArrived
+        ? { environmentId, host, ref }
+        : { environmentId: cloudDraftEnvironmentId(threadId, projectId), host };
     store.setDraftThreadContext(draftId, {
-      cloud:
-        entry.keepsVm && !mayHaveArrived
-          ? { environmentId, host, ref }
-          : { environmentId: cloudDraftEnvironmentId(threadId, projectId), host },
+      cloud: takesLocalWork(hostId) ? withLocalWork(cloud, askedLocalWork(localWork)) : cloud,
     });
     store.setRuntimeMode(draftId, launch.runtimeMode);
     if (launch.modelSelection !== null) {
