@@ -264,6 +264,7 @@ import * as ProviderRegistry from "./provider/ProviderRegistry.ts";
 import * as AgentFiles from "./boat/AgentFiles.ts";
 import * as BoatAccount from "./boat/BoatAccount.ts";
 import * as BoatTemplateVm from "./boat/BoatTemplateVm.ts";
+import * as BoatThreadCopies from "./boat/BoatThreadCopies.ts";
 import * as BoatThreadSends from "./boat/BoatThreadSends.ts";
 import * as BoatThreadVms from "./boat/BoatThreadVms.ts";
 import * as BoatLocalWork from "./boat/LocalWork.ts";
@@ -3581,6 +3582,7 @@ const layerWsRpc = (
         const agentFiles = yield* AgentFiles.AgentFiles;
         const boatThreadVms = yield* BoatThreadVms.BoatThreadVms;
         const boatThreadSends = yield* BoatThreadSends.BoatThreadSends;
+        const boatThreadCopies = yield* BoatThreadCopies.BoatThreadCopies;
         const boatLocalWork = yield* BoatLocalWork.LocalWork;
         const otlpEndpointCheck = yield* OtlpEndpointCheck.OtlpEndpointCheck;
         const textGenerators = yield* TextGenerators.TextGenerators;
@@ -4524,6 +4526,18 @@ const layerWsRpc = (
           [WS_METHODS.boatReadThreadVms]: () => boatThreadVms.read,
           [WS_METHODS.boatWakeThreadVm]: (input) => boatThreadVms.wake(input),
           [WS_METHODS.boatReadLocalWork]: (input) => boatLocalWork.read(input),
+          [WS_METHODS.boatSubscribeThreadCopies]: () =>
+            boatThreadCopies.changes.pipe(
+              // Many VMs can stop or be collected at once, and each message has every row.
+              Stream.throttle({
+                cost: () => 1,
+                units: 1,
+                duration: "2 seconds",
+                strategy: "shape",
+              }),
+            ),
+          [WS_METHODS.boatReadThreadCopies]: () => boatThreadCopies.read,
+          [WS_METHODS.boatDeleteThreadCopy]: (input) => boatThreadCopies.remove(input),
           [WS_METHODS.serverGetTraceDiagnostics]: (_input) =>
             TraceDiagnostics.readTraceDiagnostics({
               traceFilePath: config.serverTracePath,
@@ -5370,6 +5384,7 @@ export const layer = Layer.unwrap(
     const threadHandoff = yield* ThreadHandoff.ThreadHandoff;
     const boatThreadVms = yield* BoatThreadVms.BoatThreadVms;
     const boatThreadSends = yield* BoatThreadSends.BoatThreadSends;
+    const boatThreadCopies = yield* BoatThreadCopies.BoatThreadCopies;
     const boatLocalWork = yield* BoatLocalWork.LocalWork;
     const sql = yield* SqlClient.SqlClient;
     return makeWsRoute((connection) =>
@@ -5426,6 +5441,7 @@ export const layer = Layer.unwrap(
                 Layer.mergeAll(
                   Layer.succeed(BoatThreadVms.BoatThreadVms, boatThreadVms),
                   Layer.succeed(BoatThreadSends.BoatThreadSends, boatThreadSends),
+                  Layer.succeed(BoatThreadCopies.BoatThreadCopies, boatThreadCopies),
                   Layer.succeed(BoatLocalWork.LocalWork, boatLocalWork),
                 ),
               ),

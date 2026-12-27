@@ -119,6 +119,7 @@ const fakeBoat = (options: {
     state: sandboxes.get(id)!.state,
     labels: { ...sandboxes.get(id)!.fork.labels, ...sandboxes.get(id)!.labels },
     url: `https://${id}.on.boat.dev`,
+    subdomain: id,
     archiveAfter: null,
     stoppedAt: sandboxes.get(id)!.stoppedAt ?? null,
     dataExpiredAt: sandboxes.get(id)!.isDeleted ? "2026-01-01T00:00:00.000Z" : null,
@@ -131,6 +132,7 @@ const fakeBoat = (options: {
   const boat = BoatApi.BoatApi.of({
     limits: () => Effect.fail(new BoatApi.BoatKeyMissingError()),
     createSandbox: () => Effect.fail(new BoatApi.BoatKeyMissingError()),
+    getStop: () => Effect.fail(new BoatApi.BoatKeyMissingError()),
     stopSandbox: ({ sandboxId }) =>
       Effect.sync(() => {
         sandboxes.get(sandboxId)!.state = "archived";
@@ -174,6 +176,8 @@ const fakeBoat = (options: {
         return { id };
       }),
     updateSandbox: () => Effect.void,
+    latestSnapshot: () => Effect.succeed(null),
+    readSnapshotFile: () => Stream.empty,
     resumeSandbox: (input) =>
       Effect.gen(function* () {
         const sandbox = sandboxes.get(input.sandboxId)!;
