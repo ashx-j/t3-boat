@@ -68,6 +68,7 @@ const LOCAL_WORK: BoatLocalWork = {
   changedFiles: 2,
   untrackedFiles: 0,
   untrackedPaths: [],
+  conflictedFiles: 0,
   leftBehind: { ignoredFiles: 1, ignoredPaths: [".env"], lfsPaths: [], submodulePaths: [] },
 };
 const layerLocalWork = Layer.effect(

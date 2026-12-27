@@ -4,6 +4,7 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
+import * as SecureRandom from "effect/crypto/SecureRandom";
 
 import { makeMcpTestBaseLayer } from "../../testkit/McpToolkitSupport.ts";
 import * as ProcessRunner from "../processRunner.ts";
@@ -140,6 +141,7 @@ it.effect(
         changedFiles: 4,
         untrackedFiles: 2,
         untrackedPaths: ["new file", "out/new"],
+        conflictedFiles: 0,
         leftBehind: { ignoredFiles: 1, ignoredPaths: [".env"], lfsPaths: [], submodulePaths: [] },
       });
 
@@ -226,5 +228,35 @@ it.effect("starts from a branch that GitHub lacks or has deleted, and needs a co
       "message",
       "This branch shares no commit with GitHub. Push it, then try again.",
     );
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("leaves the files of an unfinished merge behind, and says what can go without them", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const random = yield* SecureRandom.SecureRandom;
+    const { commit, git, mine, pack } = yield* makeCheckouts;
+    const refusalOf = (...input: Parameters<typeof pack>) =>
+      pack(...input).pipe(
+        Effect.flip,
+        Effect.map(({ failure }) => failure),
+      );
+
+    yield* git(mine, "switch", "--quiet", "--create", "other");
+    yield* commit(mine, { edited: "theirs\n" });
+    yield* git(mine, "switch", "--quiet", "main");
+    yield* commit(mine, { edited: "ours\n" });
+    yield* git(mine, "merge", "other").pipe(Effect.exit);
+    assert.deepStrictEqual(yield* refusalOf("main"), { reason: "local-work-conflicts" });
+    const { sent } = yield* pack("main", false);
+    assert.strictEqual(sent.conflictedFiles, 1);
+    assert.strictEqual(sent.commits, 1);
+
+    yield* git(mine, "merge", "--abort");
+    yield* fs.writeFile(`${mine}/large`, yield* random.randomBytes(51 * 1024 * 1024));
+    const tooLarge = { reason: "local-work-too-large", hasUncommitted: true } as const;
+    assert.deepInclude(yield* refusalOf("main"), { ...tooLarge, githubBranch: "main" });
+    yield* git(mine, "switch", "--quiet", "--create", "mine-only");
+    assert.deepInclude(yield* refusalOf(null), { ...tooLarge, githubBranch: null });
   }).pipe(Effect.provide(layerTest)),
 );
