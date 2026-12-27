@@ -481,6 +481,10 @@ Proposed:
   in the middle. T3's thread move could not be used for this. It always takes the uncommitted changes,
   packs only the branch that is checked out, writes temporary refs into the checkout and refuses
   changed files in Git LFS.
+- The bundle may have 50 MB, which counts Git's compressed form, because a VM takes no larger upload.
+  Git writes the user's files into the temporary repository without compression and uses its fastest
+  level for the bundle. For 60 MB of random data that took 4.5 seconds instead of 7.4. Without any
+  compression it would be 2.4, but 45 MB of text would count and upload as 45 MB instead of 8.
 - On the VM, one command through the session that already exists fetches the bundle and sets the base
   branch, so the diff and the pull request compare with the branch the user works on. T3 then makes its
   normal worktree and puts the uncommitted changes into it before the setup script runs. A launch into
@@ -500,15 +504,27 @@ Proposed:
 - A VM whose T3 is older than this feature takes unpushed commits, but not uncommitted changes. Such a
   send is refused, because the thread would start without them and nobody would notice.
 - During a merge or rebase with unresolved conflicts, only the commits can go. The files would arrive
-  with conflict markers, and Git on the VM would know nothing about the merge.
-- In the app, everything goes along unless the user switches the uncommitted changes off. Unpushed
-  commits have no switch, because the base would not exist on GitHub without them. The picker's option
+  with conflict markers, and Git on the VM would know nothing about the merge. The send says that the
+  user wanted them, so a message that is taken back asks for them again.
+- In the app, everything goes along unless the user switches it off. Unpushed commits have a switch only
+  if GitHub has the base, because the thread then can start from GitHub's version. Without the commits
+  the uncommitted changes stay as well, because they were made on top of them. The picker's option
   to start from the remote is hidden for a cloud draft, because it would contradict this.
-- Leaving out all local work is only offered after the machine refused the message, and only if GitHub
-  has the base. The refusal names GitHub's branch, because the read before it can have failed as well.
-  The choice ends when the user picks another base, which GitHub may lack.
-- The composer's numbers are from the last time the user came to the window, the draft or the base.
-  What travels is what the checkout has when the machine takes the message.
+- The choices last as long as the draft, also while it is meant for another machine in between. A new
+  thread starts with everything again, also when T3 reuses an empty draft for it. If the user picks a
+  base that GitHub lacks, its commits go along again, and the composer says so.
+- A draft in "Current checkout" goes to Cloud with the branch that is checked out as its base, not with
+  the default branch, because the user's changes are there. A draft in "New worktree" keeps the default
+  branch as on the user's machine. The composer then says that changes on the other branch stay.
+- A refusal names GitHub's branch as well, because the read before it can have failed. A checkout that
+  fetches no branches, such as a bare clone, cannot tell what GitHub has. Its refusal names the base
+  itself, so the message can go without local work, and the VM finds out whether GitHub has the branch.
+- The composer's numbers are from the last time the user came to the window, the draft or the base. A
+  return within 10 seconds does not read again. What travels is what the checkout has when the machine
+  takes the message. A send waits up to 2 seconds for a read that runs, and reads again after
+  conflicts, because nothing tells the app that a merge is resolved.
+- Until the first read answers and after a failed one, everything goes along that was not switched off,
+  and the composer says so.
 - With a machine that takes local work, a draft's VM always starts with the default branch, so the user
   can change the base while it starts.
 - An agent's `t3_cloud_thread_start` takes local work only when it asks for it. An agent often runs in

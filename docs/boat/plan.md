@@ -179,6 +179,10 @@ design.md has the decisions under "Sending a thread".
   - [x] During a merge with conflicts, only the commits can go.
   - [ ] A merge whose conflicts are all resolved but not committed still travels as plain changes, and
         the VM does not know about it. Decide whether the composer has to say so.
+  - [ ] A reload while the machine packs brings the text back into the draft, with no sign that the
+        send goes on. A changed message is then refused, and the first one goes. The machine lists a
+        send only once it is saved, so this needs a state for a send that is still packed, with a way
+        to cancel it and an answer to a crash in it.
 
 - [ ] **3.4 Check on real VMs.** Record a clip and write the timings into design.md. Then show the
       maintainer.
