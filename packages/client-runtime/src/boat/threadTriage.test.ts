@@ -223,4 +223,18 @@ describe("where the user lists a finished thread while its VM sleeps", () => {
       expect(sent).toEqual([waits, next]);
     }),
   );
+
+  it.effect("does not get a settle from before its last run when a snooze wakes it", () =>
+    Effect.gen(function* () {
+      const { act, sent, settle, untilQueued } = yield* setUp;
+      yield* settle(away(null));
+      yield* act(
+        "snooze",
+        Effect.sync(() => ({ sequence: sent.push("snooze") })),
+        away(null, { endedAt: "2026-01-01T02:30:00.000Z", savedAt: "2026-01-01T02:40:00.000Z" }),
+      );
+      yield* untilQueued(0);
+      expect(sent).toEqual(["snooze"]);
+    }),
+  );
 });

@@ -115,6 +115,13 @@ const isUnchangedSince = (thread: OrchestrationV2ThreadShell, knownAt: DateTime.
     thread.pinnedAt,
   ].every((at) => at == null || DateTime.isLessThanOrEqualTo(at, knownAt));
 
+/** Whether a change was made against the thread as it is, so that nothing newer speaks against it. */
+const isCurrent = (thread: OrchestrationV2ThreadShell, { knownAt, seen }: PendingThreadTriage) =>
+  // A change stored before order keys were compared has none, so it matches without them.
+  knownAt === undefined
+    ? seenState(thread) === seen || seenState(thread, false) === seen
+    : isUnchangedSince(thread, knownAt);
+
 /** A thread as the user sees it while its machine is away, which another machine can have told. */
 export interface AwayThread {
   readonly thread: OrchestrationV2ThreadShell;
@@ -197,12 +204,22 @@ export const makeThreadTriageOutbox = Effect.fn("ThreadTriageOutbox.make")(funct
       ),
     );
   /** Sends the change that `next` cannot take the place of. A failure shows when `next` goes too. */
-  const sendBlocking = Effect.fnUntraced(function* (thread: ScopedThreadRef, next: TriageType) {
+  const sendBlocking = Effect.fnUntraced(function* (
+    thread: ScopedThreadRef,
+    next: TriageType,
+    away: AwayThread | undefined,
+  ) {
     const waiting = yield* pendingFor(thread);
-    if (waiting !== undefined && !replacesTriage(next, waiting.action.type)) {
+    if (waiting === undefined) return undefined;
+    const { snapshot } = yield* shellState(thread.environmentId);
+    const row = Option.getOrNull(snapshot)?.threads.find(({ id }) => id === thread.threadId);
+    const isOutdated = [row, away?.thread].some(
+      (known) => known !== undefined && !isCurrent(known, waiting),
+    );
+    if (!isOutdated && !replacesTriage(next, waiting.action.type)) {
       yield* Effect.ignore(input.send(waiting));
     }
-    return waiting?.commandId;
+    return waiting.commandId;
   });
   /** Never fails: a change that stays stored is judged again on the next synchronized shell. */
   const forget = (commandId: CommandId | undefined) =>
@@ -255,10 +272,7 @@ export const makeThreadTriageOutbox = Effect.fn("ThreadTriageOutbox.make")(funct
           const thread = find(family?.value ?? current);
           if (
             thread !== undefined &&
-            // A change stored before order keys were compared has none, so it matches without them.
-            (entry.knownAt === undefined
-              ? seenState(thread) === entry.seen || seenState(thread, false) === entry.seen
-              : isUnchangedSince(thread, entry.knownAt)) &&
+            isCurrent(thread, entry) &&
             applyQueuedTriage(thread, entry.action, yield* DateTime.now) !== thread
           ) {
             let present = false;
@@ -433,7 +447,7 @@ export const makeThreadTriageOutbox = Effect.fn("ThreadTriageOutbox.make")(funct
     // Read before sending: the change is judged against what the user saw when acting.
     const snapshot = Option.getOrNull((yield* shellState(thread.environmentId)).snapshot);
     const row = snapshot?.threads.find((candidate) => candidate.id === thread.threadId);
-    const priorCommandId = yield* sendBlocking(thread, action.type);
+    const priorCommandId = yield* sendBlocking(thread, action.type, away);
     return yield* send.pipe(
       // The server now has a newer decision than the action queued before this send.
       Effect.tap(() => forget(priorCommandId)),
@@ -497,7 +511,7 @@ export const makeThreadTriageOutbox = Effect.fn("ThreadTriageOutbox.make")(funct
       if (kept !== undefined) return kept;
     }
     if (cancelledOnDevice && !live) return CANCELLED_ON_DEVICE;
-    const priorCommandId = yield* sendBlocking(thread, undo);
+    const priorCommandId = yield* sendBlocking(thread, undo, away);
     return yield* send.pipe(
       Effect.tap(() => forget(priorCommandId)),
       // Only a never-sent entry can be treated as cancelled when the send cannot reach the server.

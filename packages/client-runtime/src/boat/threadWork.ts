@@ -94,21 +94,36 @@ export const ThreadBranch = Schema.Struct({
   threadId: ThreadId,
   /** The project and the machine that have it. */
   place: Schema.String,
+  /** The work that it has, as `workKey` names it. */
+  workKey: Schema.optionalKey(Schema.String),
   ...BoatCreateThreadBranchResult.fields,
 });
 export type ThreadBranch = typeof ThreadBranch.Type;
 
-/** The branch that has the work of a copy. Null when work arrived after it was made. */
-export function branchOfWork(
-  branches: ReadonlyArray<ThreadBranch>,
-  threadId: ThreadId,
-  { savedAt }: BoatThreadWork,
-): ThreadBranch | null {
-  const branch = branches.find((candidate) => candidate.threadId === threadId);
-  return branch !== undefined &&
-    (savedAt === null || Date.parse(branch.savedAt) >= Date.parse(savedAt))
-    ? branch
-    : null;
+/** Tells work apart whose time says nothing, because a VM saves the same work at each stop. */
+export const workKey = (endedAt: string | null, work: BoatThreadWork) =>
+  JSON.stringify([
+    endedAt,
+    work.commits,
+    work.uncommittedFiles,
+    work.changedFiles,
+    work.additions,
+    work.deletions,
+  ]);
+
+/** Whether the branch has all the work that a copy tells of. */
+export function hasAllWork(
+  branch: ThreadBranch,
+  { endedAt, savedAt, work }: BoatThreadCopy,
+): boolean {
+  if (work === null) return false;
+  const isSaved = work.state === "saved";
+  // Otherwise `work.savedAt` is the time of an earlier version.
+  const workFrom = (isSaved ? work.savedAt : null) ?? savedAt;
+  return (
+    Date.parse(branch.savedAt) >= Date.parse(workFrom) ||
+    (isSaved && endedAt !== null && branch.workKey === workKey(endedAt, work))
+  );
 }
 
 /** Why the work that came home may not be all of it. Null when it is, or nothing came home. */
@@ -138,7 +153,10 @@ export interface ThreadWorkTarget {
   readonly project: EnvironmentProject;
 }
 
-/** The project that the thread was sent from comes first, then those whose machine has the same copy. */
+/**
+ * The project that the thread was sent from comes first, then those whose machine has the same copy.
+ * Once the VM is gone no machine can get newer work, so the one with the newest comes before both.
+ */
 export function threadWorkTargets(
   kept: ReadonlyArray<CloudThreadCopy>,
   projects: ReadonlyArray<EnvironmentProject>,
@@ -146,6 +164,8 @@ export function threadWorkTargets(
 ): ReadonlyArray<ThreadWorkTarget> {
   const rank = ({ copy, project }: { readonly copy: BoatThreadCopy } & ThreadWorkTarget) =>
     (project.id === copy.projectId ? 0 : 2) + (copy.copyId === shown.copyId ? 0 : 1);
+  const newest = ({ copy }: { readonly copy: BoatThreadCopy }) =>
+    shown.disk === "kept" ? 0 : Date.parse(copy.work?.savedAt ?? copy.savedAt);
   return kept
     .filter(({ copy }) => copy.threadId === shown.threadId && threadWorkAction(copy) === "branch")
     .flatMap(({ copy, hostId }) =>
@@ -158,7 +178,7 @@ export function threadWorkTargets(
         )
         .map((project) => ({ copy, hostId, project })),
     )
-    .sort((a, b) => rank(a) - rank(b))
+    .sort((a, b) => newest(b) - newest(a) || rank(a) - rank(b))
     .map(({ hostId, project }) => ({ hostId, project }));
 }
 

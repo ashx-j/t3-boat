@@ -4,7 +4,13 @@ import { describe, expect, it } from "vite-plus/test";
 
 import type { EnvironmentProject } from "../state/shell.ts";
 import { projectOfCopy } from "./threadCopies.ts";
-import { branchOfWork, shownWorkCopy, threadWorkAction, threadWorkTargets } from "./threadWork.ts";
+import {
+  hasAllWork,
+  shownWorkCopy,
+  threadWorkAction,
+  threadWorkTargets,
+  workKey,
+} from "./threadWork.ts";
 
 const laptop = EnvironmentId.make("laptop");
 const server = EnvironmentId.make("server");
@@ -102,20 +108,37 @@ describe("the work of a cloud thread that GitHub lacks", () => {
     expect(shownWorkCopy({ ...input, copy: more, isOutdated: true, kept: [] })).toBe(more);
   });
 
-  it("names the branch until newer work arrives", () => {
-    const { savedAt, threadId } = copy;
+  it.each([
+    { given: "the same work", change: {}, has: true },
+    {
+      given: "newer work",
+      change: { commits: 4, savedAt: "2026-01-01T03:00:00.000Z" },
+      has: false,
+    },
+    { given: "newer work on its way", change: { state: "coming" }, has: false },
+    { given: "newer work that is too large", change: { state: "too-large" }, has: false },
+    {
+      given: "the same work after another stop",
+      change: { savedAt: "2026-01-01T03:00:00.000Z" },
+      has: true,
+    },
+  ] as const)("is all in the user's branch with $given: $has", ({ change, has }) => {
+    const { endedAt, savedAt, threadId } = copy;
     const branch = {
       threadId,
       place: "App",
+      workKey: workKey(endedAt, work),
       branch: "t3code/cloud/fix",
       created: true,
       savedAt,
       isNewest: true,
     };
-    const later = "2026-01-01T03:00:00.000Z";
-    expect(branchOfWork([branch], threadId, work)).toBe(branch);
-    expect(branchOfWork([{ ...branch, savedAt: later }], threadId, work)).not.toBeNull();
-    expect(branchOfWork([branch], threadId, { ...work, savedAt: later })).toBeNull();
+    const later = {
+      ...copy,
+      savedAt: "savedAt" in change || "state" in change ? "2026-01-01T03:00:00.000Z" : savedAt,
+      work: { ...work, ...change },
+    };
+    expect(hasAllWork(branch, later)).toBe(has);
   });
 
   it("goes to a checkout of its repository, first to the project it was sent from", () => {
@@ -127,8 +150,12 @@ describe("the work of a cloud thread that GitHub lacks", () => {
       ...projectOfCopy({ ...copy, projectId: ProjectId.make(id), repository }),
       environmentId,
     });
-    const older = { ...copy, copyId: "copy-1" };
-    const targets = threadWorkTargets(
+    const older = {
+      ...copy,
+      copyId: "copy-1",
+      work: { ...work, savedAt: "2026-01-01T01:10:00.000Z" },
+    };
+    const input = [
       [
         { hostId: server, copy },
         { hostId: laptop, copy: older },
@@ -140,12 +167,15 @@ describe("the work of a cloud thread that GitHub lacks", () => {
         projectOn(laptop, "fork", "you/app"),
         projectOn(laptop, "similar", "some-me/app"),
       ],
-      copy,
-    );
-    expect(targets.map(({ hostId, project }) => [hostId, project.id])).toEqual([
+    ] as const;
+    const targetsOf = (shown: BoatThreadCopy) =>
+      threadWorkTargets(...input, shown).map(({ hostId, project }) => [hostId, project.id]);
+    expect(targetsOf(copy)).toEqual([
       ["laptop", "project"],
       ["server", "project-there"],
       ["laptop", "second-checkout"],
     ]);
+    // No machine can get newer work than it has any more.
+    expect(targetsOf({ ...copy, disk: "expired" })[0]).toEqual(["server", "project-there"]);
   });
 });

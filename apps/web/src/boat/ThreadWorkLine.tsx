@@ -1,7 +1,7 @@
 import { useAtomValue } from "@effect/atom-react";
 import {
-  branchOfWork,
   createShownWorkAtom,
+  hasAllWork,
   ignoredFilesText,
   leftOutText,
   namedLeftOut,
@@ -13,6 +13,7 @@ import {
   threadWorkAmount,
   type ThreadWorkTarget,
   threadWorkTargets,
+  workKey,
 } from "@t3tools/client-runtime/boat/thread-work";
 import { runAtomCommand, squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import type { BoatThreadCopy, BoatThreadWork } from "@t3tools/contracts/boat";
@@ -112,8 +113,9 @@ function ThreadWorkLine(props: {
   const m = useMessages();
   const { action, copy, work } = props;
   const { environmentId } = copy;
-  const branch = useAtomValue(branchesAtom, (branches) =>
-    branchOfWork(branches, copy.threadId, work),
+  const branch = useAtomValue(
+    branchesAtom,
+    (branches) => branches.find(({ threadId }) => threadId === copy.threadId) ?? null,
   );
   const sleep = useAtomValue(
     environmentPresentations.connectionAtom(environmentId),
@@ -128,7 +130,7 @@ function ThreadWorkLine(props: {
       ? amount === null
         ? gt`The cloud machine may have had work that is not on GitHub`
         : gt`Was only on the cloud machine: ${{ amount }}`
-      : branch !== null && work.state === "saved"
+      : action === "branch" && branch !== null && hasAllWork(branch, copy)
         ? gt`In your branch ${{ branch: branch.branch }}`
         : amount === null
           ? gt`The cloud machine may have work that is not on GitHub`
@@ -173,14 +175,29 @@ function ThreadWorkLine(props: {
 function BranchButton(props: {
   readonly copy: BoatThreadCopy;
   readonly work: BoatThreadWork;
-  /** The one that has this work already. */
   readonly branch: ThreadBranch | null;
 }) {
   const gt = useGT();
   const m = useMessages();
   const { branch, copy, work } = props;
+  const isComplete = branch !== null && hasAllWork(branch, copy);
   const [attempt, setAttempt] = useState<Attempt>({ state: "idle" });
   const [picked, setPicked] = useState<string | null>(null);
+  const [createdCount, setCreatedCount] = useState(0);
+  const timestampFormat = useClientSettings((settings) => settings.timestampFormat);
+  const targets = useTargets(copy);
+  const target =
+    targets.find((candidate) => keyOf(candidate) === picked) ??
+    (isComplete ? targets.find(({ place }) => place === branch.place) : undefined) ??
+    targets[0];
+  const older =
+    work.savedAt === null
+      ? null
+      : olderWorkText(
+          copy,
+          formatDayAwareTimestamp(work.savedAt, timestampFormat, undefined, undefined, m),
+          m,
+        );
 
   const create = async ({ hostId, place, project }: PlacedTarget) => {
     const { environmentId, threadId } = copy;
@@ -192,9 +209,20 @@ function BranchButton(props: {
       { reportFailure: false, reportDefect: false },
     );
     if (result._tag === "Success") {
-      rememberBranch({ ...result.value, threadId, place });
+      const { savedAt } = result.value;
+      rememberBranch({
+        ...result.value,
+        threadId,
+        place,
+        ...(savedAt === work.savedAt ? { workKey: workKey(copy.endedAt, work) } : {}),
+      });
       setAttempt({ state: "idle" });
-      announce(m(msg`Branch created: ${{ branch: result.value.branch }}`));
+      setCreatedCount((count) => count + 1);
+      announce(
+        result.value.created
+          ? m(msg`Branch created: ${{ branch: result.value.branch }}`)
+          : m(msg("You already have this branch")),
+      );
     } else {
       setAttempt({ state: "failed", error: squashAtomCommandFailure(result) });
     }
@@ -203,97 +231,82 @@ function BranchButton(props: {
   return (
     <Popover>
       <PopoverTrigger render={<InlineButton />}>
-        {branch !== null
-          ? gt`Show branch`
-          : attempt.state === "pending"
-            ? gt`Creating branch…`
+        {attempt.state === "pending"
+          ? gt`Creating branch…`
+          : isComplete
+            ? gt`Show branch`
             : gt`Create branch`}
       </PopoverTrigger>
       <PopoverPopup align="end" side="top" width="md" aria-label={gt`Work not on GitHub`}>
         <div className="flex flex-col gap-3 text-sm">
-          {branch === null ? (
-            <NewBranch
-              copy={copy}
-              work={work}
-              attempt={attempt}
-              picked={picked}
-              onPick={setPicked}
-              onCreate={(target) => void create(target)}
-            />
-          ) : (
-            <>
-              <CreatedBranch branch={branch} copy={copy} />
-              <LeftOut copy={copy} work={work} />
-            </>
+          {branch === null ? null : (
+            <CreatedBranch key={createdCount} branch={branch} isComplete={isComplete} />
           )}
+          {isComplete ? null : (
+            <div className="flex flex-col gap-1">
+              <MiddleTruncate value={copy.repository} />
+              <p className="text-muted-foreground text-xs">
+                <T>T3 Code did not check this work. Look through it before you run it.</T>
+              </p>
+            </div>
+          )}
+          {older === null ? null : <p className="text-warning-foreground text-xs">{older}</p>}
+          <LeftOut copy={copy} work={work} />
+          {attempt.state === "failed" ? (
+            <p role="alert" className="wrap-anywhere text-destructive-foreground text-xs">
+              {threadBranchErrorText(attempt.error, m)}
+            </p>
+          ) : null}
+          <CreateBranch
+            targets={targets}
+            target={target}
+            createdIn={isComplete ? branch.place : null}
+            isPending={attempt.state === "pending"}
+            onPick={setPicked}
+            onCreate={(picked) => void create(picked)}
+          />
         </div>
       </PopoverPopup>
     </Popover>
   );
 }
 
-function NewBranch(props: {
-  readonly copy: BoatThreadCopy;
-  readonly work: BoatThreadWork;
-  readonly attempt: Attempt;
-  readonly picked: string | null;
+function CreateBranch(props: {
+  readonly targets: ReadonlyArray<PlacedTarget>;
+  readonly target: PlacedTarget | undefined;
+  /** Where the user has it already. */
+  readonly createdIn: string | null;
+  readonly isPending: boolean;
   readonly onPick: (key: string) => void;
   readonly onCreate: (target: PlacedTarget) => void;
 }) {
-  const m = useMessages();
-  const { attempt, copy, onCreate, onPick, picked, work } = props;
-  const timestampFormat = useClientSettings((settings) => settings.timestampFormat);
-  const targets = useTargets(copy);
-  const target = targets.find((candidate) => keyOf(candidate) === picked) ?? targets[0];
-  const isPending = attempt.state === "pending";
-  const older =
-    work.savedAt === null
-      ? null
-      : olderWorkText(
-          copy,
-          formatDayAwareTimestamp(work.savedAt, timestampFormat, undefined, undefined, m),
-          m,
-        );
+  const { createdIn, isPending, onCreate, onPick, target, targets } = props;
+  if (target === undefined) {
+    return (
+      <p className="text-muted-foreground text-xs">
+        <T>None of your connected machines has this project</T>
+      </p>
+    );
+  }
   return (
-    <>
-      <div className="flex flex-col gap-1">
-        <MiddleTruncate value={copy.repository} />
-        <p className="text-muted-foreground text-xs">
-          <T>T3 Code did not check this work. Look through it before you run it.</T>
-        </p>
-        {older === null ? null : <p className="text-warning-foreground text-xs">{older}</p>}
-      </div>
-      <LeftOut copy={copy} work={work} />
-      {attempt.state === "failed" ? (
-        <p role="alert" className="wrap-anywhere text-destructive-foreground text-xs">
-          {threadBranchErrorText(attempt.error, m)}
-        </p>
-      ) : null}
-      {target === undefined ? (
-        <p className="text-muted-foreground text-xs">
-          <T>None of your connected machines has this project</T>
-        </p>
-      ) : (
-        <div className="flex items-center gap-2">
-          {targets.length > 1 ? (
-            <TargetSelect
-              targets={targets}
-              target={target}
-              isDisabled={isPending}
-              onPick={onPick}
-            />
-          ) : (
-            <span className="min-w-0 flex-1 truncate text-muted-foreground text-xs">
-              {target.place}
-            </span>
-          )}
-          <Button size="sm" disabled={isPending} onClick={() => onCreate(target)}>
-            {isPending ? <Spinner className="size-3.5" /> : null}
-            <T>Create branch</T>
-          </Button>
-        </div>
+    <div className="flex items-center justify-end gap-2">
+      {targets.length > 1 ? (
+        <TargetSelect targets={targets} target={target} isDisabled={isPending} onPick={onPick} />
+      ) : target.place === createdIn ? null : (
+        <span className="min-w-0 flex-1 truncate text-muted-foreground text-xs">
+          {target.place}
+        </span>
       )}
-    </>
+      <Button
+        size="sm"
+        variant={createdIn === null ? "default" : "outline"}
+        disabled={isPending}
+        onClick={() => onCreate(target)}
+      >
+        {isPending ? <Spinner className="size-3.5" /> : null}
+        {createdIn === null ? <T>Create branch</T> : <T>Create again</T>}
+      </Button>
+    </div>
   );
 }
 
@@ -384,8 +397,8 @@ function LeftOut({ copy, work }: { readonly copy: BoatThreadCopy; readonly work:
   );
 }
 
-function CreatedBranch(props: { readonly branch: ThreadBranch; readonly copy: BoatThreadCopy }) {
-  const { branch, copy } = props;
+function CreatedBranch(props: { readonly branch: ThreadBranch; readonly isComplete: boolean }) {
+  const { branch, isComplete } = props;
   const gt = useGT();
   const m = useMessages();
   const ref = useRef<HTMLButtonElement>(null);
@@ -420,9 +433,9 @@ function CreatedBranch(props: { readonly branch: ThreadBranch; readonly copy: Bo
         </SharedTooltipTrigger>
       </div>
       <p className="truncate text-muted-foreground text-xs">{branch.place}</p>
-      {branch.isNewest || copy.disk !== "kept" ? null : (
+      {isComplete ? null : (
         <p className="text-warning-foreground text-xs">
-          <T>The cloud machine may have newer work.</T>
+          <T>This branch lacks the newest work.</T>
         </p>
       )}
     </div>
