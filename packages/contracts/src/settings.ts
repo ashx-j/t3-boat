@@ -2642,6 +2642,8 @@ export function requiredScopesForServerSettingsPatch(
       changesSettings = true;
     }
   }
+  // The key decides whose VMs get the user's messages and work.
+  if (patch.boat?.apiKey !== undefined) changesProviders = true;
   // A reference can name any secret the store holds; choosing where one goes is provider authority.
   if (containsSecretReference(patch)) changesProviders = true;
   // Removing a secret provider also clears the settings fields that read from it.
@@ -2661,7 +2663,9 @@ export function requiredScopesForServerSettingsPatch(
     ...(changesProviders ? [AuthProvidersManageScope] : []),
     ...(changesAccess ? [AuthAccessWriteScope] : []),
     // Saving a script is choosing a command for the host to run, wherever the patch carries it.
-    ...(carriesProjectScripts(patch) ? [AuthOrchestrationOperateScope] : []),
+    ...(carriesProjectScripts(patch) || patch.boat?.setupCommands !== undefined
+      ? [AuthOrchestrationOperateScope]
+      : []),
   ];
 }
 

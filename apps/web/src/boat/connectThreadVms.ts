@@ -26,11 +26,11 @@ interface ThreadVmHost {
   readonly hostId: EnvironmentId;
 }
 
-async function pair({ environmentId, hostId }: ThreadVmHost) {
+async function pair({ environmentId, hostId }: ThreadVmHost, repairs: boolean) {
   const paired = await runAtomCommand(
     appAtomRegistry,
     boatEnvironment.pairThreadVm,
-    { environmentId: hostId, input: { environmentId } },
+    { environmentId: hostId, input: { environmentId, repairs } },
     QUIET,
   );
   // The code in `pairingUrl` never leaves this call.
@@ -39,7 +39,11 @@ async function pair({ environmentId, hostId }: ThreadVmHost) {
     : runAtomCommand(
         appAtomRegistry,
         connectPairing,
-        { pairingUrl: paired.value.pairingUrl, expectedEnvironmentId: environmentId },
+        {
+          pairingUrl: paired.value.pairingUrl,
+          expectedEnvironmentId: environmentId,
+          threadMachine: true,
+        },
         QUIET,
       );
 }
@@ -47,10 +51,10 @@ async function pair({ environmentId, hostId }: ThreadVmHost) {
 const pairing = new Map<EnvironmentId, ReturnType<typeof pair>>();
 
 /** Pairs this client with a VM through the machine that started it, once at a time. */
-function pairWithThreadVm(vm: ThreadVmHost) {
+function pairWithThreadVm(vm: ThreadVmHost, repairs = false) {
   const running = pairing.get(vm.environmentId);
   if (running !== undefined) return running;
-  const next = pair(vm).finally(() => pairing.delete(vm.environmentId));
+  const next = pair(vm, repairs).finally(() => pairing.delete(vm.environmentId));
   pairing.set(vm.environmentId, next);
   return next;
 }
@@ -109,7 +113,7 @@ async function openVm(vm: ThreadVmHost, evenFailed: boolean) {
     return openFailure(new BoatThreadVmError({ failure: { reason: "vm-failed" } }));
   }
   setSleep(environmentId, { power: power === "awake" ? power : "waking" });
-  const result = await pairWithThreadVm(vm);
+  const result = await pairWithThreadVm(vm, evenFailed);
   if (result._tag === "Success") {
     setSleep(environmentId, {});
     return null;
@@ -172,7 +176,7 @@ export function startThreadVmConnections(): () => void {
         }
         return power === "awake";
       });
-      await Promise.all(awake.map(pairWithThreadVm));
+      await Promise.all(awake.map((vm) => pairWithThreadVm(vm)));
     } finally {
       running = false;
       // The rest sleeps or could not be asked about. Nothing else tells when one runs again.

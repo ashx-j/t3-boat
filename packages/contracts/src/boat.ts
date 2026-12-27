@@ -760,7 +760,11 @@ export type BoatReadThreadVmsResult = typeof BoatReadThreadVmsResult.Type;
 export const BoatWakeThreadVmInput = Schema.Struct({ environmentId: EnvironmentId });
 export type BoatWakeThreadVmInput = typeof BoatWakeThreadVmInput.Type;
 
-export const BoatPairThreadVmInput = Schema.Struct({ environmentId: EnvironmentId });
+export const BoatPairThreadVmInput = Schema.Struct({
+  environmentId: EnvironmentId,
+  /** False unless the user accepts what a wake of a `failed` VM loses. Older clients send none. */
+  repairs: Schema.optionalKey(Schema.Boolean),
+});
 export type BoatPairThreadVmInput = typeof BoatPairThreadVmInput.Type;
 
 /** `pairingUrl` holds a one-time code that gives full access to the VM. Never log it. */

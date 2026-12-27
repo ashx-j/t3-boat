@@ -29,6 +29,7 @@ import {
   CLI_RELEASE_REPOSITORY,
   cliReleaseChannelOf,
   crossesReleaseTrack,
+  isForkVersion,
   leavesFork,
 } from "@t3tools/shared/cliRelease";
 
@@ -343,6 +344,8 @@ export const make = Effect.fn("cloud.server_self_update.make")(function* () {
     launcher.protocol !== undefined &&
     serverConfig.devUrl === undefined &&
     channel !== "preview" &&
+    // Staging runs the release, and a tag of this fork is all that it takes to publish one.
+    !isForkVersion(packageJson.version) &&
     managedUpdateRefusal(policy.document, channel) === undefined
   ) {
     let staged: string | undefined;
