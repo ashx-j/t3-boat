@@ -150,9 +150,10 @@ const BoatTemplateFailure = Schema.Union([
   /** One of the user's setup commands. */
   Schema.Struct({
     reason: Schema.Literal("command-failed"),
-    command: Schema.String,
-    /** Its last lines. */
-    output: Schema.String,
+    /** Only for a client that may change settings, because the output can hold a secret. */
+    command: Schema.optionalKey(Schema.String),
+    /** Its last lines. Only for the same clients. */
+    output: Schema.optionalKey(Schema.String),
     /** Null when it took too long. */
     exitCode: Schema.NullOr(Schema.Int),
   }),

@@ -28,7 +28,7 @@ import { rawAsset } from "../rawAsset.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as BoatApi from "./BoatApi.ts";
 import * as BoatTemplateVm from "./BoatTemplateVm.ts";
-import { RUN_SETUP_COMMAND } from "./setupCommands.ts";
+import { RUN_SETUP_COMMAND, SETUP_COMMAND_STARTED } from "./setupCommands.ts";
 
 const VERSION = "0.1.18-boat.2";
 const SERVER = "server-1";
@@ -49,6 +49,7 @@ interface FakeSandbox {
   readonly state?: string;
   readonly access?: string;
   readonly variables?: ReadonlyArray<string>;
+  readonly stop?: { readonly id: string; readonly status: string; readonly forced: boolean };
 }
 
 const installed: BoatApi.BoatCommandResult = {
@@ -57,6 +58,11 @@ const installed: BoatApi.BoatCommandResult = {
   exitCode: 0,
   timedOut: false,
 };
+const ranCommand = { ...installed, stderr: `${SETUP_COMMAND_STARTED}\n` };
+const STOPPED = {
+  state: "archived",
+  stop: { id: "stop", status: "completed", forced: false },
+};
 
 /** Boat in memory, holding these stopped sandboxes, oldest first. */
 const withBoat = (
@@ -64,6 +70,8 @@ const withBoat = (
   /** Gets the user's command, or undefined for the install script. */
   runCommand: (command?: string) => Effect.Effect<BoatApi.BoatCommandResult> = () =>
     Effect.succeed(installed),
+  /** What the last look at the VM finds. */
+  check: () => string = () => "ok",
 ) => {
   const sandboxes = new Map(Object.entries(existing));
   /** What each reference to a secret store leads to. */
@@ -85,6 +93,7 @@ const withBoat = (
       const body = JSON.parse(sent.body ?? "{}") as {
         readonly labels?: Labels;
         readonly stdin?: string;
+        readonly env?: Readonly<Record<string, string>>;
       };
       const wanted = UrlParams.getAll(request.urlParams, "label");
       let answer: unknown = { ok: true };
@@ -93,7 +102,9 @@ const withBoat = (
       } else if (request.method === "PATCH") {
         sandboxes.set(id, { ...sandbox, labels: body.labels! });
       } else if (action === "stop") {
-        sandboxes.set(id, { ...sandbox!, state: "archived" });
+        sandboxes.set(id, { ...sandbox!, ...STOPPED });
+      } else if (action === "commands" && body.env?.["T3_CHECK_SCRIPT"] !== undefined) {
+        answer = { ...installed, stdout: `t3-check:${check()}\n` };
       } else if (action === "commands") {
         answer = yield* runCommand(body.stdin);
       } else if (request.method === "POST") {
@@ -200,7 +211,7 @@ it.effect(
         assert.deepEqual(yield* find, { sandboxId: "new-1", environment: "base" });
         assert.deepEqual(Object.fromEntries(boat.sandboxes), {
           ...spared,
-          "new-1": { labels: NEW_TEMPLATE, state: "archived" },
+          "new-1": { labels: NEW_TEMPLATE, ...STOPPED },
         });
       }).pipe(Effect.provide(boat.layer));
     }),
@@ -260,12 +271,16 @@ it.effect("runs the user's commands at each setup, and says when they changed si
       if (command === undefined) return installed;
       ran.push(command);
       return command === "tpyo"
-        ? { ...installed, stdout: "10%\r100%\nbash: tpyo: command not found\n", exitCode: 127 }
-        : installed;
+        ? {
+            ...ranCommand,
+            stdout: "10%\r100%\nbash: \u202etpyo\u0007: command not found\nlogout\n",
+            exitCode: 127,
+          }
+        : ranCommand;
     }),
   );
   return Effect.gen(function* () {
-    const { find, read, setUp } = yield* BoatTemplateVm.BoatTemplateVm;
+    const { changesWithCommands, find, read, setUp } = yield* BoatTemplateVm.BoatTemplateVm;
     const { updateSettings } = yield* ServerSettings.ServerSettingsService;
     assert.notProperty(yield* read, "setupCommandsChanged");
     yield* updateSettings({ boat: { setupCommands: "one\n\n  tpyo\nthree" } });
@@ -273,8 +288,12 @@ it.effect("runs the user's commands at each setup, and says when they changed si
 
     yield* setUp({ again: true });
     const kept = yield* firstState("ready");
+    // Everybody else sees no text of the command, whose output can hold a secret.
     assert.deepInclude(kept, {
       setupCommandsChanged: true,
+      replaceFailure: { reason: "command-failed", exitCode: 127 },
+    });
+    assert.deepInclude(Option.getOrThrow(yield* Stream.runHead(changesWithCommands)), {
       replaceFailure: {
         reason: "command-failed",
         command: "tpyo",
@@ -297,6 +316,33 @@ it.effect("runs the user's commands at each setup, and says when they changed si
     assert.include(yield* find, { sandboxId: "new-2" });
     yield* updateSettings({ boat: { setupCommands: "" } });
     assert.include(yield* read, { setupCommandsChanged: true });
+  }).pipe(Effect.provide(boat.layer));
+});
+
+it.effect("keeps the old template when the setup commands broke the new one", () => {
+  let found = "T3 Code already has an identity.";
+  let result = ranCommand;
+  const boat = withBoat(
+    { current: { labels: NEW_TEMPLATE } },
+    (command) => Effect.succeed(command === undefined ? installed : result),
+    () => found,
+  );
+  return Effect.gen(function* () {
+    const { setUp } = yield* BoatTemplateVm.BoatTemplateVm;
+    yield* (yield* ServerSettings.ServerSettingsService).updateSettings({
+      boat: { setupCommands: "one" },
+    });
+    const failure = Effect.gen(function* () {
+      yield* setUp({ again: true });
+      const template = yield* firstState("ready");
+      assert.deepEqual([...boat.sandboxes.keys()], ["current"]);
+      return template.status === "ready" ? template.replaceFailure : undefined;
+    });
+    assert.deepEqual(yield* failure, { reason: "install-failed", message: found });
+    // The login shell ended before the command, with a code that looks like success.
+    found = "ok";
+    result = installed;
+    assert.include(yield* failure, { reason: "install-failed" });
   }).pipe(Effect.provide(boat.layer));
 });
 
@@ -373,13 +419,17 @@ it.layer(NodeServices.layer)("setUpTemplate.raw.sh", (it) => {
   ) {
     const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
     const child = yield* spawner.spawn(ChildProcess.make("bash", args, { env, extendEnv: false }));
-    const [stderr, exitCode] = yield* Effect.all(
-      [Stream.mkString(Stream.decodeText(child.stderr)), child.exitCode],
+    const [stdout, stderr, exitCode] = yield* Effect.all(
+      [
+        Stream.mkString(Stream.decodeText(child.stdout)),
+        Stream.mkString(Stream.decodeText(child.stderr)),
+        child.exitCode,
+      ],
       { concurrency: "unbounded" },
     );
-    return { stderr, exitCode: Number(exitCode) };
+    return { stdout, stderr, exitCode: Number(exitCode) };
   });
-  const setUp = Effect.fnUntraced(function* (serviceResult: string) {
+  const setUp = Effect.fnUntraced(function* () {
     const fs = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
     const root = yield* fs.makeTempDirectoryScoped({ prefix: "boat-template-" });
@@ -399,7 +449,7 @@ it.layer(NodeServices.layer)("setUpTemplate.raw.sh", (it) => {
       HOME: home,
       XDG_RUNTIME_DIR: path.join(root, "run"),
       STUBS: stubs,
-      SERVICE_RESULT: serviceResult,
+      SERVICE_RESULT: "exec-condition",
       T3_VERSION: VERSION,
       T3_CHECKSUMS_URL: "https://example.invalid/checksums",
       T3_INSTALL_URL: "https://example.invalid/install.sh",
@@ -418,13 +468,18 @@ it.layer(NodeServices.layer)("setUpTemplate.raw.sh", (it) => {
       // As on the VM, where the lines of an installer count only for an interactive shell.
       yield* fs.writeFileString(`${home}/.bashrc`, "case $- in *i*) ;; *) return ;; esac\n");
       yield* fs.writeFileString(`${home}/.profile`, ". ~/.bashrc\n");
-      const run = (command: string) =>
+      const runCommand = (command: string) =>
         runBash(["-c", 'printf %s "$COMMAND" | bash -c "$RUN"'], {
           HOME: home,
           PATH: process.env["PATH"] ?? "",
           COMMAND: command,
           RUN: RUN_SETUP_COMMAND,
-        }).pipe(Effect.map(({ exitCode }) => exitCode));
+        });
+      const run = Effect.fnUntraced(function* (command: string) {
+        const { exitCode, stderr } = yield* runCommand(command);
+        assert.strictEqual(stderr, `${SETUP_COMMAND_STARTED}\n`);
+        return exitCode;
+      });
       const tool = "$HOME/tools/my-tool";
       const install = `mkdir "$HOME/tools"; printf '#!/bin/sh\\n' >"${tool}"; chmod +x "${tool}"`;
       assert.strictEqual(
@@ -434,13 +489,16 @@ it.layer(NodeServices.layer)("setUpTemplate.raw.sh", (it) => {
       assert.strictEqual(yield* run("my-tool"), 0);
       // A download that fails.
       assert.notStrictEqual(yield* run("false | sh"), 0);
+      // Only the command itself says that it ran.
+      yield* fs.writeFileString(`${home}/.profile`, "exit 0\n");
+      assert.deepInclude(yield* runCommand("true"), { exitCode: 0, stderr: "" });
     }).pipe(Effect.scoped),
   );
 
   it.effect("leaves a service that waits for a thread and settings that T3 can read", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
-      const { home, stderr, exitCode } = yield* setUp("exec-condition");
+      const { home, stderr, exitCode } = yield* setUp();
       assert.deepEqual({ exitCode, stderr }, { exitCode: 0, stderr: "" });
       const settings = JSON.parse(yield* fs.readFileString(`${home}/.t3/userdata/settings.json`));
       assert.isTrue(isServerSettings(settings));
@@ -451,20 +509,33 @@ it.layer(NodeServices.layer)("setUpTemplate.raw.sh", (it) => {
     }),
   );
 
-  it.effect("refuses a template on which T3 ran, because its forks would share one identity", () =>
+  it.effect("the last look finds what setup commands broke", () =>
     Effect.gen(function* () {
-      const { stderr, exitCode } = yield* setUp("success");
-      assert.deepEqual(
-        { exitCode, stderr },
-        { exitCode: 1, stderr: "The T3 Code service ran on the template.\n" },
-      );
+      const fs = yield* FileSystem.FileSystem;
+      const { home, env, exitCode } = yield* setUp();
+      assert.strictEqual(exitCode, 0);
+      const variables = "export ASCII_API_URL=http://boat.test\n";
+      const look = Effect.fnUntraced(function* (profile: string, serviceResult = "exec-condition") {
+        yield* fs.writeFileString(`${home}/.profile`, profile);
+        const { stdout } = yield* runBash(["-c", rawAsset("boat/checkTemplate.raw.sh")], {
+          ...env,
+          SERVICE_RESULT: serviceResult,
+        });
+        return stdout.trim();
+      });
+      assert.strictEqual(yield* look(variables), "t3-check:ok");
+      assert.include(yield* look(""), "lost Boat's variables");
+      assert.include(yield* look(`${variables}exit 0\n`), "ends before it runs a command");
+      assert.include(yield* look(variables, "success"), "ran on the template");
+      yield* fs.writeFileString(`${home}/.t3/userdata/environment-id`, "one\n");
+      assert.include(yield* look(variables), "already has an identity");
     }),
   );
 
   it.effect("lets the service start only on a fork that was made for a thread", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
-      const { home, env, variablesFile } = yield* setUp("exec-condition");
+      const { home, env, variablesFile } = yield* setUp();
       const starts = Effect.map(
         runBash([`${home}/.t3/boat/start-condition`], env),
         ({ exitCode }) => exitCode === 0,

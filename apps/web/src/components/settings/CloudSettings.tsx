@@ -29,10 +29,10 @@ import {
 import * as Redacted from "effect/Redacted";
 import { T, useGT, useMessages, Var } from "gt-react";
 import { ExternalLinkIcon } from "lucide-react";
-import { Fragment, useId, useState, type ReactNode } from "react";
+import { useId, useState, type ReactNode } from "react";
 
 import { AgentFilesSettings } from "../../boat/AgentFilesSettings";
-import { FailedSetupCommand, SetupCommandsRow } from "../../boat/SetupCommands";
+import { FailedSetupCommand, SetupCommandsRow, useSetupCommands } from "../../boat/SetupCommands";
 import { boatEnvironment, refreshBoatAccount } from "../../state/boat";
 import type { EnvironmentPresentation } from "../../state/environments";
 import { useEnvironmentQuery } from "../../state/query";
@@ -115,10 +115,11 @@ export function CloudSettingsPanel() {
       </SettingsSection>
       {hasKey ? (
         <SettingsSection {...setting("cloud-threads")}>
-          <Fragment key={environment.environmentId}>
-            <CloudThreadsRow environmentId={environment.environmentId} />
-            {hasSetupCommands ? <SetupCommandsRow environment={environment} /> : null}
-          </Fragment>
+          <CloudThreadsRows
+            key={environment.environmentId}
+            environment={environment}
+            hasSetupCommands={hasSetupCommands}
+          />
         </SettingsSection>
       ) : null}
       {hasKey && template?.status === "ready" ? (
@@ -132,7 +133,29 @@ export function CloudSettingsPanel() {
   );
 }
 
-function CloudThreadsRow({ environmentId }: { readonly environmentId: EnvironmentId }) {
+function CloudThreadsRows({
+  environment,
+  hasSetupCommands,
+}: {
+  readonly environment: EnvironmentPresentation;
+  readonly hasSetupCommands: boolean;
+}) {
+  const commands = useSetupCommands(environment);
+  return (
+    <>
+      <CloudThreadsRow environmentId={environment.environmentId} saveCommands={commands.save} />
+      {hasSetupCommands ? <SetupCommandsRow commands={commands} /> : null}
+    </>
+  );
+}
+
+function CloudThreadsRow({
+  environmentId,
+  saveCommands,
+}: {
+  readonly environmentId: EnvironmentId;
+  readonly saveCommands: () => Promise<boolean>;
+}) {
   const m = useMessages();
   const gt = useGT();
   const canSetUp = useEnvironmentScope(environmentId, AuthSettingsWriteScope);
@@ -142,6 +165,8 @@ function CloudThreadsRow({ environmentId }: { readonly environmentId: Environmen
 
   const setUp = async (input: BoatSetUpTemplateInput = {}) => {
     setRequestFailed(false);
+    // The field says it itself when that fails.
+    if (!(await saveCommands())) return;
     const result = await setUpTemplate({ environmentId, input });
     if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) setRequestFailed(true);
   };
@@ -278,7 +303,9 @@ function FailedSetup({
       }
       control={control}
     >
-      {failure.reason === "command-failed" ? <FailedSetupCommand failure={failure} /> : null}
+      {failure.reason === "command-failed" && failure.command !== undefined ? (
+        <FailedSetupCommand command={failure.command} output={failure.output} />
+      ) : null}
     </SettingsRow>
   );
 }

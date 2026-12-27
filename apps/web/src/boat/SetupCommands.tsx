@@ -1,4 +1,3 @@
-import type { BoatTemplateFailure } from "@t3tools/contracts/boat";
 import { AuthSettingsWriteScope } from "@t3tools/contracts/auth";
 import { isManagedSettingPath } from "@t3tools/contracts/managedPolicy";
 import { isAtomCommandInterrupted } from "@t3tools/client-runtime/state/runtime";
@@ -12,20 +11,14 @@ import type { EnvironmentPresentation } from "../state/environments";
 import { serverEnvironment } from "../state/server";
 import { useEnvironmentScope } from "../state/session";
 import { useAtomCommand } from "../state/use-atom-command";
+import { makeLatestSave } from "./latestSave";
 
 const MANAGED_PATHS = ["boat.setupCommands"];
 const EXAMPLE = `sudo apt-get update && sudo apt-get install -y ripgrep
 curl -LsSf https://astral.sh/uv/install.sh | sh`;
 
-/** The commands that install the user's tools each time that cloud threads are set up. */
-export function SetupCommandsRow({
-  environment,
-}: {
-  readonly environment: EnvironmentPresentation;
-}) {
-  const { environmentId, serverConfig } = environment;
-  const gt = useGT();
-  const setting = useSearchableSetting();
+/** The field with the commands, for its row and for the button that runs them. */
+export function useSetupCommands({ environmentId, serverConfig }: EnvironmentPresentation) {
   const canWrite = useEnvironmentScope(environmentId, AuthSettingsWriteScope);
   const updateSettings = useAtomCommand(serverEnvironment.updateSettings, {
     reportFailure: false,
@@ -33,30 +26,47 @@ export function SetupCommandsRow({
   const saved = serverConfig?.settings.boat.setupCommands ?? "";
   const [draft, setDraft] = useState<string | null>(null);
   const [failed, setFailed] = useState(false);
-  const editable =
-    canWrite &&
-    !MANAGED_PATHS.some((path) => isManagedSettingPath(serverConfig?.managedPolicy, path));
-  const searchable = setting("cloud-setup-commands");
+  const [saveLatest] = useState(() =>
+    makeLatestSave(async (setupCommands) => {
+      const result = await updateSettings({
+        environmentId,
+        input: { patch: { boat: { setupCommands } } },
+      });
+      if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) setFailed(true);
+      return result._tag === "Success";
+    }),
+  );
 
+  /** Whether the server has what the field shows. */
   const save = async () => {
-    const setupCommands = draft?.trim() ?? saved;
-    if (setupCommands === saved) {
-      setDraft(null);
-      setFailed(false);
-      return;
-    }
-    const result = await updateSettings({
-      environmentId,
-      input: { patch: { boat: { setupCommands } } },
-    });
-    if (result._tag === "Success") {
+    if (draft === null) return true;
+    const isSaved = await saveLatest(draft.trim(), saved);
+    if (isSaved) {
       setFailed(false);
       // Unless the user went on typing.
       setDraft((current) => (current === draft ? null : current));
-    } else if (!isAtomCommandInterrupted(result)) {
-      setFailed(true);
     }
+    return isSaved;
   };
+  return {
+    value: draft ?? saved,
+    setDraft,
+    save,
+    failed,
+    editable:
+      canWrite &&
+      !MANAGED_PATHS.some((path) => isManagedSettingPath(serverConfig?.managedPolicy, path)),
+  };
+}
+
+/** The commands that install the user's tools each time that cloud threads are set up. */
+export function SetupCommandsRow({
+  commands: { editable, failed, save, setDraft, value },
+}: {
+  readonly commands: ReturnType<typeof useSetupCommands>;
+}) {
+  const gt = useGT();
+  const searchable = useSearchableSetting()("cloud-setup-commands");
 
   return (
     <SettingsRow
@@ -83,7 +93,7 @@ export function SetupCommandsRow({
           spellCheck={false}
           maxLength={20_000}
           disabled={!editable}
-          value={draft ?? saved}
+          value={value}
           onChange={(event) => setDraft(event.target.value)}
           onBlur={() => void save()}
         />
@@ -94,22 +104,24 @@ export function SetupCommandsRow({
 
 /** The command that failed and the last it printed. */
 export function FailedSetupCommand({
-  failure,
+  command,
+  output = "",
 }: {
-  readonly failure: Extract<BoatTemplateFailure, { readonly reason: "command-failed" }>;
+  readonly command: string;
+  readonly output?: string | undefined;
 }) {
   return (
-    <pre
+    <div
       dir="ltr"
-      className="mt-2 mb-2 max-h-48 overflow-auto rounded-md bg-muted/40 px-3 py-2 font-mono text-xs wrap-anywhere whitespace-pre-wrap"
+      className="mt-2 mb-2 rounded-md bg-muted/40 px-3 py-2 font-mono text-xs wrap-anywhere"
     >
-      <span className="text-foreground">$ {failure.command}</span>
-      {failure.output === "" ? null : (
-        <span className="text-muted-foreground">
-          {"\n"}
-          {failure.output}
-        </span>
+      <p className="line-clamp-2">$ {command}</p>
+      {output === "" ? null : (
+        // The reversed column starts at its end, where the reason is.
+        <div className="mt-1 flex max-h-40 flex-col-reverse overflow-auto">
+          <pre className="font-mono whitespace-pre-wrap text-muted-foreground">{output}</pre>
+        </div>
       )}
-    </pre>
+    </div>
   );
 }

@@ -43,6 +43,7 @@ import { BOAT_LABEL, boatServerVersion, extraLabels } from "./boatLabels.ts";
 import {
   lastOutput,
   RUN_SETUP_COMMAND,
+  SETUP_COMMAND_STARTED,
   SetupCommandError,
   setupCommandLines,
   setupCommandsDiffer,
@@ -64,6 +65,10 @@ const STOP_TIMEOUT = "6 minutes";
 
 const SETUP_SCRIPT = rawAsset("boat/setUpTemplate.raw.sh");
 const EXIT_NOT_RELEASED = 3;
+const CHECK_SCRIPT = rawAsset("boat/checkTemplate.raw.sh");
+const CHECK_TIMEOUT_SECONDS = 60;
+const SHELL_ENDS_EARLY =
+  "A login shell on the VM ends before it runs a command. Check what the setup commands add to ~/.bashrc and ~/.profile.";
 /** Boat's codes for a command on a sandbox that does not run. */
 const NOT_RUNNING_CODES: ReadonlySet<string | null> = new Set([
   "machine_not_running",
@@ -97,6 +102,18 @@ const templateFailure = (
   return error.reason === "install-failed"
     ? { reason: error.reason, message: error.sentence }
     : { reason: error.reason };
+};
+
+/** A command can print a secret of the Boat environment, and not everybody who reads may see those. */
+const withoutCommandDetails = (template: BoatTemplate): BoatTemplate => {
+  const strip = (failure: BoatTemplateFailure): BoatTemplateFailure =>
+    failure.reason === "command-failed"
+      ? { reason: failure.reason, exitCode: failure.exitCode }
+      : failure;
+  if (template.status === "failed") return { ...template, failure: strip(template.failure) };
+  return template.status === "ready" && template.replaceFailure !== undefined
+    ? { ...template, replaceFailure: strip(template.replaceFailure) }
+    : template;
 };
 
 const fromBoat = (error: BoatApi.BoatApiError) =>
@@ -139,8 +156,13 @@ interface TemplateState {
 export class BoatTemplateVm extends Context.Service<
   BoatTemplateVm,
   {
-    /** The last known state, then the one Boat reports now, then each change. */
+    /**
+     * The last known state, then the one Boat reports now, then each change. A setup command that
+     * failed is without its text and output, as in `read`.
+     */
     readonly changes: Stream.Stream<BoatTemplate>;
+    /** The same with text and output, only for a client that may change settings. */
+    readonly changesWithCommands: Stream.Stream<BoatTemplate>;
     /** Asks Boat for the state once. */
     readonly read: Effect.Effect<BoatTemplate>;
     /** Starts to build the template, or to replace an outdated one. Joins a build that runs. */
@@ -336,7 +358,7 @@ const make = Effect.gen(function* () {
     }
   });
 
-  const deleteAll = (sandboxes: ReadonlyArray<BoatApi.BoatSandbox>) =>
+  const deleteAll = (sandboxes: ReadonlyArray<Pick<BoatApi.BoatSandbox, "id">>) =>
     Effect.forEach(
       sandboxes,
       ({ id }) =>
@@ -352,7 +374,7 @@ const make = Effect.gen(function* () {
       { discard: true },
     );
 
-  /** Waits for one of `reached`, and gives up on one of `over`. */
+  /** Waits for one of `reached` and the end of a stop, and gives up on one of `over`. */
   const waitForState = (
     sandboxId: string,
     wait: {
@@ -368,7 +390,8 @@ const make = Effect.gen(function* () {
       ),
       Effect.repeat({
         schedule: Schedule.spaced(POLL_INTERVAL),
-        until: ({ state }) => wait.reached.includes(state),
+        until: ({ state, stop }) =>
+          wait.reached.includes(state) && (stop === null || !BoatApi.isStopRunning(stop)),
       }),
       Effect.timeoutOrElse({
         duration: wait.timeout,
@@ -418,20 +441,34 @@ const make = Effect.gen(function* () {
     const end = (yield* Clock.currentTimeMillis) + COMMANDS_TIMEOUT_SECONDS * 1000;
     for (const command of commands) {
       const left = Math.floor((end - (yield* Clock.currentTimeMillis)) / 1000);
-      if (left <= 0) return yield* new SetupCommandError({ command, output: "", exitCode: null });
-      const { exitCode, stdout, timedOut } = yield* boat.runCommand({
+      const tooLong = installFailed("The setup commands took more than 20 minutes together.");
+      if (left <= 0) return yield* tooLong;
+      const { exitCode, stderr, stdout, timedOut } = yield* boat.runCommand({
         sandboxId,
         command: RUN_SETUP_COMMAND,
         stdin: command,
         timeoutSeconds: Math.min(left, INSTALL_TIMEOUT_SECONDS),
       });
+      if (!stderr.includes(SETUP_COMMAND_STARTED)) return yield* installFailed(SHELL_ENDS_EARLY);
       if (exitCode === 0 && !timedOut) continue;
+      if (timedOut && left < INSTALL_TIMEOUT_SECONDS) return yield* tooLong;
       return yield* new SetupCommandError({
         command,
         output: lastOutput(stdout),
         exitCode: timedOut ? null : exitCode,
       });
     }
+  });
+
+  const checkTemplate = Effect.fn("BoatTemplateVm.checkTemplate")(function* (sandboxId: string) {
+    const { stdout } = yield* boat.runCommand({
+      sandboxId,
+      command: 'exec bash -c "$T3_CHECK_SCRIPT"',
+      env: { T3_CHECK_SCRIPT: CHECK_SCRIPT },
+      timeoutSeconds: CHECK_TIMEOUT_SECONDS,
+    });
+    const answer = /^t3-check:(.*)$/m.exec(stdout)?.[1];
+    if (answer !== "ok") return yield* installFailed(answer ?? SHELL_ENDS_EARLY);
   });
 
   const show = (phase: Extract<BoatTemplate, { readonly status: "building" }>["phase"]) =>
@@ -446,11 +483,8 @@ const make = Effect.gen(function* () {
     sandboxId: string,
     commandsLabel: string | undefined,
   ) {
-    // Without an answer there is none, because an old one could be what the user has ended since.
-    const newest = yield* list.pipe(
-      Effect.map(({ newest }) => newest),
-      Effect.orElseSucceed(() => undefined),
-    );
+    // Without an answer the setup fails, or a moment without Boat would end the sharing.
+    const { newest } = yield* list;
     const agentSource = newest === undefined ? { source: null } : yield* confirmedSource(newest);
     const labels = {
       ...finishedLabels,
@@ -464,7 +498,7 @@ const make = Effect.gen(function* () {
   });
 
   const installAndSave = Effect.fn("BoatTemplateVm.installAndSave")(
-    function* (sandboxId: string) {
+    function* (sandboxId: string, commands: Effect.Success<typeof readCommands>) {
       yield* waitForState(sandboxId, {
         reached: ["ready", "idle", "running"],
         over: ["error", "cancelled", "archiving", "archived"],
@@ -475,20 +509,24 @@ const make = Effect.gen(function* () {
       yield* show("installing");
       yield* install(sandboxId);
 
-      const commands = yield* readCommands;
       if (commands.lines.length > 0) {
         yield* show("running-commands");
         yield* runSetupCommands(sandboxId, commands.lines);
       }
 
+      yield* checkTemplate(sandboxId);
+
       yield* show("stopping");
       yield* boat.stopSandbox({ sandboxId, exact: true });
-      yield* waitForState(sandboxId, {
+      const { stop } = yield* waitForState(sandboxId, {
         reached: ["archived"],
         over: ["error", "cancelled"],
         timeout: STOP_TIMEOUT,
         sentence: "Boat could not stop the VM.",
       });
+      if (stop?.status !== "completed" || stop.forced === true) {
+        return yield* installFailed("Boat could not save the disk of the VM. Try again.");
+      }
       return yield* finish(sandboxId, commands.label).pipe(sourceTurn.withPermit);
     },
     Effect.catchIf(
@@ -499,7 +537,10 @@ const make = Effect.gen(function* () {
     ),
   );
 
-  const build = Effect.fn("BoatTemplateVm.build")(function* (again: boolean) {
+  const build = Effect.fn("BoatTemplateVm.build")(function* (
+    again: boolean,
+    commands: Effect.Success<typeof readCommands>,
+  ) {
     const key = yield* readKey;
     yield* SubscriptionRef.update(state, (current) => ({ ...current, key }));
     const { found, template: existing } = yield* lookOnce;
@@ -516,7 +557,10 @@ const make = Effect.gen(function* () {
       labels: { ...finishedLabels, [BOAT_LABEL.building]: environmentId },
       idempotencyKey: yield* random.uuidV4(),
     });
-    const template = yield* installAndSave(sandboxId);
+    // Not through the list, which can fail too. The next look finds a VM that is left all the same.
+    const template = yield* installAndSave(sandboxId, commands).pipe(
+      Effect.tapError(() => deleteAll([{ id: sandboxId }])),
+    );
 
     // Only older ones, because two servers that finish together must not delete each other's. A
     // higher version is the template of a server that has updated already.
@@ -534,8 +578,8 @@ const make = Effect.gen(function* () {
     return { template, sandboxId };
   });
 
-  const run = (again: boolean) =>
-    build(again).pipe(
+  const run = (...input: Parameters<typeof build>) =>
+    build(...input).pipe(
       // A build that ends without a state would block every later one.
       Effect.catchDefect((defect) =>
         Effect.logError("The build of the Boat template crashed.", { defect }).pipe(
@@ -563,11 +607,13 @@ const make = Effect.gen(function* () {
         }),
       ),
       Effect.flatMap(({ sandboxId, template }) =>
-        SubscriptionRef.update(state, ({ key }) => ({ template, sandboxId, key, again })),
+        SubscriptionRef.update(state, ({ key }) => ({ template, sandboxId, key, again: input[0] })),
       ),
     );
 
   const setUp = Effect.fn("BoatTemplateVm.setUp")(function* (input: BoatSetUpTemplateInput = {}) {
+    // The ones from the click, not what the user types while the VM starts.
+    const commands = yield* readCommands;
     const before = yield* SubscriptionRef.getAndUpdate(state, (current): TemplateState =>
       current.template.status === "building"
         ? current
@@ -582,7 +628,7 @@ const make = Effect.gen(function* () {
     );
     if (before.template.status === "building") return;
     const again = input.again ?? (before.template.status === "failed" && before.again);
-    yield* Effect.interruptible(run(again)).pipe(Effect.forkIn(scope));
+    yield* Effect.interruptible(run(again, commands)).pipe(Effect.forkIn(scope));
   }, Effect.uninterruptible);
 
   /** Also deletes the VM of a build that a restart of this server cut short. Never starts one. */
@@ -639,27 +685,30 @@ const make = Effect.gen(function* () {
   const setAgentSource = (input: BoatSetAgentSourceInput) =>
     changeAgentSource(input).pipe(sourceTurn.withPermit, Effect.ensuring(look));
 
+  const changesWithCommands = Stream.unwrap(
+    Effect.gen(function* () {
+      const settingsChanges = yield* settings.subscribeChanges;
+      const current = yield* readBoat;
+      const checks = Stream.concat(Stream.succeed({ boat: current }), settingsChanges).pipe(
+        Stream.map(({ boat }) => boat),
+        Stream.changesWith(Equal.equals),
+        Stream.mapEffect(() => check),
+        Stream.drain,
+      );
+      return SubscriptionRef.changes(state).pipe(
+        Stream.map(({ template }) => template),
+        Stream.merge(checks),
+        Stream.changes,
+      );
+    }),
+  );
+
   return BoatTemplateVm.of({
-    changes: Stream.unwrap(
-      Effect.gen(function* () {
-        const settingsChanges = yield* settings.subscribeChanges;
-        const current = yield* readBoat;
-        const checks = Stream.concat(Stream.succeed({ boat: current }), settingsChanges).pipe(
-          Stream.map(({ boat }) => boat),
-          Stream.changesWith(Equal.equals),
-          Stream.mapEffect(() => check),
-          Stream.drain,
-        );
-        return SubscriptionRef.changes(state).pipe(
-          Stream.map(({ template }) => template),
-          Stream.merge(checks),
-          Stream.changes,
-        );
-      }),
-    ),
+    changes: Stream.map(changesWithCommands, withoutCommandDetails),
+    changesWithCommands,
     read: Effect.andThen(
       check,
-      Effect.map(SubscriptionRef.get(state), ({ template }) => template),
+      Effect.map(SubscriptionRef.get(state), ({ template }) => withoutCommandDetails(template)),
     ),
     setUp,
     find: look.pipe(

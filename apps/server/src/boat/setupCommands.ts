@@ -6,16 +6,24 @@ import * as Schema from "effect/Schema";
 import * as Digest from "effect/crypto/Digest";
 import * as Hex from "effect/encoding/Hex";
 
+/** On stderr once the command itself runs. A profile that ends early would look like success. */
+export const SETUP_COMMAND_STARTED = "t3-command-started";
+
 /**
  * Runs the command on its standard input like a terminal on the VM would, which is also how the T3
  * server there reads its `PATH`. A command then finds what the one before it put into `~/.bashrc`.
- * Without `pipefail`, `curl … | sh` would count as done when the download failed.
+ * Without `pipefail`, `curl … | sh` would count as done when the download failed. The last `exit`
+ * keeps the outer shell, which turns a signal into a code.
  */
-export const RUN_SETUP_COMMAND =
-  'command="$(cat)"; exec bash -o pipefail -ilc "$command" </dev/null 2>&1';
+export const RUN_SETUP_COMMAND = `command="$(cat)"
+bash -o pipefail -ilc "echo ${SETUP_COMMAND_STARTED} >&3; exec 3>&-
+$command" </dev/null 3>&2 2>&1
+exit $?`;
 
-/** What an interactive bash prints when it has no terminal. */
-const NO_TERMINAL = /^bash: (cannot set terminal process group|no job control in this shell)/;
+/** What an interactive login bash prints itself, without a terminal and at its end. */
+const FROM_THE_SHELL =
+  /^(bash: (cannot set terminal process group|no job control in this shell).*|logout)$/;
+const UNSEEN = /(?!\t)[\p{Cc}\p{Bidi_Control}]/gu;
 const MAX_LINES = 10;
 const MAX_LINE_LENGTH = 300;
 
@@ -41,8 +49,9 @@ export const setupCommandLines = (commands: string) =>
 export const lastOutput = (output: string) =>
   NodeUtil.stripVTControlCharacters(output)
     .split("\n")
-    .map((line) => line.trimEnd().split("\r").at(-1)!.trimEnd().slice(0, MAX_LINE_LENGTH))
-    .filter((line) => line !== "" && !NO_TERMINAL.test(line))
+    .map((line) => line.trimEnd().split("\r").at(-1)!.replace(UNSEEN, "").trimEnd())
+    .filter((line) => line !== "" && !FROM_THE_SHELL.test(line))
+    .map((line) => line.slice(0, MAX_LINE_LENGTH))
     .slice(-MAX_LINES)
     .join("\n");
 
