@@ -90,9 +90,10 @@ export function useWakeForThread(threadKey: string, environment: EnvironmentPres
     };
     const view = ownerWindow.document;
     const events = ["beforeinput", "paste", "drop", "change"] as const;
-    for (const event of events) view.addEventListener(event, onInput);
+    // Captures, because the composer stops the paste of a picture.
+    for (const event of events) view.addEventListener(event, onInput, true);
     return () => {
-      for (const event of events) view.removeEventListener(event, onInput);
+      for (const event of events) view.removeEventListener(event, onInput, true);
     };
   }, [environmentId, ownerWindow, wakesByTyping]);
 }

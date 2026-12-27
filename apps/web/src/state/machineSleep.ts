@@ -53,6 +53,9 @@ const isAwayAtom = Atom.family((environmentId: EnvironmentId) =>
 export const useIsMachineAway = (environmentId: EnvironmentId) =>
   useAtomValue(isAwayAtom(environmentId));
 
+export const readIsMachineAway = (environmentId: EnvironmentId) =>
+  appAtomRegistry.get(isAwayAtom(environmentId));
+
 /** Connects to the machine, which wakes it, and waits for what it lets this client do. */
 async function connectMachine(environmentId: EnvironmentId) {
   const result = await runAtomCommand(
