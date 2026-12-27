@@ -423,10 +423,14 @@ export const makeThreadTriageOutbox = Effect.fn("ThreadTriageOutbox.make")(funct
     // Read before sending: the change is judged against what the user saw when acting.
     const snapshot = Option.getOrNull((yield* shellState(thread.environmentId)).snapshot);
     const row = snapshot?.threads.find((candidate) => candidate.id === thread.threadId);
-    const priorCommandId = (yield* pendingFor(thread))?.commandId;
+    const prior = yield* pendingFor(thread);
+    // A snooze leaves a thread settled, so an unsettle that still waits goes first.
+    if (action.type === "snooze" && prior?.action.type === "unsettle") {
+      yield* Effect.ignore(input.send(prior));
+    }
     return yield* send.pipe(
       // The server now has a newer decision than the action queued before this send.
-      Effect.tap(() => forget(priorCommandId)),
+      Effect.tap(() => forget(prior?.commandId)),
       Effect.catchIf(
         (error): error is E & EnvironmentRpcUnavailableError => isUnavailable(error),
         (unavailable) =>

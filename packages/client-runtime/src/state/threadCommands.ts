@@ -469,6 +469,7 @@ export function createThreadEnvironmentAtoms<R, E>(
     snapshotAtom: optimistic.snapshotAtom,
     pendingThreadIdsAtom: optimistic.pendingThreadIdsAtom,
     pendingSyncAtom: optimistic.pendingSyncAtom,
+    pendingUnsettleAtom: optimistic.pendingUnsettleAtom,
     // Queued inside the optimistic update, so it stays shown until the queued entry replaces it.
     settle: optimistic.wrap(
       optimistic.queueWhenOffline(commands.settle, () => ({ type: "settle" as const })),

@@ -494,6 +494,23 @@ describe("A machine that can sleep", () => {
     );
   });
 
+  it.effect("forgets why it could not pair once a machine with the key finds it asleep", () => {
+    const t = cloud("asleep-without-key");
+    return t.run(
+      ...t.ready,
+      t.laptopIsOn(false),
+      Story.advance("20 seconds"),
+      t.losesSignIns(),
+      t.restarts,
+      Story.advance("2 minutes"),
+      t.sleeps,
+      t.laptopIsOn(true),
+      ...Array.from({ length: 40 }, () => Story.advance("3 seconds")),
+      t.expectSleep({ power: "asleep" }),
+      t.expectCounts({ wakes: 0, pairings: 0 }),
+    );
+  });
+
   it.effect("keeps a held message while nobody can ask Boat", () => {
     const t = cloud("boat-gone");
     return t.run(

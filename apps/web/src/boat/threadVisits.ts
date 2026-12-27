@@ -62,6 +62,8 @@ export function startThreadVmVisits(): () => void {
               { reportFailure: false },
             );
           }
+        } else if (lastVisitedAt !== null) {
+          useUiStateStore.getState().markThreadVisited(threadKey, lastVisitedAt);
         }
       }
     },

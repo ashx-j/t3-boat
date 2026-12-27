@@ -77,6 +77,7 @@ import { msg, T, useGT, useMessages, Var, plural, part, n } from "gt-react";
 
 import type { MessageResolver } from "../../i18n/messages";
 
+import { isMachineGoneAtom } from "../../boat/threadSends";
 import { useRightPanelStore } from "../../rightPanelStore";
 import { useOpenPrLink } from "../../lib/openPullRequestLink";
 import { useUiStateStore } from "../../uiStateStore";
@@ -1063,10 +1064,12 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
     thread.environmentId,
     AuthOrchestrationOperateScope,
   );
-  const pendingSync = useAtomValue(
+  const isMachineGone = useAtomValue(isMachineGoneAtom(thread.environmentId));
+  const waitsForSync = useAtomValue(
     threadEnvironment.pendingSyncAtom(thread.environmentId),
     (threads) => threads.has(thread.id),
   );
+  const pendingSync = waitsForSync && !isMachineGone;
   const { leaseLiveStatus: leased, rowRef: leaseRowRef } = useSidebarRowSubscriptionLease(
     props.isActive,
   );

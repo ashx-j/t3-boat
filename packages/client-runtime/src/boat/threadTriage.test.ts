@@ -115,6 +115,11 @@ const setUp = Effect.gen(function* () {
         .queueWhenOffline(thread, { type: "settle" }, wakes, from)
         .pipe(Effect.andThen(untilQueued(1))),
     unsettle: (from: ReturnType<typeof away>) => outbox.cancelQueued(thread, "settle", wakes, from),
+    snoozeAwake: outbox.queueWhenOffline(
+      thread,
+      { type: "snooze", snoozedUntil: "2026-01-02T00:00:00.000Z" },
+      Effect.sync(() => ({ sequence: sent.push("snooze") })),
+    ),
     untilQueued,
     shows: (row: OrchestrationV2ThreadShell) =>
       SubscriptionRef.get(queued).pipe(
@@ -171,6 +176,17 @@ describe("where the user lists a finished thread while its VM sleeps", () => {
       expect(yield* shows(settled.thread)).toBe("active");
       yield* connects({ ...finished, settledOverride: "settled", settledAt: at("02:05") });
       expect(sent).toEqual(["unsettle"]);
+    }),
+  );
+
+  it.effect("gets a waiting unsettle before a snooze that woke the VM", () =>
+    Effect.gen(function* () {
+      const { sent, snoozeAwake, unsettle, untilQueued } = yield* setUp;
+      yield* unsettle(away(null, { settledAt: "2026-01-01T02:05:00.000Z" }));
+      yield* untilQueued(1);
+      yield* snoozeAwake;
+      yield* untilQueued(0);
+      expect(sent).toEqual(["unsettle", "snooze"]);
     }),
   );
 });

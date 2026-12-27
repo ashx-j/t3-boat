@@ -147,6 +147,15 @@ export function createOptimisticThreadLifecycle<R, E>(
     ),
   );
 
+  /** Threads that a snooze cannot wait with, because an unsettle already does. */
+  const pendingUnsettleAtom = Atom.family((environmentId: EnvironmentId) =>
+    Atom.make((get) =>
+      queuedThreadIds(
+        get(queuedAtom(environmentId)).filter(({ action }) => action.type === "unsettle"),
+      ),
+    ),
+  );
+
   /** Threads with a change kept on the device until the environment is reachable. */
   const pendingSyncAtom = Atom.family((environmentId: EnvironmentId) =>
     Atom.make((get) => queuedThreadIds(get(queuedAtom(environmentId)))),
@@ -223,6 +232,7 @@ export function createOptimisticThreadLifecycle<R, E>(
     snapshotAtom,
     pendingThreadIdsAtom,
     pendingSyncAtom,
+    pendingUnsettleAtom,
     wrap,
     queueWhenOffline,
     cancelQueued,

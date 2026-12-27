@@ -10,7 +10,7 @@ import { readEnvironmentServerConfigLoaded } from "./entities";
 import { awaitSleepingMachine } from "./machineSleep";
 import { readEnvironmentScope, readEnvironmentScopeDenied } from "./session";
 import { canSendToMachine } from "./threadPermission";
-import { sentThreads } from "./threads";
+import { sentThreads, threadEnvironment } from "./threads";
 
 export { isMachineGone };
 
@@ -43,6 +43,10 @@ const canSortWhileAway = (
   input !== null &&
   "threadId" in input &&
   isThreadId(input.threadId) &&
+  !(
+    "snoozedUntil" in input &&
+    appAtomRegistry.get(threadEnvironment.pendingUnsettleAtom(environmentId)).has(input.threadId)
+  ) &&
   appAtomRegistry.get(
     sentThreads.canSortWhileAwayAtom({ environmentId, threadId: input.threadId }),
   );
