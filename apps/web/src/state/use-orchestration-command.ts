@@ -13,6 +13,7 @@ import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { useMessages, msg } from "gt-react";
 
 import { readEnvironmentScope, readEnvironmentScopeDenied } from "./session";
+import { wakeForCommand } from "./threadWake";
 import { useAtomCommand } from "./use-atom-command";
 
 const ORCHESTRATION_OPERATE_DENIED_MESSAGE = msg(
@@ -37,10 +38,13 @@ export function useOrchestrationCommand<W extends { readonly environmentId: Envi
   command: AtomCommand<W, A, E>,
   options?: string | AtomCommandOptions,
   permitted: (environmentId: EnvironmentId) => boolean = hasLiveOperateGrant,
-): (value: W) => Promise<AtomCommandResult<A, E | EnvironmentAuthorizationError>> {
+) {
   const m = useMessages();
   const run = useAtomCommand(command, options);
-  return async (value: W): Promise<AtomCommandResult<A, E | EnvironmentAuthorizationError>> => {
+  return async (value: W): Promise<AtomCommandResult<A, E | Error>> => {
+    const waking = wakeForCommand(value.environmentId, permitted === threadTriagePermitted);
+    const asleep = waking && (await waking);
+    if (asleep !== null) return AsyncResult.failure(asleep.cause);
     if (!permitted(value.environmentId)) {
       return AsyncResult.failure(
         Cause.fail(

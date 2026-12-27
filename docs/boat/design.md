@@ -204,7 +204,9 @@ Proposed:
   also when an agent or another client started it. Pairing wakes a VM, so a client pairs only with
   one that is awake, or a new device would start every VM the user has. It asks once a minute while
   the app is visible. A VM that sleeps when a client first sees it still has its thread there, from
-  the list of sends that the user's machine keeps. Opening that thread pairs and wakes the VM. After
+  the list of sends that the user's machine keeps. Opening that thread pairs and wakes the VM, and so
+  does changing it, for example Archive or Rename. `useOrchestrationCommand` waits for the VM for all
+  of them. Settle and Snooze only need the pairing, because the client keeps those until later. After
   30 days or 100 newer sends the thread shows only once the VM is awake.
 - An agent that starts a cloud thread gets the thread, never the pairing code. A pairing code
   gives its holder a terminal on the VM.
@@ -366,8 +368,14 @@ Proposed:
   machine keeps one message for each thread. A queue would be a second one next to the queue that
   the VM has.
 - Taking a message back opens a new draft with a new thread id, on the same VM if that VM works and
-  cannot have the message. What the user typed meanwhile moves along. "Try again" takes a new VM only
-  when the old one is broken and cannot have the message.
+  cannot have the message. The text comes first and what the user typed meanwhile below it. "Try
+  again" takes a new VM only when the old one is broken and cannot have the message.
+- The client saves that the user wants a message back before it asks the machine, and goes on with it
+  after a reload. The machine can need minutes for its answer.
+- Every client watches the list of sends for a thread that moves to a new VM or that another client
+  took back. It moves what was typed there to the new VM, or to a draft in the project.
+- Pressing send marks the draft with what it holds. A reload before the answer brings the text back,
+  and a draft that still holds only that is dropped once its thread exists, or it would be sent twice.
 - The app sends to Cloud only through a machine that can keep the message. An older server gets the
   hint to update instead of a second way to send.
 - A cloud draft stays on the user's machine, so writing, attaching and picking another machine work

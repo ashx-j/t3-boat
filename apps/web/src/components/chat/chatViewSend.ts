@@ -30,7 +30,10 @@ import {
   useComposerDraftStore,
   DraftId,
 } from "../../composerDraftStore";
-import { ATTACHMENT_ONLY_BOOTSTRAP_PROMPT } from "@t3tools/shared/composerContextReferences";
+import {
+  ATTACHMENT_ONLY_BOOTSTRAP_PROMPT,
+  replaceComposerContextReferences,
+} from "@t3tools/shared/composerContextReferences";
 import { createModelSelection } from "@t3tools/shared/model";
 import type { ProviderInstanceEntry } from "../../providerInstances";
 import { getComposerPromptInjectionState, getComposerProviderState } from "./composerProviderState";
@@ -181,7 +184,8 @@ export async function startFanoutThread(input: {
  * error to show; on error the draft is untouched.
  */
 export async function rewindToMessage(
-  input: Omit<RestoredMessage, "beforeRestore"> & {
+  input: Omit<RestoredMessage, "beforeRestore" | "message" | "textIsInComposer"> & {
+    readonly message: ChatMessage;
     readonly routeThreadRef: ScopedThreadRef;
     readonly turnCount: number;
     readonly restoreFiles: boolean;
@@ -249,6 +253,8 @@ interface RestoredMessage {
   readonly threadId: ThreadId;
   readonly draftTarget: ScopedThreadRef | DraftId;
   readonly composerHasPendingAttachments: boolean;
+  /** The composer has the text already, and only its chips still name the old attachments. */
+  readonly textIsInComposer?: boolean;
   readonly createAssetUrl: Parameters<
     typeof prepareRevertedMessageAttachments
   >[0]["createAssetUrl"];
@@ -392,8 +398,14 @@ export async function putMessageInComposer(
     }
     const currentPrompt = store.getComposerDraft(draftTarget)?.prompt ?? "";
     const { prompt: restoredPrompt, mentions } = recallComposerMessage(message, attachmentChips);
-    const nextPrompt =
-      restoredPrompt.length === 0
+    const nextPrompt = input.textIsInComposer
+      ? currentPrompt.startsWith(message.text)
+        ? restoredPrompt + currentPrompt.slice(message.text.length)
+        : replaceComposerContextReferences(
+            currentPrompt,
+            ({ contextId, source }) => attachmentChips.get(contextId) ?? source,
+          )
+      : restoredPrompt.length === 0
         ? currentPrompt
         : currentPrompt.length > 0
           ? `${currentPrompt}\n\n${restoredPrompt}`

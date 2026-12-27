@@ -35,6 +35,7 @@ import { appAtomRegistry } from "../rpc/atomRegistry";
 import { boatEnvironment } from "../state/boat";
 import { readEnvironment, useEnvironmentConnectedWithConfig } from "../state/environments";
 import { serverEnvironment } from "../state/server";
+import { isRestoringAtom } from "./takeBack";
 
 const QUIET = { reportFailure: false, reportDefect: false };
 
@@ -97,6 +98,8 @@ export function useCloudDraft(input: {
         : hostTakesSends
           ? null
           : m(msg("This machine needs an update before it can send to Cloud."));
+
+  const isRestoring = useAtomValue(isRestoringAtom(draftId));
 
   const start = useEffectEvent(() => {
     if (draftId !== null && draft !== null && cloud !== null) startVm(draftId, draft, cloud);
@@ -195,7 +198,7 @@ export function useCloudDraft(input: {
               );
             },
           },
-    sendBlockReason: blockReason,
+    sendBlockReason: blockReason ?? (isRestoring ? m(msg("Restoring attachments")) : null),
     bannerItem,
     modelDisabledReason: (instanceId: ProviderInstanceId) => {
       const driver = providers.find((provider) => provider.instanceId === instanceId)?.driver;

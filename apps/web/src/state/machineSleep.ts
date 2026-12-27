@@ -1,12 +1,12 @@
-import { useAtomValue } from "@effect/atom-react";
 import { createMachineSleepAtoms } from "@t3tools/client-runtime/state/machine-sleep";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 
+import { openThreadVm } from "../boat/connectThreadVms";
 import { connectionAtomRuntime } from "../connection/runtime";
 import { appAtomRegistry } from "../rpc/atomRegistry";
-import { environmentPresentations } from "./presentation";
+import { environmentPresentations, useEnvironmentConnection } from "./presentation";
 import {
   environmentSession,
   readEnvironmentScope,
@@ -25,14 +25,11 @@ const connectionOf = (environmentId: EnvironmentId) =>
   appAtomRegistry.get(environmentPresentations.connectionAtom(environmentId));
 
 /** See `readCanOperateThreads`. */
-export function useCanOperateThreads(environmentId: EnvironmentId): boolean {
+export function useCanOperateThreads(environmentId: EnvironmentId | null): boolean {
   const granted = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
   const denied = useEnvironmentScopeDenied(environmentId, AuthOrchestrationOperateScope);
-  const canWake = useAtomValue(
-    environmentPresentations.connectionAtom(environmentId),
-    (connection) => canSendToMachine(connection?.sleep),
-  );
-  return granted || (canWake && !denied);
+  const { connection } = useEnvironmentConnection(environmentId);
+  return granted || (canSendToMachine(connection?.sleep) && !denied);
 }
 
 /** Connects to the machine, which wakes it, and waits for what it lets this client do. */
@@ -61,11 +58,15 @@ async function connectMachine(environmentId: EnvironmentId) {
  * failure. Runs `onAwake` only if it had to wait.
  */
 export async function awaitSleepingMachine(environmentId: EnvironmentId, onAwake?: () => void) {
+  const pairing = openThreadVm({ environmentId });
+  const pairFailure = await pairing;
+  if (pairFailure !== null) return pairFailure;
   const connection = connectionOf(environmentId);
   if (
-    connection?.sleep === undefined ||
-    (connection.phase === "connected" &&
-      readEnvironmentScope(environmentId, AuthOrchestrationOperateScope))
+    pairing === null &&
+    (connection?.sleep === undefined ||
+      (connection.phase === "connected" &&
+        readEnvironmentScope(environmentId, AuthOrchestrationOperateScope)))
   ) {
     return null;
   }

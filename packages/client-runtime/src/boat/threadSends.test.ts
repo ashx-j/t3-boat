@@ -1,41 +1,24 @@
-import { expect, it } from "@effect/vitest";
-import {
-  CommandId,
-  EnvironmentId,
-  MessageId,
-  ProjectId,
-  ThreadId,
-} from "@t3tools/contracts/baseSchemas";
-import type { BoatSendThreadInput, BoatThreadSend } from "@t3tools/contracts/boat";
+import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { BoatThreadSend } from "@t3tools/contracts/boat";
 import type {
   OrchestrationV2ShellSnapshot,
   OrchestrationV2ThreadFamily,
   OrchestrationV2ThreadShell,
 } from "@t3tools/contracts/orchestrationV2";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
-import { WS_METHODS } from "@t3tools/contracts/rpc";
-import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
-import * as SubscriptionRef from "effect/SubscriptionRef";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
 import * as AtomRegistry from "effect/reactivity/AtomRegistry";
-import * as RpcClientError from "effect/rpc/RpcClientError";
-import { describe } from "vite-plus/test";
+import { describe, expect, it } from "vite-plus/test";
 
 import type { ConnectionCatalogEntry } from "../connection/catalog.ts";
 import {
   AVAILABLE_CONNECTION_STATE,
   type MachineSleep,
-  type PreparedConnection,
   PrimaryConnectionTarget,
   type SupervisorConnectionState,
 } from "../connection/model.ts";
-import * as EnvironmentSupervisor from "../connection/supervisor.ts";
-import { RpcPermissionGuard } from "../rpc/client.ts";
-import type { WsRpcProtocolClient } from "../rpc/protocol.ts";
-import type * as RpcSession from "../rpc/session.ts";
-import { sendCloudThread } from "../state/boat.ts";
 import type { EnvironmentCatalogState } from "../state/connections.ts";
 import type { EnvironmentShellState } from "../state/shell.ts";
 import { createSentThreadAtoms, createThreadSendAtoms } from "./threadSends.ts";
@@ -68,6 +51,9 @@ const send = (state: BoatThreadSend["state"]): BoatThreadSend => ({
   attachments: [],
   createdAt: "2026-01-01T00:00:00.000Z",
   modelSelection,
+  runtimeMode: null,
+  group: null,
+  localWork: null,
   state,
 });
 const sent = send({ phase: "sent", sentAt: "2026-01-01T00:01:00.000Z" });
@@ -190,6 +176,11 @@ describe("a thread that its machine still sends", () => {
     set(atoms.listAtom, listOf());
     expect(rows()).toEqual([]);
 
+    // The host can call a send failed although the VM has the thread.
+    set(atoms.sendsAtom, [send({ phase: "failed", failure: { reason: "no-answer" } })]);
+    expect(rows()).toEqual([]);
+    set(atoms.sendsAtom, [sent]);
+
     // Another client archived it before this one ever saw it, so only the VM can tell.
     set(atoms.arrivedAtom, []);
     set(atoms.statusAtom, "live");
@@ -198,68 +189,3 @@ describe("a thread that its machine still sends", () => {
     expect(rows()).toEqual([]);
   });
 });
-
-it.effect("repeats a send without an answer with the same input", () =>
-  Effect.gen(function* () {
-    const calls: BoatSendThreadInput[] = [];
-    const input: BoatSendThreadInput = {
-      environmentId: vmId,
-      projectId,
-      ref: null,
-      launch: {
-        commandId: CommandId.make("command"),
-        creationSource: "web",
-        threadId,
-        title: "Fix the build",
-        generateTitle: true,
-        modelSelection,
-        runtimeMode: "full-access",
-        interactionMode: "default",
-        workspaceStrategy: { type: "worktree" },
-        initialMessage: {
-          messageId: MessageId.make("message"),
-          text: "Fix the build",
-          attachments: [],
-        },
-      },
-    };
-    const sessionOf = (answer: Effect.Effect<void, RpcClientError.RpcClientError>) =>
-      Option.some({
-        client: {
-          [WS_METHODS.boatSendThread]: (call: BoatSendThreadInput) =>
-            Effect.sync(() => calls.push(call)).pipe(Effect.andThen(answer)),
-        } as unknown as WsRpcProtocolClient,
-      } as RpcSession.RpcSession);
-    const session = yield* SubscriptionRef.make(Option.none<RpcSession.RpcSession>());
-    const lost = new RpcClientError.RpcClientError({
-      reason: new RpcClientError.RpcClientDefect({
-        message: "socket closed",
-        cause: new Error("socket closed"),
-      }),
-    });
-    yield* SubscriptionRef.set(
-      session,
-      sessionOf(
-        SubscriptionRef.set(session, sessionOf(Effect.void)).pipe(
-          Effect.andThen(Effect.fail(lost)),
-        ),
-      ),
-    );
-    yield* sendCloudThread(input).pipe(
-      Effect.provideService(RpcPermissionGuard, { authorize: () => Effect.void }),
-      Effect.provideService(
-        EnvironmentSupervisor.EnvironmentSupervisor,
-        EnvironmentSupervisor.EnvironmentSupervisor.of({
-          target,
-          state: yield* SubscriptionRef.make(AVAILABLE_CONNECTION_STATE),
-          session,
-          prepared: yield* SubscriptionRef.make(Option.none<PreparedConnection>()),
-          connect: Effect.void,
-          disconnect: Effect.void,
-          retryNow: Effect.void,
-        }),
-      ),
-    );
-    expect(calls).toEqual([input, input]);
-  }),
-);

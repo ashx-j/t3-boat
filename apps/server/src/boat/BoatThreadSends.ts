@@ -605,6 +605,8 @@ const make = Effect.gen(function* () {
       attachments: attachments.map(({ name, sizeBytes }) => ({ name, sizeBytes })),
       createdAt: DateTime.formatIso(yield* DateTime.now),
       modelSelection: launch.modelSelection,
+      runtimeMode: launch.runtimeMode,
+      group: launch.group ?? null,
       localWork: packed?.sent ?? null,
       state: { phase: "pending" },
       payload: {

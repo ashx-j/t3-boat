@@ -15,7 +15,6 @@ import {
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
 import { canSnooze, effectiveSnoozed } from "@t3tools/client-runtime/state/thread-settled";
-import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
 import type { ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { ContextMenuSource } from "@t3tools/contracts/ipc";
@@ -43,9 +42,9 @@ import { canMoveThreadWorkspace, openThreadWorkspaceDialog } from "../state/thre
 import { openThreadHandoffDialog, readCanMoveThreads } from "../state/threadHandoff";
 import { threadEnvironment } from "../state/threads";
 import { threadTriagePermitted, useOrchestrationCommand } from "../state/use-orchestration-command";
-import { readEnvironmentScope } from "../state/session";
+import { readCanChangeThread, readSupportsThreadActions } from "../state/threadWake";
+import { readUnsentThreadMenu } from "../boat/unsentThreadMenu";
 import {
-  readEnvironmentServerConfigLoaded,
   readEnvironmentSupportsAutoSettleOptOut,
   readProjects,
   readThreadShell,
@@ -134,8 +133,10 @@ export function useThreadActionMenu(input: {
     if (threadRef === null) return null;
     const thread = readThreadShell(threadRef);
     if (!thread) return null;
+    const unsentMenu = readUnsentThreadMenu(threadRef, m);
+    if (unsentMenu !== null) return unsentMenu;
     const now = new Date();
-    const configLoaded = readEnvironmentServerConfigLoaded(threadRef.environmentId);
+    const configLoaded = readSupportsThreadActions(threadRef.environmentId);
     const supports = {
       settlement: configLoaded,
       autoSettleOptOut: readEnvironmentSupportsAutoSettleOptOut(threadRef.environmentId),
@@ -150,7 +151,7 @@ export function useThreadActionMenu(input: {
     const wasPoppedOut = isThreadPoppedOut(threadRef);
     const items = buildThreadActionMenuItems(
       {
-        canOperate: readEnvironmentScope(threadRef.environmentId, AuthOrchestrationOperateScope),
+        canOperate: readCanChangeThread(threadRef.environmentId),
         canTriage: threadTriagePermitted(threadRef.environmentId),
         canFind: onFind !== undefined,
         // With Labs off, an open window still offers its way back.
@@ -185,7 +186,7 @@ export function useThreadActionMenu(input: {
         threadActionRequiresOperate(action) &&
         !(isThreadTriageAction(action)
           ? threadTriagePermitted(threadRef.environmentId)
-          : readEnvironmentScope(threadRef.environmentId, AuthOrchestrationOperateScope))
+          : readCanChangeThread(threadRef.environmentId))
       ) {
         failureToast(
           m(msg("Thread action unavailable")),

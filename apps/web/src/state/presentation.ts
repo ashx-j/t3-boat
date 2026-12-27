@@ -16,7 +16,7 @@ import * as Option from "effect/Option";
 import * as Atom from "effect/reactivity/Atom";
 import { shallow } from "zustand/shallow";
 
-import { awaitsSendAtom, takingBackAtom, threadSends } from "../boat/threadSends";
+import { awaitsSendAtom, leavingVmsAtom, threadSends } from "../boat/threadSends";
 import {
   environmentServerConfigsAtom,
   providersByEnvironmentIgnoringCheckedAtAtom,
@@ -99,7 +99,7 @@ export const environmentUnreachableAtom = Atom.family((environmentId: Environmen
     const entry = catalog.entries.get(environmentId);
     if (
       entry === undefined &&
-      (get(takingBackAtom).includes(environmentId) || get(awaitsSendAtom(environmentId)))
+      (get(leavingVmsAtom).includes(environmentId) || get(awaitsSendAtom(environmentId)))
     ) {
       return false;
     }

@@ -178,13 +178,12 @@ import { environmentProjects, projectIconFallbacksByKeyAtom } from "../state/pro
 import { threadEnvironment } from "../state/threads";
 import { useOlderSettledShelf, useOlderSettledShelfGrowth } from "../state/olderSettledShelf";
 import { useThreadSearch } from "../state/queries";
+import { useCanOperateThreads } from "../state/machineSleep";
+import { readCanChangeThread, readSupportsThreadActions } from "../state/threadWake";
 import { threadTriagePermitted, useOrchestrationCommand } from "../state/use-orchestration-command";
-import {
-  readEnvironmentScope,
-  useEnvironmentScope,
-  useEnvironmentsWithScope,
-} from "../state/session";
+import { readEnvironmentScope, useEnvironmentsWithScope } from "../state/session";
 import { appAtomRegistry } from "../rpc/atomRegistry";
+import { readUnsentThreadMenu } from "../boat/unsentThreadMenu";
 import { canShareWithGuestAtom } from "./chat/guestShareAvailability";
 import { openGuestShareDialog } from "./chat/guestShareDialogState";
 import { threadCanStartHandoff } from "@t3tools/client-runtime/state/peerLinks";
@@ -977,7 +976,7 @@ function canOperateThreads(
   return threads.every((thread) =>
     triage
       ? threadTriagePermitted(thread.environmentId)
-      : readEnvironmentScope(thread.environmentId, AuthOrchestrationOperateScope),
+      : readCanChangeThread(thread.environmentId),
   );
 }
 
@@ -1155,10 +1154,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   const queuePendingFileDrop = useSidebarPendingFileDropStore((s) => s.queuePendingFileDrop);
   const clearPendingFileDrop = useSidebarPendingFileDropStore((s) => s.clearPendingFileDrop);
   const [renamingThreadRef, setRenamingThreadRef] = useState<ScopedThreadRef | null>(null);
-  const canOperateRenamingThread = useEnvironmentScope(
-    renamingThreadRef?.environmentId ?? null,
-    AuthOrchestrationOperateScope,
-  );
+  const canOperateRenamingThread = useCanOperateThreads(renamingThreadRef?.environmentId ?? null);
   // Losing operate access cancels the rename without committing the title, so
   // the editor does not return and take focus when access comes back.
   if (renamingThreadRef !== null && !canOperateRenamingThread) setRenamingThreadRef(null);
@@ -1830,7 +1826,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
 
   // The ref write stops the compiler memoizing this, and every row receives it.
   const startThreadRename = useStableCallback((threadRef: ScopedThreadRef, title: string) => {
-    if (!readEnvironmentScope(threadRef.environmentId, AuthOrchestrationOperateScope)) return;
+    if (!readCanChangeThread(threadRef.environmentId)) return;
     setRenamingThreadRef(threadRef);
     setRenamingTitle(title);
     renamingOriginalTitleRef.current = title;
@@ -1839,7 +1835,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   const commitThreadRename = (threadRef: ScopedThreadRef, title: string) => {
     const originalTitle = renamingOriginalTitleRef.current;
     void (async () => {
-      if (!readEnvironmentScope(threadRef.environmentId, AuthOrchestrationOperateScope)) return;
+      if (!readCanChangeThread(threadRef.environmentId)) return;
       const trimmed = title.trim();
       setRenamingThreadRef(null);
       if (trimmed.length === 0) {
@@ -3412,11 +3408,19 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
           threadByKeyRef.current.get(threadKey) ??
           searchableThreads.find((candidate) => threadShellKey(candidate) === threadKey);
         if (!thread) return;
+        const unsentMenu = readUnsentThreadMenu(threadRef, messages);
+        if (unsentMenu !== null) {
+          const picked = await settlePromise(() =>
+            api.contextMenu.show(unsentMenu.items, position, source),
+          );
+          if (picked._tag === "Success" && picked.value !== null) unsentMenu.run();
+          return;
+        }
         const threadWorkspacePath =
           thread.worktreePath ??
           projectByKey.get(`${thread.environmentId}:${thread.projectId}`)?.workspaceRoot ??
           null;
-        const configLoaded = serverConfigs.has(thread.environmentId);
+        const configLoaded = readSupportsThreadActions(thread.environmentId);
         const isRegeneratingTitle = thread.titleRegeneration != null;
         const isSettled = settledThreadKeysRef.current.has(threadKey);
         const isSnoozed = snoozedThreadKeysRef.current.has(threadKey);
@@ -3433,10 +3437,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
           api.contextMenu.show(
             buildSidebarThreadMenuItems(
               {
-                canOperate: readEnvironmentScope(
-                  threadRef.environmentId,
-                  AuthOrchestrationOperateScope,
-                ),
+                canOperate: readCanChangeThread(threadRef.environmentId),
                 canTriage: threadTriagePermitted(threadRef.environmentId),
                 ...(readEnvironmentThreadGroupsEnabled(thread.environmentId)
                   ? { grouped: !!thread.group }

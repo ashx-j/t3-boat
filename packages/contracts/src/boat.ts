@@ -13,7 +13,8 @@ import {
   TrimmedNonEmptyString,
 } from "./baseSchemas.ts";
 import { ModelSelection } from "./modelSelection.ts";
-import { OrchestrationV2ThreadLaunchInput } from "./orchestrationV2.ts";
+import { OrchestrationV2ThreadLaunchInput, ThreadGroup } from "./orchestrationV2.ts";
+import { RuntimeMode } from "./providerPolicy.ts";
 import { SecretReference } from "./secretReference.ts";
 
 /** What a Boat API key must be allowed to do for cloud threads. */
@@ -271,6 +272,10 @@ export const BoatThreadSend = Schema.Struct({
   createdAt: IsoDateTime,
   /** Null for the VM's default model, in a send that an agent started on an older server. */
   modelSelection: Schema.NullOr(ModelSelection),
+  /** Null for the VM's own default, and from an older server. */
+  runtimeMode: Schema.NullOr(RuntimeMode).pipe(Schema.withDecodingDefault(Effect.succeed(null))),
+  /** The group that the thread starts in. Null for none, and from an older server. */
+  group: Schema.NullOr(ThreadGroup).pipe(Schema.withDecodingDefault(Effect.succeed(null))),
   /** Null when the send did not ask for it. */
   localWork: Schema.NullOr(BoatLocalWork).pipe(Schema.withDecodingDefault(Effect.succeed(null))),
   state: readUnknownAs(

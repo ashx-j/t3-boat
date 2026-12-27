@@ -28,6 +28,7 @@ import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { type M, getMessages, useMessages, msg, part, plural } from "gt-react";
 import { useRouter } from "@tanstack/react-router";
 
+import { threadSends } from "../boat/threadSends";
 import { getFallbackThreadIdAfterDelete, pinOrderKeyBetween } from "../components/Sidebar.logic";
 import { useComposerDraftStore } from "../composerDraftStore";
 import { environmentSession, readEnvironmentScope } from "../state/session";
@@ -36,6 +37,8 @@ import { environmentServerConfigsAtom } from "../state/server";
 import { isScratchProject } from "@t3tools/client-runtime/state/projects";
 import { orchestrationEnvironment } from "../state/orchestration";
 import { projectEnvironment } from "../state/projects";
+import { awaitSleepingMachine } from "../state/machineSleep";
+import { readCanChangeThread, readSupportsThreadActions } from "../state/threadWake";
 import { threadEnvironment } from "../state/threads";
 import { vcsEnvironment } from "../state/vcs";
 import { useNewThreadHandler } from "./useHandleNewThread";
@@ -350,7 +353,7 @@ export function canTurnThreadIntoProject(threadRef: ScopedThreadRef): boolean {
 }
 
 function threadOperationFailure(target: ScopedThreadRef, m: M) {
-  return readEnvironmentScope(target.environmentId, AuthOrchestrationOperateScope)
+  return readCanChangeThread(target.environmentId)
     ? null
     : AsyncResult.failure(
         Cause.fail(
@@ -360,6 +363,14 @@ function threadOperationFailure(target: ScopedThreadRef, m: M) {
           }),
         ),
       );
+}
+
+/** Its message is not on a VM yet, so there is no thread to change. */
+function unsentThreadFailure({ environmentId }: ScopedThreadRef, m: M) {
+  const phase = appAtomRegistry.get(threadSends.sendAtom(environmentId))?.send.state.phase;
+  return phase === undefined || phase === "sent"
+    ? null
+    : AsyncResult.failure(Cause.fail(new Error(m(msg("Its first message is not sent yet.")))));
 }
 
 export function useThreadActions() {
@@ -558,6 +569,8 @@ export function useThreadActions() {
   ) => {
     const permissionFailure = threadOperationFailure(target, m);
     if (permissionFailure) return permissionFailure;
+    const asleep = await awaitSleepingMachine(target.environmentId);
+    if (asleep !== null) return asleep;
     const liveResolved = resolveThreadTarget(target);
     const archivedThread = liveResolved === null ? readArchivedThreadShell(target) : null;
     const resolved =
@@ -925,7 +938,7 @@ export function useThreadActions() {
   };
 
   const unsettleThread = async (target: ScopedThreadRef, restoreUnsettledAt?: string | null) => {
-    if (!readEnvironmentServerConfigLoaded(target.environmentId)) {
+    if (!readSupportsThreadActions(target.environmentId)) {
       return AsyncResult.failure(
         Cause.fail(
           new ThreadSettlementUnsupportedError({
@@ -965,7 +978,9 @@ export function useThreadActions() {
   };
 
   const sendPin = async (target: ScopedThreadRef, opts: { orderKey?: string | null } = {}) => {
-    if (!readEnvironmentServerConfigLoaded(target.environmentId)) {
+    const unsent = unsentThreadFailure(target, m);
+    if (unsent !== null) return unsent;
+    if (!readSupportsThreadActions(target.environmentId)) {
       return AsyncResult.failure(
         Cause.fail(
           new ThreadPinningUnsupportedError({
@@ -997,7 +1012,7 @@ export function useThreadActions() {
   };
 
   const unpinThread = async (target: ScopedThreadRef) => {
-    if (!readEnvironmentServerConfigLoaded(target.environmentId)) {
+    if (!readSupportsThreadActions(target.environmentId)) {
       return AsyncResult.failure(
         Cause.fail(
           new ThreadPinningUnsupportedError({
@@ -1028,7 +1043,9 @@ export function useThreadActions() {
   };
 
   const settleThread = async (target: ScopedThreadRef) => {
-    if (!readEnvironmentServerConfigLoaded(target.environmentId)) {
+    const unsent = unsentThreadFailure(target, m);
+    if (unsent !== null) return unsent;
+    if (!readSupportsThreadActions(target.environmentId)) {
       return AsyncResult.failure(
         Cause.fail(
           new ThreadSettlementUnsupportedError({
@@ -1124,7 +1141,7 @@ export function useThreadActions() {
   };
 
   const reorderPinnedThread = async (target: ScopedThreadRef, orderKey: string) => {
-    if (!readEnvironmentServerConfigLoaded(target.environmentId)) {
+    if (!readSupportsThreadActions(target.environmentId)) {
       return AsyncResult.failure(
         Cause.fail(
           new ThreadPinReorderUnsupportedError({
@@ -1142,7 +1159,7 @@ export function useThreadActions() {
   };
 
   const reorderActiveThread = async (target: ScopedThreadRef, orderKey: string) => {
-    if (!readEnvironmentServerConfigLoaded(target.environmentId)) {
+    if (!readSupportsThreadActions(target.environmentId)) {
       return AsyncResult.failure(
         Cause.fail(
           new ThreadActiveReorderUnsupportedError({
@@ -1159,7 +1176,7 @@ export function useThreadActions() {
   };
 
   const unsnoozeThread = async (target: ScopedThreadRef) => {
-    if (!readEnvironmentServerConfigLoaded(target.environmentId)) {
+    if (!readSupportsThreadActions(target.environmentId)) {
       return AsyncResult.failure(
         Cause.fail(
           new ThreadSnoozeUnsupportedError({
@@ -1177,7 +1194,9 @@ export function useThreadActions() {
   };
 
   const snoozeThread = async (target: ScopedThreadRef, snoozedUntil: string) => {
-    if (!readEnvironmentServerConfigLoaded(target.environmentId)) {
+    const unsent = unsentThreadFailure(target, m);
+    if (unsent !== null) return unsent;
+    if (!readSupportsThreadActions(target.environmentId)) {
       return AsyncResult.failure(
         Cause.fail(
           new ThreadSnoozeUnsupportedError({

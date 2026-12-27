@@ -155,8 +155,11 @@ design.md has the decisions under "Sending a thread".
 - [x] **3.2 The app hands over a send.** `threadSends.ts` in `packages/client-runtime/src/boat/` adds
       each entry of `sends`, with its VM, to the catalog, connection and thread lists until the VM
       lists the thread. The app reads those views from `apps/web/src/state/`. `useCloudSend.tsx`
-      shows a send that waits or failed and takes a message back. The mobile apps
-      do not read `sends`.
+      shows a send that waits or failed, and `takeBack.ts` puts a message back into a draft. The
+      mobile apps do not read `sends`.
+  - [ ] A cloud draft that was made from a pull request loses the link to it. The VM's thread has to
+        get the link with the delivery, because the app may be closed by then.
+  - [ ] A notification for a send that fails while the user looks at something else.
 
 - [ ] **3.3 Local work travels along.** Unpushed commits, uncommitted changes and untracked files.
       design.md has the decisions under "Local work".

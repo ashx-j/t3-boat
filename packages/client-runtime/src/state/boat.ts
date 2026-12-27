@@ -36,7 +36,7 @@ const sendRequest = <A, E, R>(request: Effect.Effect<A, E, R>) =>
     ),
   );
 
-export const sendCloudThread = (input: BoatSendThreadInput) =>
+const sendCloudThread = (input: BoatSendThreadInput) =>
   awaitSession().pipe(
     Effect.andThen(sendRequest(requestGuarded(WS_METHODS.boatSendThread, input))),
   );

@@ -2,6 +2,7 @@ import { useAtomValue } from "@effect/atom-react";
 import type { MachineSleep } from "@t3tools/client-runtime/connection";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import * as Atom from "effect/reactivity/Atom";
 import { T, useGT, useMessages } from "gt-react";
 import { CloudOffIcon, MoonIcon } from "lucide-react";
 import { useEffect, useRef } from "react";
@@ -13,15 +14,22 @@ import { appAtomRegistry } from "../rpc/atomRegistry";
 import type { EnvironmentPresentation } from "../state/environments";
 import { machineSleep } from "../state/machineSleep";
 import { environmentPresentations } from "../state/presentation";
+import { sentThreads } from "../state/threads";
 import type { ComposerBannerStackItem } from "./chat/ComposerBannerStack";
 import { Button } from "./ui/button";
 import { Spinner } from "./ui/spinner";
+
+const NOT_NEW_ATOM = Atom.make(false);
 
 async function wake(input: {
   readonly environmentId: EnvironmentId;
   readonly evenFailed?: boolean;
 }) {
-  if (await openThreadVm(input)) return;
+  const opened = openThreadVm(input);
+  if (opened !== null) {
+    await opened;
+    return;
+  }
   await runAtomCommand(appAtomRegistry, machineSleep.wake, input, {
     reportFailure: false,
     reportDefect: false,
@@ -76,27 +84,48 @@ export function useWakeForThread(threadKey: string, environment: EnvironmentPres
   }, [environmentId, ownerWindow, wakesByTyping]);
 }
 
+/** Whether the VM of a new thread is about to connect to this client for the first time. */
+export function useIsFirstConnection(environment: EnvironmentPresentation | null): boolean {
+  const isNew = useAtomValue(
+    environment === null
+      ? NOT_NEW_ATOM
+      : sentThreads.isFirstConnectionAtom(environment.environmentId),
+  );
+  if (!isNew || environment === null || environment.connection.phase === "error") return false;
+  const { sleep } = environment.connection;
+  return (
+    sleep === undefined ||
+    (sleep.power !== "gone" &&
+      sleep.power !== "failed" &&
+      sleep.problem === null &&
+      sleep.wakeProblem === null)
+  );
+}
+
 /** What a thread says about its sleeping machine. Undefined when the connection says it all. */
 export function useMachineSleepBanner(
   environment: EnvironmentPresentation | null,
 ): ComposerBannerStackItem | null | undefined {
   const gt = useGT();
   const messages = useMessages();
+  const isNew = useIsFirstConnection(environment);
   const sleep = environment?.connection.sleep;
-  if (
-    environment === null ||
-    sleep === undefined ||
-    sleep.power === "awake" ||
-    environment.connection.phase === "connected"
-  ) {
-    return undefined;
-  }
+  if (environment === null || environment.connection.phase === "connected") return undefined;
   const machine = environment.label;
   const item = {
     id: `machine-sleep:${environment.environmentId}`,
     variant: "default",
     group: "environment",
   } as const;
+  const isUp = sleep === undefined || sleep.power === "awake";
+  if (isNew && (isUp || sleep.power === "unknown")) {
+    return {
+      ...item,
+      icon: <Spinner size="xs" aria-hidden="true" />,
+      title: <span aria-live="polite">{gt`Connecting to ${{ machine }}`}</span>,
+    };
+  }
+  if (isUp) return undefined;
   if (sleep.power === "gone") {
     return {
       ...item,

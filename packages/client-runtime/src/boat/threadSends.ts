@@ -11,6 +11,7 @@ import type {
   OrchestrationV2ThreadShell,
 } from "@t3tools/contracts/orchestrationV2";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { DEFAULT_RUNTIME_MODE } from "@t3tools/contracts/providerPolicy";
 import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
@@ -33,7 +34,7 @@ import { sameData } from "../state/sameData.ts";
 import type { EnvironmentShellState } from "../state/shell.ts";
 import { isThreadMachine } from "./threadMachines.ts";
 
-interface CloudThreadSend {
+export interface CloudThreadSend {
   /** The user's machine that keeps the message. */
   readonly hostId: EnvironmentId;
   readonly send: BoatThreadSend;
@@ -86,7 +87,7 @@ function unpairedEntry(environmentId: EnvironmentId): ConnectionCatalogEntry {
 
 /** The thread before its VM lists it, as the VM will. */
 function threadShellOf(
-  { projectId, state, threadId, title, ...send }: BoatThreadSend,
+  { group, projectId, state, threadId, title, ...send }: BoatThreadSend,
   isBusy: boolean,
   modelSelection: ModelSelection,
 ): OrchestrationV2ThreadShell {
@@ -100,10 +101,11 @@ function threadShellOf(
     title,
     providerInstanceId: modelSelection.instanceId,
     modelSelection,
-    runtimeMode: "full-access",
+    runtimeMode: send.runtimeMode ?? DEFAULT_RUNTIME_MODE,
     interactionMode: "default",
     branch: null,
     worktreePath: null,
+    ...(group === null ? {} : { group }),
     lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: threadId },
     forkedFrom: null,
     activeProviderThreadId: null,
@@ -269,8 +271,10 @@ export function createSentThreadAtoms<E>(input: {
       const { state, threadId } = entry.send;
       const snapshot = get(input.snapshotAtom(environmentId));
       if (snapshot?.threads.some((thread) => thread.id === threadId)) return "arrived";
-      if (state.phase !== "sent" || snapshot === null) return entry;
-      if (get(input.arrivedAtom).includes(threadId)) return "arrived";
+      const hasArrived = get(input.arrivedAtom).includes(threadId);
+      if (state.phase !== "sent") return hasArrived ? "arrived" : entry;
+      if (snapshot === null) return entry;
+      if (hasArrived) return "arrived";
       // A saved list can be from before the thread, and even a live one can be a moment behind.
       if (get(input.shellStatusAtom(environmentId)) !== "live") return entry;
       const family = get(input.threadFamilyAtom(environmentId, threadId));
@@ -289,6 +293,15 @@ export function createSentThreadAtoms<E>(input: {
       const standIn = get(standInAtom(environmentId));
       return standIn === "arrived" ? null : standIn;
     }),
+  );
+
+  /** Whether the VM has the thread and this client was never connected to it. */
+  const isFirstConnectionAtom = Atom.family((environmentId: EnvironmentId) =>
+    Atom.make(
+      (get) =>
+        get(sends.sendAtom(environmentId))?.send.state.phase === "sent" &&
+        get(input.snapshotAtom(environmentId)) === null,
+    ),
   );
 
   /**
@@ -310,9 +323,7 @@ export function createSentThreadAtoms<E>(input: {
   /** The threads that their VMs list or have listed. */
   const arrivedIdsAtom = Atom.make((get) =>
     [...get(sends.sendsAtom).values()].flatMap(({ send }) =>
-      send.state.phase === "sent" && get(standInAtom(send.environmentId)) === "arrived"
-        ? [send.threadId]
-        : [],
+      get(standInAtom(send.environmentId)) === "arrived" ? [send.threadId] : [],
     ),
   );
 
@@ -334,12 +345,10 @@ export function createSentThreadAtoms<E>(input: {
       const isRecent =
         DateTime.toEpochMillis(DateTime.nowUnsafe()) - Date.parse(send.state.sentAt) <
         AWAKE_AFTER_SEND_MS;
+      // A wake is no run. A thread that only wakes for a rename would jump to the busy ones.
       const isBusy =
-        connection?.phase === "connected" ||
         power === "awake" ||
-        power === "waking" ||
-        power === "starting" ||
-        (power === "unknown" && isRecent);
+        (isRecent && (power === "unknown" || power === "waking" || power === "starting"));
       return threadShellOf(send, isBusy, model);
     }),
   );
@@ -371,7 +380,14 @@ export function createSentThreadAtoms<E>(input: {
       ),
     );
 
-  return { standsInAtom, messageStartAtom, arrivedIdsAtom, snapshotAtom, withoutStartingVms };
+  return {
+    standsInAtom,
+    isFirstConnectionAtom,
+    messageStartAtom,
+    arrivedIdsAtom,
+    snapshotAtom,
+    withoutStartingVms,
+  };
 }
 
 /** The id of a new VM for one that broke. Boat answers a repeated id with the broken VM. */
@@ -385,6 +401,10 @@ export function nextVmId(environmentId: EnvironmentId): EnvironmentId {
 export const needsNewVm = ({ reason }: BoatThreadSendFailure) =>
   reason === "vm-failed" || reason === "project-failed";
 
+/** Whether the user can only solve it on the Cloud page. */
+export const needsCloudSettings = ({ reason }: BoatThreadSendFailure) =>
+  reason === "template-missing" || reason === "template-outdated";
+
 /** Why a VM could not be started, woken or paired with. */
 export function threadVmErrorText(error: unknown, resolve: M = mSource): string {
   return isThreadVmError(error)
@@ -392,21 +412,34 @@ export function threadVmErrorText(error: unknown, resolve: M = mSource): string 
     : (thrownErrorMessage(error, resolve) ?? resolve(msg("Boat did not answer. Try again.")));
 }
 
+export const threadSendFailureTitle = ({ reason }: BoatThreadSendFailure, resolve: M = mSource) =>
+  reason === "no-answer"
+    ? resolve(msg("Cloud stopped answering"))
+    : resolve(msg("Message not sent"));
+
+/** Short, because it shares one line with the title and the buttons. */
 export function threadSendFailureText(
   failure: BoatThreadSendFailure,
   resolve: M = mSource,
 ): string {
   switch (failure.reason) {
     case "boat":
-      return boatProblemText(failure.problem, resolve);
+      switch (failure.problem.reason) {
+        case "payment-required":
+          return resolve(msg("Boat has no compute left."));
+        case "too-many-running":
+          return resolve(msg("Too many sandboxes are running in Boat."));
+        default:
+          return boatProblemText(failure.problem, resolve);
+      }
     case "project-not-found":
       return resolve(msg("This project is no longer on the machine that starts it."));
     case "project-not-on-github":
       return resolve(msg("This project has no GitHub repository."));
     case "template-missing":
-      return resolve(msg("Cloud is not set up. Set it up in Settings."));
+      return resolve(msg("Cloud is not set up."));
     case "template-outdated":
-      return resolve(msg("Cloud needs an update. Update it in Settings."));
+      return resolve(msg("Cloud needs an update."));
     case "vm-failed":
       return resolve(msg("The cloud machine did not start."));
     case "timed-out":
@@ -414,12 +447,9 @@ export function threadSendFailureText(
     case "model-unavailable":
       return resolve(msg`${{ model: failure.model }} is not available in Cloud`);
     case "no-answer":
+      return resolve(msg("It may have the message. Another try does not send it twice."));
     case "unknown":
-      return resolve(
-        msg(
-          "Cloud stopped answering and may have the message. Another try does not send it twice.",
-        ),
-      );
+      return resolve(msg("Update T3 Code to see why."));
     case "project-failed":
     case "refused":
       return failure.message;

@@ -50,6 +50,18 @@ const sendsOfHostAtom = Atom.family((environmentId: EnvironmentId) =>
   }),
 );
 
+/** Whether this machine's list is up to date, so that a message missing there is gone. */
+export function listsSends(environmentId: EnvironmentId): boolean {
+  const connection = AsyncResult.getOrElse(
+    appAtomRegistry.get(environmentCatalog.stateAtom(environmentId)),
+    () => AVAILABLE_CONNECTION_STATE,
+  );
+  return (
+    connection.phase === "connected" &&
+    AsyncResult.isSuccess(appAtomRegistry.get(boatEnvironment.cloud({ environmentId, input: {} })))
+  );
+}
+
 /** Read the catalog, a connection or a snapshot here wherever a thread that still starts has to show. */
 export const threadSends = createThreadSendAtoms({
   catalogValueAtom: environmentCatalog.catalogValueAtom,
@@ -64,9 +76,9 @@ export const vmOfThread = (threadId: ThreadId | null) =>
   threadId === null ? NO_VM_ATOM : threadSends.vmOfThreadAtom(threadId);
 
 /** Whether a machine that has not answered since the page opened may still list this VM. */
-export const awaitsSendAtom = Atom.family((vmId: EnvironmentId) =>
+export const awaitsSendAtom = Atom.family((vmId: EnvironmentId | null) =>
   Atom.make((get) => {
-    if (!vmId.startsWith("cloud-")) return false;
+    if (!vmId?.startsWith("cloud-")) return false;
     const catalog = get(environmentCatalog.catalogValueAtom);
     return [...enabledEnvironmentIds(catalog)].some((environmentId) => {
       if (isThreadMachine(catalog.entries.get(environmentId))) return false;
@@ -92,8 +104,8 @@ export const awaitsSendAtom = Atom.family((vmId: EnvironmentId) =>
   }),
 );
 
-/** The VMs whose message is on its way back into a draft, so their empty page shows no error. */
-export const takingBackAtom = Atom.make<ReadonlyArray<EnvironmentId>>([]).pipe(Atom.keepAlive);
+/** The VMs whose page is about to give way to a draft, so it shows no error once they are gone. */
+export const leavingVmsAtom = Atom.make<ReadonlyArray<EnvironmentId>>([]).pipe(Atom.keepAlive);
 
 export const arrivedThreadsAtom = Atom.make<ReadonlyArray<ThreadId>>([]).pipe(Atom.keepAlive);
 

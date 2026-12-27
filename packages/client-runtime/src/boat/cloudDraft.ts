@@ -24,6 +24,8 @@ export const CloudDraft = Schema.Struct({
   host: Schema.Struct({ environmentId: EnvironmentId, projectId: ProjectId }),
   /** The branch of the first start. A VM keeps it, so a repeated start has to name the same one. */
   ref: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  /** The text and the ids of what was attached, from the last time the user pressed send. */
+  handedOver: Schema.optionalKey(Schema.mutable(Schema.Array(Schema.String))),
 });
 export type CloudDraft = typeof CloudDraft.Type;
 
@@ -93,7 +95,7 @@ export function cloudRef(draft: {
 
 export type CloudTurn = Pick<
   StartThreadTurnInput,
-  "threadId" | "message" | "runtimeMode" | "interactionMode" | "titleSeed"
+  "threadId" | "message" | "runtimeMode" | "interactionMode" | "titleSeed" | "bootstrap"
 > & { readonly modelSelection: ModelSelection };
 
 /** What the user's machine keeps of a draft's first message until the VM has it. */
@@ -105,6 +107,7 @@ export function cloudThreadSend(input: {
 }): BoatSendThreadInput {
   const { baseRef, cloud, turn } = input;
   const { messageId, text, context } = turn.message;
+  const group = turn.bootstrap?.createThread?.group;
   // The machine only takes uploads, and one that takes sends always had them.
   const attachments = turn.message.attachments.filter(
     (attachment): attachment is ChatAttachment => !("dataUrl" in attachment),
@@ -123,6 +126,7 @@ export function cloudThreadSend(input: {
       runtimeMode: turn.runtimeMode,
       interactionMode: turn.interactionMode,
       workspaceStrategy: { type: "worktree", ...(baseRef === null ? {} : { baseRef }) },
+      ...(group ? { group } : {}),
       initialMessage: { messageId, text, attachments, ...(context ? { context } : {}) },
     },
   };

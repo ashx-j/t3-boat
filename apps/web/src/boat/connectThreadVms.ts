@@ -2,7 +2,11 @@ import { threadVmErrorText } from "@t3tools/client-runtime/boat/thread-sends";
 import type { MachineSleep } from "@t3tools/client-runtime/connection";
 import { runAtomCommand, squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { BoatThreadVmError } from "@t3tools/contracts/boat";
+import * as Cause from "effect/Cause";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
+import { getMessages } from "gt-react";
 
 import { environmentCatalog } from "../connection/catalog";
 import { connectPairing } from "../connection/onboarding";
@@ -10,8 +14,8 @@ import { appAtomRegistry } from "../rpc/atomRegistry";
 import { isPageInView, subscribePageInView } from "../lib/documentActivity";
 import { boatEnvironment } from "../state/boat";
 import { environmentPresentations } from "../state/presentation";
+import { cloudStateAtom } from "./cloudState";
 import { threadSends, UNKNOWN_SLEEP, unpairedSleepAtom } from "./threadSends";
-import { cloudStateAtom } from "./useCloudMachine";
 
 const REPEAT_MS = 60_000;
 const QUIET = { reportFailure: false, reportDefect: false };
@@ -102,13 +106,13 @@ async function openVm(vm: ThreadVmHost, evenFailed: boolean) {
   const power = (await readPower([vm])).get(environmentId);
   if (power === "gone" || (power === "failed" && !evenFailed)) {
     setSleep(environmentId, { power });
-    return;
+    return openFailure(new BoatThreadVmError({ failure: { reason: "vm-failed" } }));
   }
   setSleep(environmentId, { power: power === "awake" ? power : "waking" });
   const result = await pairWithThreadVm(vm);
   if (result._tag === "Success") {
     setSleep(environmentId, {});
-    return;
+    return null;
   }
   const error = squashAtomCommandFailure(result);
   setSleep(environmentId, {
@@ -116,29 +120,33 @@ async function openVm(vm: ThreadVmHost, evenFailed: boolean) {
     power: power === undefined || power === "awake" ? "unknown" : power,
     wakeProblem: (resolve) => threadVmErrorText(error, resolve),
   });
+  return openFailure(error);
 }
 
-const opening = new Set<EnvironmentId>();
+const openFailure = async (error: unknown) =>
+  AsyncResult.failure(Cause.fail(new Error(threadVmErrorText(error, await getMessages()))));
+
+const opening = new Map<EnvironmentId, ReturnType<typeof openVm>>();
 
 /**
- * Pairs with the VM of a listed thread because the user asked for it, which wakes the VM. False
- * when this client has already paired, so that the connection has to wake it.
+ * Pairs with the VM of a listed thread because the user asked for it, which wakes the VM. The
+ * promise has null or the failure. Null instead of a promise when this client has already paired,
+ * so that the connection has to wake it.
  */
-export async function openThreadVm(input: {
+export function openThreadVm(input: {
   readonly environmentId: EnvironmentId;
   readonly evenFailed?: boolean;
-}): Promise<boolean> {
+}): ReturnType<typeof openVm> | null {
   const { environmentId, evenFailed = false } = input;
   const entry = appAtomRegistry.get(threadSends.sendAtom(environmentId));
-  if (entry === null || isPaired(environmentId)) return false;
-  if (opening.has(environmentId)) return true;
-  opening.add(environmentId);
-  try {
-    await openVm({ environmentId, hostId: entry.hostId }, evenFailed);
-  } finally {
-    opening.delete(environmentId);
-  }
-  return true;
+  if (entry?.send.state.phase !== "sent" || isPaired(environmentId)) return null;
+  const running = opening.get(environmentId);
+  if (running !== undefined) return running;
+  const next = openVm({ environmentId, hostId: entry.hostId }, evenFailed).finally(() =>
+    opening.delete(environmentId),
+  );
+  opening.set(environmentId, next);
+  return next;
 }
 
 /** Connects to the VMs that run, so their threads are up to date here before the user opens one. */
