@@ -164,7 +164,6 @@ export const make = Effect.fn("ThreadVmCopy.make")(function* (request: ThreadVmR
       })),
       compactTurnItems: true,
       dedupeBodies: true,
-      compactIds: true,
     });
     const first = lineOf(yield* encodeSnapshotLine(snapshot));
     if (first.length > MAX_LINE_BYTES) {
@@ -174,7 +173,7 @@ export const make = Effect.fn("ThreadVmCopy.make")(function* (request: ThreadVmR
     let cursor = snapshot.historyCursor ?? null;
     while (cursor !== null && (yield* Clock.currentTimeMillis) - startedAt < PAGES_LIMIT_MS) {
       const page = yield* threads.getThreadHistoryPage(threadId, cursor);
-      const line = lineOf(yield* encodePageLine({ cursor, page: { ...page, idTable: true } }));
+      const line = lineOf(yield* encodePageLine({ cursor, page }));
       if (line.length > MAX_LINE_BYTES || bytes + line.length > MAX_CONVERSATION_BYTES) break;
       yield* add(line);
       cursor = page.nextCursor === cursor ? null : page.nextCursor;

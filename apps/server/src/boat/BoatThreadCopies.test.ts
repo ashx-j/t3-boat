@@ -107,6 +107,7 @@ const makeWorld = Effect.gen(function* () {
     answer: (bytes: Uint8Array): Stream.Stream<Uint8Array, BoatApi.BoatApiError> =>
       Stream.make(bytes),
     isRefused: false,
+    hidesStops: false,
     changeManifest: (text: string) => text,
   };
   /** The VM of an environment wrote a copy with these lines and stopped. */
@@ -185,11 +186,20 @@ const makeWorld = Effect.gen(function* () {
     runCommand: () => wakesOrChanges,
     getSandbox: find,
     getStop: ({ sandboxId, stopId }) =>
-      Effect.map(find(sandboxId), ({ stoppedAt }) => ({
-        id: stopId,
-        status: "completed",
-        requestedAt: times.get(stoppedAt!)!.requestedAt,
-      })),
+      world.hidesStops
+        ? Effect.fail(
+            new BoatApi.BoatUnavailableError({
+              operation: "getStop",
+              status: 500,
+              code: null,
+              retryAfterSeconds: null,
+            }),
+          )
+        : Effect.map(find(sandboxId), ({ stoppedAt }) => ({
+            id: stopId,
+            status: "completed",
+            requestedAt: times.get(stoppedAt!)!.requestedAt,
+          })),
     latestSnapshot: (sandboxId) =>
       Effect.suspend(() => {
         world.reads.push(`latest ${sandboxId}`);
@@ -283,7 +293,7 @@ const makeWorld = Effect.gen(function* () {
     const [name] = yield* fs.readDirectory(root);
     return path.join(root, name!);
   });
-  return { world, stop, wake, layerServer, readFolder };
+  return { world, onBoat, stop, wake, layerServer, readFolder };
 });
 
 const awaitCopy = (matches: (copy: BoatThreadCopy) => boolean) =>
@@ -376,6 +386,10 @@ it.layer(Layer.merge(NodeServices.layer, NodeCryptoLayer.layer))("BoatThreadCopi
   it.effect.each([
     ["of another thread", snapshotLine("second", ThreadId.make("thread-2"))],
     ["without its earlier turns", snapshotLine("second", THREAD, "cursor-1")],
+    [
+      "with a table of ids, which could make it much larger for a client",
+      snapshotLine("second").pipe(Effect.map((line) => `{"ids":["long"],${line.slice(1)}`)),
+    ],
     ["with a line that is too long", Effect.succeed(`[${"[],".repeat(MAX_LINE_BYTES / 3)}[]]`)],
   ] as const)("keeps the copy it has when the newer one is %s", ([, lines]) =>
     Effect.gen(function* () {
@@ -484,7 +498,6 @@ it.layer(Layer.merge(NodeServices.layer, NodeCryptoLayer.layer))("BoatThreadCopi
             Effect.flip,
             Effect.forkChild,
           );
-          yield* Queue.take(asked);
           return { items, reading };
         });
         yield* stop("vm-1", "text");
@@ -494,6 +507,8 @@ it.layer(Layer.merge(NodeServices.layer, NodeCryptoLayer.layer))("BoatThreadCopi
         const woken = yield* open;
         const item = yield* Queue.take(woken.items);
         assert.strictEqual(item.kind === "snapshot" ? item.copyId : null, copies[0]?.copyId);
+        // A sleeping VM cannot answer, so nobody waited for its link.
+        assert.strictEqual(yield* Queue.size(asked), 0);
         yield* wake("vm-1");
         // Not paired yet.
         yield* Queue.take(asked);
@@ -566,6 +581,47 @@ it.layer(Layer.merge(NodeServices.layer, NodeCryptoLayer.layer))("BoatThreadCopi
         yield* Effect.flip(copies.remove({ ...INPUT, threadId: ThreadId.make("thread-2") }));
         assert.deepStrictEqual(yield* fs.readDirectory(folder, { recursive: true }), before);
         assert.include(yield* fs.readFileString(`${folder}/record.json`), '"version":2');
+      }).pipe(Effect.provide(layerServer));
+    }),
+  );
+
+  it.effect("opens a copy after a read that failed once, also when its VM is gone", () =>
+    Effect.gen(function* () {
+      const { layerServer, onBoat, stop } = yield* makeWorld;
+      yield* Effect.gen(function* () {
+        const copies = yield* BoatThreadCopies.BoatThreadCopies;
+        yield* stop("vm-1", "text");
+        const { copyId } = yield* awaitCopy(isCurrent);
+        yield* SubscriptionRef.set(onBoat, {
+          at: 1,
+          environmentIds: new Set<string>(),
+          sandboxes: new Map(),
+        });
+        yield* awaitCopy(({ disk }) => disk === "not-found");
+        yield* copies.noteUnreadable(INPUT, copyId);
+        yield* awaitCopy(({ unknownBecause }) => unknownBecause === "not-readable");
+        yield* copies.follow(INPUT).pipe(Stream.runHead);
+        assert.strictEqual(yield* readText, "text");
+      }).pipe(Effect.provide(layerServer));
+    }),
+  );
+
+  it.effect("takes a copy without an answer about the stop, and goes on while a VM hangs", () =>
+    Effect.gen(function* () {
+      const { layerServer, stop, wake, world } = yield* makeWorld;
+      yield* Effect.gen(function* () {
+        world.hidesStops = true;
+        yield* stop("vm-1", "text");
+        yield* awaitCopy(({ unknownBecause }) => unknownBecause === "not-proven");
+        assert.strictEqual(yield* readText, "text");
+
+        const started = yield* Deferred.make<void>();
+        world.answer = () =>
+          Stream.fromEffect(Effect.andThen(Deferred.succeed(started, undefined), Effect.never));
+        yield* stop("vm-2", "hangs");
+        yield* Deferred.await(started);
+        yield* wake("vm-1");
+        yield* awaitCopy(({ unknownBecause }) => unknownBecause === "vm-on");
       }).pipe(Effect.provide(layerServer));
     }),
   );

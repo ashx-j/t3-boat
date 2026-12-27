@@ -252,8 +252,6 @@ that never paired with the VM. design.md has the decisions under "Finished threa
     nothing ran may be `current`.
   - Compare the `requestedAt` of a stop with the `createdAt` of its snapshot. Look at the same after an
     auto-stop.
-  - Look whether a stopped sandbox still has its `subdomain`. Without it, a copy of a linked VM does not
-    appear unless this server saw the VM while it ran.
 
 ## Milestone 5: agent files and tools
 
