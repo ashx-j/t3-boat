@@ -17,6 +17,7 @@ import {
   PROVIDER_SEND_TURN_MAX_FILE_BYTES,
   type ChatAttachment,
 } from "@t3tools/contracts/chatAttachment";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
 import { remapComposerContextAttachments } from "@t3tools/shared/composerContextReferences";
 import { isSvgAttachment } from "@t3tools/shared/image";
@@ -80,7 +81,11 @@ const MAX_PAUSE_SECONDS = 30;
 const SIGN_IN_MINUTES = 5;
 const UPLOAD_BYTES_PER_MINUTE = 15_000_000;
 
-type SendInput = BoatStartThreadVmInput & { readonly launch: BoatKeptLaunch };
+type SendInput = BoatStartThreadVmInput & {
+  readonly launch: BoatKeptLaunch;
+  /** For a launch without a model. It can change under a repeated call, which stays the same send. */
+  readonly defaultModel?: ModelSelection;
+};
 type Payload = NonNullable<ThreadSendRecord["payload"]>;
 
 interface Send {
@@ -483,6 +488,7 @@ const make = Effect.gen(function* () {
     const attachments = input.launch.initialMessage.attachments.map(withStoredName);
     const launch = {
       ...input.launch,
+      modelSelection: input.launch.modelSelection ?? input.defaultModel ?? null,
       initialMessage: { ...input.launch.initialMessage, attachments },
     };
     const files = yield* Effect.forEach(attachments, checkAttachment);

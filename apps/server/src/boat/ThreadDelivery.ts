@@ -85,7 +85,8 @@ function launchErrorText(error: OrchestrationV2ThreadLaunchError): string {
 
 type VmConfig = Pick<ServerConfig, "providers" | "settings">;
 
-const defaultSelection = Effect.fnUntraced(function* (
+/** The model that a new thread of this project gets on this server, or on the VM whose config it is. */
+export const defaultSelection = Effect.fnUntraced(function* (
   { providers, settings }: VmConfig,
   projectId: ProjectId,
 ) {

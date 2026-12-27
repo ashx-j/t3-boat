@@ -227,7 +227,7 @@ export const BoatThreadSend = Schema.Struct({
   /** Empty once it is sent. */
   attachments: Schema.Array(Schema.Struct({ name: Schema.String, sizeBytes: NonNegativeInt })),
   createdAt: IsoDateTime,
-  /** Null for the VM's default model, which only an agent can ask for. */
+  /** Null for the VM's default model, in a send that an agent started on an older server. */
   modelSelection: Schema.NullOr(ModelSelection),
   state: readUnknownAs(
     Schema.Union([
