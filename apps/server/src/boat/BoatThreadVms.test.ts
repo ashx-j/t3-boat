@@ -127,6 +127,7 @@ const fakeBoat = (options: {
   const boat = BoatApi.BoatApi.of({
     limits: () => Effect.fail(new BoatApi.BoatKeyMissingError()),
     createSandbox: () => Effect.fail(new BoatApi.BoatKeyMissingError()),
+    getStop: () => Effect.fail(new BoatApi.BoatKeyMissingError()),
     stopSandbox: ({ sandboxId }) =>
       Effect.sync(() => {
         sandboxes.get(sandboxId)!.state = "archived";

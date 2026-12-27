@@ -678,8 +678,11 @@ Decided:
 - The conversation is in the format in which linked environments read each other's threads. Clients
   can show it already, and versions of T3 Code already have to understand each other there. A small
   manifest of our own goes with it.
-- A copy counts as current only when that is proven. Otherwise the client says when it was saved and
-  that the thread may have gone on. A copy that is not proven is never a reason to delete a VM.
+- A copy counts as current only when the disk and Boat's own record of the stop agree that the VM did
+  not run after it. Otherwise the client says when it was saved and that the thread may have gone on.
+- A current copy alone is no reason to delete a VM. A copy lacks what only the VM has and lists it, a
+  thread event in the last moment before the freeze can be absent, and the VM can have been woken
+  since Boat was last asked.
 - Copies stay when Boat deletes the disk or someone deletes the VM. They go when the user deletes the
   thread through that server. Nothing else deletes them.
 - Moving a whole thread to one of the user's machines is an extra that runs in the background for
@@ -689,27 +692,48 @@ Decided:
 
 Proposed:
 
-- The proof is on the disk. The manifest says that nothing ran after the copy. The VM takes that back
-  when its stop fails, when it wakes, when its server starts, and when the thread gets an event while
-  the stop is in progress. It looks for such an event every 2 seconds, so work that starts in the last
-  2 seconds before the freeze is the one case that a "current" copy can miss. The user's server also
-  compares the time of the copy with the end of the stop, which finds a VM that something else
-  stopped. It does not trust a forced stop, or a snapshot that it knows from an earlier stop.
-- Writing the copy takes at most 20 seconds of the stop. If it fails, the VM stops all the same and
-  the manifest says so. An older copy on the disk stays and counts as older.
+- The manifest says that nothing ran after the copy. The VM takes that back when its stop fails, when
+  it wakes and when its server starts. During a stop it follows the thread's events and takes it back
+  at the first one, and it looks once more right before it asks Boat to stop. If the manifest cannot be
+  changed, as on a full disk, the VM deletes it.
+- One gap remains. An event that is stored just before Boat freezes the VM is missing from a copy that
+  counts as current, if the VM freezes before it has rewritten the manifest. That takes one small file
+  write, so usually a few milliseconds, and longer on a busy disk. The user's server cannot see it.
+- The user's server does not trust the manifest alone. Boat must report the stop as completed and not
+  forced, and the snapshot must be no older than the request for that stop. Both times come from Boat's
+  clock. The copy must also be at most 15 minutes older than the end of the stop, which finds a VM that
+  something else stopped later. Boat's `GET /sandboxes/{id}/stops/{stopId}` has the time of the
+  request. Its docs name no action for that call. T3 expects `sandbox.read`, which every key has. If
+  Boat refuses it, or has no stop for this end, the copy counts as unknown.
+- A server without an answer from Boat cannot know whether a VM woke. It sends clients the time of
+  Boat's last list, and none after a restart until the next list.
+- Writing the copy takes at most 20 seconds of the stop. After 15 seconds it adds no more history, and
+  the manifest says that earlier turns are missing. If it fails, the VM stops all the same and the
+  manifest says why. An older copy on the disk stays and counts as older. A failed try leaves no file,
+  because Boat cannot save a disk that is 95% full.
 - A copy has all turns of the VM's first thread, up to 64 MB. The output of tools, diffs, attachments
   and child threads stay on the VM, and reading one of those says that. Other threads that the user
-  started on the VM are not in it either.
+  started on the VM are not in it either. Each copy lists what it lacks.
+- A VM can write anything into its copy, so the user's server reads all of it before it replaces an
+  older one. It refuses a line above 8 MB before it parses it, because parsing blocks the server. A
+  copy that it cannot show counts as unknown, and the older one stays.
+- A VM can also claim the id of any environment. A server collects nothing for its own id and nothing
+  for an id that two VMs claim. If it has a link to the id, the link goes first. A copy answers only
+  while the link reaches nobody and leads to the address that Boat gives for that VM. Otherwise the
+  list leaves the copy out too. A server cannot notice this for an environment that it has no link to.
 - The server looks when Boat's list arrives, which is at its start and every 5 minutes, and at once
   when a client opens such a thread. It takes 3 at a time, first those whose disk Boat may delete
-  within 4 days, then the newest. It looks at each stop once, and a restart does not repeat it.
+  within 4 days, then the newest. A restart does not repeat a look. A disk without a readable copy is
+  looked at again after a day, because Boat's answer can have been a passing one.
+- After a failure a client that opens the thread waits up to 5 minutes for the next try, or for as long
+  as Boat asks. Without a client the pause grows to 6 hours.
 - Without `snapshot.read` it asks once and then again after an hour or with another key. The Cloud page
   gets the missing action, and the key does not count as broken.
 - Each machine with the key keeps its own copies. They do not know of each other.
 - A VM that Boat no longer lists was deleted, or the key belongs to another account now. T3 cannot
   tell which, so it only says that the VM was not found.
 - After the user deleted a thread, the server keeps a note with its id, so the next look does not
-  bring it back.
+  bring it back. A delete ends a download of that VM's copy.
 - The work that GitHub lacks gets a place next to the conversation, as another file in the manifest.
 - T3 can replace an expired VM from that copy.
 

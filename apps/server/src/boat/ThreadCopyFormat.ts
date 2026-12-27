@@ -1,13 +1,7 @@
 // The files in which a VM leaves a copy of its thread on its disk. A home server of another version
 // reads them, also years later, so a field may be added and none may change its meaning. The thread
 // itself is in the format that linked environments read from each other.
-import {
-  EnvironmentId,
-  IsoDateTime,
-  NonNegativeInt,
-  ProjectId,
-  ThreadId,
-} from "@t3tools/contracts/baseSchemas";
+import { EnvironmentId, NonNegativeInt, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { BoatThreadCopy } from "@t3tools/contracts/boat";
 import {
   OrchestrationV2ThreadHistoryPage,
@@ -24,6 +18,8 @@ export const THREAD_COPY_FOLDER_ON_VM = `.t3/userdata/${THREAD_COPY_FOLDER}`;
 export const MAX_MANIFEST_BYTES = 64 * 1024;
 /** Whole threads are 1 MB at the median. Beyond this a copy lacks its oldest turns. */
 export const MAX_CONVERSATION_BYTES = 64 * 1024 * 1024;
+/** A server parses a line in one go and does nothing else meanwhile. 8 MB take about a second. */
+export const MAX_LINE_BYTES = 8 * 1024 * 1024;
 
 const ThreadCopyFile = Schema.Struct({
   /** `conversation`. Ignore others, such as a bundle with the thread's work. */
@@ -38,7 +34,8 @@ export const ThreadCopyManifest = Schema.Struct({
   /** Raise it only for a change that an older reader must refuse. */
   format: Schema.Literal(1),
   copyId: Schema.String.check(Schema.isPattern(/^[a-f0-9-]{36}$/)),
-  writtenAt: IsoDateTime,
+  /** By the VM's clock, which can be wrong. */
+  writtenAt: Schema.DateTimeUtcFromString,
   /** Off once the VM went on after this copy. On in a disk that was saved at the VM's own stop. */
   isLast: Schema.Boolean,
   /** Why the VM could not write a newer copy than this one at its last try. */
@@ -54,7 +51,7 @@ export const ThreadCopyManifest = Schema.Struct({
       title: Schema.String,
       outcome: BoatThreadCopy.fields.outcome,
       needsAnswer: Schema.Boolean,
-      endedAt: Schema.NullOr(IsoDateTime),
+      endedAt: Schema.NullOr(Schema.DateTimeUtcFromString),
       /** The thread's last event that is in the copy. */
       sequence: NonNegativeInt,
     }),

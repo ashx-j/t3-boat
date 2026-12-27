@@ -215,7 +215,7 @@ export function gitHubRepository(identity: RepositoryIdentity | null) {
  * and serves a hosted port at `https://<name>-<port>.on.boat.dev`. The local fake Boat has one
  * port for each sandbox, which is part of the address it gives.
  */
-function portAddress(sandboxUrl: string, port: number) {
+export function portAddress(sandboxUrl: string, port: number) {
   if (!URL.canParse(sandboxUrl)) return null;
   const url = new URL(sandboxUrl);
   if (url.port !== "") return url.origin;
@@ -751,6 +751,8 @@ const make = Effect.gen(function* () {
     const running = wakes.get(environmentId);
     if (running !== undefined) return yield* Fiber.join(running);
     const fiber = yield* withVm(environmentId, () => Effect.void).pipe(
+      // For the readers of `onBoat`, which else hear of the wake minutes later.
+      Effect.tap(() => Effect.forkIn(Effect.ignore(list), scope)),
       Effect.ensuring(Effect.sync(() => wakes.delete(environmentId))),
       Effect.forkIn(scope),
     );

@@ -120,13 +120,13 @@ import {
   BoatPairThreadVmInput,
   BoatPairThreadVmResult,
   BoatReadLocalWorkInput,
-  BoatReadThreadCopiesResult,
   BoatReadThreadVmsResult,
   BoatRetrySendInput,
   BoatSendThreadInput,
   BoatSetAgentSourceInput,
   BoatSetUpTemplateInput,
   BoatStartThreadVmInput,
+  BoatThreadCopies,
   BoatThreadCopyError,
   BoatThreadSendError,
   BoatThreadVmError,
@@ -721,6 +721,7 @@ export const WS_METHODS = {
   boatReadThreadVms: "boat.readThreadVms",
   boatWakeThreadVm: "boat.wakeThreadVm",
   boatReadLocalWork: "boat.readLocalWork",
+  boatSubscribeThreadCopies: "boat.subscribeThreadCopies",
   boatReadThreadCopies: "boat.readThreadCopies",
   boatDeleteThreadCopy: "boat.deleteThreadCopy",
   serverSearchAcpRegistry: "server.searchAcpRegistry",
@@ -1346,10 +1347,18 @@ const WsBoatWakeThreadVmRpc = Rpc.make(WS_METHODS.boatWakeThreadVm, {
   error: Schema.Union([BoatThreadVmError, EnvironmentAuthorizationError]),
 });
 
-// All copies. `boat.subscribe` has the newest ones and says when one changes.
+// Apart from `boat.subscribe`, which changes with every step of a message.
+const WsBoatSubscribeThreadCopiesRpc = Rpc.make(WS_METHODS.boatSubscribeThreadCopies, {
+  payload: Schema.Struct({}),
+  success: BoatThreadCopies,
+  error: EnvironmentAuthorizationError,
+  stream: true,
+});
+
+// All copies. `boat.subscribeThreadCopies` has the newest ones and says when one changes.
 const WsBoatReadThreadCopiesRpc = Rpc.make(WS_METHODS.boatReadThreadCopies, {
   payload: Schema.Struct({}),
-  success: BoatReadThreadCopiesResult,
+  success: BoatThreadCopies,
   error: EnvironmentAuthorizationError,
 });
 
@@ -3027,6 +3036,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsBoatReadThreadVmsRpc,
   WsBoatWakeThreadVmRpc,
   WsBoatReadLocalWorkRpc,
+  WsBoatSubscribeThreadCopiesRpc,
   WsBoatReadThreadCopiesRpc,
   WsBoatDeleteThreadCopyRpc,
   WsServerSearchAcpRegistryRpc,

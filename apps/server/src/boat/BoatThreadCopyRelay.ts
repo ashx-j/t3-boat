@@ -3,19 +3,18 @@ import {
   PeerLinkThreadReadError,
   type PeerLinkSubscribeThreadInput,
   type PeerLinkThreadHistoryInput,
+  type PeerLinkThreadInput,
 } from "@t3tools/contracts/peerLink";
-import type * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
-import * as FileSystem from "effect/FileSystem";
+import type * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
-import type * as PlatformError from "effect/PlatformError";
-import type * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 
 import { linkedSnapshotHash } from "../peer/linkedSnapshotHash.ts";
 import * as PeerThreadRelay from "../peer/PeerThreadRelay.ts";
 import * as BoatThreadCopies from "./BoatThreadCopies.ts";
+import { conversationLines } from "./ThreadCopyConversation.ts";
 import { decodePageLine, decodeSnapshotLine, pageLineStart } from "./ThreadCopyFormat.ts";
 
 const failed = (reason: PeerLinkThreadReadError["reason"], message: string, cause?: unknown) =>
@@ -33,8 +32,21 @@ function fromMissing(error: BoatThreadCopies.ThreadCopyMissingError) {
       );
     case "vm-awake":
       return failed("unreachable", "The cloud VM is on. It saves a copy when it stops.");
+    case "vm-broken":
+      return failed(
+        "not_in_copy",
+        "The cloud VM did not start, and no copy of its thread was saved before.",
+      );
+    case "several-vms":
+      return failed(
+        "not_in_copy",
+        "Several cloud VMs claim to have this thread, so no copy of it was saved.",
+      );
     case "unavailable":
-      return failed("unreachable", "Boat did not give the copy of this thread. Trying again.");
+      return failed(
+        "unreachable",
+        "Boat did not give the copy of this thread. Asking again within a few minutes.",
+      );
     case "key-not-allowed":
       return failed(
         "rejected",
@@ -55,6 +67,16 @@ function fromMissing(error: BoatThreadCopies.ThreadCopyMissingError) {
         "not_in_copy",
         "Boat cannot give single files of this VM's disk. Wake it to read the thread.",
       );
+    case "damaged":
+      return failed(
+        "incompatible",
+        "This version of T3 Code cannot read what the cloud VM saved. Update it, or wake the VM.",
+      );
+    case "record-unreadable":
+      return failed(
+        "incompatible",
+        "A newer version of T3 Code saved the copy of this thread. Update this one to read it.",
+      );
     case "no-copy":
     case "no-thread":
       return failed(
@@ -67,38 +89,44 @@ function fromMissing(error: BoatThreadCopies.ThreadCopyMissingError) {
 const unreadable = (cause: unknown) =>
   failed("incompatible", "This version of T3 Code cannot read the saved copy.", cause);
 
+/** The link gave no answer that counts, so a copy may stand in for it. */
+const isWithoutLink = ({ reason }: PeerLinkThreadReadError) =>
+  reason === "unknown_link" ||
+  reason === "disabled" ||
+  reason === "unreachable" ||
+  reason === "expired";
+
 /**
- * Answers the reads of a linked environment's thread from this server's copies when the environment
- * is a cloud VM. Everything else goes to the link.
+ * Answers the reads of a linked environment's thread from this server's copies when no link reaches
+ * the environment and it is a cloud VM. The VM itself knows more, so a link always goes first.
  */
 export const layer = Layer.effect(
   PeerThreadRelay.PeerThreadRelay,
   Effect.gen(function* () {
     const links = yield* PeerThreadRelay.PeerThreadRelay;
     const copies = yield* BoatThreadCopies.BoatThreadCopies;
-    const fs = yield* FileSystem.FileSystem;
+    const context = yield* Effect.context<FileSystem.FileSystem>();
 
-    const lines = ({ conversationPath }: BoatThreadCopies.ThreadCopyFile) =>
-      fs.stream(conversationPath).pipe(Stream.decodeText, Stream.splitLines);
+    const lines = ({ conversationPath }: BoatThreadCopies.HeldThreadCopy) =>
+      conversationLines(conversationPath).pipe(Stream.provideContext(context));
 
     const readSnapshot = Effect.fn("BoatThreadCopyRelay.readSnapshot")(function* (
-      copy: BoatThreadCopies.ThreadCopyFile,
+      copy: BoatThreadCopies.HeldThreadCopy,
       ifSnapshotMatches: string | null | undefined,
-    ): Effect.fn.Return<
-      OrchestrationV2ThreadStreamItem,
-      Cause.NoSuchElementError | PlatformError.PlatformError | Schema.SchemaError
-    > {
+    ) {
+      const { copyId } = copy;
       const line = yield* lines(copy).pipe(Stream.runHead, Effect.flatMap(Effect.fromOption));
       const snapshotHash = linkedSnapshotHash(line);
-      if (snapshotHash === ifSnapshotMatches) return { kind: "synchronized" };
+      if (snapshotHash === ifSnapshotMatches) return { kind: "synchronized" as const, copyId };
       const item = yield* decodeSnapshotLine(line);
-      return ifSnapshotMatches === undefined || item.kind !== "snapshot"
-        ? item
-        : { ...item, snapshotHash };
+      if (item.kind !== "snapshot") return item;
+      return { ...item, copyId, ...(ifSnapshotMatches === undefined ? {} : { snapshotHash }) };
     });
 
     // It never ends by itself. A newer copy arrives as another snapshot.
-    const fromCopy = (input: PeerLinkSubscribeThreadInput) =>
+    const fromCopy = (
+      input: PeerLinkSubscribeThreadInput,
+    ): Stream.Stream<OrchestrationV2ThreadStreamItem, PeerLinkThreadReadError> =>
       copies.follow(input).pipe(
         Stream.mapError(fromMissing),
         Stream.mapEffect((copy) =>
@@ -142,42 +170,67 @@ export const layer = Layer.effect(
       return page;
     });
 
-    /** A link that this server lacks can still be a VM that it has not heard of. */
-    const isUnknownVm = (error: PeerLinkThreadReadError, input: PeerLinkSubscribeThreadInput) =>
-      error.reason === "unknown_link" || error.reason === "disabled"
-        ? copies.isVm(input.environmentId, true)
-        : Effect.succeed(false);
+    const mayStandIn = (error: PeerLinkThreadReadError, { environmentId }: PeerLinkThreadInput) =>
+      isWithoutLink(error) ? copies.answersFor(environmentId) : Effect.succeed(false);
 
     return PeerThreadRelay.PeerThreadRelay.of({
       subscribe: (input) =>
-        Stream.unwrap(
-          Effect.map(copies.isVm(input.environmentId, false), (isVm) =>
-            isVm
-              ? fromCopy(input)
-              : links
-                  .subscribe(input)
-                  .pipe(
-                    Stream.catch((error) =>
-                      Stream.unwrap(
-                        Effect.map(isUnknownVm(error, input), (isVm) =>
-                          isVm ? fromCopy(input) : Stream.fail(error),
-                        ),
-                      ),
-                    ),
+        Stream.suspend(() => {
+          let hasStarted = false;
+          return links.subscribe(input).pipe(
+            Stream.tap(() =>
+              Effect.sync(() => {
+                hasStarted = true;
+              }),
+            ),
+            Stream.catch((error) =>
+              // What the link sent has moved the client on from the snapshot it named, so it has to
+              // ask anew.
+              hasStarted
+                ? Stream.fail(error)
+                : Stream.unwrap(
+                    Effect.map(mayStandIn(error, input), (isCopy) => {
+                      if (!isCopy) return Stream.fail(error);
+                      if (error.reason !== "unreachable") return fromCopy(input);
+                      // The client asks again, and then the link answers.
+                      return fromCopy(input).pipe(
+                        Stream.interruptWhen(copies.awaitWake(input.environmentId)),
+                        Stream.concat(Stream.fail(error)),
+                      );
+                    }),
                   ),
+            ),
+          );
+        }),
+      historyPage: Effect.fn("BoatThreadCopyRelay.historyPage")((input) =>
+        links
+          .historyPage(input)
+          .pipe(
+            Effect.catch((error) =>
+              Effect.flatMap(mayStandIn(error, input), (isCopy) =>
+                isCopy ? pageFromCopy(input) : Effect.fail(error),
+              ),
+            ),
           ),
-        ),
-      historyPage: Effect.fn("BoatThreadCopyRelay.historyPage")(function* (input) {
-        const isVm = yield* copies.isVm(input.environmentId, false);
-        return yield* isVm ? pageFromCopy(input) : links.historyPage(input);
-      }),
-      item: Effect.fn("BoatThreadCopyRelay.item")(function* (input) {
-        if (!(yield* copies.isVm(input.environmentId, false))) return yield* links.item(input);
-        return yield* failed(
-          "not_in_copy",
-          "The copy leaves out the output of tools. It is on the cloud VM.",
-        );
-      }),
+      ),
+      item: Effect.fn("BoatThreadCopyRelay.item")((input) =>
+        links
+          .item(input)
+          .pipe(
+            Effect.catch((error) =>
+              Effect.flatMap(mayStandIn(error, input), (isCopy) =>
+                Effect.fail(
+                  isCopy
+                    ? failed(
+                        "not_in_copy",
+                        "The copy leaves out the output of tools. It is on the cloud VM.",
+                      )
+                    : error,
+                ),
+              ),
+            ),
+          ),
+      ),
     });
   }),
 );

@@ -44,6 +44,7 @@ const BoatOperation = Schema.Literals([
   "forkSandbox",
   "resumeSandbox",
   "stopSandbox",
+  "getStop",
   "updateSandbox",
   "deleteSandbox",
   "runCommand",
@@ -60,6 +61,7 @@ const OPERATION_ACTIONS: Readonly<Record<BoatOperation, ReadonlyArray<BoatKeyAct
   forkSandbox: ["sandbox.create", "sandbox.fork"],
   resumeSandbox: ["sandbox.resume"],
   stopSandbox: ["sandbox.stop"],
+  getStop: ["sandbox.read"],
   updateSandbox: ["sandbox.update"],
   deleteSandbox: ["sandbox.delete-own"],
   runCommand: ["exec"],
@@ -295,6 +297,15 @@ export type BoatSandbox = typeof BoatSandbox.Type;
 export const isStopRunning = ({ status }: { readonly status: string }) =>
   status === "pending" || status === "failing";
 
+const BoatStop = Schema.Struct({
+  id: Schema.String,
+  status: Schema.String,
+  forced: Schema.optionalKey(Schema.Boolean),
+  /** By Boat's clock. The stop inside a sandbox has it only while the stop runs. */
+  requestedAt: nullable(Schema.String),
+});
+export type BoatStop = typeof BoatStop.Type;
+
 const BoatSnapshot = Schema.Struct({ id: Schema.String, createdAt: Schema.String });
 export type BoatSnapshot = typeof BoatSnapshot.Type;
 
@@ -316,6 +327,7 @@ const CommandAnswer = Schema.Struct({
 });
 export type BoatCommandResult = typeof CommandAnswer.Type;
 
+const StopAnswer = Schema.Struct({ stop: BoatStop });
 const LatestSnapshotAnswer = Schema.Struct({ snapshot: Schema.NullOr(BoatSnapshot) });
 
 const decodeLimits = Schema.decodeUnknownEffect(BoatLimits);
@@ -324,6 +336,7 @@ const decodeCreated = Schema.decodeUnknownEffect(CreatedAnswer);
 const decodeForked = Schema.decodeUnknownEffect(ForkedAnswer);
 const decodeList = Schema.decodeUnknownEffect(ListAnswer);
 const decodeCommand = Schema.decodeUnknownEffect(CommandAnswer);
+const decodeStop = Schema.decodeUnknownEffect(StopAnswer);
 const decodeLatestSnapshot = Schema.decodeUnknownEffect(LatestSnapshotAnswer);
 
 export type BoatSandboxSize = "small" | "default" | "large" | "xlarge";
@@ -374,6 +387,11 @@ export class BoatApi extends Context.Service<
       /** Off for a VM that stops itself: a call that the stop cut off would run after the wake. */
       readonly retry?: boolean;
     }) => Effect.Effect<void, BoatApiError>;
+    /** One stop of the sandbox, also after it ended. */
+    readonly getStop: (input: {
+      readonly sandboxId: string;
+      readonly stopId: string;
+    }) => Effect.Effect<BoatStop, BoatApiError>;
     readonly updateSandbox: (input: {
       readonly sandboxId: string;
       readonly name?: string;
@@ -725,6 +743,16 @@ export const make = Effect.fnUntraced(function* (
         decode: Effect.succeed,
         repeatable: retry,
       });
+    }),
+    getStop: Effect.fn("BoatApi.getStop")(function* ({ sandboxId, stopId }) {
+      const { stop } = yield* send({
+        operation: "getStop",
+        method: "GET",
+        path: sandboxPath(sandboxId, `/stops/${encodeURIComponent(stopId)}`),
+        decode: decodeStop,
+        repeatable: true,
+      });
+      return stop;
     }),
     updateSandbox: Effect.fn("BoatApi.updateSandbox")(function* ({ sandboxId, ...changes }) {
       yield* send({

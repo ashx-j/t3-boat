@@ -206,31 +206,38 @@ that never paired with the VM. design.md has the decisions under "Finished threa
 
 - [x] **4.1 The user's server has the copies.** `ThreadVmCopy.ts` writes the copy on the VM before it
       stops. `BoatThreadCopies.ts` collects it, and `BoatThreadCopyRelay.ts` answers the `peerLinks.`
-      reads from it. `copies` in `boat.subscribe` is the list.
+      reads from it when no link does. `boat.subscribeThreadCopies` is the list.
 
 - [ ] **4.2 The app shows them.**
   - Show each entry of `copies` as a thread, only with a server that has the capability
     `boatThreadCopies`. A thread that the client also knows from the VM or from `sends` stays one row,
     matched by environment id and thread id.
+  - A second home server can still list a thread that the user deleted on the first one.
   - A client that never paired with the VM already shows the thread from `sends`, without its messages.
     That entry ends after 30 days, and the copy takes its place.
   - Opening one wakes nothing. Read it with `peerLinks.subscribeThread` and the history call, as the
     page of a linked thread does. The stream stays open and sends a newer copy as another snapshot.
   - Say when the copy was saved. With `freshness` other than `current`, say that the thread went on or
-    may have gone on.
+    may have gone on. `unknownBecause` has the reason. With `askedAt` null or old, a `current` copy may
+    have become older too, so say when Boat was last asked.
+  - `missing` names what only the VM has. Say so for `earlier-turns` and `other-threads`.
+  - The snapshot of an open thread has the `copyId` of the entry it comes from. Show the state of the
+    entry only while the two are the same. A snapshot without one came from the VM.
   - `not_in_copy` means that only the VM has it, so offer to wake the VM instead of trying again.
   - "Continue in cloud" wakes the VM. It is not possible once `disk` is `expired` or `not-found`.
-  - `copiesProblem` on the Cloud page names the action that the key lacks.
+  - `problem` on the Cloud page names the action that the key lacks.
   - Deleting such a thread calls `boat.deleteThreadCopy`.
-  - `boat.subscribe` has the newest 100 and `copyCount`. `boat.readThreadCopies` has all.
+  - `boat.subscribeThreadCopies` has the newest 100 and `copyCount`. `boat.readThreadCopies` has all.
 
 - [ ] **4.3 The work that GitHub lacks.** Unpushed commits and uncommitted changes come home too, as
       another file next to the conversation, with a summary for the list. The user can get them as a
       branch.
 
 - [ ] **4.4 Threads and VMs go away.** Deleting a thread deletes its VM. The notes about deleted threads
-      and other records that have expired go away. Read Boat's list again right before a VM is deleted,
-      and never delete one because of a copy that is not `current`.
+      and other records that have expired go away. Work that the user adds to a deleted thread cannot
+      come home after 4.1, and that case is gone once its VM goes with it. Read Boat's list again right
+      before a VM is deleted, and never delete one because of a copy that is not `current`. `current`
+      alone is not enough either: check `missing`, and that no other thread of the VM would be lost.
 
 - [ ] **4.5 Check on a real VM**, with a key that has `snapshot.read`.
   - A thread finishes, its VM sleeps, and the copy arrives without a wake.
@@ -238,6 +245,10 @@ that never paired with the VM. design.md has the decisions under "Finished threa
     download takes.
   - Wake the VM within 10 minutes and after them, and stop it from Boat's side. Only a copy after which
     nothing ran may be `current`.
+  - Read a stop by its id with a key that has only the actions T3 asks for, and compare its
+    `requestedAt` with the `createdAt` of the snapshot. Look at the same after an auto-stop.
+  - Look whether a stopped sandbox still has its `url`. Without it, a copy of a linked VM does not
+    appear unless this server saw the VM while it ran.
 
 ## Milestone 5: agent files and tools
 

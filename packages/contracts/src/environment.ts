@@ -141,7 +141,7 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   /** Serves `boat.readLocalWork` and takes `localWork` in `boat.sendThread`. */
   boatLocalWork: Schema.optionalKey(Schema.Boolean),
   /**
-   * Keeps copies of cloud threads: `copies` in `boat.subscribe`, `boat.readThreadCopies` and
+   * Keeps copies of cloud threads: `boat.subscribeThreadCopies`, `boat.readThreadCopies` and
    * `boat.deleteThreadCopy`. The `peerLinks.` thread reads take a VM's environment id.
    */
   boatThreadCopies: Schema.optionalKey(Schema.Boolean),

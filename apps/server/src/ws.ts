@@ -4504,8 +4504,8 @@ const layerWsRpc = (
           [WS_METHODS.boatSubscribe]: () =>
             Stream.zipLatestWith(
               boatTemplateVm.changes,
-              Stream.zipLatest(boatThreadSends.changes, boatThreadCopies.changes),
-              (template, [threads, copies]) => ({ template, ...threads, ...copies }),
+              boatThreadSends.changes,
+              (template, threads) => ({ template, ...threads }),
             ),
           [WS_METHODS.boatSetUpTemplate]: (input) => boatTemplateVm.setUp(input),
           [WS_METHODS.boatReadAgentFiles]: () => agentFiles.report,
@@ -4518,6 +4518,16 @@ const layerWsRpc = (
           [WS_METHODS.boatReadThreadVms]: () => boatThreadVms.read,
           [WS_METHODS.boatWakeThreadVm]: (input) => boatThreadVms.wake(input),
           [WS_METHODS.boatReadLocalWork]: (input) => boatLocalWork.read(input),
+          [WS_METHODS.boatSubscribeThreadCopies]: () =>
+            boatThreadCopies.changes.pipe(
+              // Many VMs can stop or be collected at once, and each message has every row.
+              Stream.throttle({
+                cost: () => 1,
+                units: 1,
+                duration: "2 seconds",
+                strategy: "shape",
+              }),
+            ),
           [WS_METHODS.boatReadThreadCopies]: () => boatThreadCopies.read,
           [WS_METHODS.boatDeleteThreadCopy]: (input) => boatThreadCopies.remove(input),
           [WS_METHODS.serverGetTraceDiagnostics]: (_input) =>

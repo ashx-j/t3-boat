@@ -75,8 +75,11 @@ const makeVm = Effect.gen(function* () {
     Effect.map(Clock.currentTimeMillis, (now) => {
       vm.log.push(`${Math.floor(now / MINUTE)} ${text}`);
     });
-  const noteCopy = (what: string) =>
+  let isLastCopy = false;
+  const noteCopy = (what: "write" | "went on") =>
     Effect.sync(() => {
+      if (what === "went on" && !isLastCopy) return;
+      isLastCopy = what === "write";
       vm.copies.push(`${what}, ${newWork.isOpen() ? "open" : "held"}`);
     });
   const boat: Parameters<typeof ThreadVmSleep.sleepWhenDone>[0]["boat"] = {

@@ -293,6 +293,7 @@ export const sleepWhenDone = Effect.fn("ThreadVmSleep.sleepWhenDone")(function* 
         state: work.state,
         waitsFor: work.waitsFor,
       });
+      yield* options.copy.check;
       const isAccepted = yield* boat.stopSandbox({ sandboxId, exact: true, retry: false }).pipe(
         Effect.as(true),
         // The VM can freeze before the answer arrives.
@@ -306,11 +307,14 @@ export const sleepWhenDone = Effect.fn("ThreadVmSleep.sleepWhenDone")(function* 
       Effect.onExit((exit) =>
         Exit.isFailure(exit) && Cause.hasInterrupts(exit.cause) ? Effect.void : options.copy.wentOn,
       ),
+      Effect.scoped,
       Effect.ensuring(newWork.open),
     );
   });
 
   const step = Effect.gen(function* () {
+    // Outside of a stop the VM runs on. This is for a mark that failed after the last one.
+    yield* options.copy.wentOn;
     const { work, isDue } = yield* look;
     const now = yield* uptime;
     if (!isDue) {

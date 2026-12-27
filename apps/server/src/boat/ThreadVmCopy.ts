@@ -10,12 +10,17 @@ import {
 import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
 import { backgroundWorkNeedsUserAction } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import * as Cause from "effect/Cause";
+import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import * as Schema from "effect/Schema";
+import type * as Scope from "effect/Scope";
+import * as Stream from "effect/Stream";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 
 import packageJson from "../../package.json" with { type: "json" };
@@ -33,6 +38,7 @@ import {
   encodeThreadCopyManifest,
   LEFT_ON_VM,
   MAX_CONVERSATION_BYTES,
+  MAX_LINE_BYTES,
   THREAD_COPY_FOLDER,
   THREAD_COPY_MANIFEST,
   type ThreadCopyManifest,
@@ -41,17 +47,46 @@ import type { ThreadVmRequest } from "./ThreadVmRequest.ts";
 
 /** A client's command waits for this long at most before the VM stops. */
 const WRITE_LIMIT = "20 seconds";
+/** From then on no more history is added, so that a long thread still gets a copy. */
+const PAGES_LIMIT_MS = Duration.toMillis("15 seconds");
 const MARK_LIMIT = "5 seconds";
 
 /** What the stop of a VM does about the copy of its thread. Nothing here fails or holds up a stop. */
 export interface ThreadVmCopy {
-  /** Writes the thread as it is. */
-  readonly write: Effect.Effect<void>;
-  /** Marks the copy once the thread has gone on since `write`. */
+  /** Writes the thread as it is, and marks the copy at the thread's next event in this scope. */
+  readonly write: Effect.Effect<void, never, Scope.Scope>;
+  /** Marks the copy if the thread has gone on since `write`. */
   readonly check: Effect.Effect<void>;
-  /** Marks the copy, because the VM goes on. */
+  /** Marks the copy, because the VM goes on. Costs nothing once it is marked. */
   readonly wentOn: Effect.Effect<void>;
 }
+
+class ThreadTooLargeError extends Schema.TaggedError<ThreadTooLargeError>()("ThreadTooLargeError", {
+  bytes: Schema.Number,
+}) {
+  override get message(): string {
+    return `The newest part of the thread has ${this.bytes} bytes, which is too much for a copy.`;
+  }
+}
+
+class ThreadGoneError extends Schema.TaggedError<ThreadGoneError>()("ThreadGoneError", {}) {
+  override get message(): string {
+    return "The thread was deleted while its copy was written.";
+  }
+}
+
+const lineOf = (json: string) => new TextEncoder().encode(`${json}\n`);
+
+const failureOf = (error: { readonly _tag: string } | undefined) => {
+  switch (error?._tag) {
+    case "TimeoutError":
+      return "timed-out";
+    case "ThreadTooLargeError":
+      return "too-large";
+    default:
+      return "failed";
+  }
+};
 
 function outcomeOf({ status }: OrchestrationV2ThreadShell): BoatThreadCopy["outcome"] {
   switch (status) {
@@ -114,18 +149,15 @@ export const make = Effect.fn("ThreadVmCopy.make")(function* (request: ThreadVmR
   const writeConversation = Effect.fn("ThreadVmCopy.writeConversation")(function* (
     threadId: ThreadId,
     name: string,
+    startedAt: number,
   ) {
     const file = yield* fs.open(path.join(folder, name), { flag: "w", mode: 0o600 });
     const hash = NodeCrypto.createHash("sha256");
     let bytes = 0;
-    /** False for a line that has no room any more. */
-    const add = Effect.fnUntraced(function* (line: string) {
-      const data = new TextEncoder().encode(`${line}\n`);
-      if (bytes > 0 && bytes + data.length > MAX_CONVERSATION_BYTES) return false;
+    const add = Effect.fnUntraced(function* (data: Uint8Array) {
       yield* file.writeAll(data);
       hash.update(data);
       bytes += data.length;
-      return true;
     });
     const snapshot = buildBoundedThreadStreamSnapshot({
       ...(yield* threads.getThreadSnapshotWindow(threadId, {
@@ -136,12 +168,17 @@ export const make = Effect.fn("ThreadVmCopy.make")(function* (request: ThreadVmR
       dedupeBodies: true,
       compactIds: true,
     });
-    yield* add(yield* encodeSnapshotLine(snapshot));
+    const first = lineOf(yield* encodeSnapshotLine(snapshot));
+    if (first.length > MAX_LINE_BYTES) {
+      return yield* new ThreadTooLargeError({ bytes: first.length });
+    }
+    yield* add(first);
     let cursor = snapshot.historyCursor ?? null;
-    while (cursor !== null) {
+    while (cursor !== null && (yield* Clock.currentTimeMillis) - startedAt < PAGES_LIMIT_MS) {
       const page = yield* threads.getThreadHistoryPage(threadId, cursor);
-      const line = yield* encodePageLine({ cursor, page: { ...page, idTable: true } });
-      if (!(yield* add(line))) break;
+      const line = lineOf(yield* encodePageLine({ cursor, page: { ...page, idTable: true } }));
+      if (line.length > MAX_LINE_BYTES || bytes + line.length > MAX_CONVERSATION_BYTES) break;
+      yield* add(line);
       cursor = page.nextCursor === cursor ? null : page.nextCursor;
     }
     yield* file.sync;
@@ -156,66 +193,85 @@ export const make = Effect.fn("ThreadVmCopy.make")(function* (request: ThreadVmR
     repository: request.project.repositoryUrl.replace(/^https:\/\/github\.com\//, ""),
   };
 
+  /** Files that the manifest does not name fill the disk, and Boat cannot save a full one. */
+  const removeOthers = Effect.gen(function* () {
+    if (!(yield* fs.exists(folder))) return;
+    const names = new Set([
+      THREAD_COPY_MANIFEST,
+      ...(written?.files.map(({ name }) => name) ?? []),
+    ]);
+    for (const name of yield* fs.readDirectory(folder)) {
+      if (!names.has(name)) yield* fs.remove(path.join(folder, name), { recursive: true });
+    }
+  }).pipe(Effect.ignore({ log: true }));
+
   const writeCopy = Effect.fn("ThreadVmCopy.write")(function* () {
+    const startedAt = yield* Clock.currentTimeMillis;
     yield* fs.makeDirectory(folder, { recursive: true, mode: 0o700 });
-    const { thread, hasOthers } = yield* findThread;
+    const { id } = (yield* findThread).thread ?? {};
     const copyId = yield* random.uuidV4();
     const manifest = { ...base, copyId, isLast: true, failure: null };
-    const names = [THREAD_COPY_MANIFEST];
-    if (thread === undefined) {
-      const writtenAt = DateTime.formatIso(yield* DateTime.now);
-      yield* writeManifest({ ...manifest, writtenAt, thread: null, files: [], missing: [] });
-    } else {
-      // Before the read, so an event that comes during the read counts as one after the copy.
-      const sequence = yield* threads.getThreadEventSequence(thread.id);
-      const writtenAt = DateTime.formatIso(yield* DateTime.now);
-      const name = `conversation-${copyId}.ndjson`;
-      names.push(name);
-      const { isWhole, ...file } = yield* writeConversation(thread.id, name);
-      yield* writeManifest({
-        ...manifest,
-        writtenAt,
-        thread: {
-          id: thread.id,
-          title: thread.title,
-          outcome: outcomeOf(thread),
-          needsAnswer: needsAnswer(thread),
-          endedAt: thread.latestRunCompletedAt
-            ? DateTime.formatIso(thread.latestRunCompletedAt)
-            : null,
-          sequence,
-        },
-        files: [{ kind: "conversation", name, ...file }],
-        missing: [
-          ...LEFT_ON_VM,
-          ...(isWhole ? [] : ["earlier-turns"]),
-          ...(hasOthers ? ["other-threads"] : []),
-        ],
-      });
+    if (id === undefined) {
+      const writtenAt = yield* DateTime.now;
+      return yield* writeManifest({ ...manifest, writtenAt, thread: null, files: [], missing: [] });
     }
-    for (const name of yield* fs.readDirectory(folder)) {
-      if (!names.includes(name)) yield* fs.remove(path.join(folder, name), { recursive: true });
-    }
+    // Before every read, so an event that comes during them counts as one after the copy.
+    const sequence = yield* threads.getThreadEventSequence(id);
+    const { thread, hasOthers } = yield* findThread;
+    if (thread?.id !== id) return yield* new ThreadGoneError();
+    const writtenAt = yield* DateTime.now;
+    const name = `conversation-${copyId}.ndjson`;
+    const { isWhole, ...file } = yield* writeConversation(id, name, startedAt);
+    yield* writeManifest({
+      ...manifest,
+      writtenAt,
+      thread: {
+        id,
+        title: thread.title,
+        outcome: outcomeOf(thread),
+        needsAnswer: needsAnswer(thread),
+        endedAt: thread.latestRunCompletedAt ?? null,
+        sequence,
+      },
+      files: [{ kind: "conversation", name, ...file }],
+      missing: [
+        ...LEFT_ON_VM,
+        ...(isWhole ? [] : ["earlier-turns"]),
+        ...(hasOthers ? ["other-threads"] : []),
+      ],
+    });
   });
 
+  /** Without a manifest there is no copy, which is better than one that says it is the last. */
+  const removeManifest = fs.remove(manifestPath, { force: true }).pipe(
+    Effect.andThen(
+      Effect.sync(() => {
+        written = null;
+      }),
+    ),
+    Effect.andThen(removeOthers),
+    Effect.catch((cause) =>
+      Effect.logError("Could not remove the copy of the thread either", { cause }),
+    ),
+  );
   const mark = (change: Partial<Pick<ThreadCopyManifest, "failure">> = {}) =>
     Effect.suspend(() =>
       written === null ? Effect.void : writeManifest({ ...written, ...change, isLast: false }),
     ).pipe(
       Effect.timeout(MARK_LIMIT),
       Effect.catch((cause) =>
-        Effect.logError("Could not mark the copy of the thread as an older one", { cause }),
+        Effect.logError("Could not mark the copy of the thread as an older one", { cause }).pipe(
+          Effect.andThen(removeManifest),
+        ),
       ),
     );
 
   const noteFailure = Effect.fn("ThreadVmCopy.noteFailure")(function* (failure: string) {
     if (written !== null) return yield* mark({ failure });
-    const writtenAt = DateTime.formatIso(yield* DateTime.now);
-    const copyId = yield* random.uuidV4();
     yield* writeManifest({
       ...base,
-      copyId,
-      writtenAt,
+      copyId: yield* random.uuidV4(),
+      writtenAt: yield* DateTime.now,
       isLast: false,
       failure,
       thread: null,
@@ -225,31 +281,50 @@ export const make = Effect.fn("ThreadVmCopy.make")(function* (request: ThreadVmR
   });
 
   const wentOn = Effect.suspend(() => (written?.isLast ? mark() : Effect.void));
+  const check = Effect.suspend(() => {
+    const thread = written?.isLast ? written.thread : null;
+    if (thread === null) return Effect.void;
+    return threads.getThreadEventSequence(thread.id).pipe(
+      Effect.flatMap((sequence) => (sequence > thread.sequence ? mark() : Effect.void)),
+      // It may have gone on.
+      Effect.catch((cause) =>
+        Effect.logWarning("Could not read whether the thread went on", { cause }).pipe(
+          Effect.andThen(mark()),
+        ),
+      ),
+    );
+  });
   yield* wentOn;
+  // One that this version cannot read, or none.
+  if (written === null) yield* removeManifest;
+  yield* removeOthers;
 
   return {
-    write: writeCopy().pipe(
-      Effect.timeout(WRITE_LIMIT),
-      Effect.exit,
-      Effect.flatMap((exit) => {
-        if (Exit.isSuccess(exit)) return Effect.void;
-        if (Cause.hasInterruptsOnly(exit.cause)) return Effect.interrupt;
-        const error = Option.getOrUndefined(Cause.findErrorOption(exit.cause));
-        const failure = error?._tag === "TimeoutError" ? "timed-out" : "failed";
-        return Effect.logWarning("Could not write a copy of the cloud thread before the stop", {
+    write: Effect.gen(function* () {
+      // Forked first, so that no event falls between the copy and the start of this.
+      yield* threads.streamDomainEvents.pipe(
+        Stream.filter(
+          ({ threadId }) => written?.isLast === true && written.thread?.id === threadId,
+        ),
+        Stream.runForEach(() => check),
+        Effect.catch((cause) =>
+          Effect.logWarning("Could not follow the thread during the stop", { cause }),
+        ),
+        Effect.forkScoped({ startImmediately: true }),
+      );
+      const exit = yield* writeCopy().pipe(Effect.timeout(WRITE_LIMIT), Effect.exit);
+      if (Exit.isFailure(exit)) {
+        if (Cause.hasInterruptsOnly(exit.cause)) return yield* Effect.interrupt;
+        const failure = failureOf(Option.getOrUndefined(Cause.findErrorOption(exit.cause)));
+        yield* Effect.logWarning("Could not write a copy of the cloud thread before the stop", {
           failure,
           cause: exit.cause,
-        }).pipe(Effect.andThen(noteFailure(failure)));
-      }),
-    ),
-    check: Effect.suspend(() => {
-      const thread = written?.isLast ? written.thread : null;
-      if (thread === null) return Effect.void;
-      return threads.getThreadEventSequence(thread.id).pipe(
-        Effect.flatMap((sequence) => (sequence > thread.sequence ? mark() : Effect.void)),
-        Effect.ignore({ log: true }),
-      );
-    }),
+        });
+        yield* noteFailure(failure);
+      }
+      yield* check;
+    }).pipe(Effect.ensuring(removeOthers)),
+    check,
     wentOn,
   } satisfies ThreadVmCopy;
 });

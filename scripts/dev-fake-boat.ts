@@ -4,7 +4,9 @@
 //
 // The saved key picks how Boat answers, see KEYS. An executable `.boat-fake/boot` in a sandbox's
 // home runs while the sandbox does, with the sandbox's variables and the port of its `url` in PORT.
-// A file named `break-next-start` in the state dir makes the next start fail, as a broken VM.
+// Files in the state dir change what happens next, once each: `break-next-start` makes a start fail,
+// as a broken VM. `force-next-stop` and `lose-next-snapshot` make a stop fall back to the disk of the
+// stop before, and only the first of them says so.
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- NodeHttpServer.layer takes `NodeHttp.createServer` as arg
 import * as NodeHttp from "node:http";
 
@@ -115,7 +117,12 @@ const Sandbox = Schema.Struct({
   port: Schema.NullOr(Schema.Number),
   /** The last stop. A resume changes it to `superseded`. */
   stop: Schema.NullOr(
-    Schema.Struct({ id: Schema.String, status: Schema.Literals(["completed", "superseded"]) }),
+    Schema.Struct({
+      id: Schema.String,
+      status: Schema.Literals(["completed", "superseded"]),
+      requestedAt: Schema.Number.pipe(Schema.withDecodingDefault(Effect.succeed(0))),
+      forced: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
+    }),
   ).pipe(Schema.withDecodingDefault(Effect.succeed(null))),
   /** Its last start failed. The next one repairs it. */
   broken: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
@@ -226,7 +233,13 @@ const makeFakeBoat = Effect.fn("devFakeBoat.make")(function* (options: {
   const homes = path.join(directory, "sandboxes");
   const commands = path.join(directory, "commands");
   const stateFile = path.join(directory, "state.json");
-  const breakNextStart = path.join(directory, "break-next-start");
+  /** Whether the state dir has this file, which counts once. */
+  const takeFile = Effect.fnUntraced(function* (name: string) {
+    const file = path.join(directory, name);
+    if (!(yield* fs.exists(file))) return false;
+    yield* fs.remove(file);
+    return true;
+  });
   const homeOf = (id: string) => path.join(homes, id);
   const snapshots = path.join(directory, "snapshots");
 
@@ -293,6 +306,12 @@ const makeFakeBoat = Effect.fn("devFakeBoat.make")(function* (options: {
     return now < sandbox.settlesAt ? "archiving" : "archived";
   };
   const isoTime = (at: number) => DateTime.formatIso(DateTime.makeUnsafe(at));
+  const stopView = ({ forced, ...stop }: NonNullable<Sandbox["stop"]>, state: string) => ({
+    ...stop,
+    status: state === "archiving" ? "pending" : stop.status,
+    requestedAt: isoTime(stop.requestedAt),
+    ...(forced ? { forced } : {}),
+  });
   const view = Effect.fnUntraced(function* (sandbox: Sandbox) {
     const state = stateOf(sandbox, yield* Clock.currentTimeMillis);
     return {
@@ -309,7 +328,7 @@ const makeFakeBoat = Effect.fn("devFakeBoat.make")(function* (options: {
       access: "owner",
       environment: ENVIRONMENT,
       error: null,
-      stop: state === "archiving" ? { id: sandbox.stop?.id, status: "pending" } : sandbox.stop,
+      stop: sandbox.stop && { ...stopView(sandbox.stop, state), requestedAt: null },
     };
   });
 
@@ -356,8 +375,7 @@ const makeFakeBoat = Effect.fn("devFakeBoat.make")(function* (options: {
       sandbox.port !== null && (yield* net.isPortAvailableOnLoopback(sandbox.port))
         ? sandbox.port
         : yield* net.reserveLoopbackPort();
-    const broken = yield* fs.exists(breakNextStart);
-    if (broken) yield* fs.remove(breakNextStart);
+    const broken = yield* takeFile("break-next-start");
     const started = {
       ...sandbox,
       port,
@@ -383,24 +401,29 @@ const makeFakeBoat = Effect.fn("devFakeBoat.make")(function* (options: {
   });
   const removeSnapshot = ({ id }: { readonly id: string }) =>
     fs.remove(path.join(snapshots, id), { recursive: true, force: true });
-  const stop = Effect.fnUntraced(function* (sandbox: Sandbox) {
+  const copyFolder = (from: string, to: string) => run("cp", ["-a", "--reflink=auto", from, to]);
+  const stop = Effect.fnUntraced(function* (sandbox: Sandbox, isForced = false) {
+    const requestedAt = yield* Clock.currentTimeMillis;
     yield* halt(sandbox.id);
+    const forced = (yield* takeFile("force-next-stop")) || isForced;
+    const isLost = (yield* takeFile("lose-next-snapshot")) || forced;
+    const home = homeOf(sandbox.id);
     const now = yield* Clock.currentTimeMillis;
-    const snapshot = { id: `snap_${sandbox.id}_${now}`, createdAt: now };
-    yield* run("cp", [
-      "-a",
-      "--reflink=auto",
-      homeOf(sandbox.id),
-      path.join(snapshots, snapshot.id),
-    ]);
-    if (sandbox.snapshot !== null) yield* removeSnapshot(sandbox.snapshot);
+    const taken = { id: `snap_${sandbox.id}_${now}`, createdAt: now };
+    if (!isLost) {
+      yield* copyFolder(home, path.join(snapshots, taken.id));
+      if (sandbox.snapshot !== null) yield* removeSnapshot(sandbox.snapshot);
+    } else if (sandbox.snapshot !== null) {
+      yield* fs.remove(home, { recursive: true });
+      yield* copyFolder(path.join(snapshots, sandbox.snapshot.id), home);
+    }
     yield* put({
       ...sandbox,
       up: false,
       settlesAt: now + options.stopSeconds * 1000,
       archiveAfter: null,
-      snapshot,
-      stop: { id: `stop_${now}`, status: "completed" },
+      snapshot: isLost ? sandbox.snapshot : taken,
+      stop: { id: `stop_${now}`, status: "completed", requestedAt, forced },
     });
     // The machine can be the one that asked, and its request ends with it.
   }, Effect.uninterruptible);
@@ -596,10 +619,21 @@ const makeFakeBoat = Effect.fn("devFakeBoat.make")(function* (options: {
   const stopRoute = Effect.gen(function* () {
     yield* readKey;
     const sandbox = yield* find;
-    yield* readBody(StopBody);
+    const { force } = yield* readBody(StopBody);
     if (!sandbox.up) return answer("sandbox.stopped", { id: sandbox.id, status: "archived" });
-    yield* stop(sandbox);
+    yield* stop(sandbox, force);
     return answer("sandbox.stopping", { id: sandbox.id, status: "archiving" }, 202);
+  });
+
+  const getStop = Effect.gen(function* () {
+    yield* readKey;
+    const sandbox = yield* find;
+    const { stopId } = yield* HttpRouter.params;
+    const { stop } = sandbox;
+    if (stop === null || stop.id !== stopId)
+      return yield* refuse(404, "stop_not_found", "No such stop.");
+    const state = stateOf(sandbox, yield* Clock.currentTimeMillis);
+    return answer("stop.status", { id: sandbox.id, stop: stopView(stop, state) });
   });
 
   const update = Effect.gen(function* () {
@@ -790,6 +824,7 @@ const makeFakeBoat = Effect.fn("devFakeBoat.make")(function* (options: {
     route("POST", "/sandboxes/:sandboxId/fork", alone(fork)),
     route("POST", "/sandboxes/:sandboxId/resume", alone(resume)),
     route("POST", "/sandboxes/:sandboxId/stop", alone(stopRoute)),
+    route("GET", "/sandboxes/:sandboxId/stops/:stopId", getStop),
     route("POST", "/sandboxes/:sandboxId/commands", runCommand),
     route("GET", "/sandboxes/:sandboxId/snapshots/latest", latestSnapshot),
     route("GET", "/snapshots/:snapshotId/files", readSnapshotFile),

@@ -110,9 +110,11 @@ Use the cheapest test that can show the behaviour.
    To see other answers from Boat, run `vp run dev:fake-boat <state folder>` and start dev with
    `T3CODE_BOAT_API_URL` set to the address it prints. The key you save picks how it answers, and
    it prints the keys. One of them lacks only `snapshot.read`, and with another no file of a snapshot
-   can be read. The fake takes one snapshot at each stop and none while a sandbox runs. A sandbox is a folder that acts as HOME. An executable `.boat-fake/boot` in
-   it runs while the sandbox does and gets the port of the sandbox's `url` in `PORT`, so a script
-   there can start a second T3 server in place of a VM. The fake has no systemd, no `boat` command
+   can be read. The fake takes one snapshot at each stop and none while a sandbox runs. After
+   `touch <state folder>/force-next-stop` or `lose-next-snapshot` the next stop keeps the snapshot of
+   the stop before it. Boat reports the first as forced and does not report the second.
+   A sandbox is a folder that acts as HOME. An executable `.boat-fake/boot` in it runs while the
+   sandbox does and gets the port of the sandbox's `url` in `PORT`, so a script there can start a second T3 server in place of a VM. The fake has no systemd, no `boat` command
    and no variables file, it does not run `~/.boat/pre-stop`, and a stop ends every process, so it
    shows no warm wake. `scripts/lib/fake-boat-vm.ts` puts stand-ins for `systemctl`, `curl` and the
    like first on a sandbox's `PATH`, so "Set up cloud" runs the real setup script there and installs
