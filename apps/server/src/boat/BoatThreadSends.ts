@@ -136,7 +136,7 @@ export class BoatThreadSends extends Context.Service<
      */
     readonly end: <E>(
       input: BoatDeleteThreadInput,
-      removeVm: Effect.Effect<{ readonly isVmDeleted: boolean }, E>,
+      removeVm: Effect.Effect<void, E>,
     ) => Effect.Effect<void, E | BoatThreadSendError>;
   }
 >()("t3/boat/BoatThreadSends") {}
@@ -826,6 +826,25 @@ const make = Effect.gen(function* () {
     );
   });
 
+  /** Ends the wait for a VM that is asked whether it has the message, which can take minutes. */
+  const questions = new Map<ThreadId, Deferred.Deferred<void>>();
+  /** Null when nobody can tell. */
+  const askWhetherArrived = Effect.fn("BoatThreadSends.askWhetherArrived")(function* (
+    record: ThreadSendRecord,
+    payload: Payload,
+  ) {
+    const { threadId } = record;
+    const question = yield* Deferred.make<void>();
+    questions.set(threadId, question);
+    return yield* signIn(record, payload, false).pipe(
+      Effect.flatMap((session) => ThreadDelivery.hasThread(session, threadId)),
+      Effect.scoped,
+      Effect.orElseSucceed(() => null),
+      Effect.raceFirst(Effect.as(Deferred.await(question), null)),
+      Effect.ensuring(Effect.sync(() => questions.delete(threadId))),
+    );
+  });
+
   const discard = Effect.fn("BoatThreadSends.discard")(function* (input: BoatDiscardSendInput) {
     return yield* withSend(input.environmentId, ({ threadId }) =>
       Effect.gen(function* () {
@@ -836,13 +855,7 @@ const make = Effect.gen(function* () {
         if (record.state.phase !== "discarded") {
           const { payload } = record;
           // A VM that cannot be asked does not keep the user from discarding.
-          const arrived = payload.launched
-            ? yield* signIn(record, payload, false).pipe(
-                Effect.flatMap((session) => ThreadDelivery.hasThread(session, threadId)),
-                Effect.scoped,
-                Effect.orElseSucceed(() => null),
-              )
-            : false;
+          const arrived = payload.launched ? yield* askWhetherArrived(record, payload) : false;
           if (arrived === true) {
             yield* markSent(record).pipe(Effect.mapError(() => failed("not-saved")));
             return yield* failed("sent");
@@ -893,11 +906,13 @@ const make = Effect.gen(function* () {
     const own = current(threadId).pipe(
       Effect.map((record) => (record?.environmentId === environmentId ? record : undefined)),
     );
+    const question = questions.get(threadId);
+    if (question !== undefined) yield* Deferred.succeed(question, undefined);
     yield* locks.withLock(
       threadId,
       Effect.gen(function* () {
         if ((yield* own) !== undefined) yield* FiberMap.remove(deliveries, threadId);
-        const deletion = yield* removeVm;
+        yield* removeVm;
         const record = yield* own;
         // This version cannot read what is there, if anything.
         if (record === undefined) {
@@ -908,15 +923,12 @@ const make = Effect.gen(function* () {
             .pipe(Effect.mapError(() => failed("not-saved")));
         }
         const at = yield* Clock.currentTimeMillis;
-        const wasVmDeleted =
-          record.state.phase === "discarded" && record.state.deletion?.isVmDeleted === true;
-        const isVmDeleted = deletion.isVmDeleted || wasVmDeleted;
         yield* forgetMessage({
           ...record,
           title: "",
           group: null,
           localWork: null,
-          state: { phase: "discarded", at, mayHaveArrived: true, deletion: { isVmDeleted } },
+          state: { phase: "discarded", at, mayHaveArrived: true },
         }).pipe(Effect.mapError(() => failed("not-saved")));
         yield* removeReplacedVmsLater(threadId);
       }).pipe(
@@ -1002,11 +1014,6 @@ const make = Effect.gen(function* () {
         ]),
       ),
     );
-    for (const { environmentId, state } of found) {
-      if (state.phase === "discarded" && state.deletion) {
-        yield* vms.forget(environmentId, state.deletion);
-      }
-    }
     for (const { state, threadId } of found) {
       if (state.phase === "pending") yield* deliverInBackground(threadId);
     }
@@ -1050,7 +1057,7 @@ const make = Effect.gen(function* () {
         ({ record }) =>
           record.environmentId === environmentId &&
           // Another thread can have taken the VM of a discarded one.
-          (record.state.phase !== "discarded" || record.state.deletion !== undefined),
+          record.state.phase !== "discarded",
       );
       return found?.record.threadId ?? null;
     }),

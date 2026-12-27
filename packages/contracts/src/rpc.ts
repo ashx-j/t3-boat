@@ -125,6 +125,7 @@ import {
   BoatPairThreadVmInput,
   BoatPairThreadVmResult,
   BoatReadLocalWorkInput,
+  BoatReadThreadLossesInput,
   BoatReadThreadVmsResult,
   BoatRetrySendInput,
   BoatSendThreadInput,
@@ -1372,18 +1373,19 @@ const WsBoatReadThreadCopiesRpc = Rpc.make(WS_METHODS.boatReadThreadCopies, {
   error: EnvironmentAuthorizationError,
 });
 
-// For the thread that a VM was made for, on a server that did not get `boat.deleteThread`. It drops its
-// copy, its send and its link to the VM, and never shows or wakes that VM again. It asks Boat for no
-// change. Does nothing for another thread on the VM.
+// For a user who deletes the thread. This server then never collects the thread again. It leaves the
+// thread on the VM and the VM alone. With `forgetsVm`, for a server that did not get
+// `boat.deleteThread`, it also drops its send and its link to the VM, and never shows or wakes that VM
+// again. That does nothing for a thread that the VM was not made for.
 const WsBoatDeleteThreadCopyRpc = Rpc.make(WS_METHODS.boatDeleteThreadCopy, {
   payload: BoatDeleteThreadCopyInput,
   error: Schema.Union([BoatThreadCopyError, EnvironmentAuthorizationError]),
 });
 
 // Deletes the VM with everything on it, without waking it, and then does what `boat.deleteThreadCopy`
-// does. Ends a start or a wake that is under way, also of a thread that is not sent yet. The same call
+// does with `forgetsVm`. Ends a start or a wake that is under way, also of a thread that is not sent yet. The same call
 // again is safe. Several of the user's servers can do this, so ask one, and tell the others with
-// `boat.deleteThreadCopy`.
+// `boat.deleteThreadCopy`. Can take a minute while Boat makes the VM.
 const WsBoatDeleteThreadRpc = Rpc.make(WS_METHODS.boatDeleteThread, {
   payload: BoatDeleteThreadInput,
   success: BoatDeleteThreadResult,
@@ -1393,7 +1395,7 @@ const WsBoatDeleteThreadRpc = Rpc.make(WS_METHODS.boatDeleteThread, {
 // To a VM that runs, before a user deletes its thread. Git can need 15 seconds for a large checkout.
 // The copies have the same of a VM that sleeps.
 const WsBoatReadThreadLossesRpc = Rpc.make(WS_METHODS.boatReadThreadLosses, {
-  payload: Schema.Struct({}),
+  payload: BoatReadThreadLossesInput,
   success: BoatThreadLosses,
   error: EnvironmentAuthorizationError,
 });

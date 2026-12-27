@@ -150,7 +150,7 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   /** Serves `boat.createThreadBranch` and fills `work` of a cloud thread's copy. */
   boatThreadWork: Schema.optionalKey(Schema.Boolean),
   /**
-   * Serves `boat.deleteThread`, and forgets all it has of a cloud thread in `boat.deleteThreadCopy`.
+   * Serves `boat.deleteThread`, and takes `forgetsVm` in `boat.deleteThreadCopy`.
    * As a cloud VM it serves `boat.readThreadLosses`.
    */
   boatThreadDelete: Schema.optionalKey(Schema.Boolean),

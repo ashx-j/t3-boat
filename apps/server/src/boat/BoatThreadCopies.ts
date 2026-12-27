@@ -7,7 +7,7 @@ import {
   BOAT_LISTED_COPIES,
   BoatThreadBranchError,
   BoatThreadCopyError,
-  type BoatDeleteThreadCopyInput,
+  type BoatDeleteThreadInput,
   type BoatThreadCopies as BoatThreadCopiesState,
   type BoatThreadCopy,
 } from "@t3tools/contracts/boat";
@@ -188,12 +188,17 @@ export class BoatThreadCopies extends Context.Service<
     readonly changes: Stream.Stream<BoatThreadCopiesState>;
     /** All of them. */
     readonly read: Effect.Effect<BoatThreadCopiesState>;
+    /** Also keeps the thread from being collected again. Does nothing for a thread it does not have. */
+    readonly remove: (input: BoatDeleteThreadInput) => Effect.Effect<void, BoatThreadCopyError>;
     /**
-     * For the thread that the VM was made for. Keeps anything of the VM from being collected again,
-     * for as long as Boat has the VM.
+     * For the thread that the VM was made for. Keeps anything of the VM from being collected again, for
+     * at least 30 days and as long as Boat has the VM.
      */
-    readonly remove: (input: BoatDeleteThreadCopyInput) => Effect.Effect<void, BoatThreadCopyError>;
-    /** The thread that is copied from the VM. Null when there is no copy. */
+    readonly forget: (
+      input: BoatDeleteThreadInput,
+      options: { readonly isVmDeleted: boolean },
+    ) => Effect.Effect<void, BoatThreadCopyError>;
+    /** The thread that the VM was made for, as far as the copy or a note says. */
     readonly threadOf: (environmentId: EnvironmentId) => Effect.Effect<ThreadId | null>;
     /**
      * The copy, and each newer one. Looks for a newer one on Boat at once, and waits for that only
@@ -252,14 +257,19 @@ const isWorthAnotherLook = (
     : result === "no-copy" || result === "not-readable" || result === "damaged") &&
   now - Date.parse(at) >= afterMs;
 
-/** Whether the VM of the record is gone, and this server has nothing of it but a note. */
+/**
+ * A list without the VM does not prove that it is gone. The key can belong to another account for a
+ * while.
+ */
+const NOTE_AGE_MS = Duration.toMillis("30 days");
+/** Whether this server has nothing of the VM but notes that are old. */
+const hasOnlyOldNotes = ({ copy, deleted }: ThreadCopyRecord, now: number) =>
+  copy === null && deleted.every(({ at }) => now - Date.parse(at) > NOTE_AGE_MS);
 const isLeftover = (
-  { copy, environmentId }: ThreadCopyRecord,
+  record: ThreadCopyRecord,
   { environmentIds }: BoatThreadVms.ThreadVmsOnBoat,
-) => copy === null && !environmentIds.has(environmentId);
-
-/** Whether the user deleted the thread that the VM was made for. */
-const isForgotten = ({ copy, deleted }: ThreadCopyRecord) => copy === null && deleted.length > 0;
+  now: number,
+) => !environmentIds.has(record.environmentId) && hasOnlyOldNotes(record, now);
 
 /** No other VM can be asked either. */
 const stopsRound = ({ _tag }: { readonly _tag: string }) =>
@@ -560,7 +570,7 @@ const make = Effect.gen(function* () {
   ) => {
     if (BoatThreadVms.powerOf(sandbox) !== "asleep") return false;
     if (record === undefined) return true;
-    if (isForgotten(record)) return false;
+    if (record.forgotten !== undefined) return false;
     // Another VM can claim the environment of one that is gone.
     if (record.sandboxId !== sandbox.id) return record.copy === null;
     return (
@@ -807,18 +817,22 @@ const make = Effect.gen(function* () {
     return (yield* Clock.currentTimeMillis) < last.until ? last.reason : null;
   });
 
+  const dropRecord = Effect.fnUntraced(function* (environmentId: EnvironmentId) {
+    yield* fs.remove(folderOf(environmentId), { recursive: true, force: true });
+    yield* SubscriptionRef.update(records, (all) => {
+      const rest = new Map(all);
+      rest.delete(environmentId);
+      return rest;
+    });
+  });
+
   /** Writes what is known of a VM, and removes the folder of one that has nothing to keep. */
   const persist = Effect.fn("BoatThreadCopies.persist")(
     function* (environmentId: EnvironmentId, listed: BoatThreadVms.ThreadVmsOnBoat) {
       const record = yield* recordOf(environmentId);
       if (record === undefined) return;
-      if (!isLeftover(record, listed)) return yield* save(record);
-      yield* fs.remove(folderOf(environmentId), { recursive: true, force: true });
-      yield* SubscriptionRef.update(records, (all) => {
-        const rest = new Map(all);
-        rest.delete(environmentId);
-        return rest;
-      });
+      if (!isLeftover(record, listed, yield* Clock.currentTimeMillis)) return yield* save(record);
+      yield* dropRecord(environmentId);
     },
     (effect, environmentId) =>
       locks.withLock(environmentId, effect).pipe(Effect.ignore({ log: true })),
@@ -828,6 +842,7 @@ const make = Effect.gen(function* () {
   const noteSeen = Effect.fn("BoatThreadCopies.noteSeen")(function* (
     listed: BoatThreadVms.ThreadVmsOnBoat,
   ) {
+    const now = yield* Clock.currentTimeMillis;
     const changed = yield* SubscriptionRef.modify(records, (all) => {
       const next = new Map(all);
       const ids = new Array<EnvironmentId>();
@@ -842,7 +857,7 @@ const make = Effect.gen(function* () {
         };
         const isSame = Equal.equals(seen, record);
         if (!isSame) next.set(environmentId, seen);
-        if (!isSame || isLeftover(record, listed)) ids.push(environmentId);
+        if (!isSame || isLeftover(record, listed, now)) ids.push(environmentId);
       }
       return [ids, ids.length === 0 ? all : next];
     });
@@ -1026,17 +1041,25 @@ const make = Effect.gen(function* () {
   );
   const load = Effect.gen(function* () {
     const names = (yield* fs.exists(root)) ? yield* fs.readDirectory(root) : [];
-    const found = yield* Effect.forEach(names, (name) => loadFolder(path.join(root, name)), {
+    const found = (yield* Effect.forEach(names, (name) => loadFolder(path.join(root, name)), {
       concurrency: 8,
-    });
+    })).flatMap(Option.toArray);
     yield* SubscriptionRef.set(
       records,
-      new Map(
-        found.flatMap(Option.toArray).map((record) => [record.environmentId, record] as const),
-      ),
+      new Map(found.map((record) => [record.environmentId, record] as const)),
     );
-    for (const record of found.flatMap(Option.toArray)) {
-      if (isForgotten(record)) yield* vms.forget(record.environmentId);
+    for (const { environmentId, forgotten } of found) {
+      if (forgotten !== undefined) yield* vms.forget(environmentId, forgotten);
+    }
+    // No list of Boat's ends the notes of a server without a key.
+    const hasKey = yield* settings.getSettings.pipe(
+      Effect.map(({ boat }) => Boolean(boat.apiKey)),
+      Effect.orElseSucceed(() => true),
+    );
+    if (hasKey) return;
+    const now = yield* Clock.currentTimeMillis;
+    for (const record of found) {
+      if (hasOnlyOldNotes(record, now)) yield* dropRecord(record.environmentId);
     }
   }).pipe(Effect.withSpan("BoatThreadCopies.load"));
 
@@ -1158,22 +1181,11 @@ const make = Effect.gen(function* () {
       }),
     );
 
-  /** Whether a note about the environment would never end, because Boat's list cannot have it. */
-  const isNoVm = Effect.fnUntraced(function* (environmentId: EnvironmentId) {
-    if ((yield* onBoat) === null) {
-      const asked = yield* Effect.result(vms.read);
-      if (Result.isFailure(asked)) {
-        const { failure } = asked.failure;
-        return failure.reason === "boat" && failure.problem.reason === "key-missing";
-      }
-    }
-    return (yield* onBoat)?.environmentIds.has(environmentId) !== true;
-  });
-
-  const remove = Effect.fn("BoatThreadCopies.remove")(function* ({
-    environmentId,
-    threadId,
-  }: BoatDeleteThreadCopyInput) {
+  /** Ends a look at the VM's disk, and keeps the next one from starting before `change`. */
+  const changeRecord = Effect.fnUntraced(function* <E extends { readonly _tag: string }>(
+    environmentId: EnvironmentId,
+    change: Effect.Effect<void, E>,
+  ) {
     yield* Deferred.await(loaded);
     yield* Effect.acquireUseRelease(
       Effect.suspend(() => {
@@ -1181,37 +1193,7 @@ const make = Effect.gen(function* () {
         const look = looks.get(environmentId);
         return look === undefined ? Effect.void : Deferred.succeed(look, undefined);
       }),
-      () =>
-        Effect.gen(function* () {
-          const folder = folderOf(environmentId);
-          // A newer version of T3 Code wrote it, about the thread that the user deletes.
-          if (foreignFolders.has(folder)) {
-            yield* fs.remove(folder, { recursive: true, force: true });
-            foreignFolders.delete(folder);
-          }
-          const record = yield* recordOf(environmentId);
-          if (record === undefined && (yield* isNoVm(environmentId))) return;
-          const known = record?.deleted ?? [];
-          const isNoted = known.some((deleted) => deleted.threadId === threadId);
-          const at = DateTime.formatIso(yield* DateTime.now);
-          yield* save({
-            version: 1,
-            environmentId,
-            // Nothing looks at the VM again, so it does not matter when Boat has not said which it is.
-            sandboxId: record?.sandboxId ?? "",
-            address: record?.address ?? null,
-            look: null,
-            seen: {
-              freshness: "unknown",
-              unknownBecause: "not-looked",
-              disk: "kept",
-              diskKeptUntil: null,
-            },
-            deleted: isNoted ? known : [...known, { threadId, at }],
-            copy: null,
-          });
-          yield* removeFiles(folder, null);
-        }).pipe((effect) => locks.withLock(environmentId, effect), Effect.uninterruptible),
+      () => Effect.uninterruptible(locks.withLock(environmentId, change)),
       () =>
         Effect.sync(() => {
           const others = (deletes.get(environmentId) ?? 1) - 1;
@@ -1220,6 +1202,85 @@ const make = Effect.gen(function* () {
         }),
     ).pipe(Effect.mapError((cause) => new BoatThreadCopyError({ environmentId, cause })));
   });
+  const NOT_SEEN = {
+    freshness: "unknown",
+    unknownBecause: "not-looked",
+    disk: "kept",
+    diskKeptUntil: null,
+  } as const;
+  const withNote = Effect.fnUntraced(function* (
+    deleted: ThreadCopyRecord["deleted"],
+    threadId: ThreadId,
+  ) {
+    const others = deleted.filter((note) => note.threadId !== threadId);
+    return [...others, { threadId, at: DateTime.formatIso(yield* DateTime.now) }];
+  });
+
+  const remove = Effect.fn("BoatThreadCopies.remove")(function* ({
+    environmentId,
+    threadId,
+  }: BoatDeleteThreadInput) {
+    yield* changeRecord(
+      environmentId,
+      Effect.gen(function* () {
+        if (foreignFolders.has(folderOf(environmentId))) {
+          return yield* new ThreadCopyMissingError({ reason: "record-unreadable" });
+        }
+        const record = yield* recordOf(environmentId);
+        const sandbox = (yield* onBoat)?.sandboxes.get(environmentId);
+        const sandboxId = record?.sandboxId ?? sandbox?.id;
+        // An environment that is no VM.
+        if (sandboxId === undefined) return;
+        const isHeld = record?.copy?.threadId === threadId;
+        yield* save({
+          version: 1,
+          environmentId,
+          sandboxId,
+          address: record?.address ?? null,
+          look: record?.look ?? null,
+          seen: record?.seen ?? NOT_SEEN,
+          ...(record?.forgotten && { forgotten: record.forgotten }),
+          deleted: yield* withNote(record?.deleted ?? [], threadId),
+          copy: isHeld ? null : (record?.copy ?? null),
+        });
+        if (isHeld || !record?.copy) yield* removeFiles(folderOf(environmentId), null);
+      }),
+    );
+  });
+
+  const forget: BoatThreadCopies["Service"]["forget"] = Effect.fn("BoatThreadCopies.forget")(
+    function* ({ environmentId, threadId }, { isVmDeleted }) {
+      yield* changeRecord(
+        environmentId,
+        Effect.gen(function* () {
+          const folder = folderOf(environmentId);
+          // A newer version of T3 Code wrote it, about the thread that the user deletes.
+          if (foreignFolders.has(folder)) {
+            yield* fs.remove(folder, { recursive: true, force: true });
+            foreignFolders.delete(folder);
+          }
+          const record = yield* recordOf(environmentId);
+          yield* save({
+            version: 1,
+            environmentId,
+            // Nothing looks at the VM again, so it does not matter when Boat has not said which it is.
+            sandboxId: record?.sandboxId ?? "",
+            address: record?.address ?? null,
+            look: null,
+            seen: NOT_SEEN,
+            deleted: yield* withNote(record?.deleted ?? [], threadId),
+            // The app deletes the VM through one server, and tells all of them to forget it.
+            forgotten: {
+              threadId,
+              isVmDeleted: isVmDeleted || record?.forgotten?.isVmDeleted === true,
+            },
+            copy: null,
+          });
+          yield* removeFiles(folder, null);
+        }),
+      );
+    },
+  );
 
   /** The next look brings a file that is gone from this server's disk. */
   const noteLostWork = Effect.fn("BoatThreadCopies.noteLostWork")(
@@ -1327,10 +1388,16 @@ const make = Effect.gen(function* () {
     ),
     read: Effect.andThen(Deferred.await(loaded), readState(Infinity)),
     remove,
+    forget,
     threadOf: Effect.fn("BoatThreadCopies.threadOf")(function* (environmentId) {
       yield* Deferred.await(loaded);
       const record = yield* recordOf(environmentId);
-      return record?.copy?.threadId ?? foreignFolders.get(folderOf(environmentId)) ?? null;
+      return (
+        record?.forgotten?.threadId ??
+        record?.copy?.threadId ??
+        foreignFolders.get(folderOf(environmentId)) ??
+        null
+      );
     }),
     follow,
     takeWork,

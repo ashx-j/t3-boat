@@ -220,6 +220,9 @@ export function powerOf(sandbox: BoatApi.BoatSandbox): BoatThreadVmPower["power"
   return sandbox.state === "archived" ? "asleep" : "awake";
 }
 
+const isLabelledFor = ({ labels }: BoatApi.BoatSandbox, environmentId: EnvironmentId) =>
+  labels[BOAT_LABEL.role] === "thread" && labels[BOAT_LABEL.environment] === environmentId;
+
 function wakesAt({ labels, stoppedAt }: BoatApi.BoatSandbox): string | null {
   const dueAt = Option.getOrNull(DateTime.make(labels[BOAT_LABEL.wakeAt] ?? ""));
   if (dueAt === null) return null;
@@ -338,8 +341,9 @@ const make = Effect.gen(function* () {
       Effect.flatMap(isForgotten(environmentId), (isGone) => (isGone ? Effect.never : effect)),
     );
 
-  /** `idVariable` of each VM that this server deleted. */
-  const deletedVariables = new Set<string>();
+  /** The environment of each VM that this server deleted, by its `idVariable`. */
+  const deletedVariables = new Map<string, EnvironmentId>();
+  /** The sandboxes that need no other try. */
   const deletedSandboxes = new Set<string>();
   /**
    * Deletes a VM that Boat made although its answer to the fork got lost, or that another of the
@@ -348,14 +352,19 @@ const make = Effect.gen(function* () {
   const removeLateVms = (sandboxes: ReadonlyArray<BoatApi.BoatSandbox>) =>
     Effect.forEach(
       sandboxes.filter(
-        ({ id, variables }) =>
-          !deletedSandboxes.has(id) && variables?.some((name) => deletedVariables.has(name)),
+        (sandbox) =>
+          !deletedSandboxes.has(sandbox.id) &&
+          sandbox.variables?.some((name) => {
+            const environmentId = deletedVariables.get(name);
+            return environmentId !== undefined && isLabelledFor(sandbox, environmentId);
+          }),
       ),
       ({ id }) => {
         deletedSandboxes.add(id);
         return boat.deleteSandbox(id).pipe(
           Effect.catch((cause) => {
-            deletedSandboxes.delete(id);
+            // Another key made it, so no try can work.
+            if (cause._tag !== "BoatKeyNotAllowedError") deletedSandboxes.delete(id);
             return Effect.logWarning("Could not delete the VM of a deleted thread", { cause });
           }),
         );
@@ -415,25 +424,27 @@ const make = Effect.gen(function* () {
   });
 
   /**
-   * The sandbox that was made for the environment, going by what only its maker can set. None with a
-   * reason when there is one that T3 Code cannot be sure of.
+   * The sandbox that was made for the environment. Its variable proves that, because a VM can change
+   * only its labels. Its labels tell it from a copy that the user made by hand, which has all variables
+   * of its source and no label.
    */
   const findToDelete = Effect.fn("BoatThreadVms.findToDelete")(function* (
     environmentId: EnvironmentId,
   ) {
     const own = yield* idVariable(environmentId);
-    // All of them, because a VM can change its labels.
+    // All of them, so that one with other labels counts as uncertain and not as gone.
     const sandboxes = yield* boat.listSandboxes({});
     const proven = sandboxes.filter(({ variables }) => variables?.includes(own));
-    if (proven.length > 1) return "not-certain";
-    if (proven[0] !== undefined) return proven[0];
+    const [vm, ...copies] = proven.filter((sandbox) => isLabelledFor(sandbox, environmentId));
+    if (vm !== undefined && copies.length === 0) return vm;
+    if (proven.length > 0) return "not-certain";
     if (sandboxes.some(({ variables }) => variables === null)) {
       return yield* new BoatApi.BoatAnswerInvalidError({ operation: "listSandboxes" });
     }
     // One from before T3 Code set that variable. One with the variable was made for another thread.
     const [sandbox, ...others] = sandboxes.filter(
       ({ labels, variables }) =>
-        labels[BOAT_LABEL.environment]?.trim() === environmentId &&
+        labels[BOAT_LABEL.environment] === environmentId &&
         !variables?.some((name) => name.startsWith(THREAD_VM_ID_PREFIX)),
     );
     if (sandbox === undefined) return "not-found";
@@ -1025,7 +1036,7 @@ const make = Effect.gen(function* () {
     environmentId,
     { isVmDeleted } = { isVmDeleted: false },
   ) {
-    if (isVmDeleted) deletedVariables.add(yield* idVariable(environmentId));
+    if (isVmDeleted) deletedVariables.set(yield* idVariable(environmentId), environmentId);
     yield* mark(environmentId);
     branches.delete(environmentId);
     yield* SubscriptionRef.update(vms, (current) => {

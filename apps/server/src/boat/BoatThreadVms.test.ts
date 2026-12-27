@@ -727,10 +727,14 @@ it.layer(layerProject)("BoatThreadVms", (it) => {
           return [keptBecause ?? outcome, before.filter((id) => !sandboxes.has(id))];
         });
 
-        made.labels = { "t3.environment": "vm-2", "t3.role": "other" };
+        // A fork without variables of its own gets those of its source, but no label.
+        const copy = { ...made, fork: { ...made.fork, labels: {} } };
+        sandboxes.set("copy", copy);
         const second = sandboxes.get("box-2")!;
         second.labels = { "t3.environment": "vm-1" };
         assert.deepStrictEqual(yield* deleteOf("vm-1"), ["deleted", ["box-1"]]);
+        assert.deepStrictEqual(yield* deleteOf("vm-1"), ["not-certain", []]);
+        sandboxes.delete("copy");
         assert.deepStrictEqual(yield* deleteOf("vm-1"), ["not-found", []]);
 
         // From before T3 Code gave each VM a variable of its own.
@@ -753,7 +757,10 @@ it.layer(layerProject)("BoatThreadVms", (it) => {
         });
         sandboxes.set("box-2", { ...second, labels: {} });
         assert.isTrue((yield* read).some(({ environmentId }) => environmentId === "vm-2"));
-        sandboxes.set("fork-by-hand", { ...second });
+        sandboxes.set("box-2", second);
+        assert.deepStrictEqual(yield* deleteOf("vm-2"), ["not-certain", []]);
+        sandboxes.set("box-2", { ...second, labels: {} });
+        sandboxes.set("twin", { ...second, labels: {} });
         assert.deepStrictEqual(yield* deleteOf("vm-2"), ["not-certain", []]);
       }).pipe(Effect.provide(layer));
     },

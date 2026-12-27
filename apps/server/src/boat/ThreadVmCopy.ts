@@ -114,7 +114,7 @@ export const make = Effect.fn("ThreadVmCopy.make")(function* (request: ThreadVmR
   const path = yield* Path.Path;
   const random = yield* SecureRandom.SecureRandom;
   const threads = yield* ThreadManagement.ThreadManagementService;
-  const { findCheckout, findThread } = yield* makeThreadVmThreads;
+  const { findCheckout, listThreads } = yield* makeThreadVmThreads;
   const packWork = yield* ThreadWorkPack.make;
   const context = yield* Effect.context<FileSystem.FileSystem | Path.Path>();
   const { stateDir } = yield* ServerConfig.ServerConfig;
@@ -226,7 +226,7 @@ export const make = Effect.fn("ThreadVmCopy.make")(function* (request: ThreadVmR
   /** Returns the thread, or null when the VM has none. */
   const writeCopy = Effect.fn("ThreadVmCopy.write")(function* (startedAt: number) {
     yield* fs.makeDirectory(folder, { recursive: true, mode: 0o700 });
-    const { id } = (yield* findThread).thread ?? {};
+    const { id } = (yield* listThreads)[0] ?? {};
     const manifest = { ...base, isLast: true, failure: null };
     if (id === undefined) {
       const writtenAt = yield* DateTime.now;
@@ -235,7 +235,7 @@ export const make = Effect.fn("ThreadVmCopy.make")(function* (request: ThreadVmR
     }
     // Before every read, so an event that comes during them counts as one after the copy.
     const sequence = yield* threads.getThreadEventSequence(id);
-    const { thread, others } = yield* findThread;
+    const [thread, ...others] = yield* listThreads;
     if (thread?.id !== id) return yield* new ThreadGoneError();
     const writtenAt = yield* DateTime.now;
     const conversation =
@@ -264,7 +264,7 @@ export const make = Effect.fn("ThreadVmCopy.make")(function* (request: ThreadVmR
       missing: [
         ...LEFT_ON_VM,
         ...(conversation.isWhole ? [] : ["earlier-turns"]),
-        ...(others > 0 ? [OTHER_THREADS] : []),
+        ...(others.length > 0 ? [OTHER_THREADS] : []),
       ],
       // `addWork` replaces it, unless the VM ends first.
       work: ThreadWorkPack.unreadableWork("not-finished").work,
@@ -344,13 +344,13 @@ export const make = Effect.fn("ThreadVmCopy.make")(function* (request: ThreadVmR
   const check = Effect.gen(function* () {
     const manifest = written;
     if (!manifest?.isLast) return;
-    const { thread, others } = yield* findThread;
+    const [thread, ...others] = yield* listThreads;
     if (thread?.id !== manifest.thread?.id) return yield* mark();
     if (thread === undefined || manifest.thread === null) return;
     if ((yield* threads.getThreadEventSequence(thread.id)) > manifest.thread.sequence) {
       return yield* mark();
     }
-    if (others > 0 && !manifest.missing.includes(OTHER_THREADS)) {
+    if (others.length > 0 && !manifest.missing.includes(OTHER_THREADS)) {
       yield* writeManifest({ ...manifest, missing: [...manifest.missing, OTHER_THREADS] });
     }
   }).pipe(

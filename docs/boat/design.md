@@ -873,22 +873,28 @@ Decided:
   other threads on it. Deleting one of those is an ordinary delete on the VM.
 - T3 never deletes a sandbox that could be something else. When it is not sure, the VM stays in the
   user's Boat account and the thread still goes from T3.
-- Boat lets an API key delete only the sandboxes it created. A VM that another key started stays too, and
-  T3 says so.
+- A key with the actions that T3 asks for can delete only the sandboxes it created. A VM that another key
+  started stays too, and T3 says so.
 - Boat's delete comes first. If it fails, nothing has changed and the user can try again.
 - Before that the app says what exists only on the VM. For a VM that sleeps, the copy has it. One that
   runs is asked. If neither can tell, the app says that.
 
 Proposed:
 
-- Each VM starts with a variable whose name is a hash of its environment id. Boat lists the names, and a VM
-  cannot change them, unlike its labels. T3 looks for that name in all sandboxes of the account and
-  deletes the VM only if exactly one has it. A fork that the user makes by hand does not get it.
+- Each VM starts with a variable whose name is a hash of its environment id. Boat lists the names, and the
+  key on a VM cannot change them, unlike the VM's labels. A copy that the user makes by hand has that
+  variable too, but not the labels. So T3 deletes the one sandbox that has the variable, the role of a
+  thread and this environment's label. When a sandbox has only the variable, or two have all of it, T3
+  is not sure.
 - A VM from before that variable goes only if it has T3's request variable and the role of a thread, and
   no other sandbox claims its environment id.
 - A delete ends a start, a delivery or a wake that is under way on that server. It waits for a fork that
   Boat is just making, and then deletes that VM. If Boat's answer to the fork gets lost, the server
-  deletes the VM once Boat's list has it, for 30 days.
+  deletes the VM once Boat's list has it, for at least 30 days.
+- A crash of the server between Boat's answer and the note that follows can start a thread again that was
+  not sent yet. That is one unwanted run in a very short window, and the user can delete it again.
+- An app from before this deletes a thread through the server without saying that its VM goes. The server
+  then keeps the VM and its other threads.
 - After that no server of the user's shows, wakes or changes the VM, also when Boat still has it. Each
   one needs a call for that, because they do not know of each other. One that was off at the time shows
   its copy until the user deletes the thread again.
@@ -899,7 +905,8 @@ Proposed:
   the client.
 - What T3 keeps about cloud threads on the user's disk ends as follows:
   - The copy and the work with it end when the user deletes the thread, and never on their own.
-  - The note about a deleted thread ends once Boat's list no longer has the VM.
+  - The note about a deleted thread ends after 30 days, once Boat's list no longer has the VM. One list
+    without it proves nothing, because the key can belong to another account for a while.
   - The message of a send and its attachments end when the VM has the thread, a day after the user took
     the message back, or with the thread. What is left recognises a repeated call for 30 days.
   - A send that failed waits for the user. One that this version cannot read goes after 30 days, because
@@ -919,7 +926,8 @@ Proposed:
   fetch at every stop would cost time just when the VM must stop.
 - Nothing changes in the VM's checkout, and none of its hooks or filters run. A file that a filter
   converts stays on the VM, because its raw content could be a secret that git-crypt was to hide.
-  Ignored files never travel, so an `.env` stays there.
+  Ignored files never travel, so an `.env` stays there. The summary names them, and the app shows that
+  quietly, because almost every VM has some.
 - Only the checkout of the VM's thread travels. Other branches, stashes, submodules, changes in other
   worktrees and staged versions of files that changed again stay there, and the summary names them. It
   does not know of repositories that the agent cloned elsewhere on the VM.
@@ -1025,8 +1033,9 @@ question pending across a sleep.
 - A key limited to one environment listed, forked, labelled, stopped, resumed and deleted VMs in
   that environment. It was refused on a sandbox in the default environment, and it could not
   delete a sandbox it had not created.
-- A fork has the names of the variables from its own call only, and none from its source. The list
-  shows the names of a new sandbox at once, also while it is provisioning.
+- A fork whose call has variables gets only those. A fork without any gets all of its source, and
+  T3 always passes some. A fork never gets the labels of its source. The list shows the names of a new
+  sandbox at once, also while it is provisioning, and `[]` for one without variables.
 - Boat answers a delete with an operation in the state `pending`. The VM was gone from the list 4
   seconds later.
 - A VM in a new environment had no Claude sign-in, no Codex sign-in, no GitHub token and no Boat

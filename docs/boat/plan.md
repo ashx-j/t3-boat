@@ -251,20 +251,27 @@ that never paired with the VM. design.md has the decisions under "Finished threa
   - [ ] The app. Only with a server that has the capability `boatThreadDelete`.
     - This is for the thread that the VM was made for, which is the one in `sends` or `copies` or in the
       `threadId` of `boat.readThreadLosses`. Another thread on the VM gets an ordinary delete there.
-    - A VM that runs answers `boat.readThreadLosses` with `otherThreads` and `work`, within about 15
-      seconds. `threadId` null or `work` null means that T3 cannot tell. The VM needs the capability too.
+    - A VM that runs answers `boat.readThreadLosses({ threadId })` with `otherThreads` and `work`, within
+      about 15 seconds. `otherThreads` counts the ones besides the thread that was asked for. `threadId`
+      null or `work` null means that T3 cannot tell. The VM needs the capability too.
+    - `leftOut` has the reason `ignored` for what Git ignores in the checkout. Almost every VM has some, such
+      as `node_modules/`, so show it as a quiet second line and not as a warning.
+    - T3 goes by GitHub as the VM saw it last. Say "not on GitHub as of the VM's last fetch", because
+      somebody can have deleted a branch there since.
     - For a VM that sleeps, `missing` and `work` of the copy say it. They are the last state only with
       `freshness` `current`. Without a copy T3 cannot tell.
     - Ask one server for `boat.deleteThread`. Prefer the one that has the thread in `sends`, then one
       whose `boat.readThreadVms` lists the VM, because a server with another Boat account answers
-      `not-found`. Then call `boat.deleteThreadCopy` on all others. It does nothing to the VM.
-    - It also works for a thread that is not sent yet, and ends its start.
+      `not-found`. Then call `boat.deleteThreadCopy` with `forgetsVm: true` on all others. It does nothing
+      to the VM. Without `forgetsVm` it drops only this thread's copy, for any other thread on the VM.
+    - It also works for a thread that is not sent yet, and ends its start. That can take a minute while Boat
+      makes the VM.
     - With `vm` `kept` the thread is gone from T3 and the VM is still in the Boat account. `keptBecause`
       is `key-not-allowed` or `not-certain`. Link to https://boat.dev/dashboard?tab=sandboxes, because
       Boat has no page for a single sandbox.
     - After an error with the reason `boat` nothing has changed, and `problem` says why. When a missing or
-      refused key is the reason, offer to delete the thread in T3 only, with `boat.deleteThreadCopy` on
-      every server. `other-thread` means that the VM belongs to another thread. `not-saved` is worth
+      refused key is the reason, offer to delete the thread in T3 only, with `boat.deleteThreadCopy`
+      and `forgetsVm` on every server. `other-thread` means that the VM belongs to another thread. `not-saved` is worth
       another try.
     - The app drops its own saved sign-in for the VM.
     - A VM that no message is for goes with `boat.deleteThread` too, with the VM's id and the thread id of

@@ -97,7 +97,6 @@ const layerLocalWork = Layer.effect(
 const fakeVms = Effect.gen(function* () {
   const calls = yield* Queue.unbounded<"start" | "sign in">();
   const removals = yield* Queue.unbounded<EnvironmentId>();
-  const forgotten = new Array<readonly [EnvironmentId, boolean | undefined]>();
   const server = (
     outcome: Outcome,
     {
@@ -130,13 +129,12 @@ const fakeVms = Effect.gen(function* () {
           ready: () => Effect.andThen(Queue.offer(calls, "start"), ready),
           signIn: () => Effect.andThen(Queue.offer(calls, "sign in"), outcome),
           remove: (environmentId) => Effect.andThen(Queue.offer(removals, environmentId), removed),
-          forget: (environmentId, options) =>
-            Effect.sync(() => void forgotten.push([environmentId, options?.isVmDeleted])),
+          forget: () => Effect.void,
         }),
       ),
       Layer.provide(layerLocalWork),
     );
-  return { calls, forgotten, removals, server };
+  return { calls, removals, server };
 });
 
 const awaitSend = (phase: BoatThreadSend["state"]["phase"]) =>
@@ -301,7 +299,7 @@ it.effect("ends a send with its thread, and never starts that thread again", () 
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
     yield* saveNotes;
-    const { calls, forgotten, server } = yield* fakeVms;
+    const { calls, server } = yield* fakeVms;
     const thread = { environmentId: ENVIRONMENT, threadId: THREAD };
     yield* Effect.gen(function* () {
       const sends = yield* BoatThreadSends.BoatThreadSends;
@@ -309,9 +307,7 @@ it.effect("ends a send with its thread, and never starts that thread again", () 
       yield* Queue.take(calls);
       assert.strictEqual(yield* Effect.flip(sends.end(thread, Effect.fail("away"))), "away");
       assert.strictEqual(yield* Queue.take(calls), "start");
-      yield* sends.end(thread, Effect.succeed({ isVmDeleted: true }));
-      // Another of the user's machines deleted it, and the app tells them all.
-      yield* sends.end(thread, Effect.succeed({ isVmDeleted: false }));
+      yield* sends.end(thread, Effect.void);
       assert.deepStrictEqual(yield* fs.readDirectory(yield* folder), ["send.json"]);
       const note = yield* fs.readFileString(`${yield* folder}/send.json`);
       assert.notInclude(note, "Read the notes");
@@ -320,8 +316,6 @@ it.effect("ends a send with its thread, and never starts that thread again", () 
     }).pipe(Effect.provide(server(Effect.never)));
     yield* Effect.gen(function* () {
       const sends = yield* BoatThreadSends.BoatThreadSends;
-      assert.strictEqual(yield* sends.threadOf(ENVIRONMENT), THREAD);
-      assert.deepStrictEqual(forgotten, [[ENVIRONMENT, true]]);
       assert.strictEqual(yield* reasonOf(sends.send(input("Edited"))), "may-be-sent");
     }).pipe(Effect.provide(server(Effect.never)));
     assert.deepStrictEqual(yield* Queue.clear(calls), []);

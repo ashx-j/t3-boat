@@ -167,7 +167,7 @@ export const make = Effect.gen(function* () {
       (folder) =>
         filtersOff(folder).pipe(
           Effect.flatMap((off) => git.readStatus(folder, [...git.readsFiles(scratch), ...off])),
-          Effect.map(({ ignoredFiles: _ignored, ...status }) =>
+          Effect.map(({ ignoredFiles: _files, ignoredFolders: _folders, ...status }) =>
             Object.values(status).some((paths) => paths.length > 0),
           ),
           Effect.orElseSucceed(() => true),
@@ -253,11 +253,15 @@ export const make = Effect.gen(function* () {
     const hasChanges =
       uncommitted !== null && (yield* treeOf(uncommitted)) !== (yield* treeOf(before));
 
+    const detached = (yield* git.readWorktrees(checkout)).flatMap((worktree) =>
+      worktree.branch === null && !/^0*$/.test(worktree.head ?? "") ? [worktree.head!] : [],
+    );
     const branches = Number(
       yield* find(checkout, [
         "rev-list",
         "--count",
         "--branches",
+        ...detached,
         "--not",
         head,
         ...(start === null ? [] : [start]),
@@ -277,6 +281,7 @@ export const make = Effect.gen(function* () {
         ["filter", chosen?.filter],
         ["staged", status.staged],
         ["other-worktrees", yield* findOtherWork(checkout, scratch)],
+        ["ignored", [...status.ignoredFiles, ...status.ignoredFolders]],
       ] as const
     ).flatMap(([reason, paths = []]): ReadonlyArray<LeftOut> =>
       paths.length === 0
