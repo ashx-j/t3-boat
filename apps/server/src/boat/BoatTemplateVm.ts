@@ -195,6 +195,8 @@ export class BoatTemplateVm extends Context.Service<
     readonly setAgentSource: (
       input: BoatSetAgentSourceInput,
     ) => Effect.Effect<void, BoatThreadVmError>;
+    /** For a user who removed the Boat key. Boat cannot be asked then, so the label stays. */
+    readonly endAgentSource: Effect.Effect<void>;
   }
 >()("t3/boat/BoatTemplateVm") {}
 
@@ -280,27 +282,6 @@ const make = Effect.gen(function* () {
   const withdrawConsent = Effect.andThen(
     consent.withdraw,
     Effect.suspend(() => (lastSource === environmentId ? rememberSource(null) : Effect.void)),
-  );
-
-  // Another key in its place never leaves the field empty, so only a removal ends the sharing here.
-  const settingsChanges = yield* settings.subscribeChanges;
-  yield* Stream.concat(
-    Stream.succeed(yield* readKey),
-    Stream.map(settingsChanges, ({ boat }) => boat.apiKey),
-  ).pipe(
-    Stream.map((key) => key === ""),
-    Stream.changes,
-    Stream.drop(1),
-    Stream.filter((isRemoved) => isRemoved),
-    Stream.runForEach(() =>
-      withdrawConsent.pipe(
-        sourceTurn.withPermit,
-        Effect.catch((cause) =>
-          Effect.logWarning("Could not end the sharing of agent files", { cause }),
-        ),
-      ),
-    ),
-    Effect.forkIn(scope),
   );
 
   /** The source that counts, and why this server no longer is it. Call it in a `sourceTurn`. */
@@ -781,6 +762,12 @@ const make = Effect.gen(function* () {
         : Effect.succeed(lastSource),
     ),
     setAgentSource,
+    endAgentSource: withdrawConsent.pipe(
+      sourceTurn.withPermit,
+      Effect.catch((cause) =>
+        Effect.logWarning("Could not end the sharing of agent files", { cause }),
+      ),
+    ),
   });
 });
 

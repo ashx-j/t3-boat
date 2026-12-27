@@ -372,7 +372,8 @@ it.effect("keeps the old template when the setup commands broke the new one", ()
 it.effect("is the source of the agent files only while its own user wants that", () => {
   const boat = withBoat({ current: { labels: template({ "t3.agent-source": SERVER }) } });
   return Effect.gen(function* () {
-    const { agentSource, read, setAgentSource } = yield* BoatTemplateVm.BoatTemplateVm;
+    const { agentSource, endAgentSource, read, setAgentSource } =
+      yield* BoatTemplateVm.BoatTemplateVm;
     const { updateSettings } = yield* ServerSettings.ServerSettingsService;
     // Everybody with access to the Boat account can set the label.
     assert.isNull(yield* agentSource);
@@ -384,6 +385,12 @@ it.effect("is the source of the agent files only while its own user wants that",
     yield* updateSettings({ boat: { apiKey: "boat_key" } });
     assert.isNull(yield* agentSource);
     assert.include(yield* read, { agentSourceEnded: "key-changed" });
+
+    // The user removed the key. The label stays, and the same key does not make it count again.
+    yield* setAgentSource({ enabled: true });
+    yield* endAgentSource;
+    assert.isNull(yield* agentSource);
+    assert.notProperty(yield* read, "agentSourceEnded");
 
     // Another server became the source while this one was off, and somebody set the label back.
     yield* setAgentSource({ enabled: true });

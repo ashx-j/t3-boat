@@ -48,14 +48,15 @@ async function pair({ environmentId, hostId }: ThreadVmHost, repairs: boolean) {
       );
 }
 
-const pairing = new Map<EnvironmentId, ReturnType<typeof pair>>();
+const pairing = new Map<string, ReturnType<typeof pair>>();
 
 /** Pairs this client with a VM through the machine that started it, once at a time. */
 function pairWithThreadVm(vm: ThreadVmHost, repairs = false) {
-  const running = pairing.get(vm.environmentId);
+  const key = `${repairs}:${vm.environmentId}`;
+  const running = pairing.get(key);
   if (running !== undefined) return running;
-  const next = pair(vm, repairs).finally(() => pairing.delete(vm.environmentId));
-  pairing.set(vm.environmentId, next);
+  const next = pair(vm, repairs).finally(() => pairing.delete(key));
+  pairing.set(key, next);
   return next;
 }
 

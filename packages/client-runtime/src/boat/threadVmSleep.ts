@@ -162,11 +162,12 @@ export const layer = (visible: Stream.Stream<boolean>) =>
           }
           return power;
         }),
-        wake: Effect.fn("ThreadVmSleep.wake")(function* (environmentId) {
+        wake: Effect.fn("ThreadVmSleep.wake")(function* (environmentId, evenFailed) {
           let failure: MachineSleepError | null = null;
           for (const host of yield* hostsToWakeWith) {
             const result = yield* runEnvironmentRpcCommand(host, WS_METHODS.boatWakeThreadVm, {
               environmentId,
+              repairs: evenFailed,
             }).pipe(
               Effect.provideService(EnvironmentRegistry.EnvironmentRegistry, registry),
               Effect.provideService(EnvironmentSessions.EnvironmentSessions, sessions),

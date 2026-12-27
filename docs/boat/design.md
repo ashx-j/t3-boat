@@ -307,7 +307,8 @@ Decided:
   once another machine became the source, even if the label names this one again by the time this one
   looks. A random value for each agreement, in a second label and in the file, tells those apart. The
   file then keeps the reason, so the page can say why it is off. Removing the key ends the agreement
-  too, without a reason to show, so the same key later does not turn the sharing on again.
+  too, without a reason to show, so the same key later does not turn the sharing on again. That takes a
+  change that someone saves in T3, because a broken `settings.json` looks like a missing key as well.
 - The source hands its files over through exec while a new VM clones the project, and the VM counts as
   ready only after that. A VM that wakes gets newer ones in the background, so the wake does not wait.
 - **Every agent on a VM can read everything that was handed over, MCP secrets included.** The page
@@ -1155,6 +1156,8 @@ Measured on 2026-12-27 with Boat's snapshot calls:
   and never for the list. The error `inventory_too_large` did not appear.
 - A stop took between 11 and 80 seconds. A sandbox is `archived` only after its last save, and its
   newest snapshot can be asked for right after that.
+- A key with `sandbox.delete-own` cannot delete what an earlier key of the same account made. After
+  another key, the old template and VMs therefore stay until the user deletes them in Boat.
 - A key without `snapshot.read` gets 403 with the code `api_key_action_forbidden`.
 - `GET /sandboxes/{id}/stops/{stopId}` works with `sandbox.read`. It has the time of the request, which
   is null in the same stop of `GET /sandboxes/{id}`. One stop took 24 seconds from the request to the

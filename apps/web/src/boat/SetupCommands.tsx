@@ -9,7 +9,7 @@ import { useSearchableSetting } from "../components/settings/settingsSearch";
 import { Textarea } from "../components/ui/textarea";
 import type { EnvironmentPresentation } from "../state/environments";
 import { serverEnvironment } from "../state/server";
-import { useEnvironmentScope } from "../state/session";
+import { useEnvironmentScope, useEnvironmentScopeDenied } from "../state/session";
 import { useAtomCommand } from "../state/use-atom-command";
 import { makeLatestSave } from "./latestSave";
 
@@ -23,7 +23,8 @@ export function useSetupCommands({ environmentId, label, serverConfig }: Environ
   const canWrite = useEnvironmentScope(environmentId, AuthSettingsWriteScope);
   // The commands run next to the user's sign-ins, so they need the right to run agents too.
   const canOperate = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
-  const isPermitted = canWrite && canOperate;
+  const isWriteDenied = useEnvironmentScopeDenied(environmentId, AuthSettingsWriteScope);
+  const isOperateDenied = useEnvironmentScopeDenied(environmentId, AuthOrchestrationOperateScope);
   const updateSettings = useAtomCommand(serverEnvironment.updateSettings, {
     reportFailure: false,
   });
@@ -57,11 +58,13 @@ export function useSetupCommands({ environmentId, label, serverConfig }: Environ
     setDraft,
     save,
     failed,
-    lacksPermission: isPermitted
-      ? null
-      : gt`This connection lacks permission to change this on ${{ machine: label }}.`,
+    lacksPermission:
+      isWriteDenied || isOperateDenied
+        ? gt`This connection lacks permission to change this on ${{ machine: label }}.`
+        : null,
     editable:
-      isPermitted &&
+      canWrite &&
+      canOperate &&
       !MANAGED_PATHS.some((path) => isManagedSettingPath(serverConfig?.managedPolicy, path)),
   };
 }

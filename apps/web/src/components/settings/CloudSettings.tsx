@@ -37,7 +37,7 @@ import { boatEnvironment, refreshBoatAccount } from "../../state/boat";
 import type { EnvironmentPresentation } from "../../state/environments";
 import { useEnvironmentQuery } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
-import { useEnvironmentScope } from "../../state/session";
+import { useEnvironmentScope, useEnvironmentScopeDenied } from "../../state/session";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { CommandBlock } from "../CommandBlock";
 import {
@@ -426,6 +426,7 @@ function BoatKeyRow({
   const canWriteSettings = useEnvironmentScope(environmentId, AuthSettingsWriteScope);
   const canManageProviders = useEnvironmentScope(environmentId, AuthProvidersManageScope);
   const canWrite = canWriteSettings && canManageProviders;
+  const isDenied = useEnvironmentScopeDenied(environmentId, AuthProvidersManageScope);
   const checkKey = useAtomCommand(boatEnvironment.checkKey, { reportFailure: false });
   const updateSettings = useAtomCommand(serverEnvironment.updateSettings, {
     reportFailure: false,
@@ -451,9 +452,9 @@ function BoatKeyRow({
     draft.trim() !== "" && apiKey === undefined
       ? (source?.invalidReferenceMessage ?? gt`A Boat API key starts with boat_.`)
       : null;
-  const lacksPermission = canWrite
-    ? undefined
-    : gt`This connection lacks permission to change this on ${{ machine: label }}.`;
+  const lacksPermission = isDenied
+    ? gt`This connection lacks permission to change this on ${{ machine: label }}.`
+    : undefined;
   const saveFailed = gt`Couldn’t save this change. Check your connection and try again.`;
 
   const write = async (value: SettingsSecretValue) => {

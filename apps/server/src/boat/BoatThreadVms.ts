@@ -144,11 +144,7 @@ export class BoatThreadVms extends Context.Service<
     /** Every thread VM on the account. Asks Boat only, so it wakes none. */
     readonly read: Effect.Effect<BoatReadThreadVmsResult, BoatThreadVmError>;
     /** Returns once T3 Code answers on the VM. Calls for one VM join. */
-    readonly wake: (
-      input: BoatWakeThreadVmInput,
-      /** False unless a user asked for it, because a repair loses what came after Boat's snapshot. */
-      repairs?: boolean,
-    ) => Effect.Effect<void, BoatThreadVmError>;
+    readonly wake: (input: BoatWakeThreadVmInput) => Effect.Effect<void, BoatThreadVmError>;
     /** What the last answer to `read` listed. Null before the first. */
     readonly onBoat: Stream.Stream<ThreadVmsOnBoat | null>;
     /**
@@ -328,7 +324,8 @@ const make = Effect.gen(function* () {
     );
 
   const vms = yield* SubscriptionRef.make<ReadonlyMap<EnvironmentId, BoatThreadVm>>(new Map());
-  const wakes = new Map<EnvironmentId, Fiber.Fiber<void, BoatThreadVmError>>();
+  /** Apart for a wake that may repair, which must not get the failure of one that may not. */
+  const wakes = new Map<string, Fiber.Fiber<void, BoatThreadVmError>>();
   const branches = new Map<EnvironmentId, string | null>();
 
   const onBoat = yield* SubscriptionRef.make<ThreadVmsOnBoat | null>(null);
@@ -893,19 +890,20 @@ const make = Effect.gen(function* () {
     return yield* withVm(environmentId, create, repairs);
   });
 
-  const wake = Effect.fn("BoatThreadVms.wake")(function* (
-    { environmentId }: BoatWakeThreadVmInput,
+  const wake = Effect.fn("BoatThreadVms.wake")(function* ({
+    environmentId,
     repairs = true,
-  ) {
-    const running = wakes.get(environmentId);
+  }: BoatWakeThreadVmInput) {
+    const key = `${repairs}:${environmentId}`;
+    const running = wakes.get(key);
     if (running !== undefined) return yield* Fiber.join(running);
     const fiber = yield* withVm(environmentId, () => Effect.void, repairs).pipe(
       // For the readers of `onBoat`, which else hear of the wake minutes later.
       Effect.tap(() => Effect.forkIn(Effect.ignore(list), scope)),
-      Effect.ensuring(Effect.sync(() => wakes.delete(environmentId))),
+      Effect.ensuring(Effect.sync(() => wakes.delete(key))),
       Effect.forkIn(scope),
     );
-    wakes.set(environmentId, fiber);
+    wakes.set(key, fiber);
     return yield* Fiber.join(fiber);
   });
 

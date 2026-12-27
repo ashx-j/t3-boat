@@ -6,6 +6,7 @@ import type { BoatThreadVm } from "@t3tools/contracts/boat";
 import * as ConfigProvider from "effect/ConfigProvider";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
@@ -266,6 +267,7 @@ const fakeBoat = (options: {
           agentSource: Effect.succeed(null),
           lastAgentSource: Effect.succeed(null),
           setAgentSource: () => Effect.void,
+          endAgentSource: Effect.void,
           find: Effect.succeed({
             sandboxId: "box-template",
             environment: options.environment ?? "base",
@@ -722,8 +724,17 @@ it.layer(layerProject)("BoatThreadVms", (it) => {
       assert.strictEqual(calls.lists, 1);
       assert.deepStrictEqual(calls.resumes, []);
       // It failed after a look at the list, and a repair of it takes a user.
-      yield* Effect.flip(within(1, wake({ environmentId: vm("vm-4") }, false)));
+      const failed = { environmentId: vm("vm-4") };
+      yield* Effect.flip(within(1, wake({ ...failed, repairs: false })));
       assert.deepStrictEqual(calls.resumes, []);
+      const [refused, repaired] = yield* within(
+        2,
+        Effect.all([Effect.exit(wake({ ...failed, repairs: false })), Effect.exit(wake(failed))], {
+          concurrency: 2,
+        }),
+      );
+      assert.isTrue(Exit.isFailure(refused) && Exit.isSuccess(repaired));
+      assert.lengthOf(calls.resumes, 1);
       const lost = yield* Effect.flip(within(1, wake({ environmentId: vm("vm-2") })));
       assert.deepStrictEqual(lost.failure, { reason: "vm-failed" });
     }).pipe(Effect.provide(layer));
