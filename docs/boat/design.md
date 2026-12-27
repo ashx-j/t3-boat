@@ -771,8 +771,8 @@ Proposed:
 - A client can lose its pairing, because a stop that goes wrong loses what the VM wrote last. When the VM
   refuses the sign-in, the client pairs again through the machine that started it, once, and the messages
   that wait stay. If that does not help, the next wake by the user tries again. A session that someone
-  revoked is not renewed. Pairing wakes a VM that is off and repairs a broken one, so the client pairs
-  only when Boat says that the VM is on. If no machine could pair, the client tries again once one connects.
+  revoked is not renewed. Pairing wakes a VM that is off, so the client pairs only when Boat says that
+  the VM is on. If no machine could pair, the client tries again once one connects.
 - The client reconnects as soon as it knows the VM is ready. Left alone, the app waits longer
   between tries the longer a machine is away, and it reconnected 4.5 minutes after a VM was ready.
 - A cloud machine gets a fixed display name, because its hostname changes on a cold wake.

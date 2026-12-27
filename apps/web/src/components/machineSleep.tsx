@@ -153,6 +153,7 @@ export function useMachineSleepBanner(
     };
   }
   const failed = power === "failed";
+  const warning = failed ? gt`Waking it can lose its latest work.` : null;
   const isResting = !failed && power !== "unknown" && problem === null;
   if (isResting && notice === null) return null;
   return {
@@ -163,8 +164,7 @@ export function useMachineSleepBanner(
       : power === "unknown"
         ? gt`${{ machine }} is not connected`
         : gt`${{ machine }} is asleep`,
-    description:
-      problem?.(messages) ?? (failed ? gt`Waking it can lose its latest work.` : undefined),
+    description: [problem?.(messages), warning].filter(Boolean).join(" ") || undefined,
     ...(isResting ? notice : {}),
     actions: (
       <Button

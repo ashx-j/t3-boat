@@ -2546,10 +2546,16 @@ export const layerServerConfigWsRpc = (options: {
                 )
               : undefined;
             const nextPatch = { ...patch, ...(deviceHosts ? { deviceHosts } : {}) };
-            const settings = yield* providerInstanceMutation === undefined
-              ? serverSettings.updateSettings(nextPatch)
-              : serverSettings.updateProviderInstance(providerInstanceMutation, nextPatch);
-            if (patch.boat?.apiKey === "") yield* boatTemplateVm.endAgentSource;
+            const save =
+              providerInstanceMutation === undefined
+                ? serverSettings.updateSettings(nextPatch)
+                : serverSettings.updateProviderInstance(providerInstanceMutation, nextPatch);
+            const settings = yield* patch.boat?.apiKey === ""
+              ? save.pipe(
+                  Effect.tap(() => boatTemplateVm.endAgentSource),
+                  Effect.uninterruptible,
+                )
+              : save;
             const redacted = ServerSettings.redactServerSettingsForClient(settings, settingsClient);
             return sparseResult === true &&
               settingsDefaultsDigest === SERVER_SETTINGS_DEFAULTS_DIGEST
