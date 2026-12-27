@@ -5562,7 +5562,6 @@
   "f903dbd4dbde82a2": "Nicht auf GitHub",
   "0032a49ba81ecfa4": "Nur auf dem Cloud-Rechner, Stand seines letzten Git-Fetch",
   "add6d95dd9172c51": "T3 Code kann aus den Commits und Änderungen einen Branch machen, sobald der Cloud-Rechner schläft.",
-  "42938be0f6e3f467": "Arbeit eines gelöschten Threads",
   "373279306f2c7867": "T3 Code kann nicht feststellen, was sonst noch nur dort ist.",
   "14d4971e0bbffafe": "T3 Code kann nicht feststellen, was nur auf dem Cloud-Rechner ist.",
   "10c8833c8e3784b7": "Der Cloud-Rechner hat möglicherweise Arbeit, die nicht auf GitHub ist",

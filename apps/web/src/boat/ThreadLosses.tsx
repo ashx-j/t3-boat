@@ -35,7 +35,6 @@ import {
   copyAskedAtAtom,
   isConnectedAtom,
   isThreadGoneAtom,
-  keptCopyAtom,
   lostThreadsAtom,
   threadSends,
 } from "./threadSends";
@@ -83,15 +82,8 @@ const lossesAtom = Atom.family((threadKey: string) => {
       return lossesOfCopy(copy, seen, Date.now());
     };
     if (!get(isConnectedAtom(environmentId))) return readCopy();
-    const kept = get(keptCopyAtom(environmentId));
-    const deletedWorkOf =
-      kept !== null && kept.threadId !== threadId && threadWorkAction(kept) === "branch"
-        ? kept.threadId
-        : null;
-    const ofVm = (answer: Parameters<typeof lossesOfVm>[0]) => ({
-      ...lossesOfVm(answer, others, isLost ? readCopy() : null),
-      deletedWorkOf,
-    });
+    const ofVm = (answer: Parameters<typeof lossesOfVm>[0]) =>
+      lossesOfVm(answer, others, isLost ? readCopy() : null);
     const config = get(serverEnvironment.configValueAtom(environmentId));
     if (config?.environment.capabilities.boatThreadDelete !== true) return ofVm(null);
     const answer = get(boatEnvironment.threadLosses({ environmentId, input: { threadId } }));
@@ -135,7 +127,6 @@ export function ThreadLosses({ threadRef }: { readonly threadRef: ScopedThreadRe
   const isOnVm = useAtomValue(isConnectedAtom(environmentId)) && !isGone;
   const copy = useAtomValue(threadSends.copyAtom(environmentId), (copied) => copied?.copy ?? null);
   const branch = useBranch(copy);
-  const kept = useAtomValue(keptCopyAtom(environmentId));
   if (losses === null) {
     return (
       <p role="status" className="flex items-center gap-2 text-muted-foreground text-sm">
@@ -144,7 +135,7 @@ export function ThreadLosses({ threadRef }: { readonly threadRef: ScopedThreadRe
       </p>
     );
   }
-  const { deletedWorkOf = null, isUncertain, work } = losses;
+  const { isUncertain, work } = losses;
   const amount = workLossText(losses, m);
   const others = otherLossTexts(losses, m);
   const ignored = work && ignoredFilesText(work, m);
@@ -153,9 +144,7 @@ export function ThreadLosses({ threadRef }: { readonly threadRef: ScopedThreadRe
       ? copy
       : null;
   const savedIn = branchCopy && branch && hasAllWork(branch, branchCopy) ? branch.branch : null;
-  const deletedWork = deletedWorkOf !== null && kept?.work ? { copy: kept, work: kept.work } : null;
-  const isEmpty = amount === null && others.length === 0 && ignored === null;
-  if (isEmpty && !isUncertain && deletedWork === null) return null;
+  if (amount === null && others.length === 0 && !isUncertain && ignored === null) return null;
   const heading = (
     <h3 className="font-medium text-muted-foreground text-xs">
       {isGone && amount !== null ? (
@@ -192,14 +181,6 @@ export function ThreadLosses({ threadRef }: { readonly threadRef: ScopedThreadRe
         <p className="text-muted-foreground text-xs">
           <T>T3 Code can make a branch of the commits and changes once the cloud machine sleeps.</T>
         </p>
-      ) : null}
-      {deletedWork ? (
-        <div className="flex items-center gap-2">
-          <span className="min-w-0 truncate">
-            <T>Work of a deleted thread</T>
-          </span>
-          <BranchButton {...deletedWork} isOutlined />
-        </div>
       ) : null}
       {isUncertain ? (
         <p className="text-warning-foreground">

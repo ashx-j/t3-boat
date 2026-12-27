@@ -32,7 +32,6 @@ import {
   confirmVmDelete,
   deleteCopiesAfterVm,
   deletesVm,
-  isLastOnVm,
   deleteThreadCopies,
   deleteWithVm,
   forgetThreadVm,
@@ -615,15 +614,16 @@ export function useThreadActions() {
   const deleteThreadAndVm = async (
     target: ScopedThreadRef,
     title: string | null,
-    { asksAlways, isLast }: { readonly asksAlways: boolean; readonly isLast: boolean },
+    isOne: boolean,
   ) => {
     const refusal = await vmDeleteRefusal();
     if (refusal !== null) return refusal;
+    const asksAlways = confirmThreadDelete && isOne;
     const confirmed = await confirmVmDelete(target, { asksAlways, title });
     if (confirmed) {
       await leaveThread(target, () => {
         const onDeleted = () => clearDeletedCloudThread(target);
-        void deleteWithVm(target, { ...confirmed, isLast, title, onDeleted });
+        void deleteWithVm(target, { ...confirmed, title, onDeleted });
         return leaveDeletedThread(target);
       });
     }
@@ -635,19 +635,11 @@ export function useThreadActions() {
     opts: { deletedThreadKeys?: ReadonlySet<string>; knownTitle?: string } = {},
   ) => {
     if (isDeleting(target)) return AsyncResult.success(undefined);
-    const title = readThreadShell(target)?.title ?? opts.knownTitle ?? null;
     if (await deletesVm(target)) {
-      const asksAlways = confirmThreadDelete && opts.deletedThreadKeys === undefined;
-      return deleteThreadAndVm(target, title, { asksAlways, isLast: false });
+      const title = readThreadShell(target)?.title ?? opts.knownTitle ?? null;
+      return deleteThreadAndVm(target, title, opts.deletedThreadKeys === undefined);
     }
     if (isThreadGone(target)) return deleteGoneThread(target);
-    const permissionFailure = threadOperationFailure(target, m);
-    if (permissionFailure) return permissionFailure;
-    const asleep = await awaitSleepingMachine(target.environmentId);
-    if (asleep !== null) return asleep;
-    if (await isLastOnVm(target)) {
-      return deleteThreadAndVm(target, title, { asksAlways: false, isLast: true });
-    }
     const result = await deleteFromMachine(target, opts);
     if (result._tag === "Success" && isOnThreadVm(target.environmentId)) {
       await deleteCopiesAfterVm(target);
@@ -659,6 +651,10 @@ export function useThreadActions() {
     target: ScopedThreadRef,
     opts: { deletedThreadKeys?: ReadonlySet<string> } = {},
   ) => {
+    const permissionFailure = threadOperationFailure(target, m);
+    if (permissionFailure) return permissionFailure;
+    const asleep = await awaitSleepingMachine(target.environmentId);
+    if (asleep !== null) return asleep;
     const liveResolved = resolveThreadTarget(target);
     const archivedThread = liveResolved === null ? readArchivedThreadShell(target) : null;
     const resolved =

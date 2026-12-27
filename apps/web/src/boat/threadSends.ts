@@ -199,11 +199,6 @@ export const copyAskedAtAtom = threadCopies.askedAtAtom;
 /** Which of the user's connected machines have a copy of this VM's thread. */
 export const threadKeptByAtom = threadCopies.keptByAtom;
 
-/** What the user's machines keep of a VM, also of a thread that is deleted here. */
-export const keptCopyAtom = Atom.family((environmentId: EnvironmentId) =>
-  Atom.make((get) => get(threadCopies.copiesAtom).get(environmentId)?.copy ?? null),
-);
-
 /** Read the catalog, a connection or a snapshot here wherever a thread that still starts has to show. */
 export const threadSends = createThreadSendAtoms({
   catalogValueAtom: listedCatalogAtom,

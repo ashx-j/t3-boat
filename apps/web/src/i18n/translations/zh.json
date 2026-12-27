@@ -4491,7 +4491,6 @@
   "f903dbd4dbde82a2": "不在 GitHub 上",
   "0032a49ba81ecfa4": "仅在 Cloud 机器上（以其上次 git fetch 为准）",
   "add6d95dd9172c51": "Cloud 机器休眠后，T3 Code 可以用这些提交和更改创建分支。",
-  "42938be0f6e3f467": "已删除会话的工作",
   "373279306f2c7867": "T3 Code 无法判断还有什么仅存在于那里。",
   "14d4971e0bbffafe": "T3 Code 无法判断哪些内容仅存在于 Cloud 机器上。",
   "10c8833c8e3784b7": "Cloud 机器上可能有 GitHub 上没有的工作",
