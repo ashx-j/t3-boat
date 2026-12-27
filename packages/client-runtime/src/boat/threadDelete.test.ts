@@ -175,7 +175,8 @@ describe("deleting the VM of a cloud thread through the user's machines", () => 
     // No machine is connected, so the delete stops and says so.
     expect(await owns(first, first, null)).toBe(true);
     expect(await owns(second, first, null)).toBe(false);
-    expect(await owns(first, null, null)).toBe(false);
+    expect(await owns(first, null, null)).toBe(true);
+    expect(await owns(second, null, null)).toBe(false);
   });
 });
 
@@ -241,19 +242,25 @@ describe("what goes with a cloud thread", () => {
     },
     {
       given: "a thread that its VM lost",
-      change: {},
+      change: { freshness: "older" },
       seen: { isAwake: true, isLost: true },
       asks: false,
     },
     {
       given: "a thread that its VM lost and whose work came home",
-      change: { work: { ...clean, savedAt: "2026-01-01T02:00:00.000Z" } },
+      change: { freshness: "older", work: { ...clean, savedAt: "2026-01-01T02:00:00.000Z" } },
+      seen: { isLost: true },
+      asks: true,
+    },
+    {
+      given: "a lost thread that came back and went on",
+      change: { work: { ...clean, state: "too-large", commits: 5 } },
       seen: { isLost: true },
       asks: true,
     },
     {
       given: "a thread that its VM lost while it has another one",
-      change: {},
+      change: { freshness: "older" },
       seen: { isLost: true, otherThreads: 1 },
       asks: true,
     },
@@ -268,6 +275,14 @@ describe("what goes with a cloud thread", () => {
   ] as const)("needs a question with $given: $asks", ({ asks, change, ...given }) => {
     const seen = "seen" in given ? { ...unseen, ...given.seen } : unseen;
     expect(hasLosses(lossesOfCopy({ ...copy, ...change }, seen, now))).toBe(asks);
+  });
+
+  it("takes the other threads from a VM that lost one, and that one's work from the copy", () => {
+    const older = { ...copy, freshness: "older", work: saved } as const;
+    const lost = lossesOfCopy(older, { ...unseen, isLost: true }, now);
+    const answer = { threadId: ThreadId.make("archived"), otherThreads: 1, work: clean };
+    expect(lossesOfVm(answer, 0, lost)).toMatchObject({ otherThreads: 1, work: { commits: 3 } });
+    expect(lossesOfVm(null, 0, lost)).toMatchObject({ isUncertain: true, work: { commits: 3 } });
   });
 
   it("names what no branch can save", () => {

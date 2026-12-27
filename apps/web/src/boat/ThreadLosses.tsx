@@ -15,7 +15,6 @@ import {
 } from "@t3tools/client-runtime/boat/thread-work";
 import { parseScopedThreadKey, scopedThreadKey } from "@t3tools/client-runtime/environment";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
-import type { BoatThreadLosses } from "@t3tools/contracts/boat";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { isListedThreadLineage } from "@t3tools/contracts/orchestrationV2";
 import * as Option from "effect/Option";
@@ -67,7 +66,7 @@ const lossesAtom = Atom.family((threadKey: string) => {
     if (isUnsent && copy === null && neverArrived(send)) return NO_LOSSES;
     const others = listedThreads(environmentId).filter(({ id }) => id !== threadId).length;
     const isLost = get(lostThreadsAtom).includes(threadId);
-    if (isLost || !get(isConnectedAtom(environmentId))) {
+    const readCopy = () => {
       const connection = AsyncResult.value(
         get(threadSends.connectionStateAtom(environmentId)),
       ).pipe(Option.getOrNull);
@@ -82,24 +81,22 @@ const lossesAtom = Atom.family((threadKey: string) => {
         askedAt: get(copyAskedAtAtom(environmentId)),
       };
       return lossesOfCopy(copy, seen, Date.now());
-    }
+    };
+    if (!get(isConnectedAtom(environmentId))) return readCopy();
     const kept = get(keptCopyAtom(environmentId));
     const hasDeletedWork =
       kept !== null && kept.threadId !== threadId && threadWorkAction(kept) === "branch";
-    const losses = (answer: BoatThreadLosses | null) => ({
-      ...lossesOfVm(answer, others),
+    const ofVm = (answer: Parameters<typeof lossesOfVm>[0]) => ({
+      ...lossesOfVm(answer, others, isLost ? readCopy() : null),
       hasDeletedWork,
     });
     const config = get(serverEnvironment.configValueAtom(environmentId));
-    if (config?.environment.capabilities.boatThreadDelete !== true) {
-      return losses(null);
-    }
+    if (config?.environment.capabilities.boatThreadDelete !== true) return ofVm(null);
     const answer = get(boatEnvironment.threadLosses({ environmentId, input: { threadId } }));
-    return AsyncResult.isInitial(answer) || answer.waiting
-      ? get(gaveUpAtom(threadKey))
-        ? losses(null)
-        : null
-      : losses(AsyncResult.getOrElse(answer, () => null));
+    if (!AsyncResult.isInitial(answer) && !answer.waiting) {
+      return ofVm(AsyncResult.getOrElse(answer, () => null));
+    }
+    return get(gaveUpAtom(threadKey)) ? ofVm(null) : null;
   });
 });
 
