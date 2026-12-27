@@ -76,6 +76,7 @@ const withBoat = (
   const sandboxes = new Map(Object.entries(existing));
   /** What each reference to a secret store leads to. */
   const secrets = new Map<string, string>();
+  const commandEnvs: Array<Readonly<Record<string, string>> | undefined> = [];
   let created = 0;
   const view = (id: string) => ({
     id,
@@ -106,6 +107,7 @@ const withBoat = (
       } else if (action === "commands" && body.env?.["T3_CHECK_SCRIPT"] !== undefined) {
         answer = { ...installed, stdout: `t3-check:${check()}\n` };
       } else if (action === "commands") {
+        commandEnvs.push(body.env);
         answer = yield* runCommand(body.stdin);
       } else if (request.method === "POST") {
         const newId = `new-${++created}`;
@@ -163,7 +165,7 @@ const withBoat = (
     Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "t3-boat-template-" })),
     Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
   );
-  return { sandboxes, secrets, layer };
+  return { sandboxes, commandEnvs, secrets, layer };
 };
 
 /** The first state with this status that a new subscriber sees. */
@@ -200,6 +202,10 @@ it.effect(
         const { setUp, find } = yield* BoatTemplateVm.BoatTemplateVm;
         yield* setUp();
         yield* Deferred.await(running);
+        assert.strictEqual(
+          boat.commandEnvs[0]?.["T3_RELEASES_URL"],
+          "https://github.com/ashx-j/t3-boat/releases/download",
+        );
         yield* setUp();
         assert.deepEqual((yield* Effect.flip(find)).failure, { reason: "template-outdated" });
         assert.deepEqual(boat.sandboxes.get("new-1")?.labels, {
@@ -433,7 +439,9 @@ const STUBS = {
   claude: "exit 0",
   codex: "exit 0",
   // Answers the check of the release, and downloads an installer that installs the `t3` below.
-  curl: `case "$*" in *http_code*) printf 200 ;; *) echo 'cp "$STUBS/installed-t3" "$HOME/.local/bin/t3"' >"\${@: -1}" ;; esac`,
+  curl: `case "$*" in *http_code*) printf 200 ;; *) cp "$STUBS/installer" "\${@: -1}" ;; esac`,
+  // The real one downloads from upstream, which has no build of this fork, unless it is told where.
+  installer: `[ "$T3CODE_RELEASE_BASE_URL/$T3CODE_VERSION" = "https://example.invalid/releases/${VERSION}" ] && cp "$STUBS/installed-t3" "$HOME/.local/bin/t3"`,
   "installed-t3": `[ -s "$HOME/.config/systemd/user/t3code.service.d/boat.conf" ] && [ -s "$HOME/.t3/service.env" ]`,
   systemctl: `case "$*" in *is-enabled*) echo enabled ;; *Result*) echo "$SERVICE_RESULT" ;; esac`,
   // The start condition waits 20 seconds for Boat's variables.
@@ -483,6 +491,7 @@ it.layer(NodeServices.layer)("setUpTemplate.raw.sh", (it) => {
       T3_VERSION: VERSION,
       T3_CHECKSUMS_URL: "https://example.invalid/checksums",
       T3_INSTALL_URL: "https://example.invalid/install.sh",
+      T3_RELEASES_URL: "https://example.invalid/releases",
     };
     const script = rawAsset("boat/setUpTemplate.raw.sh").replaceAll(
       "/run/ascii-secrets/env.sh",
