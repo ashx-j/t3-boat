@@ -1,3 +1,4 @@
+import * as NodeUtil from "node:util";
 import * as NodeZlib from "node:zlib";
 
 import type { BoatAgentFile, BoatAgentFileLeft, BoatAgentFiles } from "@t3tools/contracts/boat";
@@ -7,7 +8,6 @@ import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import type * as PlatformError from "effect/PlatformError";
 import * as Digest from "effect/crypto/Digest";
-import * as Base64 from "effect/encoding/Base64";
 import * as Hex from "effect/encoding/Hex";
 
 import { hasSecret, isSecretFileName } from "./agentFileSecrets.ts";
@@ -100,6 +100,25 @@ function importsIn(text: string): ReadonlyArray<string> {
 
 const escapeRegExp = (value: string) => value.replaceAll(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
+/**
+ * Replaces a folder on a Windows drive. A text has it with either separator, with a doubled `\` inside
+ * of quotes, or as `/c/Users`, which Git Bash uses. The rest of the path gets the VM's separator.
+ */
+function fitWindowsFolder(folder: string, onVm: string) {
+  const [drive = "", ...names] = folder.split(/[\\/]+/).filter((name) => name !== "");
+  const paths = new RegExp(
+    String.raw`(?<![\w.~})-])(?:${drive}|/${drive.charAt(0)})(\\\\|\\|/)` +
+      names.map(escapeRegExp).join(String.raw`(?:\1|/)`) +
+      String.raw`(?![\w-]|\.\w)((?:(?:\1|/)[^\s\\/"'<>|\x60]*)*)`,
+    "gi",
+  );
+  return (text: string) =>
+    text.replaceAll(
+      paths,
+      (_path, _separator, rest: string) => onVm + rest.replaceAll(/\\+/g, "/"),
+    );
+}
+
 /** Replaces the folders of this machine in a text by the ones of a VM with this home folder. */
 export function toVmPaths({ home, claude, codex }: AgentHomes, vmHome: string) {
   const folders = [
@@ -107,6 +126,13 @@ export function toVmPaths({ home, claude, codex }: AgentHomes, vmHome: string) {
     [codex, `${vmHome}/.codex`],
     [home, vmHome],
   ] as const;
+  if (/^[a-z]:[\\/]/i.test(home)) {
+    const fits = folders
+      .filter(([from]) => /^[a-z]:[\\/]+[^\\/]/i.test(from))
+      .toSorted(([left], [right]) => right.length - left.length)
+      .map(([from, onVm]) => fitWindowsFolder(from, onVm));
+    return (text: string) => fits.reduce((fitted, fit) => fit(fitted), text);
+  }
   // The first one that fits wins, and an agent's folder can be in the home folder.
   const pattern = folders
     .map(([from]) => from)
@@ -120,22 +146,27 @@ export function toVmPaths({ home, claude, codex }: AgentHomes, vmHome: string) {
   return (text: string) => text.replaceAll(paths, (from) => replacements.get(from) ?? from);
 }
 
-/** The standard input of `applyAgentFiles.raw.mjs`. */
-export function encodeAgentFiles(
-  { files, hash }: Pick<AgentFilesPack, "files" | "hash">,
-  fitText: (text: string) => string = (text) => text,
-): string {
-  const json = JSON.stringify({
+const gzip = NodeUtil.promisify(NodeZlib.gzip);
+
+const toJson = (files: ReadonlyArray<AgentFile>, hash: string, fitText: (text: string) => string) =>
+  JSON.stringify({
     hash,
     files: files.map(({ path, executable, content }) => {
       const text = textOf(content);
       return text === undefined
-        ? { path, executable, base64: Base64.encode(content) }
+        ? { path, executable, base64: Buffer.from(content).toString("base64") }
         : { path, executable, text: fitText(text) };
     }),
   });
-  return NodeZlib.gzipSync(json).toString("base64");
-}
+
+/** The standard input of `applyAgentFiles.raw.mjs`. Compresses it outside of the event loop. */
+export const encodeAgentFiles = Effect.fn("AgentFiles.encode")(function* (
+  { files, hash }: Pick<AgentFilesPack, "files" | "hash">,
+  fitText: (text: string) => string = (text) => text,
+) {
+  const compressed = yield* Effect.promise(() => gzip(toJson(files, hash, fitText)));
+  return compressed.toString("base64");
+});
 
 /**
  * Reads the user's own files out of the agents' folders. Takes only what is listed here by name, so
@@ -202,7 +233,9 @@ export const packAgentFiles = Effect.fn("AgentFiles.pack")(function* (homes: Age
       if (Number(size) > MAX_FILE_BYTES) return "too-large" as const;
       const content = yield* fs.readFile(target);
       if (hasSecret(latin1.decode(content))) return "looks-like-secret" as const;
-      return { target, content, executable: (mode & 0o111) !== 0 };
+      // Windows has no mode for it, so a script counts by its first line.
+      const isScript = content[0] === 0x23 && content[1] === 0x21;
+      return { target, content, executable: isScript || (mode & 0o111) !== 0 };
     },
     Effect.orElseSucceed(() => "unreadable" as const),
   );
@@ -512,20 +545,22 @@ export const packAgentFiles = Effect.fn("AgentFiles.pack")(function* (homes: Age
   yield* reportConfig("codex", path.join(homes.codex, "config.toml"), leftInCodexConfig);
   yield* reportConfig("codex", path.join(homes.codex, "hooks.json"), leftInCodexHooks);
 
-  const allFiles = () => {
-    const files = new Map(units.flatMap((unit) => unit.files).map((file) => [file.path, file]));
-    return [...files.values()].toSorted((a, b) => (a.path < b.path ? -1 : 1));
-  };
-  while (
-    units.length > 0 &&
-    encodeAgentFiles({ files: allFiles(), hash: "" }).length > MAX_ENCODED_BYTES
-  ) {
-    const largest = units.reduce((a, b) => (sizeOf(b.files) > sizeOf(a.files) ? b : a));
-    units.splice(units.indexOf(largest), 1);
-    leave(largest.agent, largest.kind, largest.name, "too-large");
+  // The smallest first, so that the largest stay behind. Each is compressed once and by itself, which
+  // comes out a little larger than all of them together.
+  const kept = new Set<Unit>();
+  let encodedBytes = 0;
+  for (const unit of units.toSorted((a, b) => sizeOf(a.files) - sizeOf(b.files))) {
+    if (encodedBytes <= MAX_ENCODED_BYTES) {
+      encodedBytes += (yield* encodeAgentFiles({ files: unit.files, hash: "" })).length;
+    }
+    if (encodedBytes <= MAX_ENCODED_BYTES) kept.add(unit);
+    else leave(unit.agent, unit.kind, unit.name, "too-large");
   }
+  const packed = units.filter((unit) => kept.has(unit));
+  const files = [
+    ...new Map(packed.flatMap((unit) => unit.files).map((file) => [file.path, file])).values(),
+  ].toSorted((a, b) => (a.path < b.path ? -1 : 1));
 
-  const files = allFiles();
   const hashOf = (content: Uint8Array) =>
     digest.digest(Digest.sha256, content).pipe(Effect.map(Hex.encode));
   const sums = yield* Effect.forEach(files, ({ path, executable, content }) =>
@@ -535,7 +570,7 @@ export const packAgentFiles = Effect.fn("AgentFiles.pack")(function* (homes: Age
     files,
     hash: yield* hashOf(encoder.encode([FORMAT, ...sums].join("\n"))),
     report: {
-      files: units.map(({ agent, kind, name, files }) => ({
+      files: packed.map(({ agent, kind, name, files }) => ({
         agent,
         kind,
         name,

@@ -5,6 +5,9 @@ import { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { DEFAULT_SERVER_SETTINGS, type ServerSettings } from "@t3tools/contracts/settings";
 import * as SecretResolver from "@t3tools/secret-provider-core/server/SecretResolver";
+import { mcpServerStartsEagerly } from "@t3tools/shared/agentTools";
+import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
+import { applyServerSettingsPatch } from "@t3tools/shared/serverSettings";
 import * as ConfigProvider from "effect/ConfigProvider";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -20,7 +23,7 @@ import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as ProcessRunner from "../processRunner.ts";
 import * as ServerSettingsService from "../serverSettings.ts";
 import * as AgentFiles from "./AgentFiles.ts";
-import { packAgentFiles } from "./AgentFilesPack.ts";
+import { packAgentFiles, toVmPaths } from "./AgentFilesPack.ts";
 import { agentSettingsPatch, reportAgentSettings } from "./AgentSettings.ts";
 import * as BoatApi from "./BoatApi.ts";
 import * as BoatTemplateVm from "./BoatTemplateVm.ts";
@@ -307,11 +310,17 @@ it.live("keeps a VM's files in step with the source, and leaves what somebody el
       ".claude/skills/boat/extra.md": "The user's",
       ".claude/commands/a.md": "A",
       ".claude/commands/b.md": "B",
+      ".claude/commands/deleted.md": "Deleted on the VM",
+      ".claude/commands/theirs.md": "Written twice",
+      ".claude/skills/private-name/notes/one.md": "In a folder",
     });
     yield* writeTree(agentHome, {
       ".claude/CLAUDE.md": `Run ${agentHome}/.claude/x.sh, not ${agentHome}-old/x.sh`,
     });
-    const vmHome = yield* makeHome({ ".claude/skills/boat/SKILL.md": "Boat's" });
+    const vmHome = yield* makeHome({
+      ".claude/skills/boat/SKILL.md": "Boat's",
+      ".claude/commands/theirs.md": "Written twice",
+    });
     const commands: Array<string> = [];
     const layer = (source: string | null) => layerVm({ vmHome, source, agentHome, commands });
     const handOver = AgentFiles.AgentFiles.use((files) => files.handOver("box-1"));
@@ -339,14 +348,23 @@ it.live("keeps a VM's files in step with the source, and leaves what somebody el
       ".claude/commands/a.md": "Edited on the VM",
       ".claude/commands/b.md": "Edited on the VM",
     });
-    yield* fs.remove(`${agentHome}/.claude/skills/gone`, { recursive: true });
-    yield* writeTree(agentHome, { ".claude/commands/b.md": "B, second version" });
+    yield* fs.remove(`${vmHome}/.claude/commands/deleted.md`);
+    for (const dropped of ["skills/gone", "commands/theirs.md", "skills/private-name/notes"]) {
+      yield* fs.remove(`${agentHome}/.claude/${dropped}`, { recursive: true });
+    }
+    yield* writeTree(agentHome, {
+      ".claude/commands/b.md": "B, second version",
+      ".claude/skills/private-name/notes": "A file now",
+    });
     assert.isTrue(yield* handOver.pipe(Effect.provide(layer(SERVER))));
     assert.isNull(yield* onVm("skills/gone/SKILL.md"));
     assert.strictEqual(yield* onVm("skills/gone/edited.md"), "Edited on the VM");
     assert.strictEqual(yield* onVm("commands/a.md"), "Edited on the VM");
     assert.strictEqual(yield* onVm("commands/b.md"), "B, second version");
     assert.strictEqual(yield* onVm("skills/private-name/SKILL.md"), "One");
+    assert.strictEqual(yield* onVm("skills/private-name/notes"), "A file now");
+    assert.isNull(yield* onVm("commands/deleted.md"));
+    assert.strictEqual(yield* onVm("commands/theirs.md"), "Written twice");
 
     // Boat keeps commands and their output.
     assert.notInclude(commands.join("\n"), "private-name");
@@ -426,4 +444,79 @@ it("sends a VM the user's servers and models, and nothing about this machine", (
   const report = JSON.stringify(reportAgentSettings(settings));
   assert.notInclude(report, POISON);
   assert.notInclude(report, "mcp-secret");
+});
+
+it("gives a VM the servers of its project, and takes back what an earlier delivery left", () => {
+  const project = ProjectId.make("project-1");
+  const http = (name: string, enabled = true) => ({
+    enabled,
+    transport: { type: "http" as const, url: `https://${name}.example.com/mcp`, headers: [] },
+  });
+  const command = {
+    enabled: true,
+    transport: { type: "stdio" as const, command: "watch", args: [], env: [] },
+  };
+  const deliver = (vm: ServerSettings, source: Partial<ServerSettings>) =>
+    applyServerSettingsPatch(
+      vm,
+      agentSettingsPatch(settingsWith(source), project, null, { settings: vm }),
+    );
+  const mcpServers = {
+    everywhere: http("everywhere"),
+    replaced: http("replaced"),
+    "off-here": http("off-here"),
+    "on-here": http("on-here", false),
+  };
+  const overrides = {
+    threadTitleInstructions: "Short",
+    mcpServers: {
+      replaced: http("own", false),
+      "off-here": { enabled: false },
+      "on-here": { enabled: true },
+      watcher: { ...command, eager: true },
+    },
+  };
+  const source = { mcpServers, projectSettingsOverrides: { [project]: overrides } };
+
+  const first = deliver(DEFAULT_SERVER_SETTINGS, source);
+  assert.deepStrictEqual(resolveProjectSettings(first, project).settings.mcpServers, {
+    everywhere: mcpServers.everywhere,
+    "on-here": http("on-here"),
+    watcher: command,
+  });
+  assert.isTrue(mcpServerStartsEagerly(first, project, "watcher"));
+  const listed = reportAgentSettings(settingsWith(source));
+  assert.include(
+    listed.files.map(({ name }) => name),
+    "on-here",
+  );
+  assert.deepStrictEqual(
+    listed.leftBehind.map(({ name, reason }) => [name, reason]),
+    [["replaced", "turned-off"]],
+  );
+
+  const second = deliver(first, { mcpServers: { "on-here": http("on-here") } });
+  assert.deepStrictEqual(second.mcpServers, { "on-here": http("on-here") });
+  assert.isUndefined(second.projectSettingsOverrides[project]);
+});
+
+it("fits every way to write a Windows home folder to the VM", () => {
+  const home = String.raw`C:\Users\me`;
+  const toVm = toVmPaths(
+    { home, claude: String.raw`${home}\.claude`, codex: String.raw`D:\codex` },
+    "/home/user",
+  );
+  for (const [written, onVm] of [
+    [
+      String.raw`Run C:\Users\me\.claude\commands\ship.md.`,
+      "Run /home/user/.claude/commands/ship.md.",
+    ],
+    ["c:/Users/me/.claude/x.sh", "/home/user/.claude/x.sh"],
+    [String.raw`"C:\\Users\\me\\bin\\x\n"`, String.raw`"/home/user/bin/x\n"`],
+    ["bash /c/Users/me/bin/x", "bash /home/user/bin/x"],
+    [String.raw`D:\codex\prompts`, "/home/user/.codex/prompts"],
+    [String.raw`C:\Users\me-too\x`, String.raw`C:\Users\me-too\x`],
+  ] as const) {
+    assert.strictEqual(toVm(written), onVm);
+  }
 });

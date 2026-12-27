@@ -304,19 +304,25 @@ Proposed:
   servers and hooks. The front matter of a skill travels as it is, with any hooks in it.
 - An import outside Claude's folder travels to the same place under the VM's home folder if it is a text
   file. Other files that the instructions only mention stay behind.
-- Absolute paths of the source's home folder become those of the VM.
+- Absolute paths of the source's home folder become those of the VM. On Windows that covers both
+  separators and the `/c/Users` of Git Bash.
 - A folder of a skill that somebody else put on the VM stays whole. Boat has one of its own, and half a
   skill from each side would be worse than either.
-- If the source and the VM both changed a file, the source wins. If only the VM did, the VM keeps it.
+- If the source and the VM both changed a file, the source wins. If only the VM did, the VM keeps it. A
+  deletion on the VM counts as a change.
+- A file that was on the VM before is never T3's, also when the source has the same one.
 - T3's own settings go over the connection that delivers the thread: the MCP servers with their secrets,
   disabled skills and servers, the names of custom models, the instruction texts and the project's
-  override. No path of a program or a home folder goes along, no variable and no provider key. They are
+  override. No path of a program or a home folder goes along, no variable and no provider key. The VM
+  gets the servers that count for the thread's project as its own, and loses those that an earlier
+  delivery of the same thread brought and that no longer count. They are
   those at the start of the thread, and a wake does not refresh them. MCP servers at a local or private
   address stay behind. A sign-in to an MCP server through the browser does not travel either.
 - A hand-over that fails does not stop the thread. The start says `agentFilesMissing`, and the next wake
-  tries again. An agent without the user's files is more useful than none.
+  tries again. The send says `agentSettingsMissing` if the settings did not arrive, which nothing repeats. An agent without the user's files is more useful than none.
 - The list on the VM is written before the files and again after them. The version of the set goes in
-  last, so a hand-over that was cut short is repeated and still knows which files are T3's.
+  last, so a hand-over that was cut short is repeated. Until then the list keeps the last finished
+  checksum of a file apart from the pending one, or a repeat could not tell whose change is newer.
 - Boat swaps the file system of `/home` about 15 seconds after a VM starts. T3 trusts Boat's promise
   that whatever was written before stays, and has no second look. The eighth and ninth round agree with
   it: T3's identity and the clone were written before the swap and were there afterwards. If the swap

@@ -220,7 +220,7 @@ design.md has the decisions under "Agent files and tools".
   - Show what stays behind with a sentence for each reason. A reason, kind or agent from a newer
     server arrives as `unknown` or `other`.
   - "Set up cloud" offers to name this machine as the source.
-  - A start with `agentFilesMissing` says so in the thread.
+  - A start with `agentFilesMissing` or a send with `agentSettingsMissing` says so in the thread.
 
 - [ ] **5.3 A copy in the template.** For threads that a machine other than the source starts.
   - Boot the template, call the same `handOver`, stop it. Setting the template up includes it.

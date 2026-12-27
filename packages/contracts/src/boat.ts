@@ -283,6 +283,11 @@ export const BoatThreadSend = Schema.Struct({
   modelSelection: Schema.NullOr(ModelSelection),
   /** Null when the send did not ask for it. */
   localWork: Schema.NullOr(BoatLocalWork).pipe(Schema.withDecodingDefault(Effect.succeed(null))),
+  /**
+   * True when this server is the source of the agent files and the VM did not get its T3 settings, such
+   * as the MCP servers. The thread works without them. Known once the message leaves.
+   */
+  agentSettingsMissing: Schema.optionalKey(Schema.Boolean),
   state: readUnknownAs(
     Schema.Union([
       Schema.Struct({

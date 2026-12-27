@@ -10,6 +10,8 @@ import type {
   ServerSettingsPatch,
 } from "@t3tools/contracts/settings";
 import { CustomModelSetting } from "@t3tools/contracts/model";
+import { mcpServerStartsEagerly } from "@t3tools/shared/agentTools";
+import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as Struct from "effect/Struct";
@@ -141,54 +143,52 @@ export function agentSettingsPatch(
     homes === null || vm.homeDirectory === undefined
       ? (text: string) => text
       : toVmPaths(homes, vm.homeDirectory);
-  const overrides = settings.projectSettingsOverrides[projectId];
-  const switches = Object.fromEntries(
-    Object.entries(overrides?.mcpServers ?? {}).flatMap(([name, { enabled, transport }]) =>
-      transport === undefined ? [[name, enabled] as const] : [],
-    ),
+  // A thread's VM has one project, so it gets the servers of this project as its own.
+  const mcpServers = serversOnVm(
+    resolveProjectSettings(settings, projectId).settings.mcpServers,
+    fitText,
   );
-  // Switched for the project here, so that the VM needs no entry for a server it does not have.
-  const servers = Object.fromEntries(
-    Object.entries(settings.mcpServers).map(([name, server]) => [
-      name,
-      { ...server, enabled: switches[name] ?? server.enabled },
-    ]),
+  // Nobody has worked on the VM before its thread is there, so what it has came from an earlier try.
+  const removedServers = Object.keys(vm.settings.mcpServers).filter(
+    (name) => !Object.hasOwn(mcpServers, name),
   );
-  const projectServers = serversOnVm(ownServers(overrides), fitText);
+  const overrides = settings.projectSettingsOverrides[projectId] ?? {};
   const forProject = {
-    ...(overrides === undefined
-      ? {}
-      : Struct.pick(
-          overrides,
-          PLAIN_SETTINGS.filter((key) => overrides[key] !== undefined),
-        )),
-    ...(Object.keys(projectServers).length === 0 ? {} : { mcpServers: projectServers }),
+    ...Struct.omit(vm.settings.projectSettingsOverrides[projectId] ?? {}, [
+      ...PLAIN_SETTINGS,
+      "mcpServers",
+    ]),
+    ...Struct.pick(
+      overrides,
+      PLAIN_SETTINGS.filter((key) => overrides[key] !== undefined),
+    ),
   };
-
-  let hasNewModels = false;
+  let changesModels = false;
   const providerInstances = Object.fromEntries(
     Object.entries(vm.settings.providerInstances).map(([id, instance]) => {
       const driver = DRIVERS.find((driver) => driver === instance.driver);
-      const models = driver === undefined ? [] : customModels(settings, driver);
-      if (models.length === 0) return [id, instance];
-      hasNewModels = true;
+      if (driver === undefined) return [id, instance];
+      const models = customModels(settings, driver);
+      if (models.length === 0 && customModels(vm.settings, driver).length === 0) {
+        return [id, instance];
+      }
+      changesModels = true;
       return [id, { ...instance, config: { ...Object(instance.config), customModels: models } }];
     }),
   );
   return {
     ...Struct.pick(settings, PLAIN_SETTINGS),
-    mcpServers: serversOnVm(servers, fitText),
-    eagerMcpServers: settings.eagerMcpServers,
+    mcpServers: {
+      ...mcpServers,
+      ...Object.fromEntries(removedServers.map((name) => [name, null])),
+    },
+    eagerMcpServers: Object.keys(mcpServers).filter((name) =>
+      mcpServerStartsEagerly(settings, projectId, name),
+    ),
     disabledAgentMcpServers: settings.disabledAgentMcpServers,
     // Both replace what the VM has, so they start from that.
-    ...(hasNewModels ? { providerInstances } : {}),
-    ...(Object.keys(forProject).length === 0
-      ? {}
-      : {
-          projectSettingsOverrides: {
-            [projectId]: { ...vm.settings.projectSettingsOverrides[projectId], ...forProject },
-          },
-        }),
+    ...(changesModels ? { providerInstances } : {}),
+    projectSettingsOverrides: { [projectId]: forProject },
   };
 }
 
@@ -199,7 +199,17 @@ export function reportAgentSettings(settings: ServerSettings): BoatAgentFiles {
   const travels = (kind: BoatAgentFile["kind"], name: string) =>
     void files.push({ agent: "t3", kind, name, files: 0, sizeBytes: 0 });
   const projects = Object.values(settings.projectSettingsOverrides);
-  for (const servers of [settings.mcpServers, ...projects.map(ownServers)]) {
+  // One that is off here reaches the threads of a project that switches it on.
+  const machineServers = Object.fromEntries(
+    Object.entries(settings.mcpServers).map(([name, server]) => {
+      const isSwitchedOn = projects.some(({ mcpServers }) => {
+        const entry = mcpServers?.[name];
+        return entry?.enabled === true && entry.transport === undefined;
+      });
+      return [name, { ...server, enabled: server.enabled || isSwitchedOn }];
+    }),
+  );
+  for (const servers of [machineServers, ...projects.map(ownServers)]) {
     for (const [name, server] of Object.entries(servers)) {
       const reason = leftReason(server);
       if (reason === null) travels("mcp-server", name);

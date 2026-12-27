@@ -343,7 +343,17 @@ const make = Effect.gen(function* () {
       : null;
     // A repair can lose the thread's work, so only the user decides on one. A VM without a thread
     // has none.
-    const settingsPatch = launched ? null : yield* agentFiles.settingsFor(projectId);
+    const { settingsPatch, settingsMissing } = launched
+      ? { settingsPatch: null, settingsMissing: record.agentSettingsMissing ?? false }
+      : yield* agentFiles.settingsFor(projectId).pipe(
+          Effect.map((settingsPatch) => ({ settingsPatch, settingsMissing: false })),
+          Effect.catch(({ failure }) =>
+            Effect.logWarning("A cloud thread starts without the user's settings", {
+              threadId,
+              reason: failure.reason,
+            }).pipe(Effect.as({ settingsPatch: null, settingsMissing: true })),
+          ),
+        );
     const session = yield* signIn(
       record,
       payload,
@@ -376,15 +386,20 @@ const make = Effect.gen(function* () {
         },
         formerBranches: payload.followsDiscarded?.branches ?? null,
       },
-      beforeLaunch: save({ ...record, payload: { ...payload, launched: true } }).pipe(
-        Effect.tapError((cause) => Effect.logError("Could not save a send", { cause })),
-        Effect.mapError(
-          () => new ThreadDelivery.ThreadDeliveryError({ failure: { reason: "no-answer" } }),
+      beforeLaunch: ({ settingsRefused }) =>
+        save({
+          ...record,
+          agentSettingsMissing: settingsMissing || settingsRefused,
+          payload: { ...payload, launched: true },
+        }).pipe(
+          Effect.tapError((cause) => Effect.logError("Could not save a send", { cause })),
+          Effect.mapError(
+            () => new ThreadDelivery.ThreadDeliveryError({ failure: { reason: "no-answer" } }),
+          ),
         ),
-      ),
     });
     // Before the sign-in ends, which takes another command on the VM.
-    yield* markSent(record).pipe(Effect.orDie);
+    yield* markSent((yield* current(threadId)) ?? record).pipe(Effect.orDie);
   }, Effect.scoped);
 
   const fail = Effect.fn("BoatThreadSends.fail")(function* (

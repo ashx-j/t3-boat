@@ -43,8 +43,9 @@ const write = (file, content, mode) => {
 };
 
 /**
- * `files` has the SHA-256 sums that count as T3 Code's own version of each file: the last one, and
- * while files are being written also the one before.
+ * `files` has an entry for each file that T3 Code wrote. `sum` is the SHA-256 of the source's version
+ * at the last hand-over that finished, or null before the first. `pending` has those of hand-overs
+ * that did not finish, which may have been written or not.
  */
 const readManifest = () => JSON.parse(readFile(manifestFile) ?? '{"hash":null,"files":{}}');
 const writeManifest = (manifest) => write(manifestFile, JSON.stringify(manifest), 0o600);
@@ -75,43 +76,53 @@ const apply = ({ hash, files }) => {
         (skill) => skill && !ownSkills.has(skill) && NodeFS.existsSync(NodePath.join(home, skill)),
       ),
   );
-  const after = {};
   const during = { ...before };
+  const removed = Object.entries(before)
+    .filter(([name]) => !wanted.has(name))
+    .map(([name, { sum, pending = [] }]) => [name, sum === null ? pending : [...pending, sum]]);
+  for (const [name, pending] of removed) during[name] = { sum: null, pending };
+  // Before every change, so that a command that dies halfway leaves no file without its owner.
+  writeManifest({ hash: null, files: during });
+  // Before the writes, because a file can take the place of a folder.
+  for (const [name, sums] of removed) {
+    const target = NodePath.join(home, name);
+    const current = readTarget(target);
+    delete during[name];
+    if (!current || !sums.includes(sumOf(current))) continue;
+    NodeFS.rmSync(target);
+    removeEmptyFolders(target);
+  }
+
+  const after = {};
   const writes = [];
   for (const { path: name, text, base64, executable } of files) {
     if (foreignSkills.has(skillOf(name))) continue;
     const content = text === undefined ? Buffer.from(base64, "base64") : Buffer.from(text);
     const sum = sumOf(content);
-    const known = before[name] ?? [];
+    const known = before[name];
     const target = NodePath.join(home, name);
     const current = readTarget(target);
-    const currentSum = current && sumOf(current);
-    if (current === undefined || (current !== null && known.length === 0 && currentSum !== sum)) {
+    if (known === undefined && current !== null) continue;
+    if (current === undefined) {
+      after[name] = known;
       continue;
     }
-    after[name] = [sum];
-    // Changed on the VM, while the source still has the version that T3 Code wrote.
-    const isKept = current !== null && !known.includes(currentSum) && known.includes(sum);
-    if (isKept) continue;
+    after[name] = { sum };
+    const currentSum = current && sumOf(current);
     const mode = executable ? 0o755 : 0o644;
     if (currentSum === sum) {
       NodeFS.chmodSync(target, mode);
       continue;
     }
-    during[name] = [...known, sum];
+    const { sum: finished = null, pending = [] } = known ?? {};
+    // Also when somebody deleted it here. The source wins only with a version that is new.
+    const isChangedHere = currentSum !== finished && !pending.includes(currentSum);
+    if (isChangedHere && finished === sum) continue;
+    during[name] = { sum: finished, pending: [...pending, sum] };
     writes.push(() => write(target, content, mode));
   }
 
-  // First, so that a file whose write this command did not live to finish still counts as T3 Code's.
-  writeManifest({ hash: null, files: { ...after, ...during } });
-  for (const [name, known] of Object.entries(before)) {
-    if (wanted.has(name)) continue;
-    const target = NodePath.join(home, name);
-    const current = readTarget(target);
-    if (!current || !known.includes(sumOf(current))) continue;
-    NodeFS.rmSync(target);
-    removeEmptyFolders(target);
-  }
+  writeManifest({ hash: null, files: during });
   for (const run of writes) run();
   writeManifest({ hash, files: after });
 };

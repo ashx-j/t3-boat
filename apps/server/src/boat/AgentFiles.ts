@@ -197,7 +197,7 @@ const make = Effect.gen(function* () {
     const pack = yield* packAgentFiles(homes).pipe(Effect.provide(context));
     const onVm = yield* run(sandboxId, "read").pipe(Effect.flatMap(decodeOnVm));
     if (onVm.hash === pack.hash) return;
-    yield* run(sandboxId, "apply", encodeAgentFiles(pack, toVmPaths(homes, onVm.home)));
+    yield* run(sandboxId, "apply", yield* encodeAgentFiles(pack, toVmPaths(homes, onVm.home)));
     yield* Effect.logInfo("A cloud VM has new agent files", {
       sandboxId,
       files: pack.files.length,
