@@ -45,7 +45,7 @@ export function useOrchestrationCommand<W extends { readonly environmentId: Envi
   const m = useMessages();
   const run = useAtomCommand(command, options);
   return async (value: W): Promise<AtomCommandResult<A, E | Error>> => {
-    const waking = wakeForCommand(value, permitted === threadTriagePermitted);
+    const waking = wakeForCommand(value, command);
     const asleep = waking && (await waking);
     if (asleep !== null) return AsyncResult.failure(asleep.cause);
     if (!permitted(value.environmentId)) {

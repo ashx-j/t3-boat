@@ -10,6 +10,7 @@ import { enabledEnvironmentIds } from "@t3tools/client-runtime/state/connections
 import { type EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { BoatThreadCopies, BoatThreadSend } from "@t3tools/contracts/boat";
 import type { ServerConfig } from "@t3tools/contracts/server";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
@@ -143,6 +144,9 @@ const threadCopies = createThreadCopyAtoms({
 /** When the user's machines last heard from Boat what this VM does. */
 export const copyAskedAtAtom = threadCopies.askedAtAtom;
 
+/** Which of the user's connected machines have a copy of this VM's thread. */
+export const threadKeptByAtom = threadCopies.keptByAtom;
+
 /** Read the catalog, a connection or a snapshot here wherever a thread that still starts has to show. */
 export const threadSends = createThreadSendAtoms({
   catalogValueAtom: environmentCatalog.catalogValueAtom,
@@ -208,6 +212,15 @@ export const awaitsSendAtom = Atom.family((vmId: EnvironmentId | null) =>
       );
     });
   }),
+);
+
+export const isConnectedAtom = Atom.family((environmentId: EnvironmentId) =>
+  Atom.make((get) =>
+    Option.exists(
+      AsyncResult.value(get(threadSends.connectionStateAtom(environmentId))),
+      ({ phase }) => phase === "connected",
+    ),
+  ),
 );
 
 /** Whether this client knows the VM's thread from a copy alone, so nothing about its checkout. */
