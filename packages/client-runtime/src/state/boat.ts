@@ -6,6 +6,7 @@ import {
   type BoatProblem,
   type BoatSendThreadInput,
   type BoatTemplate,
+  type BoatTemplateFailure,
   type BoatThreadCopies,
 } from "@t3tools/contracts/boat";
 import { WS_METHODS } from "@t3tools/contracts/rpc";
@@ -234,13 +235,8 @@ function threadSendErrorText({ failure }: BoatThreadSendError): Marked {
   }
 }
 
-type TemplateIn<Status extends BoatTemplate["status"]> = Extract<
-  BoatTemplate,
-  { readonly status: Status }
->;
-
 export function boatTemplatePhaseText(
-  phase: TemplateIn<"building">["phase"],
+  phase: Extract<BoatTemplate, { readonly status: "building" }>["phase"],
   resolve: M = mSource,
 ): string {
   switch (phase) {
@@ -248,13 +244,15 @@ export function boatTemplatePhaseText(
       return resolve(msg("Starting a VM…"));
     case "installing":
       return resolve(msg("Installing T3 Code…"));
+    case "running-commands":
+      return resolve(msg("Running your commands…"));
     case "stopping":
       return resolve(msg("Saving the VM…"));
   }
 }
 
 export function boatTemplateFailureText(
-  failure: TemplateIn<"failed">["failure"],
+  failure: BoatTemplateFailure,
   resolve: M = mSource,
 ): string {
   switch (failure.reason) {
@@ -268,6 +266,10 @@ export function boatTemplateFailureText(
       return resolve(msg("The VM took too long. Try again."));
     case "install-failed":
       return failure.message;
+    case "command-failed":
+      return failure.exitCode === null
+        ? resolve(msg("This setup command took too long."))
+        : resolve(msg`This setup command failed with exit code ${{ code: failure.exitCode }}.`);
   }
 }
 

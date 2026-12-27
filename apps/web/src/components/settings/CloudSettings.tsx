@@ -14,7 +14,12 @@ import {
 import { settingSecretSources } from "@t3tools/client-runtime/secret-request";
 import { AuthProvidersManageScope, AuthSettingsWriteScope } from "@t3tools/contracts/auth";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
-import type { BoatAccount, BoatSetUpTemplateInput, BoatTemplate } from "@t3tools/contracts/boat";
+import type {
+  BoatAccount,
+  BoatSetUpTemplateInput,
+  BoatTemplate,
+  BoatTemplateFailure,
+} from "@t3tools/contracts/boat";
 import { isManagedSettingPath } from "@t3tools/contracts/managedPolicy";
 import type { SecretProviderId } from "@t3tools/contracts/secretReference";
 import {
@@ -27,6 +32,7 @@ import { ExternalLinkIcon } from "lucide-react";
 import { useId, useState, type ReactNode } from "react";
 
 import { AgentFilesSettings } from "../../boat/AgentFilesSettings";
+import { FailedSetupCommand, SetupCommandsRow, useSetupCommands } from "../../boat/SetupCommands";
 import { boatEnvironment, refreshBoatAccount } from "../../state/boat";
 import type { EnvironmentPresentation } from "../../state/environments";
 import { useEnvironmentQuery } from "../../state/query";
@@ -66,6 +72,7 @@ export function CloudSettingsPanel() {
     environment?.connection.phase === "connected" &&
     config?.environment.capabilities.boat === true &&
     config.settings.boat.apiKey !== "";
+  const hasSetupCommands = hasKey && config.environment.capabilities.boatSetupCommands === true;
   const cloud = useEnvironmentQuery(
     hasKey && config.environment.capabilities.boatAgentFiles === true
       ? boatEnvironment.cloud({ environmentId: environment.environmentId, input: {} })
@@ -76,6 +83,11 @@ export function CloudSettingsPanel() {
     <SettingsPageContainer
       searchTargetFallbacks={{
         "cloud-threads": hasKey ? undefined : "boat-account",
+        "cloud-setup-commands": hasSetupCommands
+          ? undefined
+          : hasKey
+            ? "cloud-threads"
+            : "boat-account",
         "cloud-agent-files":
           template?.status === "ready" ? undefined : hasKey ? "cloud-threads" : "boat-account",
       }}
@@ -103,9 +115,10 @@ export function CloudSettingsPanel() {
       </SettingsSection>
       {hasKey ? (
         <SettingsSection {...setting("cloud-threads")}>
-          <CloudThreadsRow
+          <CloudThreadsRows
             key={environment.environmentId}
-            environmentId={environment.environmentId}
+            environment={environment}
+            hasSetupCommands={hasSetupCommands}
           />
         </SettingsSection>
       ) : null}
@@ -120,7 +133,29 @@ export function CloudSettingsPanel() {
   );
 }
 
-function CloudThreadsRow({ environmentId }: { readonly environmentId: EnvironmentId }) {
+function CloudThreadsRows({
+  environment,
+  hasSetupCommands,
+}: {
+  readonly environment: EnvironmentPresentation;
+  readonly hasSetupCommands: boolean;
+}) {
+  const commands = useSetupCommands(environment);
+  return (
+    <>
+      <CloudThreadsRow environmentId={environment.environmentId} saveCommands={commands.save} />
+      {hasSetupCommands ? <SetupCommandsRow commands={commands} /> : null}
+    </>
+  );
+}
+
+function CloudThreadsRow({
+  environmentId,
+  saveCommands,
+}: {
+  readonly environmentId: EnvironmentId;
+  readonly saveCommands: () => Promise<boolean>;
+}) {
   const m = useMessages();
   const gt = useGT();
   const canSetUp = useEnvironmentScope(environmentId, AuthSettingsWriteScope);
@@ -130,6 +165,8 @@ function CloudThreadsRow({ environmentId }: { readonly environmentId: Environmen
 
   const setUp = async (input: BoatSetUpTemplateInput = {}) => {
     setRequestFailed(false);
+    // The field says it itself when that fails.
+    if (!(await saveCommands())) return;
     const result = await setUpTemplate({ environmentId, input });
     if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) setRequestFailed(true);
   };
@@ -190,11 +227,30 @@ function CloudThreadsRow({ environmentId }: { readonly environmentId: Environmen
         />
       );
     case "ready":
-      return template.outdated ? (
+      if (template.outdated) {
+        return (
+          <SettingsRow
+            title={gt`Update needed`}
+            status={requestProblem ?? template.version}
+            control={button(gt`Update`, "default", () => void setUp())}
+          />
+        );
+      }
+      if (template.replaceFailure !== undefined) {
+        return (
+          <FailedSetup
+            failure={template.replaceFailure}
+            description={gt`New cloud threads use the setup from before.`}
+            requestProblem={requestProblem}
+            control={button(gt`Set up again`, "default", () => void setUp({ again: true }))}
+          />
+        );
+      }
+      return template.setupCommandsChanged === true ? (
         <SettingsRow
-          title={gt`Update needed`}
-          status={requestProblem ?? template.version}
-          control={button(gt`Update`, "default", () => void setUp())}
+          title={gt`Setup commands changed`}
+          status={requestProblem ?? gt`Set up again to use them in new cloud threads.`}
+          control={button(gt`Set up again`, "default", () => void setUp({ again: true }))}
         />
       ) : (
         <SettingsRow
@@ -205,9 +261,9 @@ function CloudThreadsRow({ environmentId }: { readonly environmentId: Environmen
       );
     case "failed":
       return (
-        <SettingsRow
-          title={gt`Setup failed`}
-          status={requestProblem ?? problem(boatTemplateFailureText(template.failure, m))}
+        <FailedSetup
+          failure={template.failure}
+          requestProblem={requestProblem}
           control={button(gt`Retry`, "outline", () => void setUp())}
         />
       );
@@ -219,6 +275,39 @@ function CloudThreadsRow({ environmentId }: { readonly environmentId: Environmen
         </Notice>
       );
   }
+}
+
+function FailedSetup({
+  control,
+  description,
+  failure,
+  requestProblem,
+}: {
+  readonly control: ReactNode;
+  readonly description?: string;
+  readonly failure: BoatTemplateFailure;
+  readonly requestProblem: ReactNode;
+}) {
+  const gt = useGT();
+  const m = useMessages();
+  return (
+    <SettingsRow
+      title={gt`Setup failed`}
+      description={description}
+      status={
+        requestProblem ?? (
+          <span role="alert" className="text-destructive">
+            {boatTemplateFailureText(failure, m)}
+          </span>
+        )
+      }
+      control={control}
+    >
+      {failure.reason === "command-failed" && failure.command !== undefined ? (
+        <FailedSetupCommand command={failure.command} output={failure.output} />
+      ) : null}
+    </SettingsRow>
+  );
 }
 
 function Notice({ children }: { readonly children: ReactNode }) {

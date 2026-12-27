@@ -16,6 +16,8 @@ export const BOAT_LABEL = {
   agentSource: "t3.agent-source",
   /** Next to it: a random value of its own for each time that somebody switched it on. */
   agentSourceId: "t3.agent-source-id",
+  /** On a template: the server that built it and a checksum of the setup commands, if it had any. */
+  setupCommands: "t3.setup-commands",
   /** On a thread VM: the environment id its server answers under. */
   environment: "t3.environment",
   /** On a thread VM: `<owner>/<repository>`. */

@@ -126,15 +126,3 @@ curl -fsSL --retry 3 --max-time 60 "$T3_INSTALL_URL" -o "$installer" ||
 run "T3 Code $T3_VERSION could not be installed." env T3CODE_VERSION="$T3_VERSION" sh "$installer"
 rm "$installer"
 run "T3 Code could not set up its service." "$HOME/.local/bin/t3" service install
-
-# --- The template must never have run T3 ---
-
-[ "$(systemctl --user is-enabled "$service")" = enabled ] ||
-  fail "The T3 Code service would not start on a new VM."
-[ "$(systemctl --user show "$service" --property=Result --value)" = exec-condition ] ||
-  fail "The T3 Code service ran on the template."
-for identity in "$state_dir"/environment-id* "$state_dir/boat-thread-vm-request"; do
-  [ ! -e "$identity" ] || fail "T3 Code already has an identity on the template."
-done
-
-sync

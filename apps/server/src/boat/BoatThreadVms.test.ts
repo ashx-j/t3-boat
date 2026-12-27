@@ -259,6 +259,7 @@ const fakeBoat = (options: {
         }),
         Layer.succeed(BoatTemplateVm.BoatTemplateVm, {
           changes: Stream.empty,
+          changesWithCommands: Stream.empty,
           read: Effect.succeed({ status: "checking" as const }),
           setUp: () => Effect.void,
           agentSource: Effect.succeed(null),

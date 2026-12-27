@@ -38,12 +38,19 @@ export const FAKE_VM_HOST = `#!/bin/sh
 echo "http://127.0.0.1:$PORT"
 `;
 
+/** For VMs that also work: the web client they use, and what a setup adds to T3 Code's files. */
+export interface FakeVmService {
+  readonly webUrl: string;
+  readonly settings: string;
+  readonly serviceEnv: string;
+}
+
 /**
  * Commands that come first on a fake VM's PATH. `setUpTemplate.raw.sh` runs there on this machine,
  * so nothing may reach its systemd, its root or its T3 Code. Every release of this fork exists, and
  * installing one gives the VM this checkout's server.
  */
-export const fakeVmCommands = (node: string, serverEntry: string) => ({
+export const fakeVmCommands = (node: string, serverEntry: string, service?: FakeVmService) => ({
   sudo: "#!/bin/sh\nexit 0\n",
   loginctl: "#!/bin/sh\nexit 0\n",
   busctl: "#!/bin/sh\nexit 1\n",
@@ -76,9 +83,18 @@ fi
 [ "$2" = install ] || exit 0
 mkdir -p "$HOME/.boat-fake" "$HOME/.ascii"
 cat >"$HOME/.boat-fake/boot" <<'BOOT'
-${fakeVmBoot()}BOOT
+${fakeVmBoot(service?.webUrl)}BOOT
 cat >"$HOME/.ascii/host" <<'HOST'
 ${FAKE_VM_HOST}HOST
 chmod +x "$HOME/.boat-fake/boot" "$HOME/.ascii/host"
-`,
+${
+  service === undefined
+    ? ""
+    : `cat >"$HOME/.t3/userdata/settings.json" <<'SETTINGS'
+${service.settings}
+SETTINGS
+cat >>"$HOME/.t3/service.env" <<'SERVICE_ENV'
+${service.serviceEnv}SERVICE_ENV
+`
+}`,
 });
