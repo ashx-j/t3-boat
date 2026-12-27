@@ -6,6 +6,7 @@ import {
 import { isThreadMachine } from "@t3tools/client-runtime/boat/thread-machines";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { BoatDeleteThreadCopyInput } from "@t3tools/contracts/boat";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { isListedThreadLineage } from "@t3tools/contracts/orchestrationV2";
 import * as Cause from "effect/Cause";
@@ -18,7 +19,7 @@ import { appAtomRegistry } from "../rpc/atomRegistry";
 import { boatEnvironment } from "../state/boat";
 import { serverEnvironment } from "../state/server";
 import { sentThreads } from "../state/threads";
-import { hideDeletedThread, threadSends } from "./threadSends";
+import { hideDeletedThread } from "./threadSends";
 
 const QUIET = { reportFailure: false, reportDefect: false };
 
@@ -49,13 +50,16 @@ const readKeepers = () =>
     },
   );
 
-const copiesOf = ({ environmentId, threadId }: ScopedThreadRef) => ({
+const copiesOf = (
+  { environmentId, threadId }: ScopedThreadRef,
+  options: Pick<BoatDeleteThreadCopyInput, "keepsWork"> = {},
+) => ({
   keepers: readKeepers(),
   deleteCopy: async (hostId: EnvironmentId) => {
     const result = await runAtomCommand(
       appAtomRegistry,
       boatEnvironment.deleteThreadCopy,
-      { environmentId: hostId, input: { environmentId, threadId } },
+      { environmentId: hostId, input: { environmentId, threadId, ...options } },
       QUIET,
     );
     return result._tag === "Failure" ? result : null;
@@ -98,11 +102,9 @@ export function startForgettingDeletedThreads(): () => void {
     sentThreads.deletedOnVmAtom,
     (deleted) => {
       for (const ref of deleted) {
-        const copy = appAtomRegistry.get(threadSends.copyAtom(ref.environmentId))?.copy;
-        const hasWork = copy?.threadId === ref.threadId && copy.work?.savedAt != null;
-        if (hasWork || handled.has(ref.threadId)) continue;
+        if (handled.has(ref.threadId)) continue;
         handled.add(ref.threadId);
-        void deleteLeftCopies(copiesOf(ref));
+        void deleteLeftCopies(copiesOf(ref, { keepsWork: true }));
       }
     },
     { immediate: true },

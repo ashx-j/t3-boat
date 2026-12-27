@@ -826,9 +826,10 @@ Proposed:
   that there was one, so its row stays and says that the machine lost it. Only a VM that is connected
   can tell. It keeps a row for a deleted thread, so it knows that one from a lost one. Each client
   remembers the answer until the VM has the thread again. For a deleted thread, the client also has the
-  user's machines drop the message and the copy, because they were not there for the delete. A copy with
-  work that GitHub lacks stays. A VM with an older T3 Code cannot tell, and then the row goes. The page still shows what that client had saved. The
-  user's machine keeps no text of a message that was sent, so another client shows none.
+  user's machines drop the message and the copy, because they were not there for the delete. Each
+  machine keeps a copy with work that GitHub lacks, because nobody asked the user about losing that.
+  A VM with an older T3 Code cannot tell, and then the row goes. The page still shows what that client
+  had saved. The user's machine keeps no text of a message that was sent, so another client shows none.
 - Every server with the key looks for due timers once in 5 minutes with one list, and again at the
   exact time of the next one it saw. T3 skips a run at a fixed time that comes over 10 minutes late,
   so a look must not be rarer. For the same reason a server looks again after 1 minute when Boat or

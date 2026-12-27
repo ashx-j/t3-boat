@@ -8,6 +8,7 @@ import {
   BoatThreadBranchError,
   BoatThreadCopyError,
   type BoatCloudState,
+  type BoatDeleteThreadCopyInput,
   type BoatDeleteThreadInput,
   type BoatThreadCopies as BoatThreadCopiesState,
   type BoatThreadCopy,
@@ -191,7 +192,9 @@ export class BoatThreadCopies extends Context.Service<
     readonly read: Effect.Effect<BoatThreadCopiesState>;
     readonly forcedStops: Stream.Stream<BoatCloudState["forcedStops"]>;
     /** Also keeps the thread from being collected again. Does nothing for a thread it does not have. */
-    readonly remove: (input: BoatDeleteThreadInput) => Effect.Effect<void, BoatThreadCopyError>;
+    readonly remove: (
+      input: Omit<BoatDeleteThreadCopyInput, "forgetsVm">,
+    ) => Effect.Effect<void, BoatThreadCopyError>;
     /**
      * For the thread that the VM was made for. Keeps anything of the VM from being collected again, for
      * at least 30 days and as long as Boat has the VM.
@@ -1252,7 +1255,8 @@ const make = Effect.gen(function* () {
   const remove = Effect.fn("BoatThreadCopies.remove")(function* ({
     environmentId,
     threadId,
-  }: BoatDeleteThreadInput) {
+    keepsWork = false,
+  }: Omit<BoatDeleteThreadCopyInput, "forgetsVm">) {
     yield* changeRecord(
       environmentId,
       Effect.gen(function* () {
@@ -1265,6 +1269,8 @@ const make = Effect.gen(function* () {
         // An environment that is no VM.
         if (sandboxId === undefined) return;
         const isHeld = record?.copy?.threadId === threadId;
+        const work = record?.copy?.work;
+        if (keepsWork && isHeld && work && (work.held !== null || isWorkComing(work))) return;
         yield* save({
           version: 1,
           environmentId,

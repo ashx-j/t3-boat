@@ -603,6 +603,11 @@ export const BoatDeleteThreadCopyInput = Schema.Struct({
    * the VM and never shows or wakes it again. Without it only this thread's copy and message go.
    */
   forgetsVm: Schema.optionalKey(Schema.Boolean),
+  /**
+   * Leaves a copy that has work which GitHub lacks, and only drops the message. For a delete that this
+   * client did not ask the user about. Has no effect with `forgetsVm`.
+   */
+  keepsWork: Schema.optionalKey(Schema.Boolean),
 });
 export type BoatDeleteThreadCopyInput = typeof BoatDeleteThreadCopyInput.Type;
 

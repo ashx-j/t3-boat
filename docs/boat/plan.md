@@ -267,6 +267,9 @@ that never paired with the VM. design.md has the decisions under "Finished threa
       Otherwise the agent may be at work there. A `boat.retrySend` with a new VM needs no such call. No VM can start
       with that id again, and `cloudDraftEnvironmentId` gives a draft the same id for the same project. A
       draft that goes back to a project then needs `nextVmId`.
+  - [ ] **The kept work of a thread that was deleted on its VM.** When somebody deletes a thread outside the
+        app, a home server keeps its copy if that has work which GitHub lacks. A client that has connected
+        to the VM shows no row for it, so nobody can get the work from there.
 
 - [ ] **4.5 Check on a real VM**, with a key that has `snapshot.read`.
   - A thread finishes, its VM sleeps, and the copy arrives without a wake.

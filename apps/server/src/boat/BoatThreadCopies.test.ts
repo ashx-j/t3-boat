@@ -984,6 +984,32 @@ it.layer(Layer.merge(NodeServices.layer, NodeCryptoLayer.layer))("BoatThreadCopi
       }),
   );
 
+  it.effect("keeps a copy with work when nobody asked the user about losing it", () =>
+    Effect.gen(function* () {
+      const { layerDeletes, stop, world } = yield* makeWorld;
+      yield* Effect.gen(function* () {
+        const copies = yield* BoatThreadCopies.BoatThreadCopies;
+        const deletes = yield* BoatThreadDeletes.BoatThreadDeletes;
+        const other = { ...INPUT, environmentId: EnvironmentId.make("vm-2") };
+        yield* stop("vm-2", "without");
+        yield* awaitCopy(({ title }) => title === "without");
+        world.work = bundleOf("work");
+        yield* stop("vm-1", "with");
+        yield* awaitCopy(({ work }) => work?.state === "saved");
+
+        yield* deletes.forget({ ...INPUT, keepsWork: true });
+        yield* deletes.forget({ ...other, keepsWork: true });
+        assert.deepStrictEqual(
+          (yield* copies.read).copies.map(({ title }) => title),
+          ["with"],
+        );
+        yield* copies.takeWork(INPUT).pipe(Effect.scoped);
+        yield* deletes.forget(INPUT);
+        assert.deepStrictEqual((yield* copies.read).copies, []);
+      }).pipe(Effect.provide(layerDeletes));
+    }),
+  );
+
   it.effect("asks once with a key that lacks the action, until the key changes", () =>
     Effect.gen(function* () {
       const { layerServer, stop, world } = yield* makeWorld;
