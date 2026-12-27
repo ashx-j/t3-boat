@@ -40,7 +40,7 @@ import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
-import { fakeVmCommands } from "./lib/fake-boat-vm.ts";
+import { type FakeVmService, fakeVmCommands } from "./lib/fake-boat-vm.ts";
 import { run, ScenarioError } from "./scenarios/shell.ts";
 
 const KEYS = {
@@ -218,6 +218,7 @@ const makeFakeBoat = Effect.fn("devFakeBoat.make")(function* (options: {
   readonly apiUrl: string;
   readonly startSeconds: number;
   readonly stopSeconds: number;
+  readonly service?: FakeVmService | undefined;
 }) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -251,7 +252,7 @@ const makeFakeBoat = Effect.fn("devFakeBoat.make")(function* (options: {
   yield* fs.makeDirectory(commands, { recursive: true });
   yield* fs.makeDirectory(snapshots, { recursive: true });
   const serverEntry = path.resolve(import.meta.dirname, "../apps/server/src/bin.ts");
-  for (const [name, script] of Object.entries(fakeVmCommands(node, serverEntry))) {
+  for (const [name, script] of Object.entries(fakeVmCommands(node, serverEntry, options.service))) {
     yield* fs.writeFileString(path.join(commands, name), script, { mode: 0o755 });
   }
   const saved = isOurs
@@ -288,6 +289,8 @@ const makeFakeBoat = Effect.fn("devFakeBoat.make")(function* (options: {
       HOME: home,
       // Keeps commands that have no stand-in away from this machine's session bus.
       XDG_RUNTIME_DIR: path.join(home, ".boat-fake"),
+      // A setup command such as `npm install -g` would otherwise change this machine's Node.
+      NPM_CONFIG_PREFIX: path.join(home, ".local"),
       PATH: [
         commands,
         path.join(home, ".local/bin"),
@@ -562,7 +565,12 @@ const makeFakeBoat = Effect.fn("devFakeBoat.make")(function* (options: {
         // ASCII_API_URL, which a service on a VM does not have.
         yield* fs.writeFileString(
           path.join(homeOf(fresh.id), ".profile"),
-          `export ASCII_API_URL=http://boat.test PATH="${commands}:$HOME/.local/bin:${nodeDirectory}:$PATH"\n`,
+          `export ASCII_API_URL=http://boat.test PATH="${commands}:$HOME/.local/bin:${nodeDirectory}:$PATH"\n. ~/.bashrc\n`,
+        );
+        // As on Ubuntu, so what an installer adds below counts only for an interactive shell.
+        yield* fs.writeFileString(
+          path.join(homeOf(fresh.id), ".bashrc"),
+          "case $- in *i*) ;; *) return ;; esac\n",
         );
         return yield* start(fresh, ttlSecondsOf(body));
       }),
@@ -839,6 +847,7 @@ export const serveFakeBoat = Effect.fn("devFakeBoat.serve")(
     readonly port: number;
     readonly startSeconds: number;
     readonly stopSeconds: number;
+    readonly service?: FakeVmService;
   }) {
     const apiUrl = `http://127.0.0.1:${input.port}/api/v1`;
     const routes = yield* makeFakeBoat({ ...input, apiUrl });
