@@ -25,7 +25,6 @@ import { T, useGT, useMessages } from "gt-react";
 import { Spinner } from "../components/ui/spinner";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { boatEnvironment } from "../state/boat";
-import { serverEnvironment } from "../state/server";
 import { environmentSnapshotAtom } from "../state/shell";
 import { sentThreads } from "../state/threads";
 import { waitForAtomValue } from "../state/waitForAtomValue";
@@ -92,8 +91,6 @@ const lossesAtom = Atom.family((threadKey: string) => {
     const listed = others.filter(({ archivedAt }) => archivedAt === null).length;
     const ofVm = (answer: Parameters<typeof lossesOfVm>[0]) =>
       lossesOfVm(answer, listed, isLost ? readCopy() : null);
-    const config = get(serverEnvironment.configValueAtom(environmentId));
-    if (config?.environment.capabilities.boatThreadDelete !== true) return ofVm(null);
     const answer = get(boatEnvironment.threadLosses({ environmentId, input: { threadId } }));
     if (!AsyncResult.isInitial(answer) && !answer.waiting) {
       return ofVm(AsyncResult.getOrElse(answer, () => null));

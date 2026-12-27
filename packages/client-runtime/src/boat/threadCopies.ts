@@ -296,15 +296,16 @@ export function threadCopyNotice(
 /** From when on the machine's last answer from Boat is too old to rely on. */
 export const askedLongAgoAt = (askedAt: string) => Date.parse(askedAt) + ASKED_LONG_AGO_MS;
 
-/** What a connected machine of the user can do about its copies. One of an `older` version has none. */
+/** A connected machine of the user. */
 export interface CopyKeeper {
   readonly hostId: EnvironmentId;
-  readonly deletes: "yes" | "not-permitted" | "older";
+  /** Whether this client may delete the machine's copies. */
+  readonly canDelete: boolean;
 }
 
 type DeletedCopies<F> =
   | { readonly _tag: "Deleted" }
-  | { readonly _tag: "Refused"; readonly why: "not-connected" | "not-permitted" | "older" }
+  | { readonly _tag: "Refused"; readonly why: "not-connected" | "not-permitted" }
   | { readonly _tag: "Failed"; readonly failure: F };
 
 interface DeletesCopies<F> {
@@ -320,14 +321,12 @@ export async function deleteCopies<F>({
   deleteCopy,
   hideThread,
 }: DeletesCopies<F>): Promise<DeletedCopies<F>> {
-  const able = keepers.filter(({ deletes }) => deletes === "yes");
+  const able = keepers.filter(({ canDelete }) => canDelete);
   const results = await Promise.all(able.map(({ hostId }) => deleteCopy(hostId)));
   const failure = results.find((result) => result !== null);
   if (failure !== undefined && failure !== null) return { _tag: "Failed", failure };
   if (able.length === 0) {
-    const isOlder = keepers.every(({ deletes }) => deletes === "older");
-    const why = keepers.length === 0 ? "not-connected" : isOlder ? "older" : "not-permitted";
-    return { _tag: "Refused", why };
+    return { _tag: "Refused", why: keepers.length === 0 ? "not-connected" : "not-permitted" };
   }
   hideThread();
   return { _tag: "Deleted" };
@@ -336,6 +335,5 @@ export async function deleteCopies<F>({
 /** The same after the VM deleted the thread, so it leaves the list in any case. False if a copy may be left. */
 export async function deleteLeftCopies<F>(input: DeletesCopies<F>): Promise<boolean> {
   input.hideThread();
-  const result = await deleteCopies(input);
-  return result._tag === "Deleted" || (result._tag === "Refused" && result.why === "older");
+  return (await deleteCopies(input))._tag === "Deleted";
 }

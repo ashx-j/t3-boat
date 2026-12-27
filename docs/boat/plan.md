@@ -241,8 +241,7 @@ that never paired with the VM. design.md has the decisions under "Finished threa
 - [x] **4.4 Threads and VMs go away.** design.md has the decisions under "Deleting a thread".
   - [x] The server. `BoatThreadDeletes.ts` deletes the thread and `remove` in `BoatThreadVms.ts` its VM.
         `ThreadVmLosses.ts` answers on a VM that runs.
-  - [x] The app, with a server that has the capability `boatThreadDelete`. `threadDelete.ts` in
-        client-runtime decides what would be lost and which machine to ask. In `apps/web/src/boat/`,
+  - [x] The app. `threadDelete.ts` in client-runtime decides what would be lost and which machine to ask. In `apps/web/src/boat/`,
         `deleteCloudThread.ts` deletes, `ThreadLosses.tsx` is the question, and `draftVms.ts` ends the VMs
         that no message is for.
   - Not done: when somebody deletes a VM's first thread outside the app, a server that keeps its copy still
@@ -295,7 +294,6 @@ design.md has the decisions under "Agent files and tools".
       client-runtime has the message.
 
 - [x] **5.6 Check on real VMs.** The results are in design.md.
-  - [ ] The same with a release from before step 5.1 on the VM, because older VMs have to work too.
   - [x] When T3 takes back an imported file, its empty folder goes too.
 
 - [x] **5.7 What the first version leaves behind.** `claudeSettings` in `agentHarnessConfig.ts` has the

@@ -37,7 +37,7 @@ export function ignoredFilesText({ leftOut }: BoatThreadWork, resolve: M = mSour
 export type ThreadWorkAction = "branch" | "wake" | "lost";
 
 export function threadWorkAction({ disk, work }: BoatThreadCopy): ThreadWorkAction | null {
-  if (work === null || (work.state === "none" && namedLeftOut(work).length === 0)) return null;
+  if (work.state === "none" && namedLeftOut(work).length === 0) return null;
   if (work.savedAt !== null) return "branch";
   if (work.state === "none") return disk === "kept" ? "wake" : "lost";
   if (disk !== "kept") return "lost";
@@ -115,7 +115,6 @@ export function hasAllWork(
   branch: ThreadBranch,
   { endedAt, savedAt, work }: BoatThreadCopy,
 ): boolean {
-  if (work === null) return false;
   const isSaved = work.state === "saved";
   // Otherwise `work.savedAt` is the time of an earlier version.
   const workFrom = (isSaved ? work.savedAt : null) ?? savedAt;
@@ -131,7 +130,7 @@ export function olderWorkText(
   time: string,
   resolve: M = mSource,
 ): string | null {
-  if (work === null || work.savedAt === null) return null;
+  if (work.savedAt === null) return null;
   // The VM's branch has nothing new, and an earlier one is at home. It can be what is left out.
   if (work.state === "none") {
     return resolve(
@@ -170,7 +169,7 @@ export function threadWorkTargets(
   const rank = ({ copy, project }: { readonly copy: BoatThreadCopy } & ThreadWorkTarget) =>
     (project.id === copy.projectId ? 0 : 2) + (copy.copyId === shown.copyId ? 0 : 1);
   const newest = ({ copy }: { readonly copy: BoatThreadCopy }) =>
-    shown.disk === "kept" ? 0 : Date.parse(copy.work?.savedAt ?? copy.savedAt);
+    shown.disk === "kept" ? 0 : Date.parse(copy.work.savedAt ?? copy.savedAt);
   return kept
     .filter(({ copy }) => copy.threadId === shown.threadId && threadWorkAction(copy) === "branch")
     .flatMap(({ copy, hostId }) =>

@@ -26,7 +26,7 @@ import { stackedThreadToast, toastManager } from "../components/ui/toast";
 import { requestConfirmDialog } from "../confirmDialog";
 import { environmentCatalog } from "../connection/catalog";
 import { appAtomRegistry } from "../rpc/atomRegistry";
-import { boatEnvironment } from "../state/boat";
+import { boatEnvironment, servesBoat } from "../state/boat";
 import { serverEnvironment } from "../state/server";
 import { sentThreads } from "../state/threads";
 import { removeVmConnection, showKeptVm } from "./keptVm";
@@ -45,36 +45,31 @@ const QUIET = { reportFailure: false, reportDefect: false };
 const REFUSED = {
   "not-connected": msg("Connect to one of your machines first."),
   "not-permitted": msg("This connection cannot change threads."),
-  older: msg("Update T3 Code on your machine first."),
 };
 
-type DeleteCapability = "boatThreadCopies" | "boatThreadDelete";
+const canDelete = (hostId: EnvironmentId) =>
+  appAtomRegistry.get(boatEnvironment.deleteThreadCopy.permissionAtom(hostId));
 
-const deletesOf = (hostId: EnvironmentId, capability: DeleteCapability): CopyKeeper["deletes"] => {
-  const config = appAtomRegistry.get(serverEnvironment.configValueAtom(hostId));
-  if (config?.environment.capabilities[capability] !== true) return "older";
-  return appAtomRegistry.get(boatEnvironment.deleteThreadCopy.permissionAtom(hostId))
-    ? "yes"
-    : "not-permitted";
-};
-
+/** The user's machines, without those whose T3 Code has no cloud threads. */
 const readMachines = () =>
   [...appAtomRegistry.get(environmentCatalog.catalogValueAtom).entries].flatMap(
     ([hostId, entry]) => {
-      if (isThreadMachine(entry)) return [];
+      const config = appAtomRegistry.get(serverEnvironment.configValueAtom(hostId));
+      if (isThreadMachine(entry) || (config !== null && !servesBoat(config))) return [];
       const connection = appAtomRegistry.get(environmentCatalog.stateAtom(hostId));
       const isConnected =
         entry.enabled &&
+        config !== null &&
         AsyncResult.isSuccess(connection) &&
         connection.value.phase === "connected";
       return [{ hostId, name: entry.target.label, isConnected }];
     },
   );
 
-/** The user's connected machines. */
-const readKeepers = (capability: DeleteCapability) =>
+/** Those that are connected. */
+const readKeepers = (): ReadonlyArray<CopyKeeper> =>
   readMachines().flatMap(({ hostId, isConnected }) =>
-    isConnected ? [{ hostId, deletes: deletesOf(hostId, capability) }] : [],
+    isConnected ? [{ hostId, canDelete: canDelete(hostId) }] : [],
   );
 
 type DeleteOptions = Pick<BoatDeleteThreadCopyInput, "forgetsVm" | "keepsWork">;
@@ -83,7 +78,7 @@ const copiesOf = (
   { environmentId, threadId }: ScopedThreadRef,
   optionsFor: (hostId: EnvironmentId) => DeleteOptions = () => ({}),
 ) => ({
-  keepers: readKeepers("boatThreadCopies"),
+  keepers: readKeepers(),
   deleteCopy: async (hostId: EnvironmentId) => {
     const result = await runAtomCommand(
       appAtomRegistry,
@@ -144,18 +139,10 @@ export function startForgettingDeletedThreads(): () => void {
   );
 }
 
-/** Whether one of the user's machines can delete the VM of a cloud thread, or could once it is allowed to. */
-export function canDeleteVm(environmentId: EnvironmentId): boolean {
-  if (!isOnThreadVm(environmentId)) return false;
-  const keepers = readKeepers("boatThreadDelete");
-  return keepers.length === 0 || keepers.some(({ deletes }) => deletes !== "older");
-}
-
 /** Whether a delete of this thread asks the user by itself, and takes the thread's VM along. */
 export async function deletesVm({ environmentId, threadId }: ScopedThreadRef) {
-  if (!canDeleteVm(environmentId)) return false;
-  const able = readKeepers("boatThreadDelete").filter(({ deletes }) => deletes !== "older");
-  const hostId = vmHosts(environmentId)[0] ?? able[0]?.hostId;
+  if (!isOnThreadVm(environmentId)) return false;
+  const hostId = vmHosts(environmentId)[0] ?? readKeepers()[0]?.hostId;
   return ownsVm({
     threadId,
     known:
@@ -178,8 +165,8 @@ export async function deletesVm({ environmentId, threadId }: ScopedThreadRef) {
 
 /** Why no connected machine can delete the VM. Null when one can. */
 export async function vmDeleteRefusal() {
-  const keepers = readKeepers("boatThreadDelete");
-  if (keepers.some(({ deletes }) => deletes === "yes")) return null;
+  const keepers = readKeepers();
+  if (keepers.some((keeper) => keeper.canDelete)) return null;
   return refusal(keepers.length === 0 ? "not-connected" : "not-permitted");
 }
 
@@ -237,9 +224,7 @@ export async function confirmVmDelete(
 /** Those that can delete the VM, with the one first that started it, because its key can. */
 function vmHosts(environmentId: EnvironmentId) {
   const sender = appAtomRegistry.get(threadSends.hostAtom(environmentId));
-  const able = readKeepers("boatThreadDelete").flatMap(({ deletes, hostId }) =>
-    deletes === "yes" ? [hostId] : [],
-  );
+  const able = readKeepers().flatMap((keeper) => (keeper.canDelete ? [keeper.hostId] : []));
   return able.sort((a, b) => Number(b === sender) - Number(a === sender));
 }
 
@@ -248,8 +233,8 @@ async function blockedHosts(hosts: ReadonlyArray<EnvironmentId>) {
   const m = await getMessages();
   return readMachines().flatMap(({ hostId, isConnected }) => {
     if (hosts.includes(hostId)) return [];
-    const deletes = isConnected ? deletesOf(hostId, "boatThreadDelete") : "yes";
-    return [{ hostId, error: deletes === "yes" ? null : new Error(m(REFUSED[deletes])) }];
+    const isRefused = isConnected && !canDelete(hostId);
+    return [{ hostId, error: isRefused ? new Error(m(REFUSED["not-permitted"])) : null }];
   });
 }
 

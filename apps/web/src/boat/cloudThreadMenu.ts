@@ -11,9 +11,8 @@ import { stackedThreadToast, toastManager } from "../components/ui/toast";
 import type { useThreadActions } from "../hooks/useThreadActions";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { readThreadShell } from "../state/entities";
-import { canDeleteVm } from "./deleteCloudThread";
 import { isTakingBackAtom, takeBack } from "./takeBack";
-import { isThreadGone, readUnsentSend } from "./threadSends";
+import { isOnThreadVm, isThreadGone, readUnsentSend } from "./threadSends";
 
 export { deletesVm } from "./deleteCloudThread";
 
@@ -66,7 +65,7 @@ export function readCloudThreadMenu(
           label: m(msg("Edit message")),
           disabled: isTakingBack,
         },
-        ...(canDeleteVm(environmentId) ? [{ ...deleteItem(m), disabled: isTakingBack }] : []),
+        ...(isOnThreadVm(environmentId) ? [{ ...deleteItem(m), disabled: isTakingBack }] : []),
       ],
       run: async (action) =>
         action === "delete" ? deleteThread(threadRef, m, actions) : takeBack(entry),

@@ -113,6 +113,13 @@ const SAVED_WORK = {
   problem: null,
   fingerprint: null,
 } as const;
+const NO_WORK = {
+  ...SAVED_WORK,
+  state: "none",
+  commits: 0,
+  changedFiles: 0,
+  additions: 0,
+} as const;
 const OID = "a".repeat(40);
 const bundleOf = (pack: string) => `# v2 git bundle\n-${OID} main\n${OID} ${BUNDLE_REF}\n\n${pack}`;
 
@@ -141,7 +148,7 @@ const makeWorld = Effect.gen(function* () {
     /** The file with the thread's work, which the next stops leave next to the conversation. */
     work: null as string | null,
     /** What the next stops say of the work when there is no such file. */
-    noWork: undefined as ThreadCopyManifest["work"],
+    noWork: NO_WORK as ThreadCopyManifest["work"],
     unlinked: yield* Deferred.make<EnvironmentId>(),
     /** The VMs that nothing may wake any more. */
     forgotten: new Array<string>(),
@@ -208,7 +215,7 @@ const makeWorld = Effect.gen(function* () {
             ]),
       ],
       missing: [],
-      ...(savedWork === undefined ? {} : { work: savedWork }),
+      work: savedWork,
     });
     const folder = `snapshot-of-box-${environmentId}-${at.stoppedAt}/${THREAD_COPY_FOLDER_ON_VM}`;
     files.set(`${folder}/manifest.json`, new TextEncoder().encode(world.changeManifest(manifest)));
@@ -511,7 +518,7 @@ it.layer(Layer.merge(NodeServices.layer, NodeCryptoLayer.layer))("BoatThreadCopi
           const fs = yield* FileSystem.FileSystem;
           world.work = bundleOf("newer");
           yield* stop("vm-1", "same", NEXT_DAY);
-          yield* awaitCopy(({ work }) => work?.state === "saved");
+          yield* awaitCopy(({ work }) => work.state === "saved");
           world.work = bundleOf("older");
           yield* stop("vm-1", "same", {
             ...THIRD_DAY,
@@ -533,17 +540,16 @@ it.layer(Layer.merge(NodeServices.layer, NodeCryptoLayer.layer))("BoatThreadCopi
         const fs = yield* FileSystem.FileSystem;
         world.work = bundleOf("first");
         yield* stop("vm-1", "first");
-        yield* awaitCopy(({ work }) => work?.state === "saved");
+        yield* awaitCopy(({ work }) => work.state === "saved");
         world.work = null;
-        const nothing = { ...SAVED_WORK, state: "none" as const, commits: 0 };
         const leftOut = (reason: "conflict" | "ignored") => [{ reason, count: 1, paths: ["a"] }];
-        world.noWork = { ...nothing, leftOut: leftOut("conflict") };
+        world.noWork = { ...NO_WORK, leftOut: leftOut("conflict") };
         yield* stop("vm-1", "second", NEXT_DAY);
         yield* awaitCopy(({ title }) => title === "second");
         const { bundlePath } = yield* copies.takeWork(INPUT);
         assert.strictEqual(yield* fs.readFileString(bundlePath), bundleOf("first"));
 
-        world.noWork = { ...nothing, leftOut: leftOut("ignored") };
+        world.noWork = { ...NO_WORK, leftOut: leftOut("ignored") };
         yield* stop("vm-1", "third", THIRD_DAY);
         yield* awaitCopy(({ title }) => title === "third");
         const none = yield* Effect.flip(copies.takeWork(INPUT));
@@ -566,7 +572,7 @@ it.layer(Layer.merge(NodeServices.layer, NodeCryptoLayer.layer))("BoatThreadCopi
           }).pipe(Effect.scoped);
           world.work = bundleOf("first");
           yield* stop("vm-1", "first");
-          yield* awaitCopy(({ work }) => work?.state === "saved");
+          yield* awaitCopy(({ work }) => work.state === "saved");
           assert.strictEqual(yield* take, bundleOf("first"));
 
           const folder = yield* readFolder;
@@ -577,7 +583,7 @@ it.layer(Layer.merge(NodeServices.layer, NodeCryptoLayer.layer))("BoatThreadCopi
 
           world.work = `# v2 git bundle\n${OID} refs/heads/main\n\nsecond`;
           yield* stop("vm-1", "second", NEXT_DAY);
-          yield* awaitCopy(({ work }) => work?.state === "unreadable");
+          yield* awaitCopy(({ work }) => work.state === "unreadable");
           assert.strictEqual(yield* take, bundleOf("first"));
 
           world.work = bundleOf("third");
@@ -585,7 +591,7 @@ it.layer(Layer.merge(NodeServices.layer, NodeCryptoLayer.layer))("BoatThreadCopi
             Stream.make(name === "work.bundle" ? bytes.slice(0, -1) : bytes);
           yield* stop("vm-1", "third", THIRD_DAY);
           const third = yield* awaitCopy((copy) => copy.title === "third" && isCurrent(copy));
-          assert.strictEqual(third.work?.state, "coming");
+          assert.strictEqual(third.work.state, "coming");
           assert.strictEqual(yield* take, bundleOf("first"));
           world.answer = (bytes) => Stream.make(bytes);
           yield* TestClock.adjust("5 minutes");
@@ -1052,7 +1058,7 @@ it.layer(Layer.merge(NodeServices.layer, NodeCryptoLayer.layer))("BoatThreadCopi
         yield* awaitCopy(({ title }) => title === "without");
         world.work = bundleOf("work");
         yield* stop("vm-1", "with");
-        yield* awaitCopy(({ work }) => work?.state === "saved");
+        yield* awaitCopy(({ work }) => work.state === "saved");
 
         yield* deletes.forget({ ...INPUT, keepsWork: true });
         yield* deletes.forget({ ...other, keepsWork: true });

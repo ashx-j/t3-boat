@@ -1,17 +1,13 @@
 import type { CloudDraft } from "@t3tools/client-runtime/boat/cloud-draft";
 import { keepsChangesHere } from "@t3tools/client-runtime/boat/local-work";
 import type { BoatLocalWork } from "@t3tools/contracts/boat/localWork";
-import type { ServerConfig } from "@t3tools/contracts/server";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 
 import type { DraftSessionState } from "../composerDraftStore";
 import { appAtomRegistry } from "../rpc/atomRegistry";
-import { boatEnvironment } from "../state/boat";
+import { boatEnvironment, servesBoat } from "../state/boat";
 import { serverEnvironment } from "../state/server";
 import { waitForAtomValue } from "../state/waitForAtomValue";
-
-export const servesLocalWork = (config: ServerConfig | null) =>
-  config?.environment.capabilities.boatLocalWork === true;
 
 export const localWorkQuery = ({ host }: CloudDraft, baseRef: string | null) =>
   boatEnvironment.localWork({
@@ -28,7 +24,7 @@ export async function settleLocalWork(
   baseRef: string | null,
 ): Promise<BoatLocalWork | null> {
   const config = appAtomRegistry.get(serverEnvironment.configValueAtom(cloud.host.environmentId));
-  if (!servesLocalWork(config)) return null;
+  if (!servesBoat(config)) return null;
   const query = localWorkQuery(cloud, baseRef);
   const read = () => {
     const result = appAtomRegistry.get(query);

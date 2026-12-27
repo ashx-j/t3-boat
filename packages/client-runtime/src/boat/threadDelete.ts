@@ -60,7 +60,7 @@ export function lossesOfCopy(
   if (isStillLost || disk !== "kept") {
     // The rest went with the disk. What came home goes now.
     const known = { ...NO_LOSSES, otherThreads: isLost ? otherThreads : 0 };
-    return work === null || work.savedAt === null
+    return work.savedAt === null
       ? known
       : { ...known, work: { ...work, state: "saved", leftOut: [] } };
   }
@@ -74,7 +74,7 @@ export function lossesOfCopy(
   return {
     work,
     otherThreads: otherThreads > 0 ? otherThreads : hasOthers ? null : 0,
-    isUncertain: mayHaveGoneOn || work === null || work.state === "unreadable",
+    isUncertain: mayHaveGoneOn || work.state === "unreadable",
   };
 }
 

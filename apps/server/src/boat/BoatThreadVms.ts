@@ -56,7 +56,6 @@ import * as BoatTemplateVm from "./BoatTemplateVm.ts";
 import { decodeThreadVmRecord, THREAD_VM_RECORD_FILE } from "./ThreadVmRecord.ts";
 import {
   encodeThreadVmRequest,
-  THREAD_VM_ID_PREFIX,
   THREAD_VM_REQUEST_VARIABLE,
   threadVmIdVariable,
   threadVmProjectVariable,
@@ -485,17 +484,7 @@ const make = Effect.gen(function* () {
     if (sandboxes.some(({ variables }) => variables === null)) {
       return yield* new BoatApi.BoatAnswerInvalidError({ operation: "listSandboxes" });
     }
-    // One from before T3 Code set that variable. One with the variable was made for another thread.
-    const [sandbox, ...others] = sandboxes.filter(
-      ({ labels, variables }) =>
-        labels[BOAT_LABEL.environment] === environmentId &&
-        !variables?.some((name) => name.startsWith(THREAD_VM_ID_PREFIX)),
-    );
-    if (sandbox === undefined) return "not-found";
-    const isThreadVm =
-      sandbox.labels[BOAT_LABEL.role] === "thread" &&
-      sandbox.variables?.includes(THREAD_VM_REQUEST_VARIABLE);
-    return others.length === 0 && isThreadVm ? sandbox : "not-certain";
+    return "not-found";
   });
 
   const run = (sandboxId: string, command: string, timeoutSeconds = COMMAND_TIMEOUT_SECONDS) =>
@@ -1030,7 +1019,7 @@ const make = Effect.gen(function* () {
 
   const wake = Effect.fn("BoatThreadVms.wake")(function* ({
     environmentId,
-    repairs = true,
+    repairs,
   }: BoatWakeThreadVmInput) {
     const key = `${repairs}:${environmentId}`;
     const running = wakes.get(key);

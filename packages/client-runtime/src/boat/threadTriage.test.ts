@@ -45,7 +45,17 @@ const copy: BoatThreadCopy = {
   freshness: "current",
   unknownBecause: null,
   disk: "kept",
-  work: null,
+  work: {
+    state: "none",
+    savedAt: null,
+    branch: null,
+    commits: 0,
+    uncommittedFiles: 0,
+    changedFiles: 0,
+    additions: 0,
+    deletions: 0,
+    leftOut: [],
+  },
 };
 const running: OrchestrationV2ThreadShell = {
   ...v2ThreadShell,

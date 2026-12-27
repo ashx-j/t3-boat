@@ -99,7 +99,7 @@ type Attempt =
 export function useThreadWorkLine(ref: ScopedThreadRef | null) {
   const copy = useAtomValue(ref === null ? NO_COPY_ATOM : shownWorkAtom(ref));
   const action = copy && threadWorkAction(copy);
-  return copy === null || action === null || copy.work === null ? null : (
+  return copy === null || action === null ? null : (
     <ThreadWorkLine key={copy.threadId} copy={copy} work={copy.work} action={action} />
   );
 }

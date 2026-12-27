@@ -14,7 +14,7 @@ import { getMessages } from "gt-react";
 import { type DraftSessionState, useComposerDraftStore } from "../composerDraftStore";
 import { getLocalStorageItem, setLocalStorageItem } from "../hooks/useLocalStorage";
 import { appAtomRegistry } from "../rpc/atomRegistry";
-import { boatEnvironment } from "../state/boat";
+import { boatEnvironment, servesBoat } from "../state/boat";
 import { environmentPresentations } from "../state/presentation";
 import { serverEnvironment } from "../state/server";
 import { environmentSnapshotAtom } from "../state/shell";
@@ -84,19 +84,16 @@ export const startableVmId = (environmentId: EnvironmentId) =>
   unusedVmId(environmentId, readSaved(ENDED_KEY, VmIds));
 
 const canDelete = (get: <A>(atom: Atom.Atom<A>) => A, hostId: EnvironmentId) =>
-  get(serverEnvironment.configValueAtom(hostId))?.environment.capabilities.boatThreadDelete ===
-    true && get(boatEnvironment.deleteThread.permissionAtom(hostId));
+  servesBoat(get(serverEnvironment.configValueAtom(hostId))) &&
+  get(boatEnvironment.deleteThread.permissionAtom(hostId));
 
-/** Deletes a VM that no message is for, now or once its machine is there. False if that is too old. */
-export function endVm(entry: EndingVm): boolean {
-  const config = appAtomRegistry.get(serverEnvironment.configValueAtom(entry.hostId));
-  if (config !== null && config.environment.capabilities.boatThreadDelete !== true) return false;
+/** Deletes a VM that no message is for, now or once its machine is there. */
+export function endVm(entry: EndingVm) {
   const { environmentId } = entry;
   const ended = readSaved(ENDED_KEY, VmIds).filter((id) => id !== environmentId);
   save(ENDED_KEY, [...ended.slice(1 - ENDED_LIMIT), environmentId], VmIds);
   forgetEnding(environmentId);
   setEnding([...appAtomRegistry.get(endingVmsAtom), entry]);
-  return true;
 }
 
 /** The VM that a draft has started. */
@@ -112,10 +109,7 @@ export function holdDraftVm(session: DraftSessionState) {
   if (vm === null) return null;
   const { environmentId } = vm;
   setHeld(environmentId, true);
-  if (!endVm(vm)) {
-    setHeld(environmentId, false);
-    return null;
-  }
+  endVm(vm);
   return {
     end: () => setHeld(environmentId, false),
     keep: () => {

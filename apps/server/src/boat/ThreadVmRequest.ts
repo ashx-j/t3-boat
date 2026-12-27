@@ -21,11 +21,9 @@ const nameFor = Effect.fnUntraced(function* (prefix: string, id: string) {
 export const threadVmProjectVariable = (projectId: ProjectId) =>
   nameFor("T3_BOAT_PROJECT_", projectId);
 
-/** Of `threadVmIdVariable`. A VM from before T3 Code set it has none. */
-export const THREAD_VM_ID_PREFIX = "T3_BOAT_THREAD_ID_";
 /** The same for the VM's environment id, which says whose VM it is when T3 Code deletes one. */
 export const threadVmIdVariable = (environmentId: EnvironmentId) =>
-  nameFor(THREAD_VM_ID_PREFIX, environmentId);
+  nameFor("T3_BOAT_THREAD_ID_", environmentId);
 
 /**
  * Set to `1` in the T3 service's own environment on the template, next to

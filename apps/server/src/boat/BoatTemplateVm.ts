@@ -121,8 +121,6 @@ const withoutCommandDetails = (template: BoatTemplate): BoatTemplate => {
  * is needed too, because a fork that the user makes by hand inherits the variables.
  */
 export const TEMPLATE_VARIABLE = "T3_BOAT_TEMPLATE";
-const isMarked = ({ variables }: Pick<BoatApi.BoatSandbox, "variables">) =>
-  variables?.includes(TEMPLATE_VARIABLE) === true;
 
 const fromBoat = (error: BoatApi.BoatApiError) =>
   new BoatThreadVmError({ failure: { reason: "boat", problem: BoatApi.boatProblem(error) } });
@@ -244,9 +242,9 @@ const make = Effect.gen(function* () {
     again: false,
   });
 
-  /** Whether this server may fork it. A template from before the variable needs a new setup. */
-  const isCurrent = (template: Pick<BoatApi.BoatSandbox, "labels" | "variables">) =>
-    isMarked(template) && template.labels[BOAT_LABEL.version] === version;
+  /** Whether this server may fork it. */
+  const isCurrent = ({ labels }: Pick<BoatApi.BoatSandbox, "labels">) =>
+    labels[BOAT_LABEL.version] === version;
 
   /**
    * Boat's list, newest first, of the finished templates and of this server's unfinished ones. A
@@ -258,7 +256,8 @@ const make = Effect.gen(function* () {
       const ours = sandboxes.filter(
         ({ labels, variables }) =>
           // A VM can give itself any label, so an agent on one could offer its disk as the template.
-          variables?.includes(THREAD_VM_REQUEST_VARIABLE) === false &&
+          variables?.includes(TEMPLATE_VARIABLE) === true &&
+          !variables.includes(THREAD_VM_REQUEST_VARIABLE) &&
           Object.keys(labels).every((key) => key.startsWith("t3.") || Object.hasOwn(extra, key)),
       );
       const finished = ours.filter(({ labels }) => labels[BOAT_LABEL.building] === undefined);
@@ -269,7 +268,7 @@ const make = Effect.gen(function* () {
       return {
         finished,
         /** The one to fork, or else the one to update. */
-        newest: usable.find(isCurrent) ?? usable.find(isMarked) ?? usable[0],
+        newest: usable.find(isCurrent) ?? usable[0],
         unfinished: ours.filter(({ labels }) => labels[BOAT_LABEL.building] === environmentId),
       };
     }),
@@ -309,7 +308,7 @@ const make = Effect.gen(function* () {
 
   /** Call it in a `sourceTurn` too. */
   const describe = Effect.fn("BoatTemplateVm.describe")(function* (
-    template: Pick<BoatApi.BoatSandbox, "labels" | "variables"> | undefined,
+    template: Pick<BoatApi.BoatSandbox, "labels"> | undefined,
   ): Effect.fn.Return<BoatTemplate> {
     if (template === undefined) return { status: "missing" };
     const { label } = yield* readCommands;
@@ -514,7 +513,7 @@ const make = Effect.gen(function* () {
         : sourceLabels(agentSource.source, sourceIdOf(newest))),
     };
     yield* boat.updateSandbox({ sandboxId, labels });
-    return yield* describe({ labels, variables: [TEMPLATE_VARIABLE] });
+    return yield* describe({ labels });
   });
 
   const installAndSave = Effect.fn("BoatTemplateVm.installAndSave")(

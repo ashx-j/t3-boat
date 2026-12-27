@@ -308,11 +308,6 @@ export const deliver = Effect.fn("ThreadDelivery.deliver")(
         while: ({ failure }) => failure.reason !== "no-answer",
       }),
     );
-    if (localWork.start?.hasUncommitted && config.environment.capabilities.boatLocalWork !== true) {
-      return yield* refused(
-        "This cloud VM has an older T3 Code, which cannot take uncommitted changes. Send again on a new cloud VM or without them.",
-      );
-    }
     const send = (file: DeliveryFile) =>
       upload(client, session.address, file).pipe(
         Effect.flatMap(({ attachment, status }) => {

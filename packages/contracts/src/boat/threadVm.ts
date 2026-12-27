@@ -70,8 +70,8 @@ export type BoatThreadVmPower = typeof BoatThreadVmPower.Type;
 export const BoatReadThreadVmsResult = Schema.Array(BoatThreadVmPower);
 export type BoatReadThreadVmsResult = typeof BoatReadThreadVmsResult.Type;
 
-/** False unless the user accepts what a wake of a `failed` VM loses. Older clients send none. */
-const repairs = Schema.optionalKey(Schema.Boolean);
+/** False unless the user accepts what a wake of a `failed` VM loses. */
+const repairs = Schema.Boolean;
 
 export const BoatWakeThreadVmInput = Schema.Struct({ environmentId: EnvironmentId, repairs });
 export type BoatWakeThreadVmInput = typeof BoatWakeThreadVmInput.Type;

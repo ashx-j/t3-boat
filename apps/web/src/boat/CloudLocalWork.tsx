@@ -28,13 +28,14 @@ import { Switch } from "../components/ui/switch";
 import { type DraftId, type DraftSessionState, useComposerDraftStore } from "../composerDraftStore";
 import { subscribeDocumentReturn } from "../lib/documentActivity";
 import { cn } from "../lib/utils";
+import { servesBoat } from "../state/boat";
 import { useProject } from "../state/entities";
 import { useEnvironmentConnectedWithConfig, useEnvironmentLabel } from "../state/environments";
 import { useEnvironmentQuery, useEnvironmentQueryRefresh } from "../state/query";
 import { serverEnvironment } from "../state/server";
 import { useEnvironmentScopeDenied } from "../state/session";
 import { vcsEnvironment } from "../state/vcs";
-import { localWorkQuery, servesLocalWork } from "./localWork";
+import { localWorkQuery } from "./localWork";
 import { chooseLocalWork } from "./localWorkChoice";
 
 const MAX_NAMES = 5;
@@ -384,7 +385,7 @@ function LocalWorkControl({
   const m = useMessages();
   const menuProps = useComposerMenuProps();
   const hostId = cloud.host.environmentId;
-  const isServed = useAtomValue(serverEnvironment.configValueAtom(hostId), servesLocalWork);
+  const isServed = useAtomValue(serverEnvironment.configValueAtom(hostId), servesBoat);
   const isConnected = useEnvironmentConnectedWithConfig(hostId);
   const isDenied = useEnvironmentScopeDenied(hostId, AuthFilesystemReadScope);
   const machine = useEnvironmentLabel(hostId) ?? "";

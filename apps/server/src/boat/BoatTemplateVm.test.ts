@@ -232,18 +232,18 @@ it.effect(
     }),
 );
 
-it.effect("asks for a new setup when no sandbox has the variable of a template", () => {
+it.effect("takes no sandbox for the template that lacks its variable", () => {
   const boat = withBoat({
     current: { labels: NEW_TEMPLATE },
-    // From before the variable, or another sandbox of the account that took over the labels.
+    // Another sandbox of the account that took over the labels.
     unmarked: { labels: NEW_TEMPLATE, variables: [] },
   });
   return Effect.gen(function* () {
     const { find, read } = yield* BoatTemplateVm.BoatTemplateVm;
     assert.include(yield* find, { sandboxId: "current" });
     boat.sandboxes.delete("current");
-    assert.deepEqual(yield* read, { status: "ready", version: VERSION, outdated: true });
-    assert.deepEqual((yield* Effect.flip(find)).failure, { reason: "template-outdated" });
+    assert.deepEqual(yield* read, { status: "missing" });
+    assert.deepEqual((yield* Effect.flip(find)).failure, { reason: "template-missing" });
   }).pipe(Effect.provide(boat.layer));
 });
 

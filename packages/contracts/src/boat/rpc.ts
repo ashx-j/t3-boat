@@ -208,8 +208,8 @@ const BoatReadThreadLossesRpc = Rpc.make(BOAT_WS_METHODS.readThreadLosses, {
   error: EnvironmentAuthorizationError,
 });
 
-// To a VM that no longer lists a thread which another machine sent to it. An older VM does not know the
-// call, and then nobody can tell a deleted thread from a lost one.
+// To a VM that no longer lists a thread which another machine sent to it, because nobody else can tell a
+// deleted thread from a lost one.
 const BoatReadThreadPresenceRpc = Rpc.make(BOAT_WS_METHODS.readThreadPresence, {
   payload: BoatReadThreadPresenceInput,
   success: BoatThreadPresence,
