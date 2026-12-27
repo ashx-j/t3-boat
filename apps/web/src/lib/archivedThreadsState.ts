@@ -112,11 +112,12 @@ const isArchivedOnVmAtom = Atom.family((key: string) => {
 /** The row of a thread for its own page. An archived cloud thread keeps a row, but has no page. */
 export function useOpenableThreadShell(ref: ScopedThreadRef | null) {
   const shell = useQuietThreadShell(ref);
-  const isArchived = useAtomValue(
+  const isArchivedOnVm = useAtomValue(
     ref === null ? NOT_ARCHIVED : isArchivedOnVmAtom(scopedThreadKey(ref)),
   );
   // While the user's own change waits for an answer, only one of them says so.
-  return isArchived && shell?.archivedAt ? null : shell;
+  const isArchived = isArchivedOnVm && shell !== null && shell.archivedAt !== null;
+  return { shell: isArchived ? null : shell, isArchived };
 }
 
 export function useArchivedThreadSnapshots(

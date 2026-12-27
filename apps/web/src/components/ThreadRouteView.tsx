@@ -104,7 +104,7 @@ export function ThreadRouteView({
     draftId === null ? null : store.getPromotedDraftRedirect(draftId),
   );
   const serverThreadRef = target.kind === "server" ? target.threadRef : null;
-  const serverThreadShell = useOpenableThreadShell(serverThreadRef);
+  const { shell: serverThreadShell, isArchived } = useOpenableThreadShell(serverThreadRef);
   // One view per thread: its own window has the chat, so this one offers the way back.
   const poppedOut = useThreadPopout(serverThreadRef) !== undefined;
   const shellStatus = useEnvironmentShellStatus(serverThreadRef?.environmentId ?? null);
@@ -172,7 +172,8 @@ export function ThreadRouteView({
       !hiddenKeys.has(unlistedParentKey)
     );
   const renderState = resolveThreadRouteRenderState({
-    bootstrapComplete,
+    // The list of a VM that sleeps never comes.
+    bootstrapComplete: bootstrapComplete || isArchived,
     serverThreadExists: serverThreadShell !== null,
     serverThreadDeleted: serverThreadShell?.deletedAt != null,
     unlistedThreadDetail,
@@ -187,7 +188,7 @@ export function ThreadRouteView({
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- clears pending file drops and navigates the router home once a server thread is confirmed missing
   useEffect(() => {
-    if (target.kind !== "server" || !bootstrapComplete) {
+    if (target.kind !== "server" || !(bootstrapComplete || isArchived)) {
       return;
     }
     if (renderState === "missing") {
@@ -198,7 +199,7 @@ export function ThreadRouteView({
         void navigate({ to: "/", replace: true });
       }
     }
-  }, [background, bootstrapComplete, navigate, navigating, renderState, target]);
+  }, [background, bootstrapComplete, isArchived, navigate, navigating, renderState, target]);
 
   let view: React.ReactNode = null;
   let redirect: React.ReactNode = null;

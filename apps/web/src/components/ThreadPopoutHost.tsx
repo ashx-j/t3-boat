@@ -121,7 +121,7 @@ function ThreadPopoutWindow({ popout }: { readonly popout: ThreadPopout }) {
   const { threadRef, ChatView } = popout;
   const router = useRouter();
   const [popoutRouter] = useState(() => createPopoutRouter(router));
-  const shell = useOpenableThreadShell(threadRef);
+  const { shell, isArchived } = useOpenableThreadShell(threadRef);
   const shellStatus = useEnvironmentShellStatus(threadRef.environmentId);
   // An archived or deleted thread leaves the shell, so its own detail says which it was.
   const unlistedDetail = useEnvironmentThread(
@@ -135,7 +135,7 @@ function ThreadPopoutWindow({ popout }: { readonly popout: ThreadPopout }) {
   const gone =
     hidden ||
     resolveThreadRouteRenderState({
-      bootstrapComplete: isThreadRouteSnapshotAuthoritative(shellStatus),
+      bootstrapComplete: isThreadRouteSnapshotAuthoritative(shellStatus) || isArchived,
       serverThreadExists: shell !== null,
       serverThreadDeleted: shell?.deletedAt != null,
       unlistedThreadDetail: unlistedDetail,

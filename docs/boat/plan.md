@@ -212,6 +212,9 @@ that never paired with the VM. design.md has the decisions under "Finished threa
   - Not done: an archived thread that another device deleted on the VM is back in Settings once the VM sleeps.
   - Not done: an archived thread is missing in Settings when it is in the VM's second project.
   - Not done: "Unarchive" shows for a thread that the VM lost or that is restored already, and then fails.
+  - Not done: once the VM of an archived thread failed to start, "Unarchive" only says "Cloud is not
+    connected". Starting it again can lose work, so that needs the "Try again" of the thread's page, and an
+    archived thread has none. "Unarchive" could ask for it.
   - With more than 100 copies the client reads the older ones once per session, so it misses what another
     client deletes among them, and a reload can show "Thread unavailable" for a moment.
   - The saved list of threads that arrived loses entries while a machine still connects, and 2 windows
