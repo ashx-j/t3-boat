@@ -1,5 +1,5 @@
 import { assert, it } from "@effect/vitest";
-import { CommandId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { ThreadId } from "@t3tools/contracts/baseSchemas";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
@@ -8,73 +8,23 @@ import * as SecureRandom from "effect/crypto/SecureRandom";
 
 import { makeMcpTestBaseLayer } from "../../testkit/McpToolkitSupport.ts";
 import * as ProcessRunner from "../processRunner.ts";
-import * as ProjectService from "../project/ProjectService.ts";
+import { makeCheckouts, PROJECT } from "./checkouts.testkit.ts";
 import * as LocalWork from "./LocalWork.ts";
 import * as ThreadVmLocalWork from "./ThreadVmLocalWork.ts";
 
-const PROJECT = ProjectId.make("project-1");
 const THREAD = ThreadId.make("thread-1");
 const layerTest = Layer.mergeAll(
   LocalWork.layer,
   Layer.effect(ThreadVmLocalWork.ThreadVmLocalWork, ThreadVmLocalWork.make),
 ).pipe(Layer.provideMerge(ProcessRunner.layer), Layer.provideMerge(makeMcpTestBaseLayer()));
 
-/** GitHub, the user's checkout of it, and the clone on a VM. */
-const makeCheckouts = Effect.gen(function* () {
+/** The checkouts, and what brings local work from the user's to the VM. */
+const makeTravel = Effect.gen(function* () {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const runner = yield* ProcessRunner.ProcessRunner;
-  const home = yield* fs.makeTempDirectoryScoped({ prefix: "t3-boat-local-work-" });
-  const [gitHub, mine, vm] = ["github", "mine", "vm's clone"].map((name) => path.join(home, name));
-  const git = (cwd: string, ...args: ReadonlyArray<string>) =>
-    runner
-      .run({
-        command: "git",
-        args: ["-C", cwd, "-c", "user.name=t", "-c", "user.email=t@t", ...args],
-      })
-      .pipe(
-        Effect.tap(({ code, stderr }) =>
-          Effect.sync(() => assert.strictEqual(code, 0, `${args.join(" ")}: ${stderr}`)),
-        ),
-        Effect.map(({ stdout }) => stdout.trimEnd()),
-      );
-  const write = (cwd: string, files: Record<string, string>) =>
-    Effect.forEach(Object.entries(files), ([name, text]) =>
-      fs
-        .makeDirectory(path.dirname(path.join(cwd, name)), { recursive: true })
-        .pipe(Effect.andThen(fs.writeFileString(path.join(cwd, name), text))),
-    );
-  const commit = (cwd: string, files: Record<string, string>) =>
-    write(cwd, files).pipe(
-      Effect.andThen(git(cwd, "add", "--all")),
-      Effect.andThen(git(cwd, "commit", "--quiet", "--message", Object.keys(files).join())),
-    );
-  yield* git(home, "init", "--quiet", "--initial-branch", "main", gitHub!);
-  // As GitHub does, for a commit that no branch has any more.
-  yield* git(gitHub!, "config", "uploadpack.allowAnySHA1InWant", "true");
-  const files = { ".gitignore": ".env\n", kept: "1\n", edited: "1\n", deleted: "1\n" };
-  yield* commit(gitHub!, { ...files, "in/a": "1\n", "out/a": "1\n" });
-  yield* git(gitHub!, "branch", "merged");
-  yield* git(home, "clone", "--quiet", gitHub!, mine!);
-  yield* git(mine!, "remote", "set-url", "origin", "git@github.com:Me/App.git");
-  yield* (yield* ProjectService.ProjectService).create({
-    commandId: CommandId.make("create-project"),
-    projectId: PROJECT,
-    title: "App",
-    workspaceRoot: mine!,
-  });
-
-  /** Everything about a checkout that a user could notice. */
-  const look = Effect.fnUntraced(function* (cwd: string) {
-    const files = yield* fs.readDirectory(path.join(cwd, ".git"), { recursive: true });
-    return {
-      files: files.toSorted(),
-      index: Buffer.from(yield* fs.readFile(path.join(cwd, ".git", "index"))).toString("hex"),
-      refs: yield* git(cwd, "for-each-ref"),
-      stash: yield* git(cwd, "stash", "list"),
-      status: yield* git(cwd, "--no-optional-locks", "status", "--porcelain", "--ignored"),
-    };
-  });
+  const checkouts = yield* makeCheckouts;
+  const { git, home, vm } = checkouts;
 
   const attachments = path.join(home, ".t3/userdata/attachments");
   yield* fs.makeDirectory(attachments, { recursive: true });
@@ -89,7 +39,7 @@ const makeCheckouts = Effect.gen(function* () {
     const { code, stderr } = yield* runner.run({
       command: "bash",
       args: ["-c", LocalWork.takeLocalWork({ threadId: THREAD, ...input })],
-      cwd: vm!,
+      cwd: vm,
       env: { HOME: home },
     });
     assert.strictEqual(code, expected, stderr);
@@ -105,12 +55,12 @@ const makeCheckouts = Effect.gen(function* () {
     const base = branch ?? start!.commit;
     yield* take({ branch, start, bundleFile, formerBranches: [], base });
     const worktreePath = path.join(home, name);
-    yield* git(vm!, "worktree", "add", "--quiet", "-b", name, worktreePath, base);
+    yield* git(vm, "worktree", "add", "--quiet", "-b", name, worktreePath, base);
     const { restore } = yield* ThreadVmLocalWork.ThreadVmLocalWork;
     yield* restore({ threadId: THREAD, worktreePath });
     return worktreePath;
   });
-  return { arrive, take, commit, git, gitHub: gitHub!, look, mine: mine!, pack, vm: vm!, write };
+  return { ...checkouts, arrive, pack, take };
 });
 
 it.effect(
@@ -118,8 +68,7 @@ it.effect(
   () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
-      const { arrive, commit, git, gitHub, look, mine, pack, take, vm, write } =
-        yield* makeCheckouts;
+      const { arrive, commit, git, gitHub, look, mine, pack, take, vm, write } = yield* makeTravel;
       yield* git(mine, "config", "core.splitIndex", "true");
       yield* git(mine, "sparse-checkout", "set", "in");
       yield* write(mine, { edited: "stashed\n" });
@@ -197,7 +146,7 @@ it.effect(
 
 it.effect("starts from a branch that GitHub lacks or has deleted, and needs a common commit", () =>
   Effect.gen(function* () {
-    const { arrive, commit, git, gitHub, mine, pack, vm } = yield* makeCheckouts;
+    const { arrive, commit, git, gitHub, mine, pack, vm } = yield* makeTravel;
     assert.isNull((yield* pack("main")).start);
     yield* git(mine, "switch", "--quiet", "merged");
     yield* commit(gitHub, { more: "1\n" });
@@ -248,7 +197,7 @@ it.effect("leaves the files of an unfinished merge behind, and says what can go 
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
     const random = yield* SecureRandom.SecureRandom;
-    const { commit, git, mine, pack } = yield* makeCheckouts;
+    const { commit, git, mine, pack } = yield* makeTravel;
     const refusalOf = (...input: Parameters<typeof pack>) =>
       pack(...input).pipe(
         Effect.flip,

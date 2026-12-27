@@ -23,6 +23,7 @@ import * as SecureRandom from "effect/crypto/SecureRandom";
 
 import packageJson from "../../package.json" with { type: "json" };
 import * as ServerConfig from "../config.ts";
+import * as ProjectService from "../project/ProjectService.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import {
   THREAD_HISTORY_PAGE_POLICY,
@@ -42,11 +43,14 @@ import {
   type ThreadCopyManifest,
 } from "./ThreadCopyFormat.ts";
 import type { ThreadVmRequest } from "./ThreadVmRequest.ts";
+import * as ThreadWorkPack from "./ThreadWorkPack.ts";
 
 /** A client's command waits for this long at most before the VM stops. */
 const WRITE_LIMIT = "20 seconds";
 /** From then on no more history is added, so that a long thread still gets a copy. */
 const PAGES_LIMIT_MS = Duration.toMillis("15 seconds");
+/** Below the limit for all of it, so a large checkout costs the work and not the conversation. */
+const WORK_LIMIT = "15 seconds";
 const MARK_LIMIT = "5 seconds";
 const OTHER_THREADS = "other-threads";
 
@@ -114,6 +118,8 @@ export const make = Effect.fn("ThreadVmCopy.make")(function* (request: ThreadVmR
   const path = yield* Path.Path;
   const random = yield* SecureRandom.SecureRandom;
   const threads = yield* ThreadManagement.ThreadManagementService;
+  const projects = yield* ProjectService.ProjectService;
+  const packWork = yield* ThreadWorkPack.make;
   const context = yield* Effect.context<FileSystem.FileSystem | Path.Path>();
   const { stateDir } = yield* ServerConfig.ServerConfig;
   const folder = path.join(stateDir, THREAD_COPY_FOLDER);
@@ -149,11 +155,11 @@ export const make = Effect.fn("ThreadVmCopy.make")(function* (request: ThreadVmR
     name: string,
     startedAt: number,
   ) {
-    const file = yield* fs.open(path.join(folder, name), { flag: "w", mode: 0o600 });
+    const open = yield* fs.open(path.join(folder, name), { flag: "w", mode: 0o600 });
     const hash = NodeCrypto.createHash("sha256");
     let bytes = 0;
     const add = Effect.fnUntraced(function* (data: Uint8Array) {
-      yield* file.writeAll(data);
+      yield* open.writeAll(data);
       hash.update(data);
       bytes += data.length;
     });
@@ -178,8 +184,9 @@ export const make = Effect.fn("ThreadVmCopy.make")(function* (request: ThreadVmR
       yield* add(line);
       cursor = page.nextCursor === cursor ? null : page.nextCursor;
     }
-    yield* file.sync;
-    return { bytes, sha256: hash.digest("hex"), isWhole: cursor === null };
+    yield* open.sync;
+    const file = { kind: "conversation", name, bytes, sha256: hash.digest("hex") };
+    return { file, isWhole: cursor === null };
   }, Effect.scoped);
 
   const base = {
@@ -189,6 +196,50 @@ export const make = Effect.fn("ThreadVmCopy.make")(function* (request: ThreadVmR
     project: { id: request.project.id, title: request.project.title },
     repository: request.project.repositoryUrl.replace(/^https:\/\/github\.com\//, ""),
   };
+
+  /** Never fails. A checkout that cannot be read must not cost the conversation. */
+  const readWork = Effect.fn("ThreadVmCopy.readWork")(
+    function* (thread: OrchestrationV2ThreadShell) {
+      const cwd =
+        thread.worktreePath ??
+        Option.getOrNull(yield* projects.getById(thread.projectId))?.workspaceRoot;
+      if (cwd === undefined) return ThreadWorkPack.unreadableWork("no-checkout");
+      const files = written?.files ?? [];
+      return yield* packWork({
+        cwd,
+        threadId: thread.id,
+        folder,
+        previous:
+          written?.work && written.thread?.id === thread.id
+            ? { work: written.work, file: files.find(({ kind }) => kind === "work") ?? null }
+            : null,
+      });
+    },
+    (effect) =>
+      effect.pipe(
+        Effect.timeout(WORK_LIMIT),
+        Effect.catch((cause) => {
+          const reason = cause._tag === "TimeoutError" ? "timed-out" : "failed";
+          return Effect.logWarning("Could not save the work of the cloud thread", { cause }).pipe(
+            Effect.as(ThreadWorkPack.unreadableWork(reason)),
+          );
+        }),
+      ),
+  );
+
+  /** The file of the last copy if nothing happened in the thread since. */
+  const lastConversation = Effect.fnUntraced(function* (threadId: ThreadId, sequence: number) {
+    const { files, missing, t3Version, thread } = written ?? {};
+    const file = files?.find(({ kind }) => kind === "conversation");
+    if (!file || !missing || t3Version !== base.t3Version) return null;
+    if (thread?.id !== threadId || thread.sequence !== sequence) return null;
+    const size = yield* fs.stat(path.join(folder, file.name)).pipe(
+      Effect.map((stat) => Number(stat.size)),
+      Effect.orElseSucceed(() => null),
+    );
+    if (size !== file.bytes) return null;
+    return { file, isWhole: !missing.includes("earlier-turns") };
+  });
 
   /** Files that the manifest does not name fill the disk, and Boat cannot save a full one. */
   const removeOthers = Effect.gen(function* () {
@@ -216,8 +267,16 @@ export const make = Effect.fn("ThreadVmCopy.make")(function* (request: ThreadVmR
     const { thread, hasOthers } = yield* findThread;
     if (thread?.id !== id) return yield* new ThreadGoneError();
     const writtenAt = yield* DateTime.now;
-    const name = `conversation-${yield* random.uuidV4()}.ndjson`;
-    const { isWhole, ...file } = yield* writeConversation(id, name, startedAt);
+    const last = yield* lastConversation(id, sequence);
+    const [conversation, { file: workFile, work }] = yield* Effect.all(
+      [
+        last === null
+          ? writeConversation(id, `conversation-${yield* random.uuidV4()}.ndjson`, startedAt)
+          : Effect.succeed(last),
+        readWork(thread),
+      ],
+      { concurrency: 2 },
+    );
     yield* writeManifest({
       ...manifest,
       writtenAt,
@@ -237,12 +296,13 @@ export const make = Effect.fn("ThreadVmCopy.make")(function* (request: ThreadVmR
         group: thread.group ?? null,
         sequence,
       },
-      files: [{ kind: "conversation", name, ...file }],
+      files: [conversation.file, ...(workFile === null ? [] : [workFile])],
       missing: [
         ...LEFT_ON_VM,
-        ...(isWhole ? [] : ["earlier-turns"]),
+        ...(conversation.isWhole ? [] : ["earlier-turns"]),
         ...(hasOthers ? [OTHER_THREADS] : []),
       ],
+      work,
     });
   });
 

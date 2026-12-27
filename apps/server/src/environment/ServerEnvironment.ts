@@ -264,6 +264,7 @@ export const make = Effect.gen(function* () {
       boatAgentFiles: true,
       boatLocalWork: true,
       boatThreadCopies: true,
+      boatThreadWork: true,
       projectWorktreeCleanup: true,
       settledWorktreeCleanup: true,
       worktreesDirectory: true,

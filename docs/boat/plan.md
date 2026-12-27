@@ -234,20 +234,34 @@ that never paired with the VM. design.md has the decisions under "Finished threa
   - Deleting such a thread calls `boat.deleteThreadCopy`.
   - `boat.subscribeThreadCopies` has the newest 100 and `copyCount`. `boat.readThreadCopies` has all.
 
-- [ ] **4.3 The work that GitHub lacks.** Unpushed commits and uncommitted changes come home too, as
-      another file next to the conversation, with a summary for the list. The user can get them as a
-      branch.
+- [ ] **4.3 The work that GitHub lacks.** design.md has the decisions under "Work that GitHub lacks".
+  - [x] The server. `ThreadWorkPack.ts` packs it on the VM, `BoatThreadCopies.ts` brings it home, and
+        `boat.createThreadBranch` makes the branch.
+  - [ ] The app, together with 4.2. Only with the capability `boatThreadWork`.
+    - `work` on each entry of `copies` has the numbers for a line like "3 commits and 4 changed files are
+      only in the cloud". It is null for a VM with an older T3 Code, so say nothing then.
+    - `state` is `none`, `saved`, `coming`, `too-large` or `unreadable`. With the last two only the VM
+      has the newest work, so offer to wake it. `savedAt` is not null when this server has an earlier
+      version, and the button works for that too.
+    - `leftOut` names what stays on the VM and why, also with `none`.
+    - The button calls `boat.createThreadBranch` with a project of the same `repository` and shows the
+      `branch` of the answer. With `created` false it was there already. With `isNewest` false the VM
+      has or may have newer work.
+    - `BoatThreadBranchError` has a `failure.reason` for each refusal. `not-here-yet` and
+      `github-unreachable` are worth another try.
+    - The call waits up to 30 seconds for newer work.
 
 - [ ] **4.4 Threads and VMs go away.** Deleting a thread deletes its VM. The notes about deleted threads
       and other records that have expired go away. Work that the user adds to a deleted thread cannot
       come home after 4.1, and that case is gone once its VM goes with it. Nothing else deletes a VM,
       and never a copy, also a `current` one. Before the user deletes a thread, say what exists only on
-      its VM. The copy names that in `missing`, with other threads too.
+      its VM. The copy names that in `missing`, with other threads too, and in `work`.
 
 - [ ] **4.5 Check on a real VM**, with a key that has `snapshot.read`.
   - A thread finishes, its VM sleeps, and the copy arrives without a wake.
   - Write into design.md how much longer the stop takes, also for a long thread, and how long the
     download takes.
+  - Write how long packing the work takes for a large repository on a `small` VM.
   - Wake the VM within 10 minutes and after them, and stop it from Boat's side. Only a copy after which
     nothing ran may be `current`.
   - Compare the `requestedAt` of a stop with the `createdAt` of its snapshot. Look at the same after an

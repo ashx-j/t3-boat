@@ -824,8 +824,37 @@ Proposed:
   tell which, so it only says that the VM was not found.
 - After the user deleted a thread, the server keeps a note with its id, so the next look does not
   bring it back. A delete ends a download of that VM's copy.
-- The work that GitHub lacks gets a place next to the conversation, as another file in the manifest.
 - T3 can replace an expired VM from that copy.
+
+### Work that GitHub lacks
+
+Proposed:
+
+- The VM packs it at its stop, in the same step as the conversation, as a Git bundle next to it. The
+  commits that no branch on GitHub has keep their form. Uncommitted and new files become one more commit
+  on top, because a branch is the only thing that Git can hand over without touching the user's files.
+- Nothing changes in the VM's checkout, and none of its hooks or filters run. A file that a filter
+  converts stays on the VM, because its raw content could be a secret that git-crypt was to hide.
+  Ignored files never travel, so an `.env` stays there.
+- Only the checkout of the VM's thread is read. Other branches, stashes, submodules and repositories
+  that the agent cloned elsewhere on the VM stay there. The summary names those inside the checkout.
+- The bundle may have 50 MB, like local work on its way out, and an uncommitted file 25 MB. Packing may
+  take 15 seconds. Beyond that the work stays on the VM, and the summary says so. The conversation comes
+  home in any case.
+- "None" and "could not be read" are different answers, because only the first one means that nothing is
+  lost with the VM. A process on the VM that writes files during the stop can still add something after
+  the read.
+- The user's server takes the bundle by itself, whatever its size, because it has the disk of a stopped
+  VM for 14 days only. An older version stays until a newer one arrived whole.
+- The user asks for a branch, and it gets a name of its own, `t3code/cloud/` and the thread's title. T3
+  never moves a branch, also not one it made, because the user can have it checked out. The same work
+  gives the same branch again, also after the user added commits to it. Newer work gets another branch.
+- The bundle comes from a VM, so Git reads it next to the checkout first. T3 accepts one ref with a fixed
+  name, checks the objects as strictly as a Git server checks a push, and refuses more than 1 GB or
+  200,000 objects after unpacking. Only then do the commits go into the user's repository. T3 never checks
+  them out.
+- A checkout that lacks the commit below the work fetches that commit from GitHub, without a ref. If
+  GitHub does not have it either, there is no branch, and the answer says why.
 
 ## Not in the first version
 
