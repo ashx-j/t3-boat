@@ -41,12 +41,15 @@ const make = Effect.gen(function* () {
   const links = yield* PeerLinks.PeerLinks;
   const scope = yield* Scope.Scope;
 
-  /** The VM can start others, and after a delete there its copy is of another thread. */
+  /**
+   * The VM can start others, and after a delete there its copy is of another thread. The send still names
+   * the deleted one, so the copy comes first.
+   */
   const checkOwner = Effect.fnUntraced(function* ({
     environmentId,
     threadId,
   }: BoatDeleteThreadInput) {
-    const owner = (yield* sends.threadOf(environmentId)) ?? (yield* copies.threadOf(environmentId));
+    const owner = (yield* copies.threadOf(environmentId)) ?? (yield* sends.threadOf(environmentId));
     if (owner !== null && owner !== threadId) {
       return yield* new BoatDeleteThreadError({ failure: { reason: "other-thread" } });
     }

@@ -238,8 +238,10 @@ that never paired with the VM. design.md has the decisions under "Finished threa
   - [x] The server. `BoatThreadDeletes.ts` deletes the thread and `remove` in `BoatThreadVms.ts` its VM.
         `ThreadVmLosses.ts` answers on a VM that runs.
   - [ ] The app. Only with a server that has the capability `boatThreadDelete`.
-    - This is for the thread that the VM was made for, which is the one in `sends` or `copies` or in the
-      `threadId` of `boat.readThreadLosses`. Another thread on the VM gets an ordinary delete there.
+    - This is for the thread that the VM was made for. A VM that runs names it as `threadId` in
+      `boat.readThreadLosses`. Without that answer it is the one in `copies`, and without a copy the one in
+      `sends`. Keep that order, because a send still names a thread that somebody deleted on the VM since.
+      Another thread on the VM gets an ordinary delete there.
     - A VM that runs answers `boat.readThreadLosses({ threadId })` with `otherThreads` and `work`, within
       about 15 seconds. `otherThreads` counts the ones besides the thread that was asked for. `threadId`
       null or `work` null means that T3 cannot tell. The VM needs the capability too.
@@ -265,7 +267,8 @@ that never paired with the VM. design.md has the decisions under "Finished threa
     - The app drops its own saved sign-in for the VM.
     - A VM that no message is for goes with `boat.deleteThread` too, with the VM's id and the thread id of
       the draft or of the message that was taken back. That is so when the user drops the draft, and when
-      the draft moves to another VM. A `boat.retrySend` with a new VM needs no such call. No VM can start
+      the draft moves to another VM. After a take-back, delete the old VM only if `mayHaveArrived` is false.
+      Otherwise the agent may be at work there. A `boat.retrySend` with a new VM needs no such call. No VM can start
       with that id again, and `cloudDraftEnvironmentId` gives a draft the same id for the same project. A
       draft that goes back to a project then needs `nextVmId`.
 

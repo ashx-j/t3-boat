@@ -345,7 +345,7 @@ const makeWorld = Effect.gen(function* () {
     const [name] = yield* fs.readDirectory(root);
     return path.join(root, name!);
   });
-  /** The service that the app calls, on a server that has no send of the thread. */
+  /** The service that the app calls, on a server that sent the first thread. */
   const layerDeletes = BoatThreadDeletes.layer.pipe(
     Layer.provide(Layer.succeed(BoatThreadVms.BoatThreadVms, vms)),
     Layer.provide(Layer.succeed(PeerLinks.PeerLinks, links)),
@@ -357,7 +357,7 @@ const makeWorld = Effect.gen(function* () {
         discard: () => wakesOrChanges,
         deliver: () => wakesOrChanges,
         localWorkOf: () => wakesOrChanges,
-        threadOf: () => Effect.succeed(null),
+        threadOf: () => Effect.succeed(THREAD),
         end: (_input, removeVm) => removeVm,
       }),
     ),
