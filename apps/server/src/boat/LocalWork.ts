@@ -86,9 +86,9 @@ need_github() {
   git ls-remote origin HEAD >/dev/null 2>&1 || exit ${GITHUB_SILENT}
 }
 drop() {
-  git fetch --quiet --no-tags origin "+refs/heads/$1:refs/remotes/origin/$1" 2>/dev/null || true
+  git fetch --quiet --no-tags origin "+refs/heads/$1:refs/remotes/origin/$1" 2>/dev/null || need_github
   if git rev-parse --verify --quiet "refs/remotes/origin/$1" >/dev/null; then move "$1" "refs/remotes/origin/$1"
-  elif git rev-parse --verify --quiet "refs/heads/$1" >/dev/null; then need_github; again git branch --quiet -D "$1"; fi
+  elif git rev-parse --verify --quiet "refs/heads/$1" >/dev/null; then again git branch --quiet -D "$1"; fi
 }`;
 
 /**
