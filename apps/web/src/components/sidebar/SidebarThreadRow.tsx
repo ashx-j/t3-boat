@@ -52,6 +52,7 @@ import {
   ClockIcon,
   FolderGit2Icon,
   GitBranchIcon,
+  MoonIcon,
   PinIcon,
   PinOffIcon,
   SquarePenIcon,
@@ -166,6 +167,7 @@ import {
   type SidebarRowLine,
   type SidebarRowToken,
 } from "./sidebarRowLayout";
+import { useMachineSleepLabel } from "../machineSleep";
 import { ActivityShimmerOverlay } from "../chat/TimelineRowParts";
 import { observeVisibleAnimation } from "~/lib/visibleAnimation";
 import { useOwnerWindow } from "~/lib/ownerWindow";
@@ -716,6 +718,7 @@ const TOP_STATUS_ICONS = {
   failed: CircleAlertFilledIcon,
   done: CircleCheckFilledIcon,
   woke: AlarmClockFilledIcon,
+  asleep: MoonIcon,
 } as const;
 
 export function TopStatusIcon(props: {
@@ -811,15 +814,27 @@ export function resolveThreadStatusPresentation(
                       : null;
 }
 
+const BUSY_STATUSES: ReadonlySet<ThreadListStatus> = new Set([
+  "connecting",
+  "reconnecting",
+  "offline",
+  "preparing",
+  "working",
+  "waiting",
+]);
+
 /** Resolves a thread row's status and top-right badge; null `topStatus` leaves the slot to time. */
 export function resolveSidebarThreadStatus(
   thread: SidebarThreadSummary,
   lastVisitedAt: string | undefined,
   wokeAt: string | null,
   gt: ReturnType<typeof useGT>,
+  sleepLabel: string | null = null,
 ) {
   const isUnread = hasUnseenCompletion({ ...thread, lastVisitedAt });
-  const status = resolveThreadListRowStatus({ ...thread, lastVisitedAt });
+  const awakeStatus = resolveThreadListRowStatus({ ...thread, lastVisitedAt });
+  // Nothing runs on a machine that sleeps, whatever its thread last reported.
+  const status = sleepLabel !== null && BUSY_STATUSES.has(awakeStatus) ? "ready" : awakeStatus;
   const wokeAtDate = wokeAt === null ? null : parseTimestampDate(wokeAt);
   const lastVisitedDate = lastVisitedAt === undefined ? null : parseTimestampDate(lastVisitedAt);
   const isWoke =
@@ -838,12 +853,15 @@ export function resolveSidebarThreadStatus(
           icon: "connection" as const,
           className: "text-muted-foreground",
         }
-      : resolveThreadStatusPresentation(gt, {
+      : (resolveThreadStatusPresentation(gt, {
           status,
           goal: thread.goal?.status === "active",
           woke: isWoke,
           unread: isUnread,
-        });
+        }) ??
+        (sleepLabel === null
+          ? null
+          : { label: sleepLabel, icon: "asleep" as const, className: "text-muted-foreground" }));
   return { status, topStatus, isWoke, isUnread };
 }
 
@@ -1126,6 +1144,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
     lastVisitedAt,
     props.wokeAt,
     gt,
+    useMachineSleepLabel(thread.environmentId),
   );
   const shouldRecede = shouldRecedeThreadListRow({
     status,

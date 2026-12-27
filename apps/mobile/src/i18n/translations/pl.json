@@ -4259,6 +4259,7 @@
   "1723c18cf553967c": "Działa już tyle sandboxów, ile dopuszcza to konto Boat. Zatrzymaj jeden w Boat i spróbuj ponownie.",
   "96f573ec804bdbce": "Boat ogranicza liczbę żądań. Spróbuj ponownie później.",
   "eff7d93b99b7bfdf": "Boat nie odpowiedział. Spróbuj ponownie.",
+  "a1e941454af8243b": "Nie można jej stąd wybudzić, bo żadna maszyna z kluczem API Boat nie jest połączona.",
   "ff92d7cb46312064": "Boat przesłał odpowiedź, której ta wersja T3 Code nie potrafi odczytać.",
   "7ea1f0c4c6589079": "Uruchamianie maszyny wirtualnej…",
   "9a0a6750a3308a8c": "Instalowanie T3 Code…",

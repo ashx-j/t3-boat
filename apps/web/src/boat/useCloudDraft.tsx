@@ -73,6 +73,7 @@ import {
   readEnvironmentProviders,
   useEnvironmentConnectedWithConfig,
 } from "../state/environments";
+import { machineSleep } from "../state/machineSleep";
 import { environmentPresentations } from "../state/presentation";
 import { serverEnvironment } from "../state/server";
 import { vcsEnvironment } from "../state/vcs";
@@ -81,8 +82,6 @@ import { pairWithThreadVm } from "./connectThreadVms";
 import { cloudStateOf } from "./useCloudMachine";
 
 const CONNECT_TIMEOUT_MS = 60_000;
-/** How long a saved connection may take before the host has to wake the VM. */
-const RECONNECT_TIMEOUT_MS = 5_000;
 /** A new VM reports an agent as ready a moment before it has the whole list of its models. */
 const MODELS_TIMEOUT_MS = 15_000;
 
@@ -166,24 +165,14 @@ async function startVm(input: {
 const vmConnection = (environmentId: EnvironmentId) =>
   appAtomRegistry.get(environmentPresentations.connectionPhaseAtom(environmentId));
 
-async function reconnectVm(environmentId: EnvironmentId) {
-  const known = vmConnection(environmentId);
-  if (known === undefined || known === "error") return false;
-  await run(environmentCatalog.retryNow, environmentId);
-  return waitForAtomValue({
-    registry: appAtomRegistry,
-    atom: environmentPresentations.connectionPhaseAtom(environmentId),
-    predicate: (phase) => phase === "connected",
-    timeoutMs: RECONNECT_TIMEOUT_MS,
-  });
-}
-
 async function connectVm({ environmentId, host }: CloudDraft) {
   const since = Date.now();
   const isCurrent = () =>
     appAtomRegistry.get(progressAtom(environmentId)).connectingSince === since;
   setProgress(environmentId, { connectingSince: since });
-  if (await reconnectVm(environmentId)) return;
+  // A VM that this client knows only has to wake up.
+  const reconnected = await run(machineSleep.awaitConnection, environmentId);
+  if (reconnected._tag === "Success") return;
   // The host wakes the VM first and puts its own limit on that.
   const result = await pairWithThreadVm({ environmentId, hostId: host.environmentId });
   if (!isCurrent()) return;
@@ -418,10 +407,6 @@ export function useCloudDraft(input: {
   );
   const progress = useAtomValue(vmId === null ? NO_PROGRESS_ATOM : progressAtom(vmId));
   const machineConnected = useEnvironmentConnectedWithConfig(vmId);
-  const known = useAtomValue(
-    environmentCatalog.catalogValueAtom,
-    ({ entries }) => vmId !== null && entries.has(vmId),
-  );
   const vmProject = useProject(cloud && scopeProjectRef(cloud.environmentId, cloud.host.projectId));
   const agentsReady = useAtomValue(
     serverEnvironment.configValueAtom(vmId),
@@ -441,8 +426,6 @@ export function useCloudDraft(input: {
           vm: threadVmOf(hostState, cloud, progress.replaced),
           started: progress.startedOn === hostConnection,
           connecting: progress.connectingSince !== null,
-          known,
-          held,
           machineConnected,
           projectReady: vmProject !== null && agentsReady,
           moved: draft?.environmentId === vmId,

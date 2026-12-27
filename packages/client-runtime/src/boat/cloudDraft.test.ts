@@ -30,8 +30,6 @@ const base: CloudDraftInput = {
   connecting: false,
   machineConnected: false,
   projectReady: false,
-  known: false,
-  held: false,
   moved: false,
   failure: null,
 };
@@ -76,14 +74,8 @@ describe("the VM of a cloud draft", () => {
       failure: { reason: "secured-key" },
     });
     expect(cloudDraftStep({ ...connected, moved: true }).step).toBe("ready");
-  });
-
-  it("leaves a VM that fell asleep alone until a send needs it", () => {
-    const asleep = { ...base, vm: inPhase("ready"), known: true, moved: true };
-    expect(cloudDraftStep(asleep).step).toBe("waiting");
-    expect(cloudDraftStep({ ...asleep, vm: null }).step).toBe("waiting");
-    expect(cloudDraftStep({ ...asleep, held: true }).step).toBe("connect");
-    expect(cloudDraftStep({ ...asleep, held: true, vm: null }).step).toBe("start");
+    // Its VM fell asleep, and the send itself wakes it.
+    expect(cloudDraftStep({ ...base, moved: true }).step).toBe("ready");
   });
 
   it("tries a refused start again under the same id, and a broken VM under a new one", () => {

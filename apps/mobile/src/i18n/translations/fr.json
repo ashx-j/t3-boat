@@ -3962,6 +3962,7 @@
   "1723c18cf553967c": "Le nombre maximal de sandbox en cours d’exécution pour ce compte Boat est atteint. Arrêtez-en une dans Boat, puis réessayez.",
   "96f573ec804bdbce": "Boat limite les requêtes. Réessayez plus tard.",
   "eff7d93b99b7bfdf": "Boat n’a pas répondu. Réessayez.",
+  "a1e941454af8243b": "Impossible de la réveiller d’ici, car aucune machine avec une clé API Boat n’est connectée.",
   "ff92d7cb46312064": "Boat a envoyé une réponse que cette version de T3 Code ne peut pas lire.",
   "7ea1f0c4c6589079": "Démarrage d’une VM…",
   "9a0a6750a3308a8c": "Installation de T3 Code…",

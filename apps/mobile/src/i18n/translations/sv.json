@@ -3963,6 +3963,7 @@
   "1723c18cf553967c": "Så många sandlådor som Boat-kontot tillåter körs redan. Stoppa en i Boat och försök sedan igen.",
   "96f573ec804bdbce": "Boat begränsar antalet förfrågningar. Försök igen senare.",
   "eff7d93b99b7bfdf": "Boat svarade inte. Försök igen.",
+  "a1e941454af8243b": "Den kan inte väckas härifrån eftersom ingen dator med en Boat-API-nyckel är ansluten.",
   "ff92d7cb46312064": "Boat skickade ett svar som den här versionen av T3 Code inte kan läsa.",
   "7ea1f0c4c6589079": "Startar en VM…",
   "9a0a6750a3308a8c": "Installerar T3 Code…",

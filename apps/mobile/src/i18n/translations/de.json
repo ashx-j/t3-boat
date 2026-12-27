@@ -3997,6 +3997,7 @@
   "1723c18cf553967c": "Es laufen bereits so viele Sandboxes, wie dieses Boat-Konto erlaubt. Stoppe eine in Boat und versuche es dann erneut.",
   "96f573ec804bdbce": "Boat begrenzt die Anfragen. Versuche es später erneut.",
   "eff7d93b99b7bfdf": "Boat hat nicht geantwortet. Versuche es erneut.",
+  "a1e941454af8243b": "Von hier aus lässt es sich nicht aufwecken, weil kein Rechner mit einem Boat-API-Schlüssel verbunden ist.",
   "ff92d7cb46312064": "Boat hat eine Antwort gesendet, die diese Version von T3 Code nicht lesen kann.",
   "7ea1f0c4c6589079": "VM wird gestartet…",
   "9a0a6750a3308a8c": "T3 Code wird installiert…",

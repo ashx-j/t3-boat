@@ -3959,6 +3959,7 @@
   "1723c18cf553967c": "Ya se están ejecutando todos los sandboxes que permite esta cuenta de Boat. Detén uno en Boat e inténtalo de nuevo.",
   "96f573ec804bdbce": "Boat está limitando las solicitudes. Inténtalo más tarde.",
   "eff7d93b99b7bfdf": "Boat no respondió. Inténtalo de nuevo.",
+  "a1e941454af8243b": "No se puede despertar desde aquí, porque no hay conectado ningún equipo con una clave de API de Boat.",
   "ff92d7cb46312064": "Boat envió una respuesta que esta versión de T3 Code no puede leer.",
   "7ea1f0c4c6589079": "Iniciando una VM…",
   "9a0a6750a3308a8c": "Instalando T3 Code…",

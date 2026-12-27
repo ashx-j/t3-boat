@@ -10,6 +10,8 @@ import { boatEnvironment } from "../state/boat";
 import { environmentPresentations } from "../state/presentation";
 import { cloudStateAtom } from "./useCloudMachine";
 
+const QUIET = { reportFailure: false, reportDefect: false };
+
 interface ThreadVmHost {
   readonly environmentId: EnvironmentId;
   /** The machine that started the VM. */
@@ -18,12 +20,11 @@ interface ThreadVmHost {
 
 /** Pairs this client with a VM through the machine that started it. The code never leaves this call. */
 export async function pairWithThreadVm({ environmentId, hostId }: ThreadVmHost) {
-  const options = { reportFailure: false, reportDefect: false };
   const paired = await runAtomCommand(
     appAtomRegistry,
     boatEnvironment.pairThreadVm,
     { environmentId: hostId, input: { environmentId } },
-    options,
+    QUIET,
   );
   return paired._tag === "Failure"
     ? paired
@@ -31,7 +32,7 @@ export async function pairWithThreadVm({ environmentId, hostId }: ThreadVmHost) 
         appAtomRegistry,
         connectPairing,
         { pairingUrl: paired.value.pairingUrl, expectedEnvironmentId: environmentId },
-        options,
+        QUIET,
       );
 }
 
@@ -45,6 +46,26 @@ const unknownVmsAtom = Atom.make((get): ReadonlyArray<ThreadVmHost> => {
   );
 });
 
+/** The VMs that run. Pairing wakes a sleeping one, and here no user asked for that. */
+async function onlyAwake(vms: ReadonlyArray<ThreadVmHost>) {
+  const readings = new Map(
+    await Promise.all(
+      [...new Set(vms.map(({ hostId }) => hostId))].map(async (environmentId) => {
+        const result = await runAtomCommand(
+          appAtomRegistry,
+          boatEnvironment.readThreadVms,
+          { environmentId, input: {} },
+          QUIET,
+        );
+        return [environmentId, result._tag === "Success" ? result.value : []] as const;
+      }),
+    ),
+  );
+  return vms.filter(({ environmentId, hostId }) =>
+    readings.get(hostId)?.some((vm) => vm.environmentId === environmentId && vm.power === "awake"),
+  );
+}
+
 /** Connects to the VMs that an agent or another client started, so their threads show up here. */
 export function startThreadVmConnections(): () => void {
   const pairing = new Set<EnvironmentId>();
@@ -52,13 +73,19 @@ export function startThreadVmConnections(): () => void {
     unknownVmsAtom,
     (vms) => {
       const drafts = Object.values(useComposerDraftStore.getState().draftThreadsByThreadKey);
-      for (const vm of vms) {
-        // The draft's own page pairs with its VM and shows a failure.
-        if (drafts.some(({ cloud }) => cloud?.environmentId === vm.environmentId)) continue;
-        if (pairing.has(vm.environmentId)) continue;
-        pairing.add(vm.environmentId);
-        void pairWithThreadVm(vm).finally(() => pairing.delete(vm.environmentId));
-      }
+      const unknown = vms.filter(
+        ({ environmentId }) =>
+          !pairing.has(environmentId) &&
+          // The draft's own page pairs with its VM and shows a failure.
+          !drafts.some(({ cloud }) => cloud?.environmentId === environmentId),
+      );
+      if (unknown.length === 0) return;
+      for (const { environmentId } of unknown) pairing.add(environmentId);
+      void onlyAwake(unknown)
+        .then((awake) => Promise.all(awake.map(pairWithThreadVm)))
+        .finally(() => {
+          for (const { environmentId } of unknown) pairing.delete(environmentId);
+        });
     },
     { immediate: true },
   );
