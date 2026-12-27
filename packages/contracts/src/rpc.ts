@@ -126,6 +126,7 @@ import {
   BoatPairThreadVmResult,
   BoatReadLocalWorkInput,
   BoatReadThreadLossesInput,
+  BoatReadVmOwnerInput,
   BoatReadThreadVmsResult,
   BoatRetrySendInput,
   BoatSendThreadInput,
@@ -734,6 +735,7 @@ export const WS_METHODS = {
   boatReadThreadCopies: "boat.readThreadCopies",
   boatDeleteThreadCopy: "boat.deleteThreadCopy",
   boatDeleteThread: "boat.deleteThread",
+  boatReadVmOwner: "boat.readVmOwner",
   boatReadThreadLosses: "boat.readThreadLosses",
   boatCreateThreadBranch: "boat.createThreadBranch",
   serverSearchAcpRegistry: "server.searchAcpRegistry",
@@ -1391,6 +1393,13 @@ const WsBoatDeleteThreadRpc = Rpc.make(WS_METHODS.boatDeleteThread, {
   payload: BoatDeleteThreadInput,
   success: BoatDeleteThreadResult,
   error: Schema.Union([BoatDeleteThreadError, EnvironmentAuthorizationError]),
+});
+
+// The thread that the VM was made for, with which `boat.deleteThread` deletes the VM.
+const WsBoatReadVmOwnerRpc = Rpc.make(WS_METHODS.boatReadVmOwner, {
+  payload: BoatReadVmOwnerInput,
+  success: ThreadId,
+  error: EnvironmentAuthorizationError,
 });
 
 // To a VM that runs, before a user deletes its thread. Git can need 15 seconds for a large checkout.
@@ -3080,6 +3089,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsBoatReadThreadCopiesRpc,
   WsBoatDeleteThreadCopyRpc,
   WsBoatDeleteThreadRpc,
+  WsBoatReadVmOwnerRpc,
   WsBoatReadThreadLossesRpc,
   WsBoatCreateThreadBranchRpc,
   WsServerSearchAcpRegistryRpc,

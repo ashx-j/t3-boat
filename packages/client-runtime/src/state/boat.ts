@@ -150,6 +150,11 @@ export function createBoatEnvironmentAtoms<R, E>(
       label: "environment-data:boat:delete-thread",
       tag: WS_METHODS.boatDeleteThread,
     }),
+    /** Which thread a VM was made for. */
+    readVmOwner: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:boat:read-vm-owner",
+      tag: WS_METHODS.boatReadVmOwner,
+    }),
     /** What only this VM has. Runs Git there, so only right before a delete. */
     threadLosses: createEnvironmentRpcQueryAtomFamily(runtime, {
       label: "environment-data:boat:thread-losses",

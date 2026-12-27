@@ -885,6 +885,9 @@ it.layer(Layer.merge(NodeServices.layer, NodeCryptoLayer.layer))("BoatThreadCopi
 
           const other = yield* Effect.flip(deletes.remove(INPUT));
           assert.strictEqual(other.failure.reason, "other-thread");
+          const { environmentId, threadId: oldestThreadId } = INPUT;
+          const owner = yield* deletes.ownerOf({ environmentId, oldestThreadId });
+          assert.strictEqual(owner, second.threadId);
           yield* deletes.forget({ ...INPUT, forgetsVm: true });
           assert.lengthOf((yield* copies.read).copies, 1);
           assert.deepStrictEqual(world.forgotten, []);

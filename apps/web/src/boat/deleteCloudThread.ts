@@ -11,11 +11,7 @@ import {
   vmDeleteProblemsText,
 } from "@t3tools/client-runtime/boat/thread-delete";
 import { isThreadMachine } from "@t3tools/client-runtime/boat/thread-machines";
-import {
-  executeAtomQuery,
-  runAtomCommand,
-  squashAtomCommandFailure,
-} from "@t3tools/client-runtime/state/runtime";
+import { runAtomCommand, squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import * as Cause from "effect/Cause";
@@ -35,7 +31,6 @@ import { removeVmConnection, showKeptVm } from "./keptVm";
 import { listedThreads, lookForLosses, ThreadLosses } from "./ThreadLosses";
 import {
   hideDeletedThread,
-  isConnectedAtom,
   isMachineGone,
   isOnThreadVm,
   readUnsentSend,
@@ -126,39 +121,25 @@ async function warnOfLeftCopy() {
   );
 }
 
-/** What a VM that runs says of itself. Null when it cannot. */
-async function askVm({ environmentId, threadId }: ScopedThreadRef) {
-  const config = appAtomRegistry.get(serverEnvironment.configValueAtom(environmentId));
-  if (config?.environment.capabilities.boatThreadDelete !== true) return null;
-  const answer = await executeAtomQuery(
-    appAtomRegistry,
-    boatEnvironment.threadLosses({ environmentId, input: { threadId } }),
-    { ...QUIET, label: "owner of a cloud machine" },
-  );
-  return answer._tag === "Success" ? answer.value : null;
-}
-
-/** Whether the VM was made for this thread, so that it goes with it. */
+/** Whether the VM was made for this thread, so that it goes with it. The machine that deletes it says so. */
 async function ownsVm(target: ScopedThreadRef): Promise<boolean> {
   const { environmentId, threadId } = target;
-  const madeFor =
-    appAtomRegistry.get(threadSends.copyAtom(environmentId))?.copy.threadId ??
-    appAtomRegistry.get(threadSends.sendAtom(environmentId))?.send.threadId;
-  if (madeFor === threadId) return true;
-  const listed = listedThreads(environmentId);
-  // Somebody can have deleted that thread on the VM since, or archived it, which only the VM knows.
-  if (
-    appAtomRegistry.get(isConnectedAtom(environmentId)) &&
-    !listed.some(({ id }) => id === madeFor)
-  ) {
-    const owner = (await askVm(target))?.threadId;
-    if (owner) return owner === threadId;
-  }
-  if (madeFor !== undefined) return false;
-  const [oldest] = listed.sort(
+  const able = readKeepers("boatThreadDelete").filter(({ deletes }) => deletes !== "older");
+  const hostId = vmHosts(environmentId)[0] ?? able[0]?.hostId;
+  if (hostId === undefined) return isOnlyThread(target);
+  const [oldest] = listedThreads(environmentId).sort(
     (a, b) => DateTime.toEpochMillis(a.createdAt) - DateTime.toEpochMillis(b.createdAt),
   );
-  return oldest === undefined || oldest.id === threadId;
+  const owner = await runAtomCommand(
+    appAtomRegistry,
+    boatEnvironment.readVmOwner,
+    {
+      environmentId: hostId,
+      input: { environmentId, oldestThreadId: oldest?.id ?? threadId },
+    },
+    QUIET,
+  );
+  return owner._tag === "Success" ? owner.value === threadId : isOnlyThread(target);
 }
 
 /** Whether one of the user's machines can delete the VM of a cloud thread, or could once it is allowed to. */

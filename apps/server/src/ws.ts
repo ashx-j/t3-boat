@@ -4559,6 +4559,7 @@ const layerWsRpc = (
           [WS_METHODS.boatReadThreadCopies]: () => boatThreadCopies.read,
           [WS_METHODS.boatDeleteThreadCopy]: (input) => boatThreadDeletes.forget(input),
           [WS_METHODS.boatDeleteThread]: (input) => boatThreadDeletes.remove(input),
+          [WS_METHODS.boatReadVmOwner]: (input) => boatThreadDeletes.ownerOf(input),
           [WS_METHODS.boatReadThreadLosses]: (input) => threadVmLosses.read(input),
           [WS_METHODS.boatCreateThreadBranch]: (input) => boatThreadBranches.create(input),
           [WS_METHODS.serverGetTraceDiagnostics]: (_input) =>

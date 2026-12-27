@@ -230,7 +230,7 @@ that never paired with the VM. design.md has the decisions under "Finished threa
         `deleteCloudThread.ts` deletes, `ThreadLosses.tsx` is the question, and `draftVms.ts` ends the VMs
         that no message is for.
   - Not done: after an ordinary delete of a VM's first thread, the server takes that thread for the owner
-    until the VM's next copy. Until then it refuses to delete the VM with another thread.
+    until the VM's next copy. If the user deletes the others before that, the VM stays in the Boat account.
   - Not done: another client that has paired with the VM keeps the thread, read-only, until the user deletes it
     there too.
   - Not done: after "Delete without Boat", a machine that was off at the time still has the VM. When it is

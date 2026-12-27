@@ -1029,8 +1029,8 @@ Proposed:
 - "Try again" on a new VM leaves a VM that never got the message. It has an environment id of its own, so
   it does not make the new one uncertain. The send remembers it, and the server deletes it once the
   message is sent, taken back or deleted. Until then it stays, because the new VM can fail as well.
-- A server that knows of another owner from its own send or copy refuses. If it knows of none, it trusts
-  the client.
+- The server says which thread owns a VM, and the app asks it before the question. It is the thread of the
+  copy, or else of the send. If the server has neither, it is the oldest thread that the client saw there.
 - The thread leaves every list of this client as soon as the user confirms, because Boat's answer can take
   a minute. It comes back with the reason when no machine could delete the VM. Without a key that Boat
   takes, the user can delete the thread in T3 only.

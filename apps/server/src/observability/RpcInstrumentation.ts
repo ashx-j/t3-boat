@@ -123,6 +123,7 @@ const RPC_AGGREGATES = {
   [WS_METHODS.boatReadThreadCopies]: "server",
   [WS_METHODS.boatDeleteThreadCopy]: "server",
   [WS_METHODS.boatDeleteThread]: "server",
+  [WS_METHODS.boatReadVmOwner]: "server",
   [WS_METHODS.boatReadThreadLosses]: "server",
   [WS_METHODS.boatCreateThreadBranch]: "server",
   [WS_METHODS.serverGetTraceDiagnostics]: "server",
