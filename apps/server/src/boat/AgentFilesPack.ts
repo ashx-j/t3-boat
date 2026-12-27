@@ -17,7 +17,9 @@ import * as Digest from "effect/crypto/Digest";
 import * as Hex from "effect/encoding/Hex";
 
 import { hasSecret, isLocalData, isLocalDataName, isSecretFileName } from "./agentFileSecrets.ts";
+import type { ClaudeRules } from "./claudeRules.ts";
 import {
+  claudeSettings,
   claudeSubagent,
   codexSubagent,
   leftInClaudeSettings,
@@ -69,6 +71,8 @@ export interface AgentHomes {
   readonly claude: string;
   /** Codex's folder, which is `~/.codex` on a VM. */
   readonly codex: string;
+  /** Where a link leads that is the home folder. */
+  readonly realHome?: string;
 }
 
 interface AgentFile {
@@ -89,6 +93,10 @@ export interface AgentFilesPack {
     /** Every file that an instruction file imports. Set when one of those cannot be read. */
     readonly imports: boolean;
   };
+  /** Null while nobody can read them here. */
+  readonly rules: ClaudeRules | null;
+  /** Whether one of the user's rules cannot go along. */
+  readonly dropsRules: boolean;
   readonly report: BoatAgentFiles;
 }
 
@@ -102,6 +110,8 @@ interface Unit {
   readonly name: string;
   readonly files: ReadonlyArray<AgentFile>;
   readonly details?: Pick<BoatAgentFile, "linksTo" | "missing" | "paths">;
+  /** What a settings file holds. The report lists these instead of the file. */
+  readonly settings?: ReadonlyArray<string>;
 }
 
 const checkName = (name: string): LeftReason | null => {
@@ -165,7 +175,7 @@ function fitWindowsFolder(folder: string, onVm: string) {
  * Replaces the folders of this machine in a text by the ones of a VM with this home folder. The VM
  * says what that is, and it goes into every path, so a long one would fill this machine's memory.
  */
-export function toVmPaths({ home, claude, codex }: AgentHomes, vmHome: string) {
+export function toVmPaths({ home, claude, codex, realHome }: AgentHomes, vmHome: string) {
   if (!vmHome.startsWith("/") || vmHome.length > 1024) {
     throw new Error("The cloud VM names no usable home folder.");
   }
@@ -173,6 +183,7 @@ export function toVmPaths({ home, claude, codex }: AgentHomes, vmHome: string) {
     [claude, `${vmHome}/.claude`],
     [codex, `${vmHome}/.codex`],
     [home, vmHome],
+    ...(realHome === undefined ? [] : [[realHome, vmHome] as const]),
   ] as const;
   if (/^[a-z]:[\\/]/i.test(home)) {
     const fits = folders
@@ -194,17 +205,23 @@ export function toVmPaths({ home, claude, codex }: AgentHomes, vmHome: string) {
   return (text: string) => text.replaceAll(paths, (from) => replacements.get(from) ?? from);
 }
 
+const NO_RULES: ClaudeRules = { deny: [], ask: [] };
 export const KEEPS_NOTHING: AgentFilesPack["keeps"] = { paths: [], imports: false };
 
 const gzip = NodeUtil.promisify(NodeZlib.gzip);
 const gzipJson = (value: object) => gzip(JSON.stringify(value));
 
+interface AgentFilesInput extends Pick<AgentFilesPack, "files" | "hash" | "keeps"> {
+  /** The text of the rules file, null to take it away, or undefined to keep the one that is there. */
+  readonly rules?: string | null | undefined;
+}
 const toInput = (
-  { files, hash, keeps }: Pick<AgentFilesPack, "files" | "hash" | "keeps">,
+  { files, hash, keeps, rules }: AgentFilesInput,
   fitText: (text: string) => string,
 ) => ({
   hash,
   keeps,
+  rules,
   files: files.map(({ path, executable, content }) => {
     const text = textOf(content);
     return text === undefined
@@ -221,15 +238,54 @@ export const encodeScriptInput = Effect.fn("AgentFiles.encodeInput")(function* (
 
 /** The same for its `apply`. */
 export const encodeAgentFiles = (
-  pack: Pick<AgentFilesPack, "files" | "hash" | "keeps">,
+  pack: AgentFilesInput,
   fitText: (text: string) => string = (text) => text,
 ) => encodeScriptInput(toInput(pack, fitText));
+
+/** Whether nothing is there, as opposed to something that cannot be read, such as a dead link. */
+const isGone = Effect.fnUntraced(function* (
+  file: string,
+): Effect.fn.Return<boolean, never, FileSystem.FileSystem | Path.Path> {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const resolved = yield* Effect.result(fs.realPath(file));
+  if (Result.isSuccess(resolved)) return false;
+  if (resolved.failure.reason._tag !== "NotFound") return false;
+  if (yield* fs.readLink(file).pipe(Effect.isSuccess)) return false;
+  const parent = path.dirname(file);
+  if (parent === file || (yield* fs.realPath(parent).pipe(Effect.isSuccess))) return true;
+  return yield* isGone(parent);
+});
+
+/** Claude reads UTF-16 as well, which some Windows editors write. */
+const settingsText = (content: Uint8Array) => {
+  const [first, second] = content;
+  const isBigEndian = first === 0xfe && second === 0xff;
+  const isUtf16 = isBigEndian || (first === 0xff && second === 0xfe);
+  return new TextDecoder(isUtf16 ? (isBigEndian ? "utf-16be" : "utf-16le") : "utf-8").decode(
+    content,
+  );
+};
+
+/** What travels of a settings file of Claude. Undefined without one, null if it cannot be read. */
+export const readClaudeSettings = Effect.fn("AgentFiles.readClaudeSettings")(function* (
+  file: string,
+  matchesNothingOnVm?: (rule: string) => boolean,
+) {
+  const fs = yield* FileSystem.FileSystem;
+  const content = yield* fs.readFile(file).pipe(Effect.option);
+  if (Option.isNone(content)) return (yield* isGone(file)) ? undefined : null;
+  return claudeSettings(settingsText(content.value), matchesNothingOnVm) ?? null;
+});
 
 /**
  * Reads the user's own files out of the agents' folders. Takes only what is listed here by name, so
  * a sign-in, a session or a file that a later version of an agent adds never gets in.
  */
-export const packAgentFiles = Effect.fn("AgentFiles.pack")(function* (homes: AgentHomes) {
+export const packAgentFiles = Effect.fn("AgentFiles.pack")(function* (
+  homes: AgentHomes,
+  matchesNothingOnVm?: (rule: string) => boolean,
+) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const digest = yield* Digest.Digest;
@@ -247,16 +303,6 @@ export const packAgentFiles = Effect.fn("AgentFiles.pack")(function* (homes: Age
   };
 
   const realPath = (file: string) => fs.realPath(file).pipe(Effect.option);
-  /** Whether nothing is there, as opposed to something that cannot be read, such as a dead link. */
-  const isGone = Effect.fnUntraced(function* (file: string): Effect.fn.Return<boolean> {
-    const resolved = yield* Effect.result(fs.realPath(file));
-    if (Result.isSuccess(resolved)) return false;
-    if (resolved.failure.reason._tag !== "NotFound") return false;
-    if (yield* fs.readLink(file).pipe(Effect.isSuccess)) return false;
-    const parent = path.dirname(file);
-    if (parent === file || (yield* realPath(parent)).pipe(Option.isSome)) return true;
-    return yield* isGone(parent);
-  });
   const orItself = (file: string) => fs.realPath(file).pipe(Effect.orElseSucceed(() => file));
   const isWithin = (folder: string, file: string) => {
     const relative = path.relative(folder, file);
@@ -693,7 +739,7 @@ export const packAgentFiles = Effect.fn("AgentFiles.pack")(function* (homes: Age
     file: string,
     text: string,
     hops: number,
-  ): Effect.fn.Return<void> {
+  ): Effect.fn.Return<void, never, FileSystem.FileSystem | Path.Path> {
     if (hops > MAX_IMPORT_HOPS) return;
     const real = yield* orItself(file);
     for (const written of importsIn(text)) {
@@ -801,6 +847,30 @@ export const packAgentFiles = Effect.fn("AgentFiles.pack")(function* (homes: Age
     for (const { kind, name, reason } of left) leave(agent, kind, name, reason);
   });
 
+  const packClaudeSettings = Effect.fnUntraced(function* () {
+    const name = "settings.json";
+    const onVm = `.claude/${name}`;
+    const found = yield* readClaudeSettings(path.join(homes.claude, name), matchesNothingOnVm);
+    if (found === undefined) return { rules: NO_RULES, dropsRules: false };
+    if (found === null) {
+      leaveAt(onVm, "claude", "setting", name, "unreadable");
+      return { rules: null, dropsRules: false };
+    }
+    const { dropsRules, left, names, rules, text } = found;
+    for (const { kind, name, reason } of left) leave("claude", kind, name, reason);
+    if (names.length > 0) {
+      units.push({
+        agent: "claude",
+        kind: "setting",
+        name,
+        files:
+          text === "" ? [] : [{ path: onVm, content: encoder.encode(text), executable: false }],
+        settings: names,
+      });
+    }
+    return { rules, dropsRules };
+  });
+
   /** Names a folder that never travels, if it is there. */
   const reportFolder = Effect.fnUntraced(function* (
     agent: "claude" | "codex",
@@ -833,9 +903,13 @@ export const packAgentFiles = Effect.fn("AgentFiles.pack")(function* (homes: Age
   yield* reportFolder("codex", "permission", "rules");
   yield* reportFolder("claude", "hook", "hooks");
 
-  for (const name of ["settings.json", "settings.local.json"]) {
-    yield* reportConfig("claude", path.join(homes.claude, name), leftInClaudeSettings);
-  }
+  const claude = yield* packClaudeSettings();
+  // Claude reads this one only when it works in the home folder.
+  yield* reportConfig(
+    "claude",
+    path.join(homes.claude, "settings.local.json"),
+    leftInClaudeSettings,
+  );
   // Without its own variable, Claude keeps this file next to its folder.
   const isDefaultClaude = homes.claude === path.join(homes.home, ".claude");
   const claudeState = path.join(isDefaultClaude ? homes.home : homes.claude, ".claude.json");
@@ -872,15 +946,18 @@ export const packAgentFiles = Effect.fn("AgentFiles.pack")(function* (homes: Age
     files,
     hash: yield* hashOf(encoder.encode([FORMAT, ...sums, ...keptPaths, keepsImports].join("\n"))),
     keeps: { paths: keptPaths, imports: keepsImports },
+    ...claude,
     report: {
-      files: packed.map(({ agent, kind, name, files, details }) => ({
-        agent,
-        kind,
-        name,
-        files: files.length,
-        sizeBytes: sizeOf(files),
-        ...details,
-      })),
+      files: packed.flatMap(({ agent, kind, name, files, details, settings }) =>
+        (settings ?? [name]).map((name) => ({
+          agent,
+          kind,
+          name,
+          files: files.length,
+          sizeBytes: sizeOf(files),
+          ...details,
+        })),
+      ),
       leftBehind,
     },
   } satisfies AgentFilesPack;

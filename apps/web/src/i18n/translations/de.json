@@ -3839,6 +3839,7 @@
   "78b96e6088c4cb45": "Aus Gruppe entfernen",
   "67b15904fced4288": [["count", "plural", { "one": [["count"], " Thread löschen?"], "other": [["count"], " Threads löschen?"] }]],
   "fda0450ccea561e4": "Dadurch wird der Gesprächsverlauf dieser Threads dauerhaft gelöscht.",
+  "ae9f3181a5593500": "Auch die Cloud-Rechner dieser Threads werden gelöscht.",
   "2f1902bea5d4da3c": "Threads konnten nicht gelöscht werden",
   "d8110806b37e275e": "Thread konnte nicht erstellt werden",
   "d83ad0e030e11756": "Projekt erstellt",

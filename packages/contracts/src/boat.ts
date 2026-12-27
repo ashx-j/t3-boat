@@ -382,7 +382,14 @@ export const BoatAgentFilesProblem = Schema.Struct({
   files: Schema.optionalKey(BoatAgentFilesProblemKind),
   /** T3 Code's settings, such as the MCP servers. */
   settings: Schema.optionalKey(BoatAgentFilesProblemKind),
-  /** When the newest of the two began. A repeat that fails in the same way does not change it. */
+  /**
+   * The `deny` and `ask` rules of the user's Claude, which count in full access too. They are `missing`,
+   * or were `unreadable` when the VM had none, or `incomplete` because one of them cannot go along.
+   */
+  rules: Schema.optionalKey(
+    readUnknownAs(Schema.Literals(["missing", "unreadable", "incomplete"]), "missing"),
+  ),
+  /** When the newest of them began. A repeat that fails in the same way does not change it. */
   since: IsoDateTime,
 });
 export type BoatAgentFilesProblem = typeof BoatAgentFilesProblem.Type;
@@ -394,7 +401,7 @@ export type BoatAgentFilesProblem = typeof BoatAgentFilesProblem.Type;
 export const BoatThreadWork = Schema.Struct({
   state: readUnknownAs(
     Schema.Literals([
-      /** There is nothing to get. `leftOut` can still have entries. */
+      /** GitHub has all of the checkout's branch. `leftOut` can still have entries. */
       "none",
       /** This server has it, and `boat.createThreadBranch` makes a branch of it. */
       "saved",
@@ -409,7 +416,8 @@ export const BoatThreadWork = Schema.Struct({
   ),
   /**
    * When the VM saved the work that this server has. Null when it has none. In a state other than
-   * `saved` it is an earlier version, of which `boat.createThreadBranch` makes a branch as well.
+   * `saved` it is an earlier version, of which `boat.createThreadBranch` makes a branch as well. With
+   * `none` it can be work that `leftOut` names now.
    */
   savedAt: Schema.NullOr(IsoDateTime),
   /** The VM's branch, or null when none was checked out. */
@@ -599,9 +607,14 @@ export const BoatDeleteThreadCopyInput = Schema.Struct({
   threadId: ThreadId,
   /**
    * For the thread that the VM was made for, which goes with its VM. The server then drops all it has of
-   * the VM and never shows or wakes it again. Without it only this thread's copy goes.
+   * the VM and never shows or wakes it again. Without it only this thread's copy and message go.
    */
   forgetsVm: Schema.optionalKey(Schema.Boolean),
+  /**
+   * Leaves a copy that has work which GitHub lacks, and only drops the message. For a delete that this
+   * client did not ask the user about. Has no effect with `forgetsVm`.
+   */
+  keepsWork: Schema.optionalKey(Schema.Boolean),
 });
 export type BoatDeleteThreadCopyInput = typeof BoatDeleteThreadCopyInput.Type;
 
@@ -609,6 +622,11 @@ export type BoatDeleteThreadCopyInput = typeof BoatDeleteThreadCopyInput.Type;
 export const BoatDeleteThreadInput = Schema.Struct({
   environmentId: EnvironmentId,
   threadId: ThreadId,
+  /**
+   * When this server's key may not delete the VM, fails with `key-not-allowed` and changes nothing. For
+   * a user whose other machine can have the right key and cannot be asked now.
+   */
+  onlyWithVm: Schema.optionalKey(Schema.Boolean),
 });
 export type BoatDeleteThreadInput = typeof BoatDeleteThreadInput.Type;
 
@@ -671,6 +689,13 @@ export class BoatDeleteThreadError extends Schema.TaggedError<BoatDeleteThreadEr
   }
 }
 
+export const BoatReadVmOwnerInput = Schema.Struct({
+  environmentId: EnvironmentId,
+  /** The oldest thread that the client saw on the VM. It counts when the server knows of none. */
+  oldestThreadId: ThreadId,
+});
+export type BoatReadVmOwnerInput = typeof BoatReadVmOwnerInput.Type;
+
 export const BoatReadThreadLossesInput = Schema.Struct({
   /** The one that the user wants to delete. */
   threadId: ThreadId,
@@ -680,8 +705,7 @@ export type BoatReadThreadLossesInput = typeof BoatReadThreadLossesInput.Type;
 /** What would go with a cloud VM, as its own server sees it now. */
 export const BoatThreadLosses = Schema.Struct({
   /**
-   * The oldest thread there, which is the one that the VM was made for unless somebody deleted that one
-   * there. Null when the VM has none, could not tell, or is no cloud VM.
+   * The oldest thread there. Null when the VM has none, could not tell, or is no cloud VM.
    */
   threadId: Schema.NullOr(ThreadId),
   /** How many threads the user has on the VM besides the one that was asked for. */
@@ -693,6 +717,15 @@ export const BoatThreadLosses = Schema.Struct({
   work: Schema.NullOr(BoatThreadWork),
 });
 export type BoatThreadLosses = typeof BoatThreadLosses.Type;
+
+export const BoatReadThreadPresenceInput = Schema.Struct({ threadId: ThreadId });
+export type BoatReadThreadPresenceInput = typeof BoatReadThreadPresenceInput.Type;
+
+export const BoatThreadPresence = Schema.Struct({
+  /** `missing` when the machine's disk never had the thread, or is from before it. */
+  state: Schema.Literals(["here", "deleted", "missing"]),
+});
+export type BoatThreadPresence = typeof BoatThreadPresence.Type;
 
 export const BoatCreateThreadBranchInput = Schema.Struct({
   environmentId: EnvironmentId,
@@ -807,6 +840,13 @@ export const BoatCloudState = Schema.Struct({
    */
   sends: Schema.Array(BoatThreadSend).pipe(Schema.withDecodingDefault(Effect.succeed([]))),
   /**
+   * The VMs that stopped without a snapshot of what they wrote last, with the newest such stop that
+   * this server knows of. `stopId` tells one stop from another.
+   */
+  forcedStops: Schema.Array(
+    Schema.Struct({ environmentId: EnvironmentId, stopId: Schema.String }),
+  ).pipe(Schema.withDecodingDefault(Effect.succeed([]))),
+  /**
    * The VMs of messages whose local work this server packs right now, before it takes them. A client
    * that has such a message in a draft says so. Nothing of it outlives this server.
    */
@@ -911,6 +951,11 @@ export type BoatRetrySendInput = typeof BoatRetrySendInput.Type;
 
 export const BoatDiscardSendInput = Schema.Struct({
   environmentId: EnvironmentId,
+  /**
+   * The thread of the message. Without it the call takes back whatever message the VM waits for by
+   * then, which can be another one.
+   */
+  threadId: Schema.optionalKey(ThreadId),
   /**
    * Only stops a send that is still in `packing`, and answers `not-found` for one that this server
    * has taken by now. For a client that has the message itself.
@@ -1162,6 +1207,12 @@ export const BoatAgentFileLeft = Schema.Struct({
       "environment-value",
       /** This version of T3 Code hands over nothing of this kind. */
       "not-supported",
+      /** Its type is not the one that the agent takes. */
+      "invalid-value",
+      /** An MCP server that only an agent's own settings name. T3 Code hands over those of its list. */
+      "not-in-t3",
+      /** A permission rule that goes along and matches nothing there, such as one for a Windows drive. */
+      "not-in-cloud",
       "too-large",
       /** Not under the home folder, so it has no place on a VM. */
       "outside-home",

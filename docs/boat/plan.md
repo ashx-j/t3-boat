@@ -220,46 +220,34 @@ that never paired with the VM. design.md has the decisions under "Finished threa
   - [x] The app. `threadWork.ts` in client-runtime decides what to say and to offer, and
         `ThreadWorkLine.tsx` in `apps/web/src/boat/` is the line with its panel. `useThreadLifecycle.tsx`
         puts it under the last message.
+  - [ ] **Unpushed work on more than one branch.** Only the checkout's branch comes home. When the agent
+        starts another branch and that has unpushed work too, its bundle takes the place of the first
+        one, and the first branch is then only on the VM. `leftOut` names it as `other-branches`. To fix it, the
+        bundle has to hold every unpushed branch. `threadBundle.ts` accepts exactly one ref, and
+        `boat.createThreadBranch` checks one and answers with one branch, so the file, that call and the
+        app all change. A server with an older T3 Code refuses a bundle with 2 refs, so the first ref must
+        stay a file of its own.
   - Not done: the unpacked bundle can take about 1 GB of the server's disk until the call ends.
   - Not done: with `core.hooksPath` inside the repository, a checkout of the branch runs the branch's hooks.
 
-- [ ] **4.4 Threads and VMs go away.** design.md has the decisions under "Deleting a thread".
+- [x] **4.4 Threads and VMs go away.** design.md has the decisions under "Deleting a thread".
   - [x] The server. `BoatThreadDeletes.ts` deletes the thread and `remove` in `BoatThreadVms.ts` its VM.
         `ThreadVmLosses.ts` answers on a VM that runs.
-  - [ ] The app. Only with a server that has the capability `boatThreadDelete`.
-    - This is for the thread that the VM was made for. A VM that runs names it as `threadId` in
-      `boat.readThreadLosses`. Without that answer it is the one in `copies`, and without a copy the one in
-      `sends`. Keep that order, because a send still names a thread that somebody deleted on the VM since.
-      Another thread on the VM gets an ordinary delete there.
-    - A VM that runs answers `boat.readThreadLosses({ threadId })` with `otherThreads` and `work`, within
-      about 15 seconds. `otherThreads` counts the ones besides the thread that was asked for. `threadId`
-      null or `work` null means that T3 cannot tell. The VM needs the capability too.
-    - `leftOut` has the reason `ignored` for what Git ignores in the checkout. Almost every VM has some, such
-      as `node_modules/`, so show it as a quiet second line and not as a warning.
-    - T3 goes by GitHub as the VM saw it last. Say "not on GitHub as of the VM's last fetch", because
-      somebody can have deleted a branch there since.
-    - For a VM that sleeps, `missing` and `work` of the copy say it. They are the last state only with
-      `freshness` `current`. Without a copy T3 cannot tell.
-    - Ask one server for `boat.deleteThread`. Prefer the one that has the thread in `sends`, then one
-      whose `boat.readThreadVms` lists the VM, because a server with another Boat account answers
-      `not-found`. Then call `boat.deleteThreadCopy` with `forgetsVm: true` on all others. It does nothing
-      to the VM. Without `forgetsVm` it drops only this thread's copy, for any other thread on the VM.
-    - It also works for a thread that is not sent yet, and ends its start. That can take a minute while Boat
-      makes the VM.
-    - With `vm` `kept` the thread is gone from T3 and the VM is still in the Boat account. `keptBecause`
-      is `key-not-allowed` or `not-certain`. Link to https://boat.dev/dashboard?tab=sandboxes, because
-      Boat has no page for a single sandbox.
-    - After an error with the reason `boat` nothing has changed, and `problem` says why. When a missing or
-      refused key is the reason, offer to delete the thread in T3 only, with `boat.deleteThreadCopy`
-      and `forgetsVm` on every server. `other-thread` means that the VM belongs to another thread. `not-saved` is worth
-      another try.
-    - The app drops its own saved sign-in for the VM.
-    - A VM that no message is for goes with `boat.deleteThread` too, with the VM's id and the thread id of
-      the draft or of the message that was taken back. That is so when the user drops the draft, and when
-      the draft moves to another VM. After a take-back, delete the old VM only if `mayHaveArrived` is false.
-      Otherwise the agent may be at work there. A `boat.retrySend` with a new VM needs no such call. No VM can start
-      with that id again, and `cloudDraftEnvironmentId` gives a draft the same id for the same project. A
-      draft that goes back to a project then needs `nextVmId`.
+  - [x] The app, with a server that has the capability `boatThreadDelete`. `threadDelete.ts` in
+        client-runtime decides what would be lost and which machine to ask. In `apps/web/src/boat/`,
+        `deleteCloudThread.ts` deletes, `ThreadLosses.tsx` is the question, and `draftVms.ts` ends the VMs
+        that no message is for.
+  - Not done: when somebody deletes a VM's first thread outside the app, a server that keeps its copy still
+    takes it for the owner. If the user then deletes the others, the VM stays in the Boat account.
+  - Not done: another client that has paired with the VM keeps the thread, read-only, until the user deletes it
+    there too.
+  - Not done: after "Delete without Boat", a machine that was off at the time still has the VM. When it is
+    back, it can wake the VM for a timer.
+  - [ ] Leftover VM project: "Remove project" of a project that only a VM still has deletes the VM's threads
+        and leaves the VM.
+  - [ ] **The kept work of a thread that was deleted on its VM.** When somebody deletes a thread outside the
+        app, a home server keeps its copy if that has work which GitHub lacks. A client that has connected
+        to the VM shows no row for it, so nobody can get the work from there.
 
 - [ ] **4.5 Check on a real VM**, with a key that has `snapshot.read`.
   - A thread finishes, its VM sleeps, and the copy arrives without a wake.
@@ -300,9 +288,12 @@ design.md has the decisions under "Agent files and tools".
   - [ ] The same with a release from before step 5.1 on the VM, because older VMs have to work too.
   - [x] When T3 takes back an imported file, its empty folder goes too.
 
-- [ ] **5.7 What the first version leaves behind.** Decide what is worth taking from Claude's
-      `settings.json`, starting with the permissions, and whether MCP servers from the agents' own
-      config become T3's.
+- [x] **5.7 What the first version leaves behind.** `claudeSettings` in `agentHarnessConfig.ts` has the
+      list of what travels from Claude's `settings.json`, and `claudeRules.ts` gives the `deny` and
+      `ask` rules to Claude on the VM. MCP servers from the agents' own config stay,
+      and the report says how to add them to T3's list.
+  - [ ] Check on a real VM that a `deny` rule stops Claude in a thread with full access.
+  - [ ] The first turn after a wake can run before the hand-over has arrived. It then uses the old rules.
 
 ## Later milestones
 
@@ -321,6 +312,8 @@ Each gets its steps when its turn comes. This is what is known now.
   - Boot the template, call the same `handOver`, stop it. Setting the template up includes it.
   - Decide when it runs again. A boot costs a start and the template cannot be forked meanwhile.
   - T3's settings with MCP secrets would then be on the template's disk. Decide whether they go there.
+  - When another machine is the source and has not sent its `deny` and `ask` rules yet, a new VM has none
+    and shows no warning.
 - **The manager.** Setup asks whether the user has an always-on machine, wants one from Boat,
   or neither. An always-on VM costs money while it runs, so ask before starting one for a test.
 - **Timers.** A scheduled run at a fixed time is skipped when it is more than 10 minutes late,

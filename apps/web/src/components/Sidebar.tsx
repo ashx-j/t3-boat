@@ -179,11 +179,12 @@ import { threadEnvironment } from "../state/threads";
 import { useOlderSettledShelf, useOlderSettledShelfGrowth } from "../state/olderSettledShelf";
 import { useThreadSearch } from "../state/queries";
 import { useCanOperateThreads } from "../state/machineSleep";
-import { isMachineGone, readCanChangeThread, readSupportsThreadActions } from "../state/threadWake";
+import { isThreadGone, readCanChangeThread, readSupportsThreadActions } from "../state/threadWake";
 import { threadTriagePermitted, useOrchestrationCommand } from "../state/use-orchestration-command";
 import { readEnvironmentScope, useEnvironmentsWithScope } from "../state/session";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { readCloudThreadMenu } from "../boat/cloudThreadMenu";
+import { canDeleteVm, deletesVm } from "../boat/deleteCloudThread";
 import { canShareWithGuestAtom } from "./chat/guestShareAvailability";
 import { openGuestShareDialog } from "./chat/guestShareDialogState";
 import { threadCanStartHandoff } from "@t3tools/client-runtime/state/peerLinks";
@@ -970,23 +971,25 @@ function useSidebarLookups(excludedEnvironmentIds: ReadonlySet<EnvironmentId>) {
 }
 
 function canOperateThreads(
-  threads: ReadonlyArray<Pick<SidebarThreadSummary, "environmentId">>,
+  threads: ReadonlyArray<Pick<SidebarThreadSummary, "environmentId" | "id">>,
   triage = false,
 ): boolean {
-  return threads.every((thread) =>
-    triage
-      ? threadTriagePermitted(thread.environmentId)
-      : readCanChangeThread(thread.environmentId),
+  return threads.every(({ environmentId, id }) =>
+    (triage ? threadTriagePermitted : readCanChangeThread)(scopeThreadRef(environmentId, id)),
   );
 }
 
-/** Without the threads whose VM is gone, which only the user's own machines have to delete. */
-const deletedOnServer = <T extends Pick<SidebarThreadSummary, "environmentId">>(
+/** Without those that the user's own machines delete, because they delete the VM, or it is gone or has lost them. */
+const deletedOnServer = <T extends Pick<SidebarThreadSummary, "environmentId" | "id">>(
   threads: ReadonlyArray<T>,
-) => threads.filter(({ environmentId }) => !isMachineGone(environmentId));
+) =>
+  threads.filter(
+    ({ environmentId, id }) =>
+      !isThreadGone(scopeThreadRef(environmentId, id)) && !canDeleteVm(environmentId),
+  );
 
 function checkThreadOperations(
-  threads: ReadonlyArray<Pick<SidebarThreadSummary, "environmentId">>,
+  threads: ReadonlyArray<Pick<SidebarThreadSummary, "environmentId" | "id">>,
   triage = false,
   m: M,
 ): boolean {
@@ -1832,7 +1835,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
 
   // The ref write stops the compiler memoizing this, and every row receives it.
   const startThreadRename = useStableCallback((threadRef: ScopedThreadRef, title: string) => {
-    if (!readCanChangeThread(threadRef.environmentId)) return;
+    if (!readCanChangeThread(threadRef)) return;
     setRenamingThreadRef(threadRef);
     setRenamingTitle(title);
     renamingOriginalTitleRef.current = title;
@@ -1841,7 +1844,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   const commitThreadRename = (threadRef: ScopedThreadRef, title: string) => {
     const originalTitle = renamingOriginalTitleRef.current;
     void (async () => {
-      if (!readCanChangeThread(threadRef.environmentId)) return;
+      if (!readCanChangeThread(threadRef)) return;
       const trimmed = title.trim();
       setRenamingThreadRef(null);
       if (trimmed.length === 0) {
@@ -3278,6 +3281,11 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       }
       if (clicked.value !== "delete") return;
       if (confirmThreadDelete) {
+        const vmDeletes = await Promise.all(
+          selectedThreads.map((thread) =>
+            deletesVm(scopeThreadRef(thread.environmentId, thread.id)),
+          ),
+        );
         const confirmed = await settlePromise(() =>
           api.dialogs.confirm(
             [
@@ -3289,6 +3297,9 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                 },
               )}`,
               gt`This permanently clears conversation history for these threads.`,
+              ...(vmDeletes.includes(true)
+                ? [gt`The cloud machines of these threads go too.`]
+                : []),
             ].join("\n"),
             { variant: "destructive" },
           ),
@@ -3450,8 +3461,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
           api.contextMenu.show(
             buildSidebarThreadMenuItems(
               {
-                canOperate: readCanChangeThread(threadRef.environmentId),
-                canTriage: threadTriagePermitted(threadRef.environmentId),
+                canOperate: readCanChangeThread(threadRef),
+                canTriage: threadTriagePermitted(threadRef),
                 ...(readEnvironmentThreadGroupsEnabled(thread.environmentId)
                   ? { grouped: !!thread.group }
                   : {}),
@@ -3644,7 +3655,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
             return;
           }
           case "delete": {
-            if (confirmThreadDelete) {
+            if (confirmThreadDelete && !(await deletesVm(threadRef))) {
               const confirmed = await settlePromise(() =>
                 api.dialogs.confirm(
                   [

@@ -54,6 +54,8 @@ const noThreadCopies = (): BoatThreadCopies => ({
 
 export const BOAT_API_KEYS_URL = "https://boat.dev/dashboard?tab=api-keys";
 export const BOAT_AGENTS_URL = "https://boat.dev/dashboard?tab=agents";
+/** Boat has no page for a single sandbox. */
+export const BOAT_SANDBOXES_URL = "https://boat.dev/dashboard?tab=sandboxes";
 export const BOAT_BILLING_URL = "https://boat.dev/dashboard?tab=billing";
 /** Creates a key that can do what cloud threads need and nothing else. */
 export const BOAT_KEY_COMMAND = `boat api-key create t3-code --ttl 365d --actions ${BOAT_KEY_ACTIONS.join(",")}`;
@@ -142,6 +144,23 @@ export function createBoatEnvironmentAtoms<R, E>(
     deleteThreadCopy: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:boat:delete-thread-copy",
       tag: WS_METHODS.boatDeleteThreadCopy,
+    }),
+    /** Deletes the thread that a VM was made for, and the VM. Can take a minute. */
+    deleteThread: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:boat:delete-thread",
+      tag: WS_METHODS.boatDeleteThread,
+    }),
+    /** Which thread a VM was made for. */
+    readVmOwner: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:boat:read-vm-owner",
+      tag: WS_METHODS.boatReadVmOwner,
+    }),
+    /** What only this VM has. Runs Git there, so only right before a delete. */
+    threadLosses: createEnvironmentRpcQueryAtomFamily(runtime, {
+      label: "environment-data:boat:thread-losses",
+      tag: WS_METHODS.boatReadThreadLosses,
+      staleTimeMs: 0,
+      idleTtlMs: 0,
     }),
     createThreadBranch: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:boat:create-thread-branch",

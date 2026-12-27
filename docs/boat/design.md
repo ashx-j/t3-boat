@@ -326,8 +326,39 @@ Decided:
   in it, so in a skill everything goes except what looks private. That is a guess from names and text, and no
   promise. Holding back a harmless file is cheap, and a leaked secret is not.
 - An agent's own config file never travels. Neither do its sign-ins, history, sessions, memories and
-  the variables in its config. Hooks, status lines, credential helpers, plugins, permissions and MCP
-  servers from its config stay behind in this version.
+  the variables in its config.
+- From Claude's `settings.json` a few plain settings go into a new file, such as the language and the
+  attribution of commits. That file is like every other one, so a file that a VM has already wins.
+- Its `deny` and `ask` rules count in every permission mode, and cloud threads run with full access.
+  Without them, a rule such as "never push" would be gone there and nobody would notice. So they do not go
+  into that file, which an installer or the agent itself can replace. The hand-over writes them to
+  `claude-rules.json` in T3's folder, and T3 on the VM passes them to each session of Claude. Every
+  wake compares that file. A Claude that somebody starts in a terminal there has no such rules.
+- The rules go through the SDK's `settings`, not its `managedSettings`. Claude drops the latter without a
+  word if the user's organization has settings of its own. An organization that allows only its own rules
+  switches the user's off in both cases, as it does at home. The rules are in the command line of Claude,
+  which Boat's process records can have for up to 7 days.
+- Changed rules start Claude again at the next turn, like changed skills. If Claude still has background work
+  then, the message fails and asks the user to wait or to press Stop. The SDK's `applyFlagSettings` can
+  change the rules of a running process, but not in every case. With Claude 2.1.322 it never lifted a rule
+  that the process had started with. With `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC` set it changed nothing,
+  and the call still succeeded.
+- The review guide runs Claude with tools too, so it gets the `deny` rules as well. At home it gets no `ask`
+  rules either, because nobody can answer there.
+- The thread warns when the rules did not arrive, when the source cannot read its file and the VM has none
+  from before, and when a rule stays behind. That one has something like a secret in it or a wrong type.
+  The report names its place in the list and not its text.
+- In a rule, the user's home folder becomes that of the VM. A rule for a path that a VM cannot have, or for
+  a project's own folder, goes along and matches nothing. The report names those too. T3 does not translate
+  the project's folder.
+- `deny` and `ask` in a project's `settings.local.json` stay behind, and the report names the file.
+- The rest stays out for good. `allow` rules do nothing with full access and can hold a command with a
+  password in it, like Codex's `rules`. Variables and credential helpers are secrets, and hooks, plugins,
+  status lines and the sandbox count on programs and paths of the user's machine. T3 sets what matters of
+  Codex's `config.toml` itself.
+- MCP servers that only an agent's own config names do not travel either. They would send tokens that the
+  user never gave to T3, and one that is in both lists would need a rule for which of them wins.
+  Settings → Tools can add them to T3's list, and the report points there.
 - What the user could expect on a VM and does not get is in a report with its reason, for the Cloud
   page. What an agent writes for itself in its own folder is not in it.
 - T3 keeps a list on the VM of what it wrote and changes nothing else. A file that the source no longer
@@ -560,7 +591,8 @@ Proposed:
   cannot have the message. The text comes first and what the user typed meanwhile below it. "Try
   again" takes a new VM only when the old one is broken and cannot have the message.
 - The client saves that the user wants a message back before it asks the machine, and goes on with it
-  after a reload. The machine can need minutes for its answer.
+  after a reload. The machine can need minutes for its answer. The request names the thread, because the
+  VM can wait for the edited message of another client by then.
 - Every client watches the list of sends for a thread that moves to a new VM or that another client
   took back. It moves what was typed there to the new VM, or to a draft in the project.
 - Pressing send marks the draft with what it holds. A reload before the answer brings the text back,
@@ -623,7 +655,8 @@ Proposed:
   project stay behind, and the send names them. It also names the first untracked files, because an
   `.env.local` that Git does not ignore goes along.
 - The VM's branches outlive a message that was taken back. The next message to that VM first sets the
-  branches that the earlier one brought back to GitHub's version. If GitHub has no such branch and the
+  branches that all earlier ones brought back to GitHub's version, whatever threads they were for. The
+  machine remembers those branches for 30 days. If GitHub has no such branch and the
   message starts from it, the send is refused, because T3 would start from the default branch.
 - A VM whose T3 is older than this feature takes unpushed commits, but not uncommitted changes. Such a
   send is refused, because the thread would start without them and nobody would notice.
@@ -814,6 +847,20 @@ Proposed:
   back to the last snapshot and loses what was written since. Only a user who asks for it gets that
   wake. No timer resumes such a VM, and opening its thread must not either. The machine that wakes a VM
   decides on that with the state it finds then, because a VM can fail after the list said that it sleeps.
+- Boat can also stop a VM by force, without saving what came after its last snapshot. The app says that
+  on the thread once for each such stop, because nobody else would notice what is missing. Boat's docs
+  name stops that fall back to an older snapshot without saying whether they count as forced. So a stop
+  also counts when it ended more than 1 minute after the snapshot. On 9 real VMs that was at most 60
+  milliseconds. The user's machine remembers the newest such stop, because the next one hides it on Boat.
+  A machine that was off from before the forced stop until after the next one misses it.
+- A disk that goes back to before the thread's first snapshot has no thread. The send at home proves
+  that there was one, so its row stays and says that the machine lost it. Only a VM that is connected
+  can tell. It keeps a row for a deleted thread, so it knows that one from a lost one. Each client
+  remembers the answer until the VM has the thread again. For a deleted thread, the client also has the
+  user's machines drop the message and the copy, because they were not there for the delete. Each
+  machine keeps a copy with work that GitHub lacks, because nobody asked the user about losing that.
+  A VM with an older T3 Code cannot tell, and then the row goes. The page still shows what that client
+  had saved. The user's machine keeps no text of a message that was sent, so another client shows none.
 - Every server with the key looks for due timers once in 5 minutes with one list, and again at the
   exact time of the next one it saw. T3 skips a run at a fixed time that comes over 10 minutes late,
   so a look must not be rarer. For the same reason a server looks again after 1 minute when Boat or
@@ -1002,7 +1049,10 @@ Decided:
   started stays too, and T3 says so.
 - Boat's delete comes first. If it fails, nothing has changed and the user can try again.
 - Before that the app says what exists only on the VM. For a VM that sleeps, the copy has it. One that
-  runs is asked. If neither can tell, the app says that.
+  runs is asked, for at most 10 seconds. If neither can tell, the app says that. The same when the VM can
+  have run since the copy, or can have the message although nobody confirmed it.
+- A thread counts as deleted without its VM only when no machine of the user can still have the VM in its
+  Boat account. One that is off or has no key can. The user can then delete the thread in T3 only.
 
 Proposed:
 
@@ -1026,8 +1076,25 @@ Proposed:
 - "Try again" on a new VM leaves a VM that never got the message. It has an environment id of its own, so
   it does not make the new one uncertain. The send remembers it, and the server deletes it once the
   message is sent, taken back or deleted. Until then it stays, because the new VM can fail as well.
-- A server that knows of another owner from its own send or copy refuses. If it knows of none, it trusts
-  the client.
+- The server says which thread owns a VM, and the app asks it before the question. It is the thread of the
+  copy, or else of the send. If the server has neither, it is the oldest thread that the client saw there.
+- The thread leaves every list of this client as soon as the user confirms, because Boat's answer can take
+  a minute. It comes back with the reason when no machine could delete the VM. Without a key that Boat
+  takes, the user can delete the thread in T3 only.
+- The app always asks when something would be lost, also when the user turned the question off or
+  deletes several threads at once. For work that is at home, the question offers the branch.
+- With several machines the app first asks each one whether its Boat account has the VM, because a delete
+  makes the server forget the thread also when it finds no VM. Then it asks those that have it, one after
+  the other, because a key may only delete what it made. If none may and another machine could not be
+  asked, that one can have the right key, so the thread stays.
+- "Try again" looks again for what would be lost, and asks again when that has changed or is uncertain.
+- Threads of a VM that is gone go one by one, because the client can still show the others.
+- A draft starts its VM when the user begins to type, so dropping the draft deletes that VM, once the user can
+  no longer undo it. The same goes for a draft that moves to another machine. The client saves which
+  VMs have to go, because the machine can be away. It leaves out a VM that any thread, message or other
+  draft uses.
+- After a take-back the old VM goes only when the message cannot be there. Otherwise the agent may be at
+  work on it.
 - What T3 keeps about cloud threads on the user's disk ends as follows:
   - The copy and the work with it end when the user deletes the thread, and never on their own.
   - The note about a deleted thread ends after 30 days, once Boat's list no longer has the VM. One list
@@ -1065,6 +1132,11 @@ Proposed:
   the read.
 - The user's server takes the bundle by itself, whatever its size, because it has the disk of a stopped
   VM for 14 days only. An older version stays until a newer one arrived whole.
+- When GitHub has all of the checkout, an older version goes, unless the summary names something else
+  than ignored files. The agent can have switched branches or worktrees, or a file can have grown too
+  large to travel, and the version at home can be that work.
+  New work on the second branch still takes the place of the older version, and the first branch is then
+  only on the VM. The summary names it.
 - The user asks for a branch, and it gets a name of its own, `t3code/cloud/` and the thread's title. T3
   never moves a branch, also not one it made, because the user can have it checked out. The same work
   gives the same branch again, also after the user added commits to it. The first entry of the branch's
@@ -1239,7 +1311,8 @@ about 5 minutes of VM time.
 - A warm wake kept the processes and wrote the variables again. A program that reads them from the
   file gets the current sign-ins, and a program that copied them at its start does not.
 - The fork request's variables were there again after the cold wake.
-- A second fork request with the same idempotency key returned the same VM.
+- A second fork request with the same idempotency key returned the same VM. Once that VM was deleted, the
+  same key made a new one. The server that deleted a VM therefore refuses to start its environment id again.
 - A port that the VM hosted with `--public` kept its address across both wakes, although the
   hostname changed. It answered as soon as the VM was ready.
 - `/etc/boat-exact-stop` carried over to the fork.

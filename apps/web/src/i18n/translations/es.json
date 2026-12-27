@@ -3671,6 +3671,7 @@
   "78b96e6088c4cb45": "Quitar del grupo",
   "67b15904fced4288": [["count", "plural", { "one": ["¿Eliminar ", ["count"], " hilo?"], "other": ["¿Eliminar ", ["count"], " hilos?"] }]],
   "fda0450ccea561e4": "Esto borra de forma permanente el historial de conversación de estos hilos.",
+  "ae9f3181a5593500": "También se eliminan las máquinas de Cloud de estos hilos.",
   "2f1902bea5d4da3c": "No se pudieron eliminar los hilos",
   "d8110806b37e275e": "No se pudo crear el hilo",
   "d83ad0e030e11756": "Proyecto creado",

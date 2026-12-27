@@ -3189,6 +3189,7 @@
   "78b96e6088c4cb45": "Remove from group",
   "67b15904fced4288": [["count", "plural", { "one": ["Delete ", ["count"], " thread?"], "other": ["Delete ", ["count"], " threads?"] }]],
   "fda0450ccea561e4": "This permanently clears conversation history for these threads.",
+  "ae9f3181a5593500": "The cloud machines of these threads go too.",
   "2f1902bea5d4da3c": "Failed to delete threads",
   "d8110806b37e275e": "Could not create thread",
   "d83ad0e030e11756": "Project created",

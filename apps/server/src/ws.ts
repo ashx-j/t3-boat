@@ -267,6 +267,7 @@ import * as BoatAccount from "./boat/BoatAccount.ts";
 import * as BoatTemplateVm from "./boat/BoatTemplateVm.ts";
 import * as BoatThreadBranches from "./boat/BoatThreadBranches.ts";
 import * as BoatThreadDeletes from "./boat/BoatThreadDeletes.ts";
+import { readThreadPresence } from "./boat/ThreadVmThreads.ts";
 import * as ThreadVmLosses from "./boat/ThreadVmLosses.ts";
 import * as BoatThreadCopies from "./boat/BoatThreadCopies.ts";
 import * as BoatThreadSends from "./boat/BoatThreadSends.ts";
@@ -3592,6 +3593,7 @@ const layerWsRpc = (
         const boatAccount = yield* BoatAccount.BoatAccount;
         const boatTemplateVm = yield* BoatTemplateVm.BoatTemplateVm;
         const agentFiles = yield* AgentFiles.AgentFiles;
+        const projects = yield* ProjectService.ProjectService;
         const boatThreadVms = yield* BoatThreadVms.BoatThreadVms;
         const boatThreadSends = yield* BoatThreadSends.BoatThreadSends;
         const boatThreadCopies = yield* BoatThreadCopies.BoatThreadCopies;
@@ -4522,11 +4524,13 @@ const layerWsRpc = (
                 ? boatTemplateVm.changesWithCommands
                 : boatTemplateVm.changes,
               boatThreadSends.changes,
+              boatThreadCopies.forcedStops,
               agentFiles.problems,
             ).pipe(
-              Stream.map(([template, threads, agentFilesProblems]) => ({
+              Stream.map(([template, threads, forcedStops, agentFilesProblems]) => ({
                 template,
                 ...threads,
+                forcedStops,
                 sends: currentSession.scopes.includes(AuthFilesystemReadScope)
                   ? threads.sends
                   : BoatThreadSends.withoutFileNames(threads.sends),
@@ -4536,7 +4540,12 @@ const layerWsRpc = (
           [WS_METHODS.boatSetUpTemplate]: (input) => boatTemplateVm.setUp(input),
           [WS_METHODS.boatReadAgentFiles]: () =>
             // The page also shows the source, which another machine can have changed.
-            Effect.andThen(Effect.forkDetach(boatTemplateVm.read), agentFiles.report),
+            Effect.forkDetach(boatTemplateVm.read).pipe(
+              Effect.andThen(projects.listShells()),
+              Effect.map((shells) => shells.map(({ workspaceRoot }) => workspaceRoot)),
+              Effect.orElseSucceed((): ReadonlyArray<string> => []),
+              Effect.flatMap(agentFiles.report),
+            ),
           [WS_METHODS.boatSetAgentSource]: (input) => boatTemplateVm.setAgentSource(input),
           [WS_METHODS.boatStartThreadVm]: (input) => boatThreadVms.start(input),
           [WS_METHODS.boatPairThreadVm]: (input) => boatThreadVms.pair(input),
@@ -4559,7 +4568,18 @@ const layerWsRpc = (
           [WS_METHODS.boatReadThreadCopies]: () => boatThreadCopies.read,
           [WS_METHODS.boatDeleteThreadCopy]: (input) => boatThreadDeletes.forget(input),
           [WS_METHODS.boatDeleteThread]: (input) => boatThreadDeletes.remove(input),
+          [WS_METHODS.boatReadVmOwner]: (input) => boatThreadDeletes.ownerOf(input),
           [WS_METHODS.boatReadThreadLosses]: (input) => threadVmLosses.read(input),
+          [WS_METHODS.boatReadThreadPresence]: ({ threadId }) =>
+            readThreadPresence(threadManagement, threadId).pipe(
+              Effect.mapError(
+                (cause) =>
+                  new OrchestrationV2GetShellSnapshotError({
+                    message: "Failed to look for the thread",
+                    cause,
+                  }),
+              ),
+            ),
           [WS_METHODS.boatCreateThreadBranch]: (input) => boatThreadBranches.create(input),
           [WS_METHODS.serverGetTraceDiagnostics]: (_input) =>
             TraceDiagnostics.readTraceDiagnostics({

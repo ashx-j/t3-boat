@@ -39,6 +39,7 @@ import {
   decodeSnapshotLine,
   encodeSnapshotLine,
   encodeThreadCopyManifest,
+  type ThreadCopyManifest,
   MAX_LINE_BYTES,
   THREAD_COPY_FOLDER_ON_VM,
 } from "./ThreadCopyFormat.ts";
@@ -76,6 +77,7 @@ const stoppedVm = (environmentId: string, stoppedAt = STOPPED_AT): BoatApi.BoatS
   subdomain: environmentId,
   archiveAfter: null,
   stoppedAt,
+  snapshotCompletedAt: stoppedAt,
   dataExpiredAt: null,
   error: null,
   stop: { id: `stop-${stoppedAt}`, status: "completed" },
@@ -135,6 +137,8 @@ const makeWorld = Effect.gen(function* () {
     changeManifest: (text: string) => text,
     /** The file with the thread's work, which the next stops leave next to the conversation. */
     work: null as string | null,
+    /** What the next stops say of the work when there is no such file. */
+    noWork: undefined as ThreadCopyManifest["work"],
     unlinked: yield* Deferred.make<EnvironmentId>(),
     /** The VMs that nothing may wake any more. */
     forgotten: new Array<string>(),
@@ -155,6 +159,7 @@ const makeWorld = Effect.gen(function* () {
     const conversation = new TextEncoder().encode(`${yield* lines}\n`);
     const writtenAt = DateTime.makeUnsafe(at.writtenAt);
     const work = world.work === null ? null : new TextEncoder().encode(world.work);
+    const savedWork = work === null ? world.noWork : SAVED_WORK;
     const manifest = yield* encodeThreadCopyManifest({
       format: 1,
       writtenAt,
@@ -200,7 +205,7 @@ const makeWorld = Effect.gen(function* () {
             ]),
       ],
       missing: [],
-      ...(work === null ? {} : { work: SAVED_WORK }),
+      ...(savedWork === undefined ? {} : { work: savedWork }),
     });
     const folder = `snapshot-of-box-${environmentId}-${at.stoppedAt}/${THREAD_COPY_FOLDER_ON_VM}`;
     files.set(`${folder}/manifest.json`, new TextEncoder().encode(world.changeManifest(manifest)));
@@ -384,6 +389,25 @@ const readText = Effect.gen(function* () {
   return item.kind === "snapshot" ? item.projection.thread.title : null;
 });
 
+it("counts a stop as one that lost something when Boat says so or its snapshot is old", () => {
+  const stop = { id: "stop-1", status: "completed" };
+  const lossyStopOf = (snapshotCompletedAt: string | null, forced = false) =>
+    BoatThreadVms.lossyStopOf({
+      stop: { ...stop, forced },
+      stoppedAt: "2026-12-01T10:01:00.000Z",
+      snapshotCompletedAt,
+    });
+  assert.deepStrictEqual(
+    {
+      normal: lossyStopOf("2026-12-01T10:00:59.940Z"),
+      forced: lossyStopOf("2026-12-01T10:00:59.940Z", true),
+      olderDisk: lossyStopOf("2026-12-01T09:59:59.000Z"),
+      noTime: lossyStopOf(null),
+    },
+    { normal: null, forced: "stop-1", olderDisk: "2026-12-01T10:01:00.000Z", noTime: null },
+  );
+});
+
 it("calls a copy current only when nothing says that the VM ran on", () => {
   const completed = { id: "stop-1", status: "completed", requestedAt: REQUESTED_AT };
   const manifest = { isLast: true, writtenAt: DateTime.makeUnsafe(WRITTEN_AT) };
@@ -499,6 +523,34 @@ it.layer(Layer.merge(NodeServices.layer, NodeCryptoLayer.layer))("BoatThreadCopi
       }),
   );
 
+  it.effect("keeps work while the VM says that it left some out, until GitHub has it", () =>
+    Effect.gen(function* () {
+      const { layerServer, stop, world } = yield* makeWorld;
+      yield* Effect.gen(function* () {
+        const copies = yield* BoatThreadCopies.BoatThreadCopies;
+        const fs = yield* FileSystem.FileSystem;
+        world.work = bundleOf("first");
+        yield* stop("vm-1", "first");
+        yield* awaitCopy(({ work }) => work?.state === "saved");
+        world.work = null;
+        const nothing = { ...SAVED_WORK, state: "none" as const, commits: 0 };
+        const leftOut = (reason: "conflict" | "ignored") => [{ reason, count: 1, paths: ["a"] }];
+        world.noWork = { ...nothing, leftOut: leftOut("conflict") };
+        yield* stop("vm-1", "second", NEXT_DAY);
+        yield* awaitCopy(({ title }) => title === "second");
+        const { bundlePath, isNewest } = yield* copies.takeWork(INPUT);
+        assert.isFalse(isNewest);
+        assert.strictEqual(yield* fs.readFileString(bundlePath), bundleOf("first"));
+
+        world.noWork = { ...nothing, leftOut: leftOut("ignored") };
+        yield* stop("vm-1", "third", THIRD_DAY);
+        yield* awaitCopy(({ title }) => title === "third");
+        const none = yield* Effect.flip(copies.takeWork(INPUT));
+        assert.deepStrictEqual(none.failure, { reason: "no-work" });
+      }).pipe(Effect.scoped, Effect.provide(layerServer));
+    }),
+  );
+
   it.effect(
     "brings lost work again, and keeps it when newer work arrives cut or is no such file",
     () =>
@@ -541,6 +593,40 @@ it.layer(Layer.merge(NodeServices.layer, NodeCryptoLayer.layer))("BoatThreadCopi
           assert.deepStrictEqual(yield* take, { isNewest: true, text: bundleOf("third") });
         }).pipe(Effect.provide(layerServer));
       }),
+  );
+
+  it.effect("remembers a stop that lost something after the next one, also after a restart", () =>
+    Effect.gen(function* () {
+      const { layerServer, onBoat, stop } = yield* makeWorld;
+      const awaitForcedStop = BoatThreadCopies.BoatThreadCopies.use(({ forcedStops }) =>
+        forcedStops.pipe(
+          Stream.filter((stops) => stops.length > 0),
+          Stream.runHead,
+          Effect.map(Option.getOrNull),
+        ),
+      );
+      const forcedStop = [{ environmentId: ENVIRONMENT, stopId: "forced" }];
+      yield* Effect.gen(function* () {
+        yield* SubscriptionRef.set(onBoat, {
+          at: 0,
+          environmentIds: new Set(["vm-1"]),
+          sandboxes: new Map([
+            [
+              "vm-1",
+              {
+                ...stoppedVm("vm-1"),
+                state: "idle",
+                stop: { id: "forced", status: "superseded", forced: true },
+              },
+            ],
+          ]),
+        });
+        assert.deepStrictEqual(yield* awaitForcedStop, forcedStop);
+        yield* stop("vm-1", "second", NEXT_DAY);
+        yield* awaitCopy(({ title }) => title === "second");
+      }).pipe(Effect.provide(layerServer));
+      assert.deepStrictEqual(yield* awaitForcedStop.pipe(Effect.provide(layerServer)), forcedStop);
+    }),
   );
 
   it.effect("takes a copy whose model or times it cannot read, without those", () =>
@@ -885,6 +971,9 @@ it.layer(Layer.merge(NodeServices.layer, NodeCryptoLayer.layer))("BoatThreadCopi
 
           const other = yield* Effect.flip(deletes.remove(INPUT));
           assert.strictEqual(other.failure.reason, "other-thread");
+          const { environmentId, threadId: oldestThreadId } = INPUT;
+          const owner = yield* deletes.ownerOf({ environmentId, oldestThreadId });
+          assert.strictEqual(owner, second.threadId);
           yield* deletes.forget({ ...INPUT, forgetsVm: true });
           assert.lengthOf((yield* copies.read).copies, 1);
           assert.deepStrictEqual(world.forgotten, []);
@@ -896,6 +985,32 @@ it.layer(Layer.merge(NodeServices.layer, NodeCryptoLayer.layer))("BoatThreadCopi
           assert.strictEqual(yield* Deferred.await(world.unlinked), ENVIRONMENT);
         }).pipe(Effect.provide(layerDeletes));
       }),
+  );
+
+  it.effect("keeps a copy with work when nobody asked the user about losing it", () =>
+    Effect.gen(function* () {
+      const { layerDeletes, stop, world } = yield* makeWorld;
+      yield* Effect.gen(function* () {
+        const copies = yield* BoatThreadCopies.BoatThreadCopies;
+        const deletes = yield* BoatThreadDeletes.BoatThreadDeletes;
+        const other = { ...INPUT, environmentId: EnvironmentId.make("vm-2") };
+        yield* stop("vm-2", "without");
+        yield* awaitCopy(({ title }) => title === "without");
+        world.work = bundleOf("work");
+        yield* stop("vm-1", "with");
+        yield* awaitCopy(({ work }) => work?.state === "saved");
+
+        yield* deletes.forget({ ...INPUT, keepsWork: true });
+        yield* deletes.forget({ ...other, keepsWork: true });
+        assert.deepStrictEqual(
+          (yield* copies.read).copies.map(({ title }) => title),
+          ["with"],
+        );
+        yield* copies.takeWork(INPUT).pipe(Effect.scoped);
+        yield* deletes.forget(INPUT);
+        assert.deepStrictEqual((yield* copies.read).copies, []);
+      }).pipe(Effect.provide(layerDeletes));
+    }),
   );
 
   it.effect("asks once with a key that lacks the action, until the key changes", () =>

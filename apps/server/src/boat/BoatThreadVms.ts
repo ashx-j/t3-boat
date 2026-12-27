@@ -2,6 +2,7 @@ import { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
 import {
   BoatDeleteThreadError,
   BoatThreadVmError,
+  type BoatDeleteThreadInput,
   type BoatDeleteThreadResult,
   type BoatPairThreadVmInput,
   type BoatPairThreadVmResult,
@@ -173,6 +174,7 @@ export class BoatThreadVms extends Context.Service<
      */
     readonly remove: (
       environmentId: EnvironmentId,
+      options?: Pick<BoatDeleteThreadInput, "onlyWithVm">,
     ) => Effect.Effect<BoatDeleteThreadResult, BoatDeleteThreadError>;
     /**
      * Ends all work on a VM and starts none on it again, until this server stops. Boat may still have
@@ -229,6 +231,24 @@ export function powerOf(sandbox: BoatApi.BoatSandbox): BoatThreadVmPower["power"
   if (isStopping(sandbox)) return "stopping";
   if (sandbox.state === "error") return "failed";
   return sandbox.state === "archived" ? "asleep" : "awake";
+}
+
+/** An ordinary stop ends within 60 milliseconds after its snapshot. */
+const SNAPSHOT_GRACE_MS = Duration.toMillis("1 minute");
+
+/**
+ * An id for the VM's last stop if what the VM wrote last may be gone. Boat does not say `forced` of
+ * every stop that falls back to an older snapshot.
+ */
+export function lossyStopOf({
+  snapshotCompletedAt,
+  stop,
+  stoppedAt,
+}: Pick<BoatApi.BoatSandbox, "snapshotCompletedAt" | "stop" | "stoppedAt">): string | null {
+  if (stop?.forced === true) return stop.id;
+  if (stoppedAt === null || snapshotCompletedAt === null) return null;
+  const isLate = Date.parse(stoppedAt) - Date.parse(snapshotCompletedAt) > SNAPSHOT_GRACE_MS;
+  return isLate ? stoppedAt : null;
 }
 
 const isLabelledFor = ({ labels }: BoatApi.BoatSandbox, environmentId: EnvironmentId) =>
@@ -1079,7 +1099,10 @@ const make = Effect.gen(function* () {
     yield* forgetList;
   });
 
-  const remove = Effect.fn("BoatThreadVms.remove")(function* (environmentId: EnvironmentId) {
+  const remove = Effect.fn("BoatThreadVms.remove")(function* (
+    environmentId: EnvironmentId,
+    { onlyWithVm = false }: Pick<BoatDeleteThreadInput, "onlyWithVm"> = {},
+  ) {
     const wasForgotten = yield* isForgotten(environmentId);
     // Ends what holds the lock.
     yield* mark(environmentId);
@@ -1099,7 +1122,8 @@ const make = Effect.gen(function* () {
             }),
             Effect.catchIf(
               // Boat has one answer for a key without the action and for a VM of another key.
-              (error) => error._tag === "BoatKeyNotAllowedError" && error.actions.length > 0,
+              (error) =>
+                !onlyWithVm && error._tag === "BoatKeyNotAllowedError" && error.actions.length > 0,
               () =>
                 Effect.succeed({ vm: "kept" as const, keptBecause: "key-not-allowed" as const }),
             ),

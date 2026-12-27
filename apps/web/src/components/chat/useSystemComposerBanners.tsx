@@ -1,3 +1,4 @@
+import { useForcedStopNotice } from "../../boat/useForcedStopNotice";
 import { useOwnerWindow } from "../../lib/ownerWindow";
 import { T, msg, useGT, useMessages } from "gt-react";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
@@ -158,6 +159,7 @@ export function useSystemComposerBanners(input: SystemComposerBannersInput) {
     handleDisconnectActiveEnvironment,
   );
   const autoBalanceUpdateBanner = useAutoBalanceUpdateBanner(autoUpdateEnvironments);
+  const forcedStopNotice = useForcedStopNotice(activeThreadEnvironmentId);
   const machineSleepBanner = useMachineSleepBanner(activeEnvironment, activeThreadRef);
   const versionMismatch = resolveServerConfigVersionMismatch(serverConfig, messages);
   const versionMismatchServerName =
@@ -215,6 +217,7 @@ export function useSystemComposerBanners(input: SystemComposerBannersInput) {
       activeEnvironmentUnavailableState !== null &&
       unavailableConnection !== null &&
       !suppressUnavailableBanner;
+    if (forcedStopNotice !== null) items.push(forcedStopNotice);
     if (machineSleepBanner !== undefined) {
       if (machineSleepBanner !== null) items.push(machineSleepBanner);
     } else if (showUnavailableBanner) {

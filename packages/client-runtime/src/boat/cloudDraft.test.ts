@@ -14,6 +14,7 @@ import {
   cloudDraftAfterChange,
   cloudDraftEnvironmentId,
   cloudThreadSend,
+  unusedVmId,
   withLocalWork,
   type CloudDraft,
 } from "./cloudDraft.ts";
@@ -26,6 +27,13 @@ const cloud: CloudDraft = {
 };
 
 describe("the VM of a cloud draft", () => {
+  it("never has the id of one that was deleted", () => {
+    const second = unusedVmId(cloud.environmentId, [cloud.environmentId]);
+    const third = unusedVmId(cloud.environmentId, [cloud.environmentId, second]);
+    expect(new Set([cloud.environmentId, second, third]).size).toBe(3);
+    expect(unusedVmId(cloud.environmentId, [])).toBe(cloud.environmentId);
+  });
+
   it("belongs to the draft until the draft goes to another machine", () => {
     const draft = { ...host, cloud };
     const desktop = { environmentId: EnvironmentId.make("desktop"), projectId };

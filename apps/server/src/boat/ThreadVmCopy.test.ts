@@ -11,6 +11,7 @@ import { threadCreatedEvent } from "../../testkit/PersistenceFixtures.ts";
 import * as ServerConfig from "../config.ts";
 import { idleThreadProjection, liveThreadShell } from "../mcp/McpToolAccess.testkit.ts";
 import * as EventSink from "../orchestration-v2/EventSink.ts";
+import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import { checkConversation } from "./ThreadCopyConversation.ts";
 import {
   decodeThreadCopyManifest,
@@ -18,6 +19,7 @@ import {
   THREAD_COPY_MANIFEST,
 } from "./ThreadCopyFormat.ts";
 import * as ThreadVmCopy from "./ThreadVmCopy.ts";
+import { readThreadPresence } from "./ThreadVmThreads.ts";
 
 const THREAD = ThreadId.make("thread-1");
 const thread = idleThreadProjection({
@@ -176,6 +178,31 @@ it.layer(makeMcpTestBaseLayer({ prefix: "thread-vm-copy-" }))(
           yield* restarted.wentOn;
           assert.isNull((yield* readDisk).manifest);
         }).pipe(Effect.scoped),
+    );
+
+    it.effect("tells a deleted thread from one that the disk never had", () =>
+      Effect.gen(function* () {
+        const sink = yield* EventSink.EventSinkV2;
+        const threads = yield* ThreadManagement.ThreadManagementService;
+        const id = ThreadId.make("thread-deleted");
+        const read = readThreadPresence(threads, id);
+        const occurredAt = DateTime.makeUnsafe(0);
+        assert.deepStrictEqual(yield* read, { state: "missing" });
+        yield* sink.write({ events: [threadCreatedEvent("event:created-2", { ...thread, id })] });
+        assert.deepStrictEqual(yield* read, { state: "here" });
+        yield* sink.write({
+          events: [
+            {
+              id: EventId.make("event:deleted"),
+              type: "thread.deleted",
+              threadId: id,
+              occurredAt,
+              payload: { ...thread, id, deletedAt: occurredAt },
+            },
+          ],
+        });
+        assert.deepStrictEqual(yield* read, { state: "deleted" });
+      }),
     );
   },
 );

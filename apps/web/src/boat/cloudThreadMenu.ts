@@ -11,19 +11,46 @@ import { stackedThreadToast, toastManager } from "../components/ui/toast";
 import type { useThreadActions } from "../hooks/useThreadActions";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { readThreadShell } from "../state/entities";
+import { canDeleteVm } from "./deleteCloudThread";
 import { isTakingBackAtom, takeBack } from "./takeBack";
-import { isMachineGone, readUnsentSend } from "./threadSends";
+import { isThreadGone, readUnsentSend } from "./threadSends";
+
+export { deletesVm } from "./deleteCloudThread";
 
 type CloudMenuId = "take-back" | "mark-unread" | "delete";
 
+type Actions = Pick<
+  ReturnType<typeof useThreadActions>,
+  "confirmAndDeleteThread" | "markThreadUnread"
+>;
+
+const deleteItem = (m: M): ContextMenuItem<CloudMenuId> => ({
+  id: "delete",
+  label: m(msg({ context: "verb, delete the thread" })`Delete`),
+  destructive: true,
+  icon: "trash",
+});
+
+async function deleteThread(threadRef: ScopedThreadRef, m: M, actions: Actions) {
+  const result = await actions.confirmAndDeleteThread(threadRef);
+  if (result._tag === "Success" || isAtomCommandInterrupted(result)) return;
+  toastManager.add(
+    stackedThreadToast({
+      type: "error",
+      title: m(msg("Failed to delete thread")),
+      description: thrownErrorMessage(squashAtomCommandFailure(result), m) ?? undefined,
+    }),
+  );
+}
+
 /**
- * What a thread offers whose first message is not on its VM yet, or whose VM is gone. Null for any
+ * What a thread offers whose first message is not on its VM yet, or whose VM is gone or has lost it. Null for any
  * other thread.
  */
 export function readCloudThreadMenu(
   threadRef: ScopedThreadRef,
   m: M,
-  actions: Pick<ReturnType<typeof useThreadActions>, "confirmAndDeleteThread" | "markThreadUnread">,
+  actions: Actions,
 ): {
   readonly items: ReadonlyArray<ContextMenuItem<CloudMenuId>>;
   readonly run: (action: string) => Promise<void>;
@@ -31,18 +58,21 @@ export function readCloudThreadMenu(
   const { environmentId, threadId } = threadRef;
   const entry = readUnsentSend(environmentId);
   if (entry?.send.threadId === threadId) {
+    const isTakingBack = appAtomRegistry.get(isTakingBackAtom(environmentId));
     return {
       items: [
         {
           id: "take-back",
           label: m(msg("Edit message")),
-          disabled: appAtomRegistry.get(isTakingBackAtom(environmentId)),
+          disabled: isTakingBack,
         },
+        ...(canDeleteVm(environmentId) ? [{ ...deleteItem(m), disabled: isTakingBack }] : []),
       ],
-      run: async () => takeBack(entry),
+      run: async (action) =>
+        action === "delete" ? deleteThread(threadRef, m, actions) : takeBack(entry),
     };
   }
-  if (!isMachineGone(environmentId)) return null;
+  if (!isThreadGone(threadRef)) return null;
   const thread = readThreadShell(threadRef);
   // Where the VM's own record of the last visit counts, nobody can change it anymore.
   const canMarkUnread =
@@ -52,24 +82,11 @@ export function readCloudThreadMenu(
       ...(canMarkUnread
         ? [{ id: "mark-unread" as const, label: m(msg("Mark unread")), icon: "mail-open" }]
         : []),
-      {
-        id: "delete",
-        label: m(msg({ context: "verb, delete the thread" })`Delete`),
-        destructive: true,
-        icon: "trash",
-      },
+      deleteItem(m),
     ],
     run: async (action) => {
       if (action === "mark-unread") return actions.markThreadUnread(threadRef);
-      const result = await actions.confirmAndDeleteThread(threadRef);
-      if (result._tag === "Success" || isAtomCommandInterrupted(result)) return;
-      toastManager.add(
-        stackedThreadToast({
-          type: "error",
-          title: m(msg("Failed to delete thread")),
-          description: thrownErrorMessage(squashAtomCommandFailure(result), m) ?? undefined,
-        }),
-      );
+      await deleteThread(threadRef, m, actions);
     },
   };
 }

@@ -3635,6 +3635,7 @@
   "78b96e6088c4cb45": "Remover do grupo",
   "67b15904fced4288": [["count", "plural", { "one": ["Excluir ", ["count"], " thread?"], "other": ["Excluir ", ["count"], " threads?"] }]],
   "fda0450ccea561e4": "Isso apaga permanentemente o histórico de conversa dessas threads.",
+  "ae9f3181a5593500": "As máquinas do Cloud destas threads também serão excluídas.",
   "2f1902bea5d4da3c": "Falha ao excluir as threads",
   "d8110806b37e275e": "Não foi possível criar a thread",
   "d83ad0e030e11756": "Projeto criado",

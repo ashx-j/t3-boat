@@ -130,6 +130,7 @@ const fakeBoat = (options: {
     subdomain: id,
     archiveAfter: null,
     stoppedAt: sandboxes.get(id)!.stoppedAt ?? null,
+    snapshotCompletedAt: null,
     dataExpiredAt: sandboxes.get(id)!.isDeleted ? "2026-01-01T00:00:00.000Z" : null,
     error: null,
     stop: null,
@@ -268,7 +269,7 @@ const fakeBoat = (options: {
         Layer.succeed(BoatApi.BoatApi, boat),
         Layer.succeed(HttpClient.HttpClient, http),
         Layer.succeed(AgentFiles.AgentFiles, {
-          report: Effect.never,
+          report: () => Effect.never,
           handOver: ({ sandboxId }) =>
             Effect.sync(() => {
               sandboxes.get(sandboxId)!.handOvers++;
@@ -783,6 +784,9 @@ it.layer(layerProject)("BoatThreadVms", (it) => {
         const waking = yield* Effect.forkChild(Effect.flip(wake({ environmentId: vm("vm-1") })), {
           startImmediately: true,
         });
+        const refused = yield* Effect.flip(remove(vm("vm-1"), { onlyWithVm: true }));
+        assert.strictEqual(refused.failure.reason, "boat");
+        assert.lengthOf(yield* read, 1);
         assert.deepStrictEqual(yield* remove(vm("vm-1")), {
           vm: "kept",
           keptBecause: "key-not-allowed",

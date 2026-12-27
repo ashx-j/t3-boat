@@ -3697,6 +3697,7 @@
   "78b96e6088c4cb45": "Retirer du groupe",
   "67b15904fced4288": [["count", "plural", { "one": ["Supprimer ", ["count"], " fil ?"], "other": ["Supprimer ", ["count"], " fils ?"] }]],
   "fda0450ccea561e4": "Cela efface définitivement l’historique de conversation de ces fils.",
+  "ae9f3181a5593500": "Les machines Cloud de ces fils seront aussi supprimées.",
   "2f1902bea5d4da3c": "Échec de la suppression des fils",
   "d8110806b37e275e": "Impossible de créer le fil",
   "d83ad0e030e11756": "Projet créé",
