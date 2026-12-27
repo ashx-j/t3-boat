@@ -90,16 +90,6 @@ function questionProjection(threadId: ThreadId, requestIds = ["first", "second"]
   } satisfies OrchestrationV2ThreadProjection;
 }
 
-const image = (id: string) => ({
-  type: "image" as const,
-  id,
-  name: `${id}.png`,
-  mimeType: "image/png",
-  sizeBytes: 5,
-  previewUrl: `blob:${id}`,
-  file: new File([id], `${id}.png`, { type: "image/png" }),
-});
-
 interface ProbeProps {
   environmentId: EnvironmentId;
   projection: OrchestrationV2ThreadProjection;
@@ -389,7 +379,17 @@ it.each([
             "image-only",
             "question-0",
           ),
-          [image("shade")],
+          [
+            {
+              type: "image",
+              id: "shade",
+              name: "shade.png",
+              mimeType: "image/png",
+              sizeBytes: 5,
+              previewUrl: "blob:shade",
+              file: new File(["shade"], "shade.png", { type: "image/png" }),
+            },
+          ],
         ),
     );
     expect(requests.activePendingProgress?.canAdvance).toBe(canAdvance);
@@ -425,6 +425,15 @@ it.each([
   if (text) {
     await act(() => requests.onChangeActivePendingUserInputCustomAnswer("question-0", text));
   }
+  const image = (id: string) => ({
+    type: "image" as const,
+    id,
+    name: `${id}.png`,
+    mimeType: "image/png",
+    sizeBytes: 5,
+    previewUrl: `blob:${id}`,
+    file: new File([id], `${id}.png`, { type: "image/png" }),
+  });
   useComposerDraftStore.getState().addImages(
     threadDraft,
     Array.from({ length: held }, (_, index) => image(`held-${index}`)),
@@ -477,7 +486,17 @@ it("gives the image back to a custom answer restored with undo, which keeps its 
   const store = useComposerDraftStore.getState();
   await act(() => requests.onChangeActivePendingUserInputCustomAnswer("question-0", answer));
   store.setThreadContexts(questionDraft, [reference]);
-  store.addImages(questionDraft, [image("shade")]);
+  store.addImages(questionDraft, [
+    {
+      type: "image",
+      id: "shade",
+      name: "shade.png",
+      mimeType: "image/png",
+      sizeBytes: 5,
+      previewUrl: "blob:shade",
+      file: new File(["shade"], "shade.png", { type: "image/png" }),
+    },
+  ]);
 
   await act(() => requests.onSelectActivePendingUserInputOption("question-0", "Incremental"));
   expect(store.getComposerDraft(threadDraft)?.images).toHaveLength(1);

@@ -24,10 +24,11 @@ import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchem
 import type { BoatDiscardSendResult } from "@t3tools/contracts/boat/threadSend";
 import type { ScopedProjectRef } from "@t3tools/contracts/environment";
 import * as Schema from "effect/Schema";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
 import { getMessages, msg } from "gt-react";
 
-import { putMessageInComposer } from "../components/chat/chatViewSend";
+import { rewindToMessage } from "../components/chat/chatViewSend";
 import { serializeComposerImages } from "../components/chat/composerImagePersistence";
 import { stackedThreadToast, toastManager } from "../components/ui/toast";
 import { composerDraftHasUserContent, DraftId, useComposerDraftStore } from "../composerDraftStore";
@@ -46,6 +47,13 @@ import { isDeletedThread, leaveThread, listsSends, threadSends } from "./threadS
 
 const QUIET = { reportFailure: false, reportDefect: false };
 const SAVED_KEY = "t3code:cloud-take-backs:v1";
+/** `rewindToMessage` leaves the thread alone for a message that was taken back. */
+const NO_REWIND = {
+  turnCount: 0,
+  restoreFiles: false,
+  checkpoint: undefined,
+  revertThreadCheckpoint: async () => AsyncResult.success(undefined),
+};
 
 /** Saved before the user's machine is asked, so that an app that closes meanwhile goes on later. */
 const TakeBack = Schema.Struct({
@@ -229,14 +237,15 @@ async function putInDraft(
     const ids = new Set([...(draft?.images ?? []), ...(draft?.files ?? [])].map(({ id }) => id));
     if (message.attachments.every(({ id }) => ids.has(id))) return true;
   }
-  const { error } = await putMessageInComposer({
+  const { error } = await rewindToMessage({
+    ...NO_REWIND,
+    isTakenBack: true,
     message,
     environmentId: hostId,
+    routeThreadRef: { environmentId: hostId, threadId },
     threadId,
     draftTarget: draftId,
     composerHasPendingAttachments: false,
-    textIsInComposer: true,
-    keepsAttachmentIds: true,
     createAssetUrl: (target) =>
       executeAtomQuery(appAtomRegistry, assetEnvironment.createUrl(target), {
         ...QUIET,

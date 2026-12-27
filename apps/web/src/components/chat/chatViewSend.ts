@@ -183,91 +183,36 @@ export async function startFanoutThread(input: {
  * and attachments back in the composer draft. Returns the restored prompt, or the
  * error to show; on error the draft is untouched.
  */
-export async function rewindToMessage(
-  input: Omit<RestoredMessage, "beforeRestore" | "message" | "textIsInComposer"> & {
-    readonly message: ChatMessage;
-    readonly routeThreadRef: ScopedThreadRef;
-    readonly turnCount: number;
-    readonly restoreFiles: boolean;
-    readonly checkpoint: ReturnType<typeof findRevertCheckpoint>;
-    readonly revertThreadCheckpoint: (value: {
-      environmentId: EnvironmentId;
-      input: {
-        commandId: CommandId;
-        threadId: ThreadId;
-        turnCount: number;
-        restoreFiles: boolean;
-        checkpointId?: string;
-        scopeId?: string;
-      };
-    }) => Promise<AtomCommandResult<unknown, unknown>>;
-  },
-) {
-  const { environmentId } = input;
-  return putMessageInComposer({
-    ...input,
-    beforeRestore: async (m) => {
-      const commandId = CommandId.make(randomUUID());
-      const unrestored = await waitForRevertedMessage(
-        input.routeThreadRef,
-        input.turnCount,
-        commandId,
-        async () => {
-          const result = await input.revertThreadCheckpoint({
-            environmentId,
-            input: {
-              commandId,
-              threadId: input.threadId,
-              turnCount: input.turnCount,
-              restoreFiles: input.restoreFiles,
-              ...(input.checkpoint === undefined
-                ? {}
-                : { checkpointId: input.checkpoint.id, scopeId: input.checkpoint.scopeId }),
-            },
-          });
-          if (result._tag === "Failure") throw squashAtomCommandFailure(result);
-        },
-      );
-      if (unrestored.length > 0) {
-        toastManager.add({
-          type: "warning",
-          title: m(msg("Some repositories were not rewound")),
-          description: m(
-            msg`${plural(
-              { count: unrestored.length },
-              {
-                one: part`${{ repositories: unrestored.join(", ") }} had no snapshot from before these turns, so it keeps the changes. Check the uncommitted changes there.`,
-                other: part`${{ repositories: unrestored.join(", ") }} had no snapshot from before these turns, so they keep the changes. Check the uncommitted changes there.`,
-              },
-            )}`,
-          ),
-        });
-      }
-    },
-  });
-}
-
-interface RestoredMessage {
+export async function rewindToMessage(input: {
   readonly message: Pick<ChatMessage, "text" | "attachments" | "context">;
+  /**
+   * For a message that no thread has any more. Its text is in the composer, only the chips still name
+   * the old attachments, and each attachment keeps its id, so that a repeat can tell what is back.
+   */
+  readonly isTakenBack?: boolean;
   readonly environmentId: EnvironmentId;
+  readonly routeThreadRef: ScopedThreadRef;
   readonly threadId: ThreadId;
+  readonly turnCount: number;
+  readonly restoreFiles: boolean;
+  readonly checkpoint: ReturnType<typeof findRevertCheckpoint>;
   readonly draftTarget: ScopedThreadRef | DraftId;
   readonly composerHasPendingAttachments: boolean;
-  /** The composer has the text already, and only its chips still name the old attachments. */
-  readonly textIsInComposer?: boolean;
-  /** Restores each attachment under its own id, so that a repeat can tell what is back. */
-  readonly keepsAttachmentIds?: boolean;
   readonly createAssetUrl: Parameters<
     typeof prepareRevertedMessageAttachments
   >[0]["createAssetUrl"];
-  /** Runs once the attachments are here. A failure leaves the composer as it is. */
-  readonly beforeRestore?: (m: M) => Promise<void>;
-}
-
-/** Puts a message that was sent back into a composer, with its attachments and context. */
-export async function putMessageInComposer(
-  input: RestoredMessage,
-): Promise<
+  readonly revertThreadCheckpoint: (value: {
+    environmentId: EnvironmentId;
+    input: {
+      commandId: CommandId;
+      threadId: ThreadId;
+      turnCount: number;
+      restoreFiles: boolean;
+      checkpointId?: string;
+      scopeId?: string;
+    };
+  }) => Promise<AtomCommandResult<unknown, unknown>>;
+}): Promise<
   | { readonly error: string; readonly prompt?: never }
   | { readonly error: null; readonly prompt: string }
 > {
@@ -295,7 +240,42 @@ export async function putMessageInComposer(
         m(msg("Make room for this message's attachments in the composer before rewinding.")),
       );
     }
-    await input.beforeRestore?.(m);
+    const commandId = CommandId.make(randomUUID());
+    const unrestored = await (input.isTakenBack ? async () => [] : waitForRevertedMessage)(
+      input.routeThreadRef,
+      input.turnCount,
+      commandId,
+      async () => {
+        const result = await input.revertThreadCheckpoint({
+          environmentId,
+          input: {
+            commandId,
+            threadId: input.threadId,
+            turnCount: input.turnCount,
+            restoreFiles: input.restoreFiles,
+            ...(input.checkpoint === undefined
+              ? {}
+              : { checkpointId: input.checkpoint.id, scopeId: input.checkpoint.scopeId }),
+          },
+        });
+        if (result._tag === "Failure") throw squashAtomCommandFailure(result);
+      },
+    );
+    if (unrestored.length > 0) {
+      toastManager.add({
+        type: "warning",
+        title: m(msg("Some repositories were not rewound")),
+        description: m(
+          msg`${plural(
+            { count: unrestored.length },
+            {
+              one: part`${{ repositories: unrestored.join(", ") }} had no snapshot from before these turns, so it keeps the changes. Check the uncommitted changes there.`,
+              other: part`${{ repositories: unrestored.join(", ") }} had no snapshot from before these turns, so they keep the changes. Check the uncommitted changes there.`,
+            },
+          )}`,
+        ),
+      });
+    }
     const records = message.context?.records ?? [];
     // Page annotations go back as drafts; the store replaces by id, so a held id gets a fresh one.
     const heldAnnotations = store.getComposerDraft(draftTarget)?.previewAnnotations ?? [];
@@ -327,7 +307,7 @@ export async function putMessageInComposer(
         // An annotation finds its screenshot by sharing its id.
         id:
           annotationIdByScreenshot.get(originalId) ??
-          (input.keepsAttachmentIds ? originalId : randomUUID()),
+          (input.isTakenBack ? originalId : randomUUID()),
         name: file.name,
         mimeType: file.type,
         sizeBytes: file.size,
@@ -403,7 +383,7 @@ export async function putMessageInComposer(
     }
     const currentPrompt = store.getComposerDraft(draftTarget)?.prompt ?? "";
     const { prompt: restoredPrompt, mentions } = recallComposerMessage(message, attachmentChips);
-    const nextPrompt = input.textIsInComposer
+    const nextPrompt = input.isTakenBack
       ? currentPrompt.startsWith(message.text)
         ? restoredPrompt + currentPrompt.slice(message.text.length)
         : replaceComposerContextReferences(

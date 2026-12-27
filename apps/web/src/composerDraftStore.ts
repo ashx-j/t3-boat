@@ -17,6 +17,7 @@ import {
   countPreparingComposerImages,
   movePreparingComposerImagesToThread,
 } from "./components/chat/preparingComposerImages";
+import { holdsOnlySentContent, withHandOver } from "./boat/sentContent";
 import { base64Bytes } from "./lib/base64";
 import { elementContextToPreviewAnnotation } from "./lib/elementContext";
 import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
@@ -597,32 +598,6 @@ export function composerDraftHasUserContent(
     return false;
   }
   return /\S/.test(draft.prompt) || composerDraftHasNonPromptContent(draft);
-}
-
-const composerContentParts = (draft: ComposerThreadDraftState) => [
-  draft.prompt,
-  ...[
-    ...draft.images,
-    ...draft.files,
-    ...draft.terminalContexts,
-    ...draft.previewAnnotations,
-    ...draft.reviewComments,
-  ].map(({ id }) => id),
-  ...[
-    ...draft.threadContexts,
-    ...draft.environmentContexts,
-    ...(draft.replyTo ? [draft.replyTo] : []),
-  ].map(({ contextId }) => contextId),
-];
-
-/** Whether a Cloud draft still holds only what it sent, as after a reload during the send. */
-function holdsOnlySentContent(
-  draft: ComposerThreadDraftState | undefined,
-  handedOver: ReadonlyArray<string> | undefined,
-): boolean {
-  if (!draft || !handedOver) return false;
-  const sent = new Set(handedOver);
-  return composerContentParts(draft).every((part) => sent.has(part));
 }
 
 export interface DraftSessionState {
@@ -3513,15 +3488,13 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
               return state;
             }
             movePendingKeys(threadKey, composerTargetKey(existing.promotedTo));
-            const wasSent = holdsOnlySentContent(
-              state.draftsByThreadKey[threadKey],
-              existing.cloud?.handedOver,
-            );
             return {
               ...removeDraftThreadReferences(
                 state,
                 threadKey,
-                wasSent ? undefined : existing.promotedTo,
+                holdsOnlySentContent(state.draftsByThreadKey[threadKey], existing.cloud)
+                  ? undefined
+                  : existing.promotedTo,
               ),
               promotedDraftRedirects: {
                 ...state.promotedDraftRedirects,
@@ -4876,24 +4849,14 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
             } else {
               nextDraftsByThreadKey[threadKey] = nextDraft;
             }
-            const draftThread = state.draftThreadsByThreadKey[threadKey];
             return {
               draftsByThreadKey: nextDraftsByThreadKey,
-              ...(options?.keepSavedUntil &&
-                draftThread?.cloud && {
-                  draftThreadsByThreadKey: {
-                    ...state.draftThreadsByThreadKey,
-                    [threadKey]: {
-                      ...draftThread,
-                      cloud: {
-                        // The first version stays. If the machine has that one, it refuses this one.
-                        handedOver: composerContentParts(current),
-                        ...draftThread.cloud,
-                      },
-                    },
-                  },
-                }),
               ...(options?.keepSavedUntil && {
+                draftThreadsByThreadKey: withHandOver(
+                  state.draftThreadsByThreadKey,
+                  threadKey,
+                  current,
+                ),
                 sendingDraftsByThreadKey: {
                   ...state.sendingDraftsByThreadKey,
                   [threadKey]: current,
