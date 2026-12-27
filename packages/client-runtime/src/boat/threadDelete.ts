@@ -31,8 +31,8 @@ export interface ThreadLosses {
   readonly otherThreads: number | null;
   /** Whether there can be more than that. */
   readonly isUncertain: boolean;
-  /** Whether a machine still has work of a thread that somebody deleted on the VM. */
-  readonly hasDeletedWork?: boolean;
+  /** The thread that somebody deleted on the VM and whose work a machine still has. */
+  readonly deletedWorkOf?: ThreadId | null;
 }
 
 export const NO_LOSSES: ThreadLosses = { work: null, otherThreads: 0, isUncertain: false };
@@ -114,9 +114,14 @@ export function lossesOfVm(
 }
 
 /** Whether the user has to hear of something before the delete. */
-export const hasLosses = ({ hasDeletedWork, isUncertain, otherThreads, work }: ThreadLosses) =>
+export const hasLosses = ({
+  deletedWorkOf = null,
+  isUncertain,
+  otherThreads,
+  work,
+}: ThreadLosses) =>
   isUncertain ||
-  hasDeletedWork === true ||
+  deletedWorkOf !== null ||
   otherThreads !== 0 ||
   (work !== null && (work.state !== "none" || threadWorkAmount(work) !== null));
 

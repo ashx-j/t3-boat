@@ -84,11 +84,13 @@ const lossesAtom = Atom.family((threadKey: string) => {
     };
     if (!get(isConnectedAtom(environmentId))) return readCopy();
     const kept = get(keptCopyAtom(environmentId));
-    const hasDeletedWork =
-      kept !== null && kept.threadId !== threadId && threadWorkAction(kept) === "branch";
+    const deletedWorkOf =
+      kept !== null && kept.threadId !== threadId && threadWorkAction(kept) === "branch"
+        ? kept.threadId
+        : null;
     const ofVm = (answer: Parameters<typeof lossesOfVm>[0]) => ({
       ...lossesOfVm(answer, others, isLost ? readCopy() : null),
-      hasDeletedWork,
+      deletedWorkOf,
     });
     const config = get(serverEnvironment.configValueAtom(environmentId));
     if (config?.environment.capabilities.boatThreadDelete !== true) return ofVm(null);
@@ -142,7 +144,7 @@ export function ThreadLosses({ threadRef }: { readonly threadRef: ScopedThreadRe
       </p>
     );
   }
-  const { hasDeletedWork, isUncertain, work } = losses;
+  const { deletedWorkOf = null, isUncertain, work } = losses;
   const amount = workLossText(losses, m);
   const others = otherLossTexts(losses, m);
   const ignored = work && ignoredFilesText(work, m);
@@ -151,7 +153,7 @@ export function ThreadLosses({ threadRef }: { readonly threadRef: ScopedThreadRe
       ? copy
       : null;
   const savedIn = branchCopy && branch && hasAllWork(branch, branchCopy) ? branch.branch : null;
-  const deletedWork = hasDeletedWork && kept?.work ? { copy: kept, work: kept.work } : null;
+  const deletedWork = deletedWorkOf !== null && kept?.work ? { copy: kept, work: kept.work } : null;
   const isEmpty = amount === null && others.length === 0 && ignored === null;
   if (isEmpty && !isUncertain && deletedWork === null) return null;
   const heading = (
