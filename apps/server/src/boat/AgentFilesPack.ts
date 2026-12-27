@@ -60,6 +60,8 @@ const AGENT_HOME_FILES = [".credentials.json", ".claude.json", "auth.json", "his
 /** Folders of the user's own files in each agent's home. Everything else there is the agent's. */
 const CLAUDE_FOLDERS = ["rules", "skills", "agents", "commands", "output-styles", "workflows"];
 const CODEX_FOLDERS = ["skills", "agents", "prompts"];
+/** Always the agent's, also when the user moved them next to their own files. */
+const AGENT_DATA_FOLDERS = ["projects", "plugins"];
 
 export interface AgentHomes {
   readonly home: string;
@@ -263,15 +265,30 @@ export const packAgentFiles = Effect.fn("AgentFiles.pack")(function* (homes: Age
     orItself,
   ).pipe(Effect.map((folders) => folders.filter((folder) => !isWithin(folder, realHome))));
 
+  const ownFolders = yield* Effect.forEach(
+    [
+      ...CLAUDE_FOLDERS.map((name) => path.join(homes.claude, name)),
+      ...CODEX_FOLDERS.map((name) => path.join(homes.codex, name)),
+      agentsSkills,
+    ],
+    orItself,
+  );
+  const holdsOneOf = (folders: ReadonlyArray<string>, target: string) =>
+    folders.some((folder) => isWithin(target, folder));
+
   /** Where the links in the agents' folders lead that are not to the user's own files. */
   const linkedAgentData: Array<string> = [];
-  const addAgentData = Effect.fnUntraced(function* (folder: string, names: ReadonlyArray<string>) {
+  const addAgentData = Effect.fnUntraced(function* (
+    folder: string,
+    names: ReadonlyArray<string>,
+    isPrivate: (name: string, target: string) => boolean = () => true,
+  ) {
     for (const name of names) {
       const target = yield* realPath(path.join(folder, name));
+      if (Option.isNone(target) || !isPrivate(name, target.value)) continue;
       // One that holds a home folder would leave nothing to hand over.
-      const holdsHome = (target: string) =>
-        [realHome, ...agentFolders.map(({ root }) => root)].some((home) => isWithin(target, home));
-      if (Option.isSome(target) && !holdsHome(target.value)) linkedAgentData.push(target.value);
+      const homeFolders = [realHome, ...agentFolders.map(({ root }) => root)];
+      if (!holdsOneOf(homeFolders, target.value)) linkedAgentData.push(target.value);
     }
   });
   const namesIn = (folder: string) =>
@@ -283,12 +300,24 @@ export const packAgentFiles = Effect.fn("AgentFiles.pack")(function* (homes: Age
     yield* addAgentData(
       root,
       names.filter((name) => !folders.includes(name) && !name.endsWith(".md")),
+      // A link of the user's own to a dotfiles folder says nothing about what is in it.
+      (name, target) => AGENT_DATA_FOLDERS.includes(name) || !holdsOneOf(ownFolders, target),
     );
   }
-  // Some people link each file in these.
-  for (const folder of [path.join(homes.claude, "hooks"), path.join(homes.codex, "rules")]) {
+  // Some people link what is in these.
+  const projects = path.join(homes.claude, "projects");
+  for (const folder of [
+    path.join(homes.claude, "hooks"),
+    path.join(homes.codex, "rules"),
+    path.join(homes.claude, "plugins"),
+    projects,
+  ]) {
     yield* addAgentData(folder, yield* namesIn(folder));
   }
+  yield* addAgentData(
+    projects,
+    (yield* namesIn(projects)).map((name) => path.join(name, "memory")),
+  );
 
   /** Whether a real path is among an agent's own files. A link or an import can lead there. */
   const isAgentData = (file: string) =>

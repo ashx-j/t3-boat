@@ -156,6 +156,12 @@ it.effect("takes the user's own files and nothing else out of the agents' folder
       ".claude/hooks/start.sh": "-> ../../dotfiles/claude/hooks/start.sh",
       "dotfiles/claude/todos/list.txt": POISON,
       ".claude/todos": "-> ../dotfiles/claude/todos",
+      "dotfiles/claude/memory/MEMORY.md": POISON,
+      ".claude/projects/notes/memory": "-> ../../../dotfiles/claude/memory",
+      // The user's own link, which makes nothing in it an agent's.
+      ".claude/dots": "-> ../dotfiles",
+      ".claude/output-styles": "-> ../dotfiles/styles",
+      "dotfiles/styles/short.md": "Short",
       "dotfiles/claude-old/history.jsonl": POISON,
       "dotfiles/claude-old/projects/app/memory/MEMORY.md": POISON,
       ".codex": "-> dotfiles/codex",
@@ -211,11 +217,13 @@ it.effect("takes the user's own files and nothing else out of the agents' folder
         ".claude/agents/reviewer.md",
         ".claude/commands/ship.md",
         ".claude/commands/team/standup.md",
+        ".claude/output-styles/short.md",
         ".claude/rules/web/css.md",
         ".claude/skills/deploy/SKILL.md",
         ".claude/skills/deploy/scripts/run.sh",
         ".claude/skills/dotfiles/SKILL.md",
         ".claude/skills/dotfiles/claude/output-style.txt",
+        ".claude/skills/dotfiles/styles/short.md",
         ".claude/skills/linked/SKILL.md",
         ".claude/skills/shared/SKILL.md",
         ".claude/skills/shared/data/chat.txt",
@@ -262,6 +270,7 @@ it.effect("takes the user's own files and nothing else out of the agents' folder
       "dotfiles/claude/statusline.sh: agent-data",
       "dotfiles/claude/hooks/start.sh: agent-data",
       "dotfiles/claude/todos: agent-data",
+      "dotfiles/claude/memory: agent-data",
       "dotfiles/codex: agent-data",
       "dotfiles/claude-old: agent-data",
       ".trash: hidden",
@@ -700,6 +709,7 @@ it("sees a secret in a file, and none in text about secrets", () => {
     ["tool --api", "-key a1b2c3d4e5f6a7b8c9d0"],
     ["DB_PASSWORD", "=Hunter2hunter"],
     ["DB_PASS", "=Hunter2hunter"],
+    ["dbPass", ': "Hunter2hunter"'],
     // Those tokens have no digit.
     ["hf", "_aBcDeFgHiJkLmNoPqRsTuVwXyZaBcDeFgH"],
     ["**API key:** ", random],
@@ -728,6 +738,8 @@ it("sees a secret in a file, and none in text about secrets", () => {
     "The token is a random value. Keep every secret in ~/.config/app/credentials.",
     "secretAccessKey: process.env.R2_SECRET_ACCESS_KEY",
     "curl -u user:password https://example.com, or docker run -u 1000:1000",
+    'date -u +%Y-%m-%dT00:00:00Z, then sqlmap -u "http://site/page?id=1"',
+    "| Create an API key | `/v1/organizations/api_keys` |\n--token\n0123456789abcdef0123456789abcdef",
   ]) {
     assert.isFalse(hasSecret(text), text);
   }
@@ -737,6 +749,7 @@ it("knows a secret and a program's own data by the name of the file or its text"
   const holds = (name: string) => isSecretFileName(name) || isLocalDataName(name);
   for (const name of [
     "passwords.txt",
+    "passwords.md",
     "gmail_token.json",
     "prod.tfvars",
     "secrets",

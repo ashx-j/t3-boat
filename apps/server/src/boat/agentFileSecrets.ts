@@ -6,7 +6,7 @@ const SECRET_NAME = new RegExp(
     String.raw`\.git-credentials|\.vault-token|(?:.*\.)?kubeconfig(?:\..*)?|auth\.json`,
     String.raw`\.(?:ssh|aws|azure|gcloud|gnupg|kube|docker|password-store)`,
     String.raw`\.?(?:credentials?|secrets?|tokens?|passwords?|passwd|api[-_]?keys?)(?:\.(?!mdx?$)[^.]+)?`,
-    String.raw`.*credentials?.*\.json|.*[-_.](?:tokens?|secrets?)\.json|client[-_]?secrets?.*\.json|service[-_]account.*\.json`,
+    String.raw`passwords\.md|.*credentials?.*\.json|.*[-_.](?:tokens?|secrets?)\.json|client[-_]?secrets?.*\.json|service[-_]account.*\.json`,
     String.raw`id_(?:rsa|dsa|ecdsa|ed25519)(?:_sk)?|.*\.(?:pem|key|p12|pfx|p8|jks|keystore|kdbx|ppk|asc|gpg|age)`,
   ].join("|")})$`,
   "i",
@@ -63,9 +63,10 @@ const isMixedCase = (value: string) =>
 const isPassword = (value: string) =>
   /\d/.test(value) && /[a-z]/.test(value) && /[A-Z]/.test(value);
 const isUrlPassword = (value: string) => /\d/.test(value) && /[a-z]/i.test(value);
-/** Not the name of a variable that holds it. */
+/** Not the name of a variable that holds it, and not a path on the web such as `/v1/api_keys`. */
 const isRandomValue = (value: string) =>
   looksRandom(value) &&
+  !/^\/(?:[a-z][a-z_-]*|v\d+)(?:\/(?:[a-z][a-z_-]*|v\d+))+\/?$/.test(value) &&
   !/^(?:process\.env|import\.meta\.env|Deno\.env|os\.environ|os\.getenv|env|secrets|vars)\.\w+$/.test(
     value,
   );
@@ -140,7 +141,7 @@ const SECRETS: ReadonlyArray<readonly [pattern: RegExp, check: (value: string) =
   // A value next to a name that says what it is, in code, in a settings file or as an option.
   [new RegExp(`(?:${KEY_NAMES})s?${ASSIGNS}([\\w+=./-]{20,})`, "gi"), isRandomValue],
   [
-    new RegExp(`--?(?:[a-z]+-)?(?:${KEY_NAMES})\\s{1,4}["'\`]?([\\w+=./-]{20,})`, "gi"),
+    new RegExp(`--?(?:[a-z]+-)?(?:${KEY_NAMES})[ \\t]{1,4}["'\`]?([\\w+=./-]{20,})`, "gi"),
     isRandomValue,
   ],
   [
@@ -150,9 +151,14 @@ const SECRETS: ReadonlyArray<readonly [pattern: RegExp, check: (value: string) =
     ),
     isPassword,
   ],
+  // As in `dbPass`. Without upper and lower case it would be the end of a word such as `compass`.
+  [
+    new RegExp(`[a-z\\d]Pass${ASSIGNS}([^\\s"'\`*,;]{8,200})`, "g"),
+    (value) => isPassword(value) || isRandomValue(value),
+  ],
   // As `curl` takes it.
   [
-    /\s(?:-[a-z]{0,5}u|--user)[\s=]{1,3}["']?[^\s"':]{1,100}:([^\s"'$<{][^\s"']{2,200})/gi,
+    /\s(?:-[a-z]{0,5}u|--user)[\s=]{1,3}["']?(?!\+|https?:)[^\s"':]{1,100}:([^\s"'$<{][^\s"']{2,200})/gi,
     isUrlPassword,
   ],
 ];
