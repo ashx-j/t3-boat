@@ -441,7 +441,7 @@ import { useThreadLinkedPullRequest } from "./pullRequest/useThreadLinkedPullReq
 import { useProactivePanels } from "../hooks/useProactivePanels";
 import { useIncrementalTimelineEntries } from "../hooks/useIncrementalTimelineEntries";
 import { useRightPanelSurfaceClose } from "../hooks/useRightPanelSurfaceClose";
-import { useWakeForThread } from "./machineSleep";
+import { useIsFirstConnection, useWakeForThread } from "./machineSleep";
 import { useCanOperateThreads } from "../state/machineSleep";
 import { canSendToMachine, readCanOperateThreads } from "../state/threadPermission";
 import { ComposerBannerStack, type ComposerBannerStackItem } from "./chat/ComposerBannerStack";
@@ -4000,7 +4000,12 @@ export default function ChatView(props: ChatViewProps) {
     workLocallyResendReady,
   ]);
 
-  const shownThreadSyncPhase = activeEnvironmentUnavailable ? null : delayedThreadSyncPhase;
+  const isFirstConnection = useIsFirstConnection(activeEnvironment);
+  const shownThreadSyncPhase = isFirstConnection
+    ? threadSyncPhase
+    : activeEnvironmentUnavailable
+      ? null
+      : delayedThreadSyncPhase;
   const hasThreadNow = attentionNow !== null || workNow !== null || goalNow !== null;
   const queuedRunCount = serverProjection ? getUserQueuedThreadRuns(serverProjection).length : 0;
   // The queue control is mounted for every server thread but joins the footer only while it shows
@@ -4894,7 +4899,9 @@ export default function ChatView(props: ChatViewProps) {
                 <ThreadDetailsPanelHost
                   anchor={threadPanelPopoverAnchorRef}
                   handle={threadPanelPopoverHandle}
-                  forceNewWorktree={multipleModelSelections !== null || cloudDraft.active}
+                  forceNewWorktree={
+                    multipleModelSelections !== null || cloudDraft.active || cloudSend.standsIn
+                  }
                   environmentId={detailsEnvironmentId}
                   threadId={detailsThreadId}
                   projectId={detailsProjectId}
@@ -4903,13 +4910,15 @@ export default function ChatView(props: ChatViewProps) {
                   {...(draftId ? { draftId } : {})}
                   composerDraftTarget={composerDraftTarget}
                   activeProjectName={activeProject?.title}
-                  activeProjectScripts={activeProject ? activeProjectScripts : undefined}
+                  activeProjectScripts={
+                    activeProject && !cloudSend.standsIn ? activeProjectScripts : undefined
+                  }
                   preferredScriptId={
                     activeProject ? (lastInvokedScriptByProjectId[activeProject.id] ?? null) : null
                   }
                   keybindings={keybindings}
                   availableEditors={availableEditors}
-                  showOpenInPicker={showOpenInPicker}
+                  showOpenInPicker={showOpenInPicker && !cloudSend.standsIn}
                   openInShortcutEnabled={
                     !(
                       rightPanelOpen &&
