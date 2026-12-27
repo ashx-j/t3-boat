@@ -526,9 +526,9 @@ Proposed:
   did not pick. A second account of an agent has no instance on the VM, so the thread uses the VM's
   instance of the same agent.
 - An agent that the VM has, but that reports an error or no sign-in there, fails the send with that
-  reason and a link to the sign-ins in Boat. The machine first makes the VM look at its agents again
+  reason and a link to the sign-ins in Boat. The machine first makes the VM look at that agent again
   for 20 seconds, because Boat writes the sign-ins a moment after T3 starts. "Try again" takes a new VM.
-  Boat says that it writes the ChatGPT sign-in at each start of a VM, and nothing about a VM that runs,
+  "Edit message" keeps the VM, because it can have another agent that works. Boat says that it writes the ChatGPT sign-in at each start of a VM, and nothing about a VM that runs,
   which can therefore keep the old one.
 - The link to a pull request goes to the VM after the launch, as a command with an id of its own. A
   repeated delivery sends it again and the VM takes it once. A VM that refuses it does not fail the send.
@@ -565,11 +565,12 @@ Proposed:
   took back. It moves what was typed there to the new VM, or to a draft in the project.
 - Pressing send marks the draft with what it holds. A reload before the answer brings the text back,
   and a draft that still holds only that is dropped once its thread exists, or it would be sent twice.
-  The mark keeps the first version until the machine refuses that one. A later version that the machine
-  refuses therefore moves to the thread's composer.
+  The mark keeps the first version while the machine lists it or cannot be asked. A later version that
+  the machine refuses therefore moves to the thread's composer.
 - The machine lists the VMs of the messages that it packs, and a draft for such a VM says so and offers
   to cancel. The list is only in memory. Until the machine has saved the message, the draft still has all
-  of it, so a crash loses nothing. The rejected way was to save the message before the packing. A refused
+  of it, so a crash loses nothing. A repeat of the cancelled call is refused too, because a client sends
+  one after its connection drops. The rejected way was to save the message before the packing. A refused
   or interrupted packing would then need a state of its own on every client.
 - A send that fails notifies through the same code and settings as a turn that failed, in each web or
   desktop client that watched it wait. A phone gets nothing, because its notifications come from the

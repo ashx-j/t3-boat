@@ -78,8 +78,13 @@ export function useWakeForThread(threadKey: string, environment: EnvironmentPres
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the draft also changes without the user, so only the browser's input events tell that someone types
   useEffect(() => {
     if (environmentId === null || !wakesByTyping) return;
-    const onInput = ({ target }: Event) => {
-      if (isElementOfAnyWindow(target) && target.closest("[data-chat-composer-form]")) {
+    const onInput = ({ target, type }: Event) => {
+      // Files that land on the messages go into the composer.
+      const area =
+        type === "drop"
+          ? "[data-chat-workspace-drop-target], [data-chat-composer-form]"
+          : "[data-chat-composer-form]";
+      if (isElementOfAnyWindow(target) && target.closest(area)) {
         void wake({ environmentId });
       }
     };

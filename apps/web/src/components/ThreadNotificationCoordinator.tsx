@@ -71,14 +71,15 @@ interface NotificationState extends ThreadNotificationObservation {
 /** The threads whose changes count. A thread that still waits for its VM is one as well. */
 const announcedThreadsAtom = Atom.family((environmentId: EnvironmentId) =>
   Atom.make((get): ReadonlyArray<OrchestrationV2ThreadShell> | null => {
-    const shell = get(environmentShell.stateValueAtom(environmentId));
-    if (shell.status === "live" && Option.isSome(shell.snapshot)) {
-      return shell.snapshot.value.threads;
-    }
+    // First, because this client connects to the VM before the VM gets the message.
     const waiting = get(sentThreads.standsInAtom(environmentId))?.send;
-    return waiting === undefined || waiting.state.phase === "sent"
-      ? null
-      : (get(sentThreads.snapshotAtom(environmentId))?.threads ?? null);
+    if (waiting !== undefined && waiting.state.phase !== "sent") {
+      return get(sentThreads.snapshotAtom(environmentId))?.threads ?? null;
+    }
+    const shell = get(environmentShell.stateValueAtom(environmentId));
+    return shell.status === "live" && Option.isSome(shell.snapshot)
+      ? shell.snapshot.value.threads
+      : null;
   }),
 );
 

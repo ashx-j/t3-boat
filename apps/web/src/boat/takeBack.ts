@@ -4,7 +4,11 @@ import {
   cloudDraftEnvironmentId,
   withLocalWork,
 } from "@t3tools/client-runtime/boat/cloud-draft";
-import { type CloudThreadSend, needsNewVm } from "@t3tools/client-runtime/boat/thread-sends";
+import {
+  type CloudThreadSend,
+  needsAgentSignIn,
+  needsNewVm,
+} from "@t3tools/client-runtime/boat/thread-sends";
 import { parseScopedThreadKey, scopedProjectKey } from "@t3tools/client-runtime/environment";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import {
@@ -101,7 +105,9 @@ export function takeBack({ hostId, send }: CloudThreadSend) {
       projectId,
       draftId: newDraftId(),
       newThreadId: newThreadId(),
-      keepsVm: state.phase !== "failed" || !needsNewVm(state.failure),
+      // After an agent that cannot run, the user likely picks another one, which the VM can have.
+      keepsVm:
+        state.phase !== "failed" || !needsNewVm(state.failure) || needsAgentSignIn(state.failure),
       openFrom: window.location.href,
     },
   ]);

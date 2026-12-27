@@ -159,6 +159,10 @@ design.md has the decisions under "Sending a thread".
       mobile apps do not read `sends`.
   - [x] The thread of a draft that was made from a pull request gets the link with the delivery.
   - [x] A send that fails notifies like a turn that failed.
+  - [ ] "Try again" on a new VM leaves the old one on until it is idle, because T3 deletes it only once
+        the message has another. A trial allows 2 running sandboxes, so its third try can fail.
+  - [ ] When the machine refuses a message that it packed and the page was reloaded meanwhile, the
+        banner goes and nothing says that the message was not sent. The text is still in the draft.
   - [ ] A second "Archive" or "Delete" while the first one still wakes the VM shows an error and
         loses the undo notice.
   - [x] A picture that waits in the composer of a sleeping thread does not wake the VM.

@@ -26,7 +26,7 @@ import * as Schema from "effect/Schema";
 import * as Atom from "effect/reactivity/Atom";
 import { CloudAlertIcon } from "lucide-react";
 import { msg, useMessages } from "gt-react";
-import { type RefObject, useEffect, useEffectEvent } from "react";
+import { type RefObject, useEffect, useEffectEvent, useRef } from "react";
 
 import type { EnvironmentOption } from "../components/BranchToolbar.logic";
 import type { ComposerBannerStackItem } from "../components/chat/ComposerBannerStack";
@@ -49,11 +49,12 @@ import { appAtomRegistry } from "../rpc/atomRegistry";
 import { boatEnvironment } from "../state/boat";
 import { useEnvironmentConnectedWithConfig } from "../state/environments";
 import { serverEnvironment } from "../state/server";
+import { forgetHandOver, keepsEarlierHandOver } from "./handOver";
 import { settleLocalWork, takesLocalWork } from "./localWork";
 import { chooseLocalWork, leaveCloud, ownLocalWork } from "./localWorkChoice";
 import { canRunInCloud, pickCloudModel, putDraftInCloud } from "./pickCloud";
 import { isRestoringAtom } from "./takeBack";
-import { packingOfHostAtom } from "./threadSends";
+import { canHaveSend, packingOfHostAtom } from "./threadSends";
 
 const QUIET = { reportFailure: false, reportDefect: false };
 
@@ -88,15 +89,6 @@ const handOverAtom = Atom.family((_draftId: DraftId | null) =>
 
 const isKnown = (error: unknown) =>
   isSendError(error) && (isLocalWorkRefusal(error.failure) || error.failure.reason === "discarded");
-
-/** The machine did not take the message, so the thread that it has now is from another version of it. */
-function forgetHandOver(draftId: DraftId) {
-  const store = useComposerDraftStore.getState();
-  const cloud = store.getDraftSession(draftId)?.cloud;
-  if (!cloud) return;
-  const { handedOver: _handedOver, ...rest } = cloud;
-  store.setDraftThreadContext(draftId, { cloud: rest });
-}
 
 /** Gives the VM a head start on the message. A failure shows once there is a message to keep. */
 function startVm(draftId: DraftId, draft: DraftSessionState, cloud: CloudDraft) {
@@ -209,6 +201,7 @@ export function useCloudDraft(input: {
     input.sendRef.current?.();
   };
 
+  const keepsEarlierRef = useRef(false);
   const handOver = useAtomValue(handOverAtom(draftId));
   const packs = handOver?.packs ?? null;
   const packedVm = handOver?.environmentId ?? cloud?.environmentId ?? null;
@@ -294,6 +287,10 @@ export function useCloudDraft(input: {
         : {
             /** Where the thread will be. */
             environmentId: cloud.environmentId,
+            /** Call it while the composer still has the message. */
+            prepare: () => {
+              keepsEarlierRef.current = keepsEarlierHandOver(draftId, canHaveSend);
+            },
             start: async ({ input: turn }: { readonly input: CloudTurn }) => {
               const latest = useComposerDraftStore.getState().getDraftSession(draftId) ?? draft;
               const latestCloud = latest.cloud ?? cloud;
@@ -332,7 +329,11 @@ export function useCloudDraft(input: {
                 result._tag === "Success" ? { ...handOver, isDone: true } : null,
               );
               const error = result._tag === "Failure" ? squashAtomCommandFailure(result) : null;
-              if (isSendError(error) && !cloud.handedOver) forgetHandOver(draftId);
+              const hasEarlier =
+                isSendError(error) &&
+                error.failure.reason === "other-send" &&
+                keepsEarlierRef.current;
+              if (isSendError(error) && !hasEarlier) forgetHandOver(draftId);
               if (isSendError(error) && isLocalWorkRefusal(error.failure)) {
                 appAtomRegistry.set(refusalAtom(draftId), {
                   error,

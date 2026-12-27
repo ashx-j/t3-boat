@@ -119,10 +119,10 @@ const handlers = {
         firstLineTitle(input.title) ??
         (truncate(firstLineTitle(input.message) ?? "") || "New thread");
       const retryHint = `Repeat the same call with clientRequestId "${clientRequestId}" to try again on the same VM. A call that changes anything needs a new one.`;
-      const failed = (message: string) =>
+      const failed = (message: string, hint = retryHint) =>
         new OrchestratorMcpFailure({
           code: "orchestration_error",
-          message: `${message} ${retryHint}`,
+          message: `${message} ${hint}`,
         });
       const ended = yield* sends
         .deliver({
@@ -175,7 +175,14 @@ const handlers = {
           }),
         );
       const failure = Option.getOrNull(ended);
-      if (failure !== null) return yield* failed(failureText(failure));
+      if (failure !== null) {
+        return yield* failed(
+          failureText(failure),
+          failure.reason === "agent-unavailable"
+            ? "Call again with a new clientRequestId once that is solved, because this VM can keep the old sign-in."
+            : retryHint,
+        );
+      }
       const localWork = yield* sends.localWorkOf(threadId);
       const hint =
         input.localWork === "all" && localWork?.checkout === null

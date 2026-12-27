@@ -5,6 +5,7 @@ import {
   ORCHESTRATION_PROTOCOL_VERSION,
 } from "@t3tools/contracts/environment";
 import { WS_METHODS, WsRpcGroup } from "@t3tools/contracts/rpc";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { ServerSettingsPatch } from "@t3tools/contracts/settings";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -27,6 +28,8 @@ export class ThreadDeliveryError extends Schema.TaggedError<ThreadDeliveryError>
     failure: BoatThreadSendFailure,
     /** For a `refused` that can end without the user, so the delivery tries again. */
     canPass: Schema.optionalKey(Schema.Boolean),
+    /** For an `agent-unavailable`. */
+    instanceId: Schema.optionalKey(ProviderInstanceId),
   },
 ) {
   override get message(): string {
@@ -80,9 +83,9 @@ const answered = <A, E>(call: Effect.Effect<A, E>) =>
 
 export const readVmConfig = (client: VmClient) => answered(client[WS_METHODS.serverGetConfig]({}));
 
-/** Makes the VM look at its agents again, which it otherwise does every few minutes. */
-export const checkVmAgents = (client: VmClient) =>
-  answered(client[WS_METHODS.serverRefreshProviders]({}));
+/** Makes the VM look at an agent again, which it otherwise does every few minutes. */
+export const checkVmAgent = (client: VmClient, instanceId: ProviderInstanceId) =>
+  answered(client[WS_METHODS.serverRefreshProviders]({ instanceId }));
 
 /** Needs a sign-in that may change settings. */
 export const updateVmSettings = (client: VmClient, patch: ServerSettingsPatch) =>

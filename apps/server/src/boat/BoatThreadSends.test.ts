@@ -271,7 +271,12 @@ it.effect("lists a message while its local work is packed, and only a cancel sto
     const gate = yield* Queue.unbounded<void>();
     yield* Effect.gen(function* () {
       const sends = yield* BoatThreadSends.BoatThreadSends;
-      const send = sends.send({ ...input(), localWork: { includeUncommitted: true } });
+      const message = { ...input(), localWork: { includeUncommitted: true } };
+      const cancelledSend = sends.send(message);
+      const send = sends.send({
+        ...message,
+        launch: { ...message.launch, commandId: CommandId.make("pressed-again") },
+      });
       const cancel = sends.discard({ environmentId: ENVIRONMENT, onlyPacking: true });
       const awaitPacking = (ids: ReadonlyArray<EnvironmentId>) =>
         sends.changes.pipe(
@@ -282,11 +287,13 @@ it.effect("lists a message while its local work is packed, and only a cancel sto
         );
       assert.strictEqual(yield* reasonOf(cancel), "not-found");
 
-      const cancelled = yield* Effect.forkScoped(reasonOf(send));
+      const cancelled = yield* Effect.forkScoped(reasonOf(cancelledSend));
       assert.deepStrictEqual((yield* awaitPacking([ENVIRONMENT])).sends, []);
       yield* cancel;
       assert.strictEqual(yield* Fiber.join(cancelled), "discarded");
       yield* awaitPacking([]);
+      // The client lost its connection and repeats the call.
+      assert.strictEqual(yield* reasonOf(cancelledSend), "discarded");
 
       // The page that sent it reloads, and the send goes on.
       const left = yield* Effect.forkScoped(send);

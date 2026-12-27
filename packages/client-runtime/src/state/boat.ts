@@ -220,7 +220,9 @@ function threadSendErrorText({ failure }: BoatThreadSendError): Marked {
     case "no-commit-on-github":
       return msg("This branch shares no commit with GitHub. Push it, then send again.");
     case "local-work-conflicts":
-      return msg("A merge is not finished. Resolve its conflicts and commit it, then send again.");
+      return msg(
+        "Your checkout has unresolved conflicts or an unfinished merge. Finish that, then send again.",
+      );
     case "local-work-too-large": {
       const size = Math.ceil(failure.bytes / 1024 / 1024);
       const limit = Math.floor(failure.maxBytes / 1024 / 1024);

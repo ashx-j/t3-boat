@@ -1174,6 +1174,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   });
   const [savingKeys, setSavingKeys] = useState(false);
   const savingRef = useRef(false);
+  const isMachineAway = useIsMachineAway(environmentId);
   const attachmentBlockReason =
     (keys.length
       ? duplicateNames
@@ -1191,9 +1192,11 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         ? needsReattachFileCount === 1
           ? gt`Attach the interrupted file again or remove it`
           : gt`Attach the interrupted files again or remove them`
-        : // A plain send waits for its uploads. Answers and approval redirects need them first.
-          questionAttachmentTarget ||
-            pendingApprovals.some((approval) => !heldRequestIds.has(approval.requestId))
+        : // A plain send waits for its uploads. Answers and approval redirects need them first, but
+          // the send starts them on a machine that sleeps.
+          !isMachineAway &&
+            (questionAttachmentTarget ||
+              pendingApprovals.some((approval) => !heldRequestIds.has(approval.requestId)))
           ? attachmentUploadBlockReason(
               {
                 imageIds: [...composerImages, ...composerFiles].map((attachment) => attachment.id),
@@ -1235,7 +1238,6 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
 
   // Not `canOperateThread`, which is also true for a thread whose VM cannot take a file yet.
   const canUpload = useCanOperateThreads(environmentId);
-  const isMachineAway = useIsMachineAway(environmentId);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- restores saved voice recordings from IndexedDB and starts or releases server attachment uploads as upload capability, limits and draft attachments change
   useEffect(() => {
     let cancelled = false;

@@ -89,6 +89,7 @@ import {
   useComposerDraftStore,
   DraftId,
 } from "./composerDraftStore";
+import { keepsEarlierHandOver } from "./boat/handOver";
 import { waitForDraftHeroTransition } from "./components/chat/draftHeroTransition";
 import {
   addPreparingComposerImages,
@@ -1295,11 +1296,13 @@ describe("composerDraftStore project draft thread mapping", () => {
   });
 
   it.each([
-    ["fix the build", undefined, false],
-    ["fix the build and the docs", "fix the build and the docs", false],
+    ["fix the build", undefined, null],
+    ["fix the build and the docs", "fix the build and the docs", null],
     // The machine has the first version and refuses this one, which comes back into the composer.
-    ["fix the build and the docs", "fix the build and the docs", true],
-  ])("a sent cloud draft that a reload brought back as %j leaves %j", (prompt, kept, again) => {
+    ["fix the build and the docs", "fix the build and the docs", "has the first version"],
+    // This one arrives, and a second reload brings it back.
+    ["fix the build and the docs", undefined, "does not have the first version"],
+  ])("a sent cloud draft that a reload brought back as %j leaves %j", (prompt, kept, machine) => {
     const store = useComposerDraftStore.getState();
     const vmId = EnvironmentId.make("cloud-vm");
     store.setProjectDraftThreadId(projectRef, draftId, { threadId });
@@ -1317,7 +1320,8 @@ describe("composerDraftStore project draft thread mapping", () => {
     );
     expect(draftByKey(draftId)?.prompt).toBe("fix the build");
     store.setPrompt(draftId, prompt);
-    if (again) {
+    if (machine !== null) {
+      keepsEarlierHandOver(draftId, () => machine === "has the first version");
       store.clearComposerContent(draftId, { keepSavedUntil: new Promise<void>(() => {}) });
       store.setPrompt(draftId, prompt);
     }

@@ -456,9 +456,15 @@ it.each(["hasPendingApprovals", "hasPendingUserInput"] as const)(
   },
 );
 
-it("notifies when the first message of a thread does not reach its machine", async () => {
+it.each([
+  ["before this client connects to it", { status: "synchronizing", snapshot: Option.none() }],
+  [
+    "although this client is connected to it",
+    { status: "live", snapshot: Option.some({ snapshotSequence: 1, projects: [], threads: [] }) },
+  ],
+] as const)("notifies when a first message does not reach its machine %s", async (_when, own) => {
   await using app = setup();
-  state.shells.set("one", { status: "synchronizing", snapshot: Option.none() });
+  state.shells.set("one", own);
   const waiting = (latestTurn: Partial<(typeof thread)["latestTurn"]>) =>
     registry.set(
       waitingShellAtom("one"),

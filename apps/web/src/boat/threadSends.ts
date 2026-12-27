@@ -1,3 +1,4 @@
+import type { CloudDraft } from "@t3tools/client-runtime/boat/cloud-draft";
 import {
   createThreadSendAtoms,
   type createSentThreadAtoms,
@@ -119,6 +120,17 @@ export function listsSends(environmentId: EnvironmentId): boolean {
   return (
     connection.phase === "connected" &&
     AsyncResult.isSuccess(appAtomRegistry.get(boatEnvironment.cloud({ environmentId, input: {} })))
+  );
+}
+
+/** Whether a machine has a message of this draft, or cannot be asked. */
+export function canHaveSend({ environmentId, host }: CloudDraft, threadId: ThreadId): boolean {
+  return (
+    !listsSends(host.environmentId) ||
+    appAtomRegistry.get(packingOfHostAtom(host.environmentId)).includes(environmentId) ||
+    [...appAtomRegistry.get(threadSends.sendsAtom).values()].some(
+      ({ send }) => send.environmentId === environmentId || send.threadId === threadId,
+    )
   );
 }
 

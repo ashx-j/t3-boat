@@ -8,6 +8,7 @@ import {
   type OrchestrationV2Command,
   type OrchestrationV2ThreadLaunchError,
 } from "@t3tools/contracts/orchestrationV2";
+import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { WS_METHODS } from "@t3tools/contracts/rpc";
 import type { ServerConfig, ServerProvider } from "@t3tools/contracts/server";
 import { remapComposerContextAttachments } from "@t3tools/shared/composerContextReferences";
@@ -32,7 +33,7 @@ import type { LocalWorkStart } from "./ThreadVmLocalWork.ts";
 import { uploadOf } from "./ThreadSendRecord.ts";
 import {
   CALL_TIMEOUT,
-  checkVmAgents,
+  checkVmAgent,
   connect,
   noAnswer,
   readVmConfig,
@@ -117,6 +118,7 @@ export const resolveOnVm = Effect.fn("ThreadDelivery.resolveOnVm")(function* (
   if (agent?.status === "error" || agent?.auth.status === "unauthenticated") {
     return yield* new ThreadDeliveryError({
       failure: { reason: "agent-unavailable", agent: agent.displayName ?? agent.driver },
+      instanceId: agent.instanceId,
     });
   }
   if (provider === undefined) {
@@ -285,15 +287,21 @@ export const deliver = Effect.fn("ThreadDelivery.deliver")(
     }
     // First, because the thread can need a model that only they name.
     yield* input.handOverSettings(client);
-    const { config, choice } = yield* readVmConfig(client).pipe(
+    let unavailable: ProviderInstanceId | undefined;
+    const { config, choice } = yield* Effect.suspend(() =>
+      // Boat writes the sign-ins a moment after it starts T3 Code.
+      unavailable === undefined
+        ? Effect.void
+        : checkVmAgent(client, unavailable).pipe(Effect.ignore),
+    ).pipe(
+      Effect.andThen(readVmConfig(client)),
       Effect.flatMap((config) =>
         Effect.map(resolveOnVm(config, input), (choice) => ({ config, choice })),
       ),
-      Effect.tapError(({ failure }) =>
-        // Boat writes the sign-ins a moment after it starts T3 Code.
-        failure.reason === "agent-unavailable"
-          ? checkVmAgents(client).pipe(Effect.ignore)
-          : Effect.void,
+      Effect.tapError(({ instanceId }) =>
+        Effect.sync(() => {
+          unavailable = instanceId;
+        }),
       ),
       Effect.retry({
         schedule: Schedule.spaced("1 second").pipe(Schedule.upTo({ duration: MODELS_LIMIT })),

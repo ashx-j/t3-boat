@@ -274,6 +274,8 @@ const make = Effect.gen(function* () {
   const loaded = yield* Deferred.make<void>();
   const sends = yield* SubscriptionRef.make<ReadonlyMap<ThreadId, Send>>(new Map());
   const packing = yield* SubscriptionRef.make<ReadonlyMap<EnvironmentId, Packing>>(new Map());
+  /** A client whose connection drops while the message is packed sends it again under the same id. */
+  const cancelledCommands = new Set<string>();
 
   const root = path.join(stateDir, SENDS_FOLDER);
   const hash = (text: string) =>
@@ -679,9 +681,13 @@ const make = Effect.gen(function* () {
   ) {
     const entry = (yield* SubscriptionRef.get(packing)).get(environmentId);
     if (entry === undefined) return yield* failed("not-found");
-    yield* Fiber.interrupt(entry.fiber);
-    if (!Exit.hasInterrupts(yield* Fiber.await(entry.fiber))) return yield* failed("not-found");
     const { launch, localWork, ref } = entry.input;
+    cancelledCommands.add(launch.commandId);
+    yield* Fiber.interrupt(entry.fiber);
+    if (!Exit.hasInterrupts(yield* Fiber.await(entry.fiber))) {
+      cancelledCommands.delete(launch.commandId);
+      return yield* failed("not-found");
+    }
     return { launch, ref, mayHaveArrived: false, ...(localWork && { localWork }) };
   });
 
@@ -697,6 +703,7 @@ const make = Effect.gen(function* () {
       Effect.mapError(() => failed("not-saved")),
     );
     if (yield* isAccepted(input, fingerprint)) return;
+    if (cancelledCommands.has(input.launch.commandId)) return yield* failed("discarded");
     // Can take a minute, so other threads' sends do not wait for it.
     const packed = input.localWork === undefined ? null : yield* pack(input, input.localWork);
     yield* accepting.withPermit(finishAccept(input, fingerprint, packed));

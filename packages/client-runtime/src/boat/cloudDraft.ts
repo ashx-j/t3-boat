@@ -34,7 +34,7 @@ export const CloudDraft = Schema.Struct({
   ref: Schema.optionalKey(Schema.NullOr(Schema.String)),
   /** What goes along of the base's local work. Absent for all of it. */
   localWork: Schema.optionalKey(Schema.Literals(["commits", "none"])),
-  /** The text and the ids of what was attached, from the last time the user pressed send. */
+  /** The text and the ids of what was attached, of the first version that the machine can have. */
   handedOver: Schema.optionalKey(Schema.mutable(Schema.Array(Schema.String))),
 });
 export type CloudDraft = typeof CloudDraft.Type;
