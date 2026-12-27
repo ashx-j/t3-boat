@@ -199,6 +199,79 @@ design.md has the decisions under "Sending a thread".
   - The exec that creates the session puts its output in Boat's command history. Check that only the
     owner of the account can read it.
 
+## Milestone 5: agent files and tools
+
+The user's global instructions, skills, subagents, commands and T3's MCP servers are on every VM.
+design.md has the decisions under "Agent files and tools".
+
+- [x] **5.1 The source hands over.** `AgentFiles` in `apps/server/src/boat/` is the service.
+      `AgentFilesPack.ts` decides what travels, `applyAgentFiles.raw.mjs` writes it on the VM, and
+      `AgentSettings.ts` does the same for T3's settings. `boat.readAgentFiles` is the report,
+      `boat.setAgentSource` names this server as the source or ends that, and `agentSource` in the
+      template state says who it is.
+
+- [ ] **5.2 The Cloud page.** Only for a server with the capability `boatAgentFiles`.
+  - Show who the source is, a button to make it this machine and one to end it. Name the machine if
+    the client knows it. Say before the first click what goes along, from `boat.readAgentFiles`, with
+    the `paths` and `linksTo` of each skill, and that every agent on a VM can read it, MCP secrets
+    included. The call needs the scopes to change settings and to manage providers.
+  - Mark a skill as incomplete when its `missing` is above 0, and list what is missing below it. Those
+    are the entries of `leftBehind` with the skill's name and `/` in front. Most are harmless, such as
+    `.env.example`, so it is a note and no warning.
+  - Show what stays behind with a sentence for each reason. A reason, kind or agent from a newer
+    server arrives as `unknown` or `other`. `looks-like-secret` and `unreadable` go first, because
+    the user can do something about them. Put `hidden` and `agent-data` behind a count.
+  - Say when the agreement ended by itself. After a new Boat key the page shows no source, and the user
+    does not know why. The state could say that the label still names this machine.
+  - A button that reads the report again, for a user who just fixed a file.
+  - "Set up cloud" offers to name this machine as the source.
+  - A start with `agentFilesMissing` or a send with `agentSettingsMissing` says so in the thread.
+  - Taking back. Today, switching the source off removes nothing from a VM, and a VM that exists never
+    hears of an MCP secret that was removed or replaced at home. A wake with the source switched off
+    applies an empty set when no other machine is the source, and a wake also brings the current T3
+    settings. That needs a list on the VM of the servers that T3 brought, because the user can have
+    added some there.
+
+- [ ] **5.3 A copy in the template.** For threads that a machine other than the source starts.
+  - Boot the template, call the same `handOver`, stop it. Setting the template up includes it.
+  - Decide when it runs again. A boot costs a start and the template cannot be forked meanwhile.
+  - T3's settings with MCP secrets would then be on the template's disk. Decide whether they go there.
+
+- [ ] **5.4 Setup commands.** A list of commands that install the user's tools on the template, run at
+      each setup.
+
+- [ ] **5.5 The check.** A cheap agent thread on a fork walks every skill and MCP server and lists what
+      is missing.
+
+- [ ] **5.6 Check on real VMs.** Needs a dev server with a Boat key, `T3_BOAT_LABELS=t3boat=dev`,
+      `T3_BOAT_SERVER_VERSION`, and `T3_BOAT_AGENT_HOME` set to a fixture home such as the one that
+      `scripts/dev-boat.ts` makes. A release from before step 5.1 on the VM is the better test, because
+      older VMs have to work too.
+  - Set up the template and name the source with the button of step 5.2. The label alone does not do it.
+  - Start a cloud thread. As soon as the project is ready, run this, again after 60 seconds, and again
+    after a resume with `freshMachine`:
+
+    ```sh
+    api=https://boat.dev/api/v1
+    boat() { curl -fsS -H "Authorization: Bearer $BOAT_KEY" -H 'Content-Type: application/json' "$@"; }
+    look='stat -c "%d %i" ~; cat /proc/uptime; cd ~ && find .claude .codex .agents .t3/boat/agent-files.json -type f \( -name "*.md" -o -name agent-files.json \) -exec sha256sum {} + | sort -k 2'
+    jq -n --arg command "$look" '{command: $command, timeoutSeconds: 30}' |
+      boat "$api/sandboxes/$vm/commands" --data @- | jq -r .stdout
+    ```
+
+    The first run has to be within 15 seconds of the start, by the uptime. The first line differs
+    after the swap, and every sum has to stay the same. If the first line never differs, the check
+    proves nothing about the swap.
+
+  - Ask the agent in the thread for its global instructions and skills. Do it with Claude and with
+    Codex.
+  - Change a file in the fixture home while the VM sleeps and wake it. The file is new within seconds.
+  - Look at the command history in Boat. It holds no name of a skill and no content.
+
+- [ ] **5.7 What the first version leaves behind.** Decide what is worth taking from Claude's
+      `settings.json`, starting with the permissions, and whether MCP servers from the agents' own
+      config become T3's.
+
 ## Later milestones
 
 Each gets its steps when its turn comes. This is what is known now.
@@ -222,16 +295,6 @@ A finished cloud thread can be read while its VM is off.
   attachments stay on the VM. Say so at the milestone demo.
 - A wake that only collects must not resume a turn that was cut.
 - Settle when a thread's VM is deleted.
-
-### 5. Agent files and tools
-
-The user's global instructions, skills and tools are on every VM.
-
-- design.md has the proposal: one source machine, a fixed list per harness, a hash on the
-  template as a label, updates in the background, and a check thread that lists what is
-  missing.
-- Updating the template boots it. Step 1.6 keeps T3 from starting there.
-- A sleeping thread VM gets the new files when it next wakes.
 
 ### 6. More machines, manager and timers
 

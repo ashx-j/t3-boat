@@ -23,6 +23,7 @@ import { makeMcpTestBaseLayer } from "../../testkit/McpToolkitSupport.ts";
 import * as ProcessRunner from "../processRunner.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import * as AgentFiles from "./AgentFiles.ts";
 import * as BoatApi from "./BoatApi.ts";
 import * as BoatTemplateVm from "./BoatTemplateVm.ts";
 import * as BoatThreadVms from "./BoatThreadVms.ts";
@@ -87,6 +88,7 @@ interface FakeVm {
   /** Boat takes a resume and never starts the VM. */
   ignoresResume?: boolean;
   readonly commands: Array<string>;
+  handOvers: number;
 }
 
 /**
@@ -156,6 +158,7 @@ const fakeBoat = (options: {
           serving: false,
           record: {},
           commands: [],
+          handOvers: 0,
         });
         startServer(id);
         return { id };
@@ -229,10 +232,21 @@ const fakeBoat = (options: {
       Layer.mergeAll(
         Layer.succeed(BoatApi.BoatApi, boat),
         Layer.succeed(HttpClient.HttpClient, http),
+        Layer.succeed(AgentFiles.AgentFiles, {
+          report: Effect.never,
+          settingsFor: () => Effect.never,
+          handOver: (sandboxId) =>
+            Effect.sync(() => {
+              sandboxes.get(sandboxId)!.handOvers++;
+              return true;
+            }),
+        }),
         Layer.succeed(BoatTemplateVm.BoatTemplateVm, {
           changes: Stream.empty,
           read: Effect.succeed({ status: "checking" as const }),
           setUp: () => Effect.void,
+          agentSource: Effect.succeed(null),
+          setAgentSource: () => Effect.void,
           find: Effect.succeed({
             sandboxId: "box-template",
             environment: options.environment ?? "base",
@@ -571,6 +585,10 @@ it.layer(layerProject)("BoatThreadVms", (it) => {
       ]);
       sandbox.state = "archived";
       yield* within(1, Fiber.join(both));
+      // One at the start, and one because it slept. The wake below finds it asleep too, but stuck.
+      assert.strictEqual(sandbox.handOvers, 2);
+      yield* wake({ environmentId: vm("vm-1") });
+      assert.strictEqual(sandbox.handOvers, 2);
       // Without a length, so that the VM keeps the one it asked for.
       assert.deepStrictEqual(calls.resumes, [{ sandboxId: "box-1" }]);
       assert.deepStrictEqual(yield* read, [

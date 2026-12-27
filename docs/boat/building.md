@@ -103,6 +103,10 @@ Use the cheapest test that can show the behaviour.
    stopped, and `--help` lists the options, such as another repository or an outdated template.
    With `--idle-seconds 30` a VM goes to sleep half a minute after its last work. After
    `touch <folder>/boat/break-next-start` the next VM breaks while it starts.
+   Its `agent-home` folder stands in for your home folder. The dev server is the source of the agent
+   files, so what you change there reaches a new VM and one that wakes. Files that must stay behind are
+   in it too. Any other dev server packs nothing unless `T3_BOAT_AGENT_HOME` names a folder. Never name
+   your own home folder.
    To see other answers from Boat, run `vp run dev:fake-boat <state folder>` and start dev with
    `T3CODE_BOAT_API_URL` set to the address it prints. The key you save picks how it answers, and
    it prints the keys. A sandbox is a folder that acts as HOME. An executable `.boat-fake/boot` in

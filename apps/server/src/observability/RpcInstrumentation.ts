@@ -109,6 +109,8 @@ const RPC_AGGREGATES = {
   [WS_METHODS.boatAccount]: "server",
   [WS_METHODS.boatSubscribe]: "server",
   [WS_METHODS.boatSetUpTemplate]: "server",
+  [WS_METHODS.boatReadAgentFiles]: "server",
+  [WS_METHODS.boatSetAgentSource]: "server",
   [WS_METHODS.boatStartThreadVm]: "server",
   [WS_METHODS.boatPairThreadVm]: "server",
   [WS_METHODS.boatSendThread]: "server",

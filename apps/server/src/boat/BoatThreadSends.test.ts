@@ -28,6 +28,7 @@ import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import { resolveAttachmentPath } from "../attachmentStore.ts";
 import * as ServerConfig from "../config.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
+import * as AgentFiles from "./AgentFiles.ts";
 import * as BoatThreadSends from "./BoatThreadSends.ts";
 import * as BoatThreadVms from "./BoatThreadVms.ts";
 import * as LocalWork from "./LocalWork.ts";
@@ -91,8 +92,24 @@ const layerLocalWork = Layer.effect(
 /** VMs that never take a message. A new `server` on the same disk is a restarted one. */
 const fakeVms = Effect.gen(function* () {
   const calls = yield* Queue.unbounded<"start" | "sign in">();
-  const server = (outcome: Outcome) =>
+  const server = (
+    outcome: Outcome,
+    {
+      ready = outcome,
+      settings = Effect.succeed(null),
+    }: {
+      readonly ready?: Effect.Effect<void, BoatThreadVmError>;
+      readonly settings?: Effect.Effect<null, BoatThreadVmError>;
+    } = {},
+  ) =>
     BoatThreadSends.layer.pipe(
+      Layer.provide(
+        Layer.succeed(AgentFiles.AgentFiles, {
+          report: Effect.never,
+          handOver: () => Effect.never,
+          settingsFor: () => settings,
+        }),
+      ),
       Layer.provide(
         Layer.succeed(BoatThreadVms.BoatThreadVms, {
           changes: Stream.make([]).pipe(Stream.concat(Stream.never)),
@@ -101,7 +118,7 @@ const fakeVms = Effect.gen(function* () {
           wake: () => Effect.never,
           start: () => Effect.void,
           pair: () => Effect.never,
-          ready: () => Effect.andThen(Queue.offer(calls, "start"), outcome),
+          ready: () => Effect.andThen(Queue.offer(calls, "start"), ready),
           signIn: () => Effect.andThen(Queue.offer(calls, "sign in"), outcome),
         }),
       ),
@@ -260,5 +277,22 @@ it.effect("starts no other VM for a message that a VM may have, and reuses no id
       yield* reasonOf(edited).pipe(Effect.provide(server(templateMissing))),
       "may-be-sent",
     );
+  }).pipe(Effect.provide(layerServerDisk)),
+);
+
+it.effect("goes on to the VM without the user's settings when they cannot be read", () =>
+  Effect.gen(function* () {
+    yield* saveNotes;
+    const { calls, server } = yield* fakeVms;
+    const unreadable = Effect.fail(
+      new BoatThreadVmError({
+        failure: { reason: "boat", problem: { reason: "key-unreadable" } },
+      }),
+    );
+    yield* BoatThreadSends.BoatThreadSends.use(({ send }) => send(input())).pipe(
+      Effect.andThen(awaitSend("failed")),
+      Effect.provide(server(templateMissing, { ready: Effect.void, settings: unreadable })),
+    );
+    assert.deepStrictEqual(yield* Queue.clear(calls), ["start", "sign in"]);
   }).pipe(Effect.provide(layerServerDisk)),
 );

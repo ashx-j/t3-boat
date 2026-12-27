@@ -106,6 +106,8 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [ORCHESTRATION_V2_WS_METHODS.forceStopThread]: AuthOrchestrationOperateScope,
   // Builds a VM on the account whose key only settings writers may change.
   [WS_METHODS.boatSetUpTemplate]: AuthSettingsWriteScope,
+  // Sends this machine's agent files and MCP secrets to every cloud VM from then on.
+  [WS_METHODS.boatSetAgentSource]: AuthSettingsWriteScope,
   [WS_METHODS.boatStartThreadVm]: AuthOrchestrationOperateScope,
   [WS_METHODS.boatSendThread]: AuthOrchestrationOperateScope,
   [WS_METHODS.boatRetrySend]: AuthOrchestrationOperateScope,
@@ -161,6 +163,10 @@ export function clientRpcRequiredScopes(
   }
   // Checking a secret source resolves a caller-named reference and applies it to providers.
   if (method === WS_METHODS.serverCheckSecretSource) {
+    return [AuthSettingsWriteScope, AuthProvidersManageScope];
+  }
+  // The MCP servers and their secrets go along, which only this scope may change.
+  if (method === WS_METHODS.boatSetAgentSource) {
     return [AuthSettingsWriteScope, AuthProvidersManageScope];
   }
   return Object.hasOwn(CLIENT_GUARDED_RPC_SCOPES, method)

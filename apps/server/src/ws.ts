@@ -261,6 +261,7 @@ import {
   userFacingDispatchErrorMessage,
 } from "./orchestration-v2/UserFacingErrors.ts";
 import * as ProviderRegistry from "./provider/ProviderRegistry.ts";
+import * as AgentFiles from "./boat/AgentFiles.ts";
 import * as BoatAccount from "./boat/BoatAccount.ts";
 import * as BoatTemplateVm from "./boat/BoatTemplateVm.ts";
 import * as BoatThreadSends from "./boat/BoatThreadSends.ts";
@@ -3577,6 +3578,7 @@ const layerWsRpc = (
         const secretCheck = yield* SecretCheck.SecretCheck;
         const boatAccount = yield* BoatAccount.BoatAccount;
         const boatTemplateVm = yield* BoatTemplateVm.BoatTemplateVm;
+        const agentFiles = yield* AgentFiles.AgentFiles;
         const boatThreadVms = yield* BoatThreadVms.BoatThreadVms;
         const boatThreadSends = yield* BoatThreadSends.BoatThreadSends;
         const boatLocalWork = yield* BoatLocalWork.LocalWork;
@@ -4504,6 +4506,8 @@ const layerWsRpc = (
               (template, threads) => ({ template, ...threads }),
             ),
           [WS_METHODS.boatSetUpTemplate]: (input) => boatTemplateVm.setUp(input),
+          [WS_METHODS.boatReadAgentFiles]: () => agentFiles.report,
+          [WS_METHODS.boatSetAgentSource]: (input) => boatTemplateVm.setAgentSource(input),
           [WS_METHODS.boatStartThreadVm]: (input) => boatThreadVms.start(input),
           [WS_METHODS.boatPairThreadVm]: (input) => boatThreadVms.pair(input),
           [WS_METHODS.boatSendThread]: (input) => boatThreadSends.send(input),

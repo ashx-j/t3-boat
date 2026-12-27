@@ -136,6 +136,11 @@ const KnownBoatTemplate = Schema.Union([
     version: Schema.String,
     /** Another version than this server's. No VM starts from it until it is set up again. */
     outdated: Schema.Boolean,
+    /**
+     * The environment id of the server whose agent files every thread VM gets. Without it nothing is
+     * handed over. This server is named only if its own user agreed to it with the current Boat key.
+     */
+    agentSource: Schema.optionalKey(EnvironmentId),
   }),
   Schema.Struct({
     status: Schema.Literal("failed"),
@@ -189,6 +194,11 @@ export const BoatThreadVm = Schema.Struct({
     ]),
     { phase: "booting" },
   ),
+  /**
+   * True when this server is the source of the agent files and could not give them to the VM. The
+   * thread works without them.
+   */
+  agentFilesMissing: Schema.optionalKey(Schema.Boolean),
 });
 export type BoatThreadVm = typeof BoatThreadVm.Type;
 
@@ -278,6 +288,11 @@ export const BoatThreadSend = Schema.Struct({
   group: Schema.NullOr(ThreadGroup).pipe(Schema.withDecodingDefault(Effect.succeed(null))),
   /** Null when the send did not ask for it. */
   localWork: Schema.NullOr(BoatLocalWork).pipe(Schema.withDecodingDefault(Effect.succeed(null))),
+  /**
+   * True when this server is the source of the agent files and the VM did not get its T3 settings, such
+   * as the MCP servers. The thread works without them. Known once the message leaves.
+   */
+  agentSettingsMissing: Schema.optionalKey(Schema.Boolean),
   state: readUnknownAs(
     Schema.Union([
       Schema.Struct({
@@ -543,3 +558,123 @@ export class BoatThreadVmError extends Schema.TaggedError<BoatThreadVmError>()(
       : `The cloud thread's VM is not available (${this.failure.reason}).`;
   }
 }
+
+/**
+ * True makes this server the source of the agent files for every new or waking thread VM, in place of
+ * any other. False ends that for whichever server it is. Boat keeps the answer on the template, so
+ * this fails with `template-missing` before cloud threads are set up.
+ */
+/**
+ * `true` lets this server hand over its user's files, MCP secrets included, to every cloud VM. Every
+ * agent there can read them. `false` ends it for whichever server is the source.
+ */
+export const BoatSetAgentSourceInput = Schema.Struct({ enabled: Schema.Boolean });
+export type BoatSetAgentSourceInput = typeof BoatSetAgentSourceInput.Type;
+
+/** How many files of a skill `BoatAgentFile` names. */
+export const BOAT_AGENT_FILE_MAX_PATHS = 50;
+
+const agentFileFields = {
+  /** Whose file or setting it is. */
+  agent: readUnknownAs(Schema.Literals(["claude", "codex", "t3", "unknown"]), "unknown"),
+  kind: readUnknownAs(
+    Schema.Literals([
+      "instructions",
+      "skill",
+      "subagent",
+      "command",
+      "output-style",
+      "workflow",
+      "permission",
+      "mcp-server",
+      "model",
+      "hook",
+      "status-line",
+      "notification",
+      "credential-helper",
+      "plugin",
+      "environment-variable",
+      "setting",
+      "other",
+    ]),
+    "other",
+  ),
+  /**
+   * The name of a skill, a server, a variable or a setting, never its value. Else the path in the
+   * agent's folder, or from the home folder with `~/` in front.
+   */
+  name: Schema.String,
+};
+
+export const BoatAgentFile = Schema.Struct({
+  ...agentFileFields,
+  /** 0 for what T3 Code sends as a setting. */
+  files: NonNegativeInt,
+  sizeBytes: NonNegativeInt,
+  /** Where a skill's folder leads that is a link, from the home folder with `~/` in front. */
+  linksTo: Schema.optionalKey(Schema.String),
+  /**
+   * At most `BOAT_AGENT_FILE_MAX_PATHS` of a skill's files, from its folder. Those that are no
+   * Markdown come first, the largest in front, because one that should stay is among them.
+   */
+  paths: Schema.optionalKey(Schema.Array(Schema.String)),
+  /**
+   * How many files and folders of a skill stay behind, so above 0 it arrives incomplete.
+   * `leftBehind` has each of them with the skill's name and `/` in front.
+   */
+  missing: Schema.optionalKey(NonNegativeInt),
+});
+export type BoatAgentFile = typeof BoatAgentFile.Type;
+
+export const BoatAgentFileLeft = Schema.Struct({
+  ...agentFileFields,
+  reason: readUnknownAs(
+    Schema.Literals([
+      /** Its name or its text looks like a password, a key or a token. */
+      "looks-like-secret",
+      /** The value of a variable never travels. It belongs in Boat's environment. */
+      "environment-value",
+      /** This version of T3 Code hands over nothing of this kind. */
+      "not-supported",
+      "too-large",
+      /** Not under the home folder, so it has no place on a VM. */
+      "outside-home",
+      /** A link that leads out of its folder, or to a folder that holds the whole home folder. */
+      "link-leaves-folder",
+      /** Among the files that the agent itself writes, such as sessions and memory. */
+      "agent-data",
+      /** What a program wrote for itself, such as a database, a log, a history or cookies. */
+      "local-data",
+      /** Its name starts with a dot. Tools keep settings and sign-ins in such files and folders. */
+      "hidden",
+      /** A file type that has no meaning in that folder. */
+      "unsupported-file",
+      /** A folder among the skills without a `SKILL.md`. One that stays behind gives its own reason. */
+      "not-a-skill",
+      /** `node_modules` and the like, which are made for this machine. */
+      "installed-packages",
+      /** The agent's own account brings it to every machine. */
+      "from-account",
+      /** Its address is on this machine or in its network. */
+      "unreachable-from-cloud",
+      /** It is switched off here. */
+      "turned-off",
+      "unreadable",
+      /** Only a newer server knows this one. */
+      "unknown",
+    ]),
+    "unknown",
+  ),
+});
+export type BoatAgentFileLeft = typeof BoatAgentFileLeft.Type;
+
+/**
+ * What this server would hand over now, whether or not it is the source. `leftBehind` has what the user
+ * could expect on a VM. It does not list what an agent writes for itself in its own folder, such as
+ * sign-ins, sessions, history and memory.
+ */
+export const BoatAgentFiles = Schema.Struct({
+  files: Schema.Array(BoatAgentFile),
+  leftBehind: Schema.Array(BoatAgentFileLeft),
+});
+export type BoatAgentFiles = typeof BoatAgentFiles.Type;

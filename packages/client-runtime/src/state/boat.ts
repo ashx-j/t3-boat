@@ -71,6 +71,15 @@ export function createBoatEnvironmentAtoms<R, E>(
       label: "environment-data:boat:set-up-template",
       tag: WS_METHODS.boatSetUpTemplate,
     }),
+    /** What this environment would hand over to cloud VMs. Needs `settings:write`. */
+    readAgentFiles: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:boat:read-agent-files",
+      tag: WS_METHODS.boatReadAgentFiles,
+    }),
+    setAgentSource: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:boat:set-agent-source",
+      tag: WS_METHODS.boatSetAgentSource,
+    }),
     startThreadVm: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:boat:start-thread-vm",
       tag: WS_METHODS.boatStartThreadVm,
