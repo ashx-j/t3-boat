@@ -95,6 +95,7 @@ const copy: BoatThreadCopy = {
   unknownBecause: null,
   disk: "kept",
   diskKeptUntil: null,
+  work: null,
 };
 const copiesOf = (change: Partial<BoatThreadCopy> = {}): CloudThreadCopies =>
   new Map([[vmId, { hostId, copy: { ...copy, ...change } }]]);
