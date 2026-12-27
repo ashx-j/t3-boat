@@ -42,6 +42,8 @@ export interface SeenOfVm {
   /** The thread as this client saw it on the VM. */
   readonly row: OrchestrationV2ThreadShell | null;
   readonly isAwake: boolean;
+  /** Whether the VM came back on a disk without the thread. */
+  readonly isLost: boolean;
   /** When the user's machines last heard from Boat what the VM does. */
   readonly askedAt: string | null;
 }
@@ -49,16 +51,17 @@ export interface SeenOfVm {
 /** For a VM that nobody can ask. */
 export function lossesOfCopy(
   copy: BoatThreadCopy | null,
-  { askedAt, isAwake, otherThreads, row }: SeenOfVm,
+  { askedAt, isAwake, isLost, otherThreads, row }: SeenOfVm,
   now: number,
 ): ThreadLosses {
   if (copy === null) return unknownLosses(otherThreads);
   const { disk, freshness, missing, work } = copy;
-  if (disk !== "kept") {
-    // The rest went with the VM. What came home goes now.
+  if (isLost || disk !== "kept") {
+    // The rest went with the disk. What came home goes now.
+    const known = { ...NO_LOSSES, otherThreads: isLost ? otherThreads : 0 };
     return work === null || work.savedAt === null
-      ? NO_LOSSES
-      : { ...NO_LOSSES, work: { ...work, state: "saved", leftOut: [] } };
+      ? known
+      : { ...known, work: { ...work, state: "saved", leftOut: [] } };
   }
   const mayHaveGoneOn =
     freshness !== "current" ||

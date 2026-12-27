@@ -13,7 +13,7 @@ import { appAtomRegistry } from "../rpc/atomRegistry";
 import { readThreadShell } from "../state/entities";
 import { canDeleteVm } from "./deleteCloudThread";
 import { isTakingBackAtom, takeBack } from "./takeBack";
-import { isMachineGone, readUnsentSend } from "./threadSends";
+import { isThreadGone, readUnsentSend } from "./threadSends";
 
 export { deletesVm } from "./deleteCloudThread";
 
@@ -44,7 +44,7 @@ async function deleteThread(threadRef: ScopedThreadRef, m: M, actions: Actions) 
 }
 
 /**
- * What a thread offers whose first message is not on its VM yet, or whose VM is gone. Null for any
+ * What a thread offers whose first message is not on its VM yet, or whose VM is gone or has lost it. Null for any
  * other thread.
  */
 export function readCloudThreadMenu(
@@ -72,7 +72,7 @@ export function readCloudThreadMenu(
         action === "delete" ? deleteThread(threadRef, m, actions) : takeBack(entry),
     };
   }
-  if (!isMachineGone(environmentId)) return null;
+  if (!isThreadGone(threadRef)) return null;
   const thread = readThreadShell(threadRef);
   // Where the VM's own record of the last visit counts, nobody can change it anymore.
   const canMarkUnread =

@@ -233,6 +233,24 @@ export function powerOf(sandbox: BoatApi.BoatSandbox): BoatThreadVmPower["power"
   return sandbox.state === "archived" ? "asleep" : "awake";
 }
 
+/** An ordinary stop ends within 60 milliseconds after its snapshot. */
+const SNAPSHOT_GRACE_MS = Duration.toMillis("1 minute");
+
+/**
+ * An id for the VM's last stop if what the VM wrote last may be gone. Boat does not say `forced` of
+ * every stop that falls back to an older snapshot.
+ */
+export function lossyStopOf({
+  snapshotCompletedAt,
+  stop,
+  stoppedAt,
+}: Pick<BoatApi.BoatSandbox, "snapshotCompletedAt" | "stop" | "stoppedAt">): string | null {
+  if (stop?.forced === true) return stop.id;
+  if (stoppedAt === null || snapshotCompletedAt === null) return null;
+  const isLate = Date.parse(stoppedAt) - Date.parse(snapshotCompletedAt) > SNAPSHOT_GRACE_MS;
+  return isLate ? stoppedAt : null;
+}
+
 const isLabelledFor = ({ labels }: BoatApi.BoatSandbox, environmentId: EnvironmentId) =>
   labels[BOAT_LABEL.role] === "thread" && labels[BOAT_LABEL.environment] === environmentId;
 

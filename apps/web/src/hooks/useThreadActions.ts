@@ -39,8 +39,8 @@ import {
 } from "../boat/deleteCloudThread";
 import {
   isDeleting,
-  isMachineGone,
   isOnThreadVm,
+  isThreadGone,
   leaveThread,
   readUnsentSend,
 } from "../boat/threadSends";
@@ -93,7 +93,7 @@ import { useClientSettings } from "./useSettings";
 import * as ThreadUndo from "@t3tools/client-runtime/state/thread-undo";
 import { showThreadUndoNotice } from "./showThreadUndoNotice";
 import { useAtomCommand } from "../state/use-atom-command";
-import { threadTriagePermitted, useOrchestrationCommand } from "../state/use-orchestration-command";
+import { triageGranted, useOrchestrationCommand } from "../state/use-orchestration-command";
 import { useAtomQueryRunner } from "../state/use-atom-query-runner";
 
 export class ThreadArchiveBlockedError extends Schema.TaggedError<ThreadArchiveBlockedError>()(
@@ -368,7 +368,7 @@ export function canTurnThreadIntoProject(threadRef: ScopedThreadRef): boolean {
 }
 
 function threadOperationFailure(target: ScopedThreadRef, m: M) {
-  return readCanChangeThread(target.environmentId)
+  return readCanChangeThread(target)
     ? null
     : AsyncResult.failure(
         Cause.fail(
@@ -401,12 +401,12 @@ export function useThreadActions() {
   const settleThreadMutation = useOrchestrationCommand(
     threadEnvironment.settle,
     { reportFailure: false },
-    threadTriagePermitted,
+    triageGranted,
   );
   const unsettleThreadMutation = useOrchestrationCommand(
     threadEnvironment.unsettle,
     { reportFailure: false },
-    threadTriagePermitted,
+    triageGranted,
   );
   const pinThreadMutation = useOrchestrationCommand(threadEnvironment.pin, {
     reportFailure: false,
@@ -426,12 +426,12 @@ export function useThreadActions() {
   const snoozeThreadMutation = useOrchestrationCommand(
     threadEnvironment.snooze,
     { reportFailure: false },
-    threadTriagePermitted,
+    triageGranted,
   );
   const unsnoozeThreadMutation = useOrchestrationCommand(
     threadEnvironment.unsnooze,
     { reportFailure: false },
-    threadTriagePermitted,
+    triageGranted,
   );
   const markThreadUnread = useMarkThreadUnread();
   const createProjectFromThread = useAtomCommand(projectEnvironment.createFromThread, {
@@ -591,7 +591,7 @@ export function useThreadActions() {
     clearDeletedThreadPanelState(target);
   };
 
-  /** Its VM is gone, so only the user's own machines still have the thread. */
+  /** Its VM is gone or has lost it, so only the user's own machines still have the thread. */
   const deleteGoneThread = async (target: ScopedThreadRef) => {
     const deleted = await deleteThreadCopies(target);
     if (deleted._tag === "Failure") return deleted;
@@ -630,7 +630,7 @@ export function useThreadActions() {
       const title = readThreadShell(target)?.title ?? opts.knownTitle ?? null;
       return deleteThreadAndVm(target, title, opts.deletedThreadKeys === undefined);
     }
-    if (isMachineGone(target.environmentId)) return deleteGoneThread(target);
+    if (isThreadGone(target)) return deleteGoneThread(target);
     const result = await deleteFromMachine(target, opts);
     if (result._tag === "Success" && isOnThreadVm(target.environmentId)) {
       await deleteCopiesAfterVm(target);
@@ -1358,9 +1358,7 @@ export function useThreadActions() {
 
   const confirmAndDeleteThread = async (target: ScopedThreadRef, knownTitle?: string) => {
     if (await deletesVm(target)) return deleteThread(target, knownTitle ? { knownTitle } : {});
-    const permissionFailure = isMachineGone(target.environmentId)
-      ? null
-      : threadOperationFailure(target, m);
+    const permissionFailure = isThreadGone(target) ? null : threadOperationFailure(target, m);
     if (permissionFailure) return permissionFailure;
     const localApi = readLocalApi();
     const resolved = resolveThreadTarget(target);

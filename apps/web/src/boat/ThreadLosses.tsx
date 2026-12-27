@@ -34,7 +34,8 @@ import {
   arrivedThreadsAtom,
   copyAskedAtAtom,
   isConnectedAtom,
-  isMachineGoneAtom,
+  isThreadGoneAtom,
+  lostThreadsAtom,
   threadSends,
 } from "./threadSends";
 
@@ -63,7 +64,8 @@ const lossesAtom = Atom.family((threadKey: string) => {
     const copy = get(threadSends.copyAtom(environmentId))?.copy ?? null;
     if (isUnsent && copy === null && neverArrived(send)) return NO_LOSSES;
     const others = listedThreads(environmentId).filter(({ id }) => id !== threadId).length;
-    if (!get(isConnectedAtom(environmentId))) {
+    const isLost = get(lostThreadsAtom).includes(threadId);
+    if (isLost || !get(isConnectedAtom(environmentId))) {
       const connection = AsyncResult.value(
         get(threadSends.connectionStateAtom(environmentId)),
       ).pipe(Option.getOrNull);
@@ -74,6 +76,7 @@ const lossesAtom = Atom.family((threadKey: string) => {
           get(environmentSnapshotAtom(environmentId))?.threads.find(({ id }) => id === threadId) ??
           null,
         isAwake: isUnsent || power === "awake" || power === "starting" || power === "waking",
+        isLost,
         askedAt: get(copyAskedAtAtom(environmentId)),
       };
       return lossesOfCopy(copy, seen, Date.now());
@@ -123,8 +126,8 @@ export function ThreadLosses({ threadRef }: { readonly threadRef: ScopedThreadRe
   const m = useMessages();
   const { environmentId } = threadRef;
   const losses = useAtomValue(lossesAtom(scopedThreadKey(threadRef)));
-  const isConnected = useAtomValue(isConnectedAtom(environmentId));
-  const isGone = useAtomValue(isMachineGoneAtom(environmentId));
+  const isGone = useAtomValue(isThreadGoneAtom(scopedThreadKey(threadRef)));
+  const isOnVm = useAtomValue(isConnectedAtom(environmentId)) && !isGone;
   const copy = useAtomValue(threadSends.copyAtom(environmentId), (copied) => copied?.copy ?? null);
   const branch = useBranch(copy);
   if (losses === null) {
@@ -140,14 +143,18 @@ export function ThreadLosses({ threadRef }: { readonly threadRef: ScopedThreadRe
   const others = otherLossTexts(losses, m);
   const ignored = work && ignoredFilesText(work, m);
   const branchCopy =
-    amount !== null && !isConnected && copy !== null && threadWorkAction(copy) === "branch"
+    amount !== null && !isOnVm && copy !== null && threadWorkAction(copy) === "branch"
       ? copy
       : null;
   const savedIn = branchCopy && branch && hasAllWork(branch, branchCopy) ? branch.branch : null;
   if (amount === null && others.length === 0 && !isUncertain && ignored === null) return null;
   const heading = (
     <h3 className="font-medium text-muted-foreground text-xs">
-      {isGone ? <T>Not on GitHub</T> : <T>Only on the cloud machine, as of its last Git fetch</T>}
+      {isGone && amount !== null ? (
+        <T>Not on GitHub</T>
+      ) : (
+        <T>Only on the cloud machine, as of its last Git fetch</T>
+      )}
     </h3>
   );
   return (
@@ -173,7 +180,7 @@ export function ThreadLosses({ threadRef }: { readonly threadRef: ScopedThreadRe
           </ul>
         </>
       ) : null}
-      {amount !== null && isConnected ? (
+      {amount !== null && isOnVm ? (
         <p className="text-muted-foreground text-xs">
           <T>T3 Code can make a branch of the commits and changes once the cloud machine sleeps.</T>
         </p>

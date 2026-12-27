@@ -53,6 +53,8 @@ export const ThreadCopyRecord = Schema.Struct({
    * With `isVmDeleted`, a VM that Boat still lists later goes too.
    */
   forgotten: Schema.optionalKey(Schema.Struct({ threadId: ThreadId, isVmDeleted: Schema.Boolean })),
+  /** The newest stop after which something may be missing on the VM. A later one does not clear it. */
+  lossyStop: Schema.optionalKey(Schema.String),
   copy: Schema.NullOr(
     Schema.Struct({
       ...CopyFields,

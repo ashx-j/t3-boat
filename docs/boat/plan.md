@@ -219,6 +219,13 @@ that never paired with the VM. design.md has the decisions under "Finished threa
   - [x] The app. `threadWork.ts` in client-runtime decides what to say and to offer, and
         `ThreadWorkLine.tsx` in `apps/web/src/boat/` is the line with its panel. `useThreadLifecycle.tsx`
         puts it under the last message.
+  - [ ] **Unpushed work on more than one branch.** Only the checkout's branch comes home. When the agent
+        starts another branch and that has unpushed work too, its bundle takes the place of the first
+        one, and the first branch is then only on the VM. `leftOut` names it as `other-branches`. To fix it, the
+        bundle has to hold every unpushed branch. `threadBundle.ts` accepts exactly one ref, and
+        `boat.createThreadBranch` checks one and answers with one branch, so the file, that call and the
+        app all change. A server with an older T3 Code refuses a bundle with 2 refs, so the first ref must
+        stay a file of its own.
   - Not done: the unpacked bundle can take about 1 GB of the server's disk until the call ends.
   - Not done: with `core.hooksPath` inside the repository, a checkout of the branch runs the branch's hooks.
 
@@ -229,14 +236,17 @@ that never paired with the VM. design.md has the decisions under "Finished threa
         client-runtime decides what would be lost and which machine to ask. In `apps/web/src/boat/`,
         `deleteCloudThread.ts` deletes, `ThreadLosses.tsx` is the question, and `draftVms.ts` ends the VMs
         that no message is for.
-  - Not done: after a delete of a VM's first thread on the VM itself, the server can take that thread for
-    the owner for good. If the user then deletes the others, the VM stays in the Boat account.
+  - Not done: when somebody deletes a VM's first thread outside the app, a server that keeps its copy still
+    takes it for the owner. If the user then deletes the others, the VM stays in the Boat account.
   - Not done: another client that has paired with the VM keeps the thread, read-only, until the user deletes it
     there too.
   - Not done: after "Delete without Boat", a machine that was off at the time still has the VM. When it is
     back, it can wake the VM for a timer.
   - [ ] Leftover VM project: "Remove project" of a project that only a VM still has deletes the VM's threads
         and leaves the VM.
+  - [ ] **The kept work of a thread that was deleted on its VM.** When somebody deletes a thread outside the
+        app, a home server keeps its copy if that has work which GitHub lacks. A client that has connected
+        to the VM shows no row for it, so nobody can get the work from there.
 
 - [ ] **4.5 Check on a real VM**, with a key that has `snapshot.read`.
   - A thread finishes, its VM sleeps, and the copy arrives without a wake.

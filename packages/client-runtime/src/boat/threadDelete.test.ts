@@ -221,6 +221,7 @@ const unseen: SeenOfVm = {
   otherThreads: 0,
   row: null,
   isAwake: false,
+  isLost: false,
   askedAt: "2026-01-01T03:00:00.000Z",
 };
 const now = Date.parse("2026-01-01T03:05:00.000Z");
@@ -236,6 +237,24 @@ describe("what goes with a cloud thread", () => {
     {
       given: "a lost VM whose work came home",
       change: { disk: "expired", work: saved },
+      asks: true,
+    },
+    {
+      given: "a thread that its VM lost",
+      change: {},
+      seen: { isAwake: true, isLost: true },
+      asks: false,
+    },
+    {
+      given: "a thread that its VM lost and whose work came home",
+      change: { work: { ...clean, savedAt: "2026-01-01T02:00:00.000Z" } },
+      seen: { isLost: true },
+      asks: true,
+    },
+    {
+      given: "a thread that its VM lost while it has another one",
+      change: {},
+      seen: { isLost: true, otherThreads: 1 },
       asks: true,
     },
     { given: "a VM that runs", change: {}, seen: { isAwake: true }, asks: true },

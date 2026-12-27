@@ -14,6 +14,7 @@ import {
 import { isThreadMachine } from "@t3tools/client-runtime/boat/thread-machines";
 import { runAtomCommand, squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { BoatDeleteThreadCopyInput } from "@t3tools/contracts/boat";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import * as Cause from "effect/Cause";
 import * as Equal from "effect/Equal";
@@ -27,6 +28,7 @@ import { environmentCatalog } from "../connection/catalog";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { boatEnvironment } from "../state/boat";
 import { serverEnvironment } from "../state/server";
+import { sentThreads } from "../state/threads";
 import { removeVmConnection, showKeptVm } from "./keptVm";
 import { listedThreads, lookForLosses, ThreadLosses } from "./ThreadLosses";
 import {
@@ -75,19 +77,18 @@ const readKeepers = (capability: DeleteCapability) =>
     isConnected ? [{ hostId, deletes: deletesOf(hostId, capability) }] : [],
   );
 
+type DeleteOptions = Pick<BoatDeleteThreadCopyInput, "forgetsVm" | "keepsWork">;
+
 const copiesOf = (
   { environmentId, threadId }: ScopedThreadRef,
-  forgetsVm: (hostId: EnvironmentId) => boolean,
+  optionsFor: (hostId: EnvironmentId) => DeleteOptions = () => ({}),
 ) => ({
   keepers: readKeepers("boatThreadCopies"),
   deleteCopy: async (hostId: EnvironmentId) => {
     const result = await runAtomCommand(
       appAtomRegistry,
       boatEnvironment.deleteThreadCopy,
-      {
-        environmentId: hostId,
-        input: { environmentId, threadId, ...(forgetsVm(hostId) ? { forgetsVm: true } : {}) },
-      },
+      { environmentId: hostId, input: { environmentId, threadId, ...optionsFor(hostId) } },
       QUIET,
     );
     return result._tag === "Failure" ? result : null;
@@ -103,14 +104,14 @@ const refusal = async (why: keyof typeof REFUSED) =>
  * A machine that is not connected keeps its copy, which this client no longer shows.
  */
 export async function deleteThreadCopies(target: ScopedThreadRef) {
-  const result = await deleteCopies(copiesOf(target, () => false));
+  const result = await deleteCopies(copiesOf(target));
   if (result._tag === "Failed") return result.failure;
   return result._tag === "Deleted" ? AsyncResult.success(undefined) : refusal(result.why);
 }
 
 /** Deletes the copies of a thread that its VM has deleted. */
 export async function deleteCopiesAfterVm(target: ScopedThreadRef) {
-  if (!(await deleteLeftCopies(copiesOf(target, () => false)))) await warnOfLeftCopy();
+  if (!(await deleteLeftCopies(copiesOf(target)))) await warnOfLeftCopy();
 }
 
 async function warnOfLeftCopy() {
@@ -121,6 +122,25 @@ async function warnOfLeftCopy() {
       title: m(msg("One of your machines may still have a copy of the thread")),
       description: m(msg("Other devices can show it again.")),
     }),
+  );
+}
+
+/**
+ * Deletes what the user's machines keep of a thread that somebody deleted on its VM while they were away.
+ * A copy with work that GitHub lacks stays, because nobody was asked about losing that.
+ */
+export function startForgettingDeletedThreads(): () => void {
+  const handled = new Set<string>();
+  return appAtomRegistry.subscribe(
+    sentThreads.deletedOnVmAtom,
+    (deleted) => {
+      for (const ref of deleted) {
+        if (handled.has(ref.threadId)) continue;
+        handled.add(ref.threadId);
+        void deleteLeftCopies(copiesOf(ref, () => ({ keepsWork: true })));
+      }
+    },
+    { immediate: true },
   );
 }
 
@@ -293,7 +313,9 @@ async function deleteThroughBoat(
     };
   }
   // One that nobody could ask still has to know a VM that was kept.
-  const copies = copiesOf(target, (hostId) => !deletion.unasked.includes(hostId));
+  const copies = copiesOf(target, (hostId) => ({
+    forgetsVm: !deletion.unasked.includes(hostId),
+  }));
   const keepers = copies.keepers.filter(({ hostId }) => !deletion.doneOn.includes(hostId));
   copies.hideThread();
   if (keepers.length > 0 && !(await deleteLeftCopies({ ...copies, keepers }))) {
@@ -308,7 +330,7 @@ async function deleteInT3(
   target: ScopedThreadRef,
   forgetsVm: boolean,
 ): Promise<DeleteFailure | null> {
-  const result = await deleteCopies(copiesOf(target, () => forgetsVm));
+  const result = await deleteCopies(copiesOf(target, () => ({ forgetsVm })));
   if (result._tag === "Deleted") return null;
   const m = await getMessages();
   return withoutBoat(

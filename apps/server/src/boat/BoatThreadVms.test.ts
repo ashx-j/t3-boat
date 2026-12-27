@@ -130,6 +130,7 @@ const fakeBoat = (options: {
     subdomain: id,
     archiveAfter: null,
     stoppedAt: sandboxes.get(id)!.stoppedAt ?? null,
+    snapshotCompletedAt: null,
     dataExpiredAt: sandboxes.get(id)!.isDeleted ? "2026-01-01T00:00:00.000Z" : null,
     error: null,
     stop: null,
