@@ -30,6 +30,7 @@ import * as Result from "effect/Result";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
+import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 
@@ -155,7 +156,7 @@ export class BoatTemplateVm extends Context.Service<
     >;
     /**
      * Asks Boat which server the agent files come from. Null for none, and for this server when its own
-     * user has not agreed to it. Undefined without a template, which says nothing about it.
+     * user has not agreed to it. Undefined when nobody can tell, such as without a template.
      */
     readonly agentSource: Effect.Effect<EnvironmentId | null | undefined, BoatThreadVmError>;
     /** Makes this server the source, or ends that for whichever server it is. */
@@ -176,6 +177,11 @@ const make = Effect.gen(function* () {
   const environmentId = yield* (yield* ServerEnvironment.ServerEnvironment).getEnvironmentId;
 
   const consent = yield* makeAgentSourceConsent(environmentId);
+  /**
+   * The template's label and the agreement on this server have to be read together. An answer from
+   * before a change of them would make the new agreement look like one that somebody else ended.
+   */
+  const sourceTurn = yield* Semaphore.make(1);
 
   const finishedLabels = {
     ...extra,
@@ -228,7 +234,7 @@ const make = Effect.gen(function* () {
     }),
   );
 
-  /** The source that counts, and why this server no longer is it. */
+  /** The source that counts, and why this server no longer is it. Call it in a `sourceTurn`. */
   const confirmedSource = Effect.fn("BoatTemplateVm.confirmedSource")(function* (
     template: Pick<BoatApi.BoatSandbox, "labels">,
   ) {
@@ -238,9 +244,14 @@ const make = Effect.gen(function* () {
       yield* readKey,
       isNamed ? sourceIdOf(template) : null,
     );
-    return { source: isNamed && !holds ? null : source, ended };
+    return {
+      source: isNamed && holds === false ? null : source,
+      ended,
+      isUnclear: isNamed && holds === null,
+    };
   });
 
+  /** Call it in a `sourceTurn` too. */
   const describe = Effect.fn("BoatTemplateVm.describe")(function* (
     template: Pick<BoatApi.BoatSandbox, "labels"> | undefined,
   ): Effect.fn.Return<BoatTemplate> {
@@ -266,6 +277,14 @@ const make = Effect.gen(function* () {
       ? { status: "no-key" }
       : { status: "unavailable", problem: BoatApi.boatProblem(error) };
 
+  const lookOnce = Effect.gen(function* () {
+    const found = yield* Effect.result(list);
+    const template = Result.isSuccess(found)
+      ? yield* describe(found.success.newest)
+      : describeProblem(found.failure);
+    return { found, template };
+  }).pipe(sourceTurn.withPermit);
+
   /**
    * Asks Boat and shows what it says. That never replaces a build, and a failure stays in view until
    * the template or the key changed. Asks again when something else changed the state meanwhile,
@@ -275,11 +294,8 @@ const make = Effect.gen(function* () {
     while (true) {
       const before = yield* SubscriptionRef.get(state);
       const key = yield* readKey;
-      const found = yield* Effect.result(list);
+      const { found, template: described } = yield* lookOnce;
       const sandboxId = Result.isSuccess(found) ? found.success.newest?.id : undefined;
-      const described = Result.isSuccess(found)
-        ? yield* describe(found.success.newest)
-        : describeProblem(found.failure);
       const replaceFailure =
         before.template.status === "ready" &&
         before.sandboxId === sandboxId &&
@@ -411,6 +427,28 @@ const make = Effect.gen(function* () {
         : current,
     );
 
+  /** Makes a stopped VM a template, with the source that the one before it has by now. */
+  const finish = Effect.fn("BoatTemplateVm.finish")(function* (
+    sandboxId: string,
+    commandsLabel: string | undefined,
+  ) {
+    // Without an answer there is none, because an old one could be what the user has ended since.
+    const newest = yield* list.pipe(
+      Effect.map(({ newest }) => newest),
+      Effect.orElseSucceed(() => undefined),
+    );
+    const agentSource = newest === undefined ? { source: null } : yield* confirmedSource(newest);
+    const labels = {
+      ...finishedLabels,
+      ...(commandsLabel === undefined ? {} : { [BOAT_LABEL.setupCommands]: commandsLabel }),
+      ...(newest === undefined || agentSource.source === null
+        ? {}
+        : sourceLabels(agentSource.source, sourceIdOf(newest))),
+    };
+    yield* boat.updateSandbox({ sandboxId, labels });
+    return yield* describe({ labels });
+  });
+
   const installAndSave = Effect.fn("BoatTemplateVm.installAndSave")(
     function* (sandboxId: string) {
       yield* waitForState(sandboxId, {
@@ -437,22 +475,7 @@ const make = Effect.gen(function* () {
         timeout: STOP_TIMEOUT,
         sentence: "Boat could not stop the VM.",
       });
-      // Somebody can have changed the source during the build. Without an answer there is none, because
-      // an old one could be what the user has ended since.
-      const newest = yield* list.pipe(
-        Effect.map(({ newest }) => newest),
-        Effect.orElseSucceed(() => undefined),
-      );
-      const agentSource = newest === undefined ? { source: null } : yield* confirmedSource(newest);
-      const labels = {
-        ...finishedLabels,
-        ...(commands.label === undefined ? {} : { [BOAT_LABEL.setupCommands]: commands.label }),
-        ...(newest === undefined || agentSource.source === null
-          ? {}
-          : sourceLabels(agentSource.source, sourceIdOf(newest))),
-      };
-      yield* boat.updateSandbox({ sandboxId, labels });
-      return labels;
+      return yield* finish(sandboxId, commands.label).pipe(sourceTurn.withPermit);
     },
     Effect.catchIf(
       (error) =>
@@ -465,9 +488,9 @@ const make = Effect.gen(function* () {
   const build = Effect.fn("BoatTemplateVm.build")(function* (again: boolean) {
     const key = yield* readKey;
     yield* SubscriptionRef.update(state, (current) => ({ ...current, key }));
-    const before = yield* list;
+    const { found, template: existing } = yield* lookOnce;
+    const before = yield* Effect.fromResult(found);
     yield* deleteAll(before.unfinished);
-    const existing = yield* describe(before.newest);
     if (!again && startsThreads(existing)) {
       return { template: existing, sandboxId: before.newest?.id };
     }
@@ -479,7 +502,7 @@ const make = Effect.gen(function* () {
       labels: { ...finishedLabels, [BOAT_LABEL.building]: environmentId },
       idempotencyKey: yield* random.uuidV4(),
     });
-    const labels = yield* installAndSave(sandboxId);
+    const template = yield* installAndSave(sandboxId);
 
     // Only older ones, because two servers that finish together must not delete each other's. A
     // higher version is the template of a server that has updated already.
@@ -494,7 +517,7 @@ const make = Effect.gen(function* () {
         ({ labels }) => compareSemverVersions(labels[BOAT_LABEL.version] ?? "", version) <= 0,
       ),
     );
-    return { template: yield* describe({ labels }), sandboxId };
+    return { template, sandboxId };
   });
 
   const run = (again: boolean) =>
@@ -511,17 +534,13 @@ const make = Effect.gen(function* () {
           yield* Effect.logWarning("The build of the Boat template failed.", {
             reason: error.message,
           });
-          const newest = yield* list.pipe(
-            Effect.tap(({ unfinished }) => deleteAll(unfinished)),
-            Effect.map(({ newest }) => newest),
-            Effect.orElseSucceed(() => undefined),
-          );
-          const sandboxId = newest?.id;
+          const { found, template: existing } = yield* lookOnce;
+          if (Result.isSuccess(found)) yield* deleteAll(found.success.unfinished);
+          const sandboxId = Result.isSuccess(found) ? found.success.newest?.id : undefined;
           if (error._tag === "BoatKeyMissingError") {
             return { template: describeProblem(error), sandboxId };
           }
           const failure = templateFailure(error);
-          const existing = yield* describe(newest);
           const template: BoatTemplate =
             existing.status === "ready" && !existing.outdated
               ? { ...existing, replaceFailure: failure }
@@ -559,7 +578,7 @@ const make = Effect.gen(function* () {
   }).pipe(Effect.withSpan("BoatTemplateVm.check"));
 
   /** On every template, because each version of T3 Code forks its own. */
-  const setAgentSource = Effect.fn("BoatTemplateVm.setAgentSource")(function* ({
+  const changeAgentSource = Effect.fn("BoatTemplateVm.changeAgentSource")(function* ({
     enabled,
   }: BoatSetAgentSourceInput) {
     if (!enabled) yield* consent.withdraw;
@@ -582,27 +601,21 @@ const make = Effect.gen(function* () {
         });
       },
       { discard: true },
-    ).pipe(
-      Effect.mapError(fromBoat),
-      // Last, because a label that does not name this server ends it.
-      Effect.andThen(
-        enabled
-          ? Effect.flatMap(readKey, (key) => consent.give(key, agreementId)).pipe(
-              Effect.tapError((cause) =>
-                Effect.logWarning("Could not read the Boat key", { cause }),
-              ),
-              Effect.mapError(
-                () =>
-                  new BoatThreadVmError({
-                    failure: { reason: "boat", problem: { reason: "key-unreadable" } },
-                  }),
-              ),
-            )
-          : Effect.void,
+    ).pipe(Effect.mapError(fromBoat));
+    if (!enabled) return;
+    // Last, because a label that does not name this server ends it.
+    yield* consent.give(yield* readKey, agreementId).pipe(
+      Effect.tapError((cause) => Effect.logWarning("Could not read the Boat key", { cause })),
+      Effect.mapError(
+        () =>
+          new BoatThreadVmError({
+            failure: { reason: "boat", problem: { reason: "key-unreadable" } },
+          }),
       ),
-      Effect.ensuring(look),
     );
   });
+  const setAgentSource = (input: BoatSetAgentSourceInput) =>
+    changeAgentSource(input).pipe(sourceTurn.withPermit, Effect.ensuring(look));
 
   return BoatTemplateVm.of({
     changes: Stream.unwrap(
@@ -647,8 +660,11 @@ const make = Effect.gen(function* () {
       Effect.flatMap(({ newest }) =>
         newest === undefined
           ? Effect.undefined
-          : Effect.map(confirmedSource(newest), ({ source }) => source),
+          : Effect.map(confirmedSource(newest), ({ source, isUnclear }) =>
+              isUnclear ? undefined : source,
+            ),
       ),
+      sourceTurn.withPermit,
       Effect.mapError(fromBoat),
       Effect.withSpan("BoatTemplateVm.agentSource"),
     ),

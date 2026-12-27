@@ -25,7 +25,6 @@ import * as HttpClientRequest from "effect/http/HttpClientRequest";
 
 import { attachmentRelativePath } from "../attachmentStore.ts";
 import * as OrchestratorMcp from "../mcp/OrchestratorMcpService.ts";
-import type { SettingsHandOver } from "./AgentFiles.ts";
 import type { BoatVmSession } from "./BoatThreadVms.ts";
 import { BASE_MISSING, COMMIT_MISSING, GITHUB_SILENT, takeLocalWork } from "./LocalWork.ts";
 import type { LocalWorkStart } from "./ThreadVmLocalWork.ts";
@@ -33,8 +32,8 @@ import { uploadOf } from "./ThreadSendRecord.ts";
 import {
   CALL_TIMEOUT,
   connect,
-  handOverSettings,
   noAnswer,
+  readVmConfig,
   ThreadDeliveryError,
   type VmClient,
 } from "./VmClient.ts";
@@ -232,12 +231,11 @@ export const deliver = Effect.fn("ThreadDelivery.deliver")(
     readonly launch: BoatKeptLaunch;
     readonly driver: string | null;
     readonly files: ReadonlyArray<DeliveryFile>;
-    readonly settings: SettingsHandOver | null;
+    /** Brings the source's settings to the VM, or notes that it did not work. */
+    readonly handOverSettings: (client: VmClient) => Effect.Effect<void>;
     readonly localWork: DeliveryLocalWork;
     /** Runs just before the launch leaves, after which the VM may have it. */
-    readonly beforeLaunch: (outcome: {
-      readonly hasSettings: boolean;
-    }) => Effect.Effect<void, ThreadDeliveryError>;
+    readonly beforeLaunch: Effect.Effect<void, ThreadDeliveryError>;
   }) {
     const { launch, localWork, projectId, session } = input;
     const client = yield* connect(session);
@@ -251,14 +249,8 @@ export const deliver = Effect.fn("ThreadDelivery.deliver")(
         : notOnGitHub(asked);
     }
     // First, because the thread can need a model that only they name.
-    const hasSettings =
-      input.settings === null ||
-      (yield* handOverSettings(client, session.sandboxId, input.settings));
-    const readConfig = client[WS_METHODS.serverGetConfig]({}).pipe(
-      Effect.timeout(CALL_TIMEOUT),
-      Effect.catch(noAnswer),
-    );
-    const { config, choice } = yield* readConfig.pipe(
+    yield* input.handOverSettings(client);
+    const { config, choice } = yield* readVmConfig(client).pipe(
       Effect.flatMap((config) =>
         Effect.map(resolveOnVm(config, input), (choice) => ({ config, choice })),
       ),
@@ -294,7 +286,7 @@ export const deliver = Effect.fn("ThreadDelivery.deliver")(
     }
     const { context, ...message } = launch.initialMessage;
     const onVm = remapComposerContextAttachments(context, message.attachments, attachments);
-    yield* input.beforeLaunch({ hasSettings });
+    yield* input.beforeLaunch;
     yield* client[ORCHESTRATION_V2_WS_METHODS.launchThread]({
       ...launch,
       ...choice,

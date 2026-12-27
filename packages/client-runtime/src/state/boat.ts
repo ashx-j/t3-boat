@@ -19,7 +19,7 @@ import type { EnvironmentRegistry } from "../connection/registry.ts";
 import { type Marked, withI18nMessage } from "../errors/translatable.ts";
 import { awaitSession, resendAfterSocketLoss } from "../operations/commands.ts";
 import type * as Persistence from "../platform/persistence.ts";
-import { requestGuarded } from "../rpc/client.ts";
+import { request, requestGuarded } from "../rpc/client.ts";
 import { secretRequestReference, type SecretRequestSource } from "../secretRequest.ts";
 import {
   createEnvironmentRpcCommand,
@@ -29,13 +29,14 @@ import {
 
 const isSendError = Schema.is(BoatThreadSendError);
 
+const explainsSendError = <A, E, R>(request: Effect.Effect<A, E, R>) =>
+  Effect.mapError(request, (error) =>
+    isSendError(error) ? withI18nMessage(error, threadSendErrorText(error)) : error,
+  );
+
 /** Another call with the same input gets the first one's result, so a lost answer needs no question. */
 const sendRequest = <A, E, R>(request: Effect.Effect<A, E, R>) =>
-  resendAfterSocketLoss(request).pipe(
-    Effect.mapError((error) =>
-      isSendError(error) ? withI18nMessage(error, threadSendErrorText(error)) : error,
-    ),
-  );
+  resendAfterSocketLoss(request).pipe(explainsSendError);
 
 const sendCloudThread = (input: BoatSendThreadInput) =>
   awaitSession().pipe(
@@ -111,10 +112,12 @@ export function createBoatEnvironmentAtoms<R, E>(
       label: "environment-data:boat:read-thread-vms",
       tag: WS_METHODS.boatReadThreadVms,
     }),
-    /** What GitHub lacks of a draft's base. Runs Git, so only for a draft that goes to Cloud. */
+    /** What GitHub lacks of a draft's base. Runs Git, so only for a draft that goes to Cloud, on each mount. */
     localWork: createEnvironmentRpcQueryAtomFamily(runtime, {
       label: "environment-data:boat:local-work",
       tag: WS_METHODS.boatReadLocalWork,
+      staleTimeMs: 0,
+      execute: (input) => explainsSendError(request(WS_METHODS.boatReadLocalWork, input)),
     }),
   };
 }
@@ -180,13 +183,23 @@ function threadSendErrorText({ failure }: BoatThreadSendError): Marked {
     case "attachment-too-large":
       return msg`${{ name: failure.name }} is too large for Cloud. Remove it first.`;
     case "project-not-found":
-      return msg("This project is no longer on your machine.");
+      return msg("This project is no longer on your machine. Add it again, then send again.");
     case "project-not-on-github":
-      return msg("This project has no GitHub repository.");
+      return msg("This project has no GitHub repository. Publish it, then send again.");
     case "no-commit-on-github":
-      return msg("This branch shares no commit with GitHub. Push it, then try again.");
-    case "local-work-too-large":
-      return msg`Your local work is too large for Cloud. The limit is ${{ megabytes: Math.floor(failure.maxBytes / 1024 / 1024) }} MB.`;
+      return msg("This branch shares no commit with GitHub. Push it, then send again.");
+    case "local-work-conflicts":
+      return msg("A merge has conflicts. Resolve them and stage the files, then send again.");
+    case "local-work-too-large": {
+      const size = Math.ceil(failure.bytes / 1024 / 1024);
+      const limit = Math.floor(failure.maxBytes / 1024 / 1024);
+      if (failure.hasUncommitted) {
+        return msg`Local work is ${{ size }} MB. The limit is ${{ limit }} MB.`;
+      }
+      return failure.githubBranch === null
+        ? msg`Unpushed commits are ${{ size }} MB. The limit is ${{ limit }} MB. Push the branch, then send again.`
+        : msg`Unpushed commits are ${{ size }} MB. The limit is ${{ limit }} MB.`;
+    }
     case "local-work-unreadable":
       return msg`Git could not read your local work. ${{ reason: failure.message }}`;
   }

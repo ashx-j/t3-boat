@@ -69,6 +69,8 @@ const LOCAL_WORK: BoatLocalWork = {
   changedFiles: 2,
   untrackedFiles: 0,
   untrackedPaths: [],
+  conflictedFiles: 0,
+  githubBranch: "main",
   leftBehind: { ignoredFiles: 1, ignoredPaths: [".env"], lfsPaths: [], submodulePaths: [] },
 };
 const layerLocalWork = Layer.effect(
@@ -92,26 +94,18 @@ const layerLocalWork = Layer.effect(
 /** VMs that never take a message. A new `server` on the same disk is a restarted one. */
 const fakeVms = Effect.gen(function* () {
   const calls = yield* Queue.unbounded<"start" | "sign in">();
-  const lacksSettings: Array<EnvironmentId> = [];
   const server = (
     outcome: Outcome,
-    {
-      ready = outcome,
-      settings = Effect.succeed(null),
-    }: {
-      readonly ready?: Effect.Effect<void, BoatThreadVmError>;
-      readonly settings?: Effect.Effect<null, BoatThreadVmError>;
-    } = {},
+    { ready = outcome }: { readonly ready?: Effect.Effect<void, BoatThreadVmError> } = {},
   ) =>
     BoatThreadSends.layer.pipe(
       Layer.provide(
         Layer.succeed(AgentFiles.AgentFiles, {
           report: Effect.never,
           handOver: () => Effect.never,
-          settingsFor: () => settings,
-          missing: Stream.empty,
-          noteMissing: (environmentId, { settings }) =>
-            Effect.sync(() => void (settings && lacksSettings.push(environmentId))),
+          needsSettings: () => Effect.succeed(false),
+          handOverSettings: () => Effect.never,
+          problems: Stream.empty,
         }),
       ),
       Layer.provide(
@@ -128,7 +122,7 @@ const fakeVms = Effect.gen(function* () {
       ),
       Layer.provide(layerLocalWork),
     );
-  return { calls, lacksSettings, server };
+  return { calls, server };
 });
 
 const awaitSend = (phase: BoatThreadSend["state"]["phase"]) =>
@@ -242,7 +236,12 @@ it.effect("keeps an accepted message through a restart, a failure, a repeat and 
       assert.deepStrictEqual(taken.localWork, withLocalWork.localWork);
       assert.strictEqual(yield* reasonOf(sends.send(withLocalWork)), "discarded");
       yield* saveNotes;
-      yield* sends.send(input("Edited"));
+      // Without a base, the machine takes the one that is checked out, and a discard names it.
+      const heldBack = { includeUncommitted: false, wantsUncommitted: true };
+      yield* sends.send({ ...input("Edited"), localWork: heldBack });
+      const edited = yield* discard;
+      assert.strictEqual(edited.launch.workspaceStrategy.baseRef, "main");
+      assert.deepStrictEqual(edited.localWork, heldBack);
     }).pipe(Effect.provide(server(templateMissing)));
   }).pipe(Effect.provide(layerServerDisk)),
 );
@@ -281,23 +280,5 @@ it.effect("starts no other VM for a message that a VM may have, and reuses no id
       yield* reasonOf(edited).pipe(Effect.provide(server(templateMissing))),
       "may-be-sent",
     );
-  }).pipe(Effect.provide(layerServerDisk)),
-);
-
-it.effect("goes on to the VM without the user's settings when they cannot be read", () =>
-  Effect.gen(function* () {
-    yield* saveNotes;
-    const { calls, lacksSettings, server } = yield* fakeVms;
-    const unreadable = Effect.fail(
-      new BoatThreadVmError({
-        failure: { reason: "boat", problem: { reason: "key-unreadable" } },
-      }),
-    );
-    yield* BoatThreadSends.BoatThreadSends.use(({ send }) => send(input())).pipe(
-      Effect.andThen(awaitSend("failed")),
-      Effect.provide(server(templateMissing, { ready: Effect.void, settings: unreadable })),
-    );
-    assert.deepStrictEqual(yield* Queue.clear(calls), ["start", "sign in"]);
-    assert.deepStrictEqual(lacksSettings, [ENVIRONMENT]);
   }).pipe(Effect.provide(layerServerDisk)),
 );

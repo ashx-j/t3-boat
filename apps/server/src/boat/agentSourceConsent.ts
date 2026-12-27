@@ -7,6 +7,7 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import type * as PlatformError from "effect/PlatformError";
 import * as Schema from "effect/Schema";
 import * as Digest from "effect/crypto/Digest";
 import * as Hex from "effect/encoding/Hex";
@@ -26,6 +27,12 @@ const Consent = Schema.fromJsonString(
 );
 const decodeConsent = Schema.decodeUnknownEffect(Consent);
 const encodeConsent = Schema.encodeEffect(Consent);
+
+interface Agreement {
+  /** Null as long as nobody can tell, which is no withdrawal. */
+  readonly holds: boolean | null;
+  readonly ended?: BoatAgentSourceEnd;
+}
 
 const sumOf = Effect.fn("agentSourceConsent.sum")(function* (
   environmentId: EnvironmentId,
@@ -67,29 +74,37 @@ export const makeAgentSourceConsent = Effect.fn("makeAgentSourceConsent")(functi
      * Compares the agreement with the id in the template's label, or null for a label that does not
      * name this server. An agreement that no longer holds ends for good.
      */
-    check: Effect.fn("AgentSourceConsent.check")(function* (
-      key: SettingsSecretValue,
-      labelId: string | null,
-    ): Effect.fn.Return<
-      { readonly holds: boolean; readonly ended?: BoatAgentSourceEnd },
-      never,
-      FileSystem.FileSystem | Path.Path | Digest.Digest
-    > {
-      const saved = yield* fs.readFileString(filePath).pipe(
-        Effect.flatMap(decodeConsent),
-        Effect.orElseSucceed(() => null),
-      );
-      if (saved === null) return { holds: false };
-      if ("ended" in saved) return { holds: false, ended: saved.ended };
-      const secret = yield* requireSettingsSecret(resolver, key).pipe(Effect.option);
-      // Its store can be locked, which says nothing about the agreement.
-      if (Option.isNone(secret)) return { holds: false };
-      const isSameKey = saved.sum === (yield* sumOf(environmentId, secret.value, saved.id));
-      if (isSameKey && saved.id === labelId) return { holds: true };
-      const ended = isSameKey ? "changed-elsewhere" : "key-changed";
-      yield* write(yield* encodeConsent({ ended }).pipe(Effect.orDie));
-      return { holds: false, ended };
-    }, Effect.provide(context)),
+    check: Effect.fn("AgentSourceConsent.check")(
+      function* (
+        key: SettingsSecretValue,
+        labelId: string | null,
+      ): Effect.fn.Return<
+        Agreement,
+        PlatformError.PlatformError | Schema.SchemaError,
+        FileSystem.FileSystem | Path.Path | Digest.Digest
+      > {
+        const contents = yield* fs
+          .readFileString(filePath)
+          .pipe(Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed(null)));
+        if (contents === null) return { holds: false };
+        const saved = yield* decodeConsent(contents);
+        if ("ended" in saved) return { holds: false, ended: saved.ended };
+        const secret = yield* requireSettingsSecret(resolver, key).pipe(Effect.option);
+        // Its store can be locked. Settings that cannot be read give an empty key.
+        if (Option.isNone(secret) || secret.value === "") return { holds: null };
+        const isSameKey = saved.sum === (yield* sumOf(environmentId, secret.value, saved.id));
+        if (isSameKey && saved.id === labelId) return { holds: true };
+        const ended = isSameKey ? "changed-elsewhere" : "key-changed";
+        yield* write(yield* encodeConsent({ ended }).pipe(Effect.orDie));
+        return { holds: false, ended };
+      },
+      Effect.catch((cause) =>
+        Effect.logWarning("Could not read whether this machine shares its agent files", {
+          cause,
+        }).pipe(Effect.as<Agreement>({ holds: null })),
+      ),
+      Effect.provide(context),
+    ),
     give: Effect.fn("AgentSourceConsent.give")(function* (key: SettingsSecretValue, id: string) {
       const secret = yield* requireSettingsSecret(resolver, key);
       yield* write(yield* agentSourceConsent(environmentId, secret, id));

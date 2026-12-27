@@ -2,9 +2,25 @@ import { EnvironmentId, ProjectId, TrimmedNonEmptyString } from "@t3tools/contra
 import { ProjectScript } from "@t3tools/contracts/project";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
+import * as Digest from "effect/crypto/Digest";
+import * as Hex from "effect/encoding/Hex";
 
 /** The variable of Boat's fork request that carries a `ThreadVmRequest`. */
 export const THREAD_VM_REQUEST_VARIABLE = "T3_BOAT_VM";
+
+/**
+ * A variable that a VM starts with, whose name stands for its project. Boat lists the names, and
+ * nothing on the VM can change that list, unlike the VM's labels and its own record.
+ */
+export const threadVmProjectVariable = Effect.fn("threadVmProjectVariable")(function* (
+  projectId: ProjectId,
+) {
+  const digest = yield* Digest.Digest;
+  const sum = yield* digest
+    .digest(Digest.sha256, new TextEncoder().encode(projectId))
+    .pipe(Effect.orDie);
+  return `T3_BOAT_PROJECT_${Hex.encode(sum).slice(0, 32).toUpperCase()}`;
+});
 
 /**
  * Set to `1` in the T3 service's own environment on the template, next to

@@ -360,17 +360,35 @@ Proposed:
   through exec's standard input was rejected. T3 on the VM runs by then and writes the same settings
   file, and it keeps the secrets of MCP servers in a store of its own, so a script would have to repeat
   how it does both. The session costs a sign-in, so T3 first asks a small list on the VM through exec
-  whether anything differs. That list holds a checksum and the ids of the servers that T3 brought, which
-  tells them from the user's own. It is written before the settings change and again after that, so a
-  hand-over that was cut short is repeated.
+  whether anything differs.
+- That list says for each MCP server which versions T3 wrote or was about to write, as checksums. T3
+  adds the new version before the settings change, and drops the older ones after it. A server on the VM
+  is T3's only if it looks like one of them. A change that was cut short is therefore repeated, and it
+  never takes a server that somebody on the VM gave the same name. A name alone was not enough for that.
+  One that somebody edited on the VM is theirs, and stays when the user stops sharing. A VM shows no
+  secrets, so a new secret alone does not count as an edit.
+- One lock for each VM covers every change of it, of the files and of the settings, by a delivery and by
+  a wake. Whoever has the lock asks for the source only then. So the last change that runs follows
+  the user's last decision, and an older one cannot overwrite it.
+- The list on the VM decides only what T3 replaces or removes there. An agent on the VM can change it, so
+  it never decides what the source sends. That is also why a wake does not believe the VM about its
+  project, whose MCP servers can have secrets. The fork request has a variable whose name stands for the
+  project, and Boat lists the names of variables, which a VM cannot change. A VM from before that
+  variable gets the files when it wakes, and no settings. Taking back needs no such proof.
 - Apart from added MCP servers, the settings of the source replace what somebody changed on the VM, once
   they differ from the last ones that arrived.
 - A hand-over that fails does not stop the thread, because an agent without the user's files is more
-  useful than none. The cloud state of the source has a list `agentFilesMissing` with those VMs, the
-  thread says what is missing, and the next wake tries again. The list is in memory. After a restart of
-  the source, the thread says nothing until the next wake that fails.
-- Only the source changes a VM when it wakes, or any machine if there is no source. A client wakes a VM
-  through any connected machine with the key. If that is not the source, nothing changes on that wake.
+  useful than none. The cloud state has a list `agentFilesProblems` with those VMs, the thread says it,
+  and the next wake tries again. What could not be taken back is a case of its own with a stronger note,
+  because the user relies on it. The list is in memory. After a restart of the server, the thread says
+  nothing until the next wake that fails.
+- Only the source changes a VM when it wakes, or any machine if there is no source. A client therefore
+  wakes a VM through the source if that is connected. Otherwise it takes any machine with the key, and
+  nothing changes on that wake.
+- An agreement that cannot be read, or a Boat key whose store is locked, is not a withdrawal. VMs stay as
+  they are until the answer is clear, and the page still shows the machine as the source.
+- The template's label and the agreement are read and changed under one lock. An answer of Boat from
+  before the user turned sharing on would otherwise end the new agreement.
 - A VM that is awake keeps what it has until it sleeps and wakes. Nothing runs on a timer for this.
 - The list on the VM is written before the files and again after them. The version of the set goes in
   last, so a hand-over that was cut short is repeated. Until then the list keeps the last finished
@@ -407,7 +425,7 @@ Proposed:
   `t3 thread start` through exec was rejected because it takes no attachments, no modes and no ids
   to recognise a repeat by.
 - It gets in with a session that it creates through exec, with the right to read and run threads
-  and nothing else. The source of the agent files also gets the right to change settings. The session
+  and nothing else. If the VM's settings may have to change, it also gets the right to do that. The session
   stays in memory and is revoked after the delivery. If the machine dies in between, the session ends
   by itself, 5 minutes after it was made plus time for the uploads. Boat keeps what a command printed
   for 24 hours, so the short life matters.
@@ -499,6 +517,10 @@ Proposed:
   in the middle. T3's thread move could not be used for this. It always takes the uncommitted changes,
   packs only the branch that is checked out, writes temporary refs into the checkout and refuses
   changed files in Git LFS.
+- The bundle may have 50 MB, which counts Git's compressed form, because a VM takes no larger upload.
+  Git writes the user's files into the temporary repository without compression and uses its fastest
+  level for the bundle. For 60 MB of random data that took 4.5 seconds instead of 7.4. Without any
+  compression it would be 2.4, but 45 MB of text would count and upload as 45 MB instead of 8.
 - On the VM, one command through the session that already exists fetches the bundle and sets the base
   branch, so the diff and the pull request compare with the branch the user works on. T3 then makes its
   normal worktree and puts the uncommitted changes into it before the setup script runs. A launch into
@@ -517,6 +539,30 @@ Proposed:
   message starts from it, the send is refused, because T3 would start from the default branch.
 - A VM whose T3 is older than this feature takes unpushed commits, but not uncommitted changes. Such a
   send is refused, because the thread would start without them and nobody would notice.
+- During a merge or rebase with unresolved conflicts, only the commits can go. The files would arrive
+  with conflict markers, and Git on the VM would know nothing about the merge. The send says that the
+  user wanted them, so a message that is taken back asks for them again.
+- In the app, everything goes along unless the user switches it off. Unpushed commits have a switch only
+  if GitHub has the base, because the thread then can start from GitHub's version. Without the commits
+  the uncommitted changes stay as well, because they were made on top of them. The picker's option
+  to start from the remote is hidden for a cloud draft, because it would contradict this.
+- The choices last as long as the draft, also while it is meant for another machine in between. A new
+  thread starts with everything again, also when T3 reuses an empty draft for it. If the user picks a
+  base that GitHub lacks, its commits go along again, and the composer says so.
+- A draft in "Current checkout" goes to Cloud with the branch that is checked out as its base, not with
+  the default branch, because the user's changes are there. A draft in "New worktree" keeps the default
+  branch as on the user's machine. The composer then says that changes on the other branch stay.
+- A refusal names GitHub's branch as well, because the read before it can have failed. A checkout that
+  fetches no branches, such as a bare clone, cannot tell what GitHub has. Its refusal names the base
+  itself, so the message can go without local work, and the VM finds out whether GitHub has the branch.
+- The composer's numbers are from the last time the user came to the window, the draft or the base. A
+  return within 10 seconds does not read again. What travels is what the checkout has when the machine
+  takes the message. A send waits up to 2 seconds for a read that runs, and reads again after
+  conflicts, because nothing tells the app that a merge is resolved.
+- Until the first read answers and after a failed one, everything goes along that was not switched off,
+  and the composer says so.
+- With a machine that takes local work, a draft's VM always starts with the default branch, so the user
+  can change the base while it starts.
 - An agent's `t3_cloud_thread_start` takes local work only when it asks for it. An agent often runs in
   a checkout with half-finished work, and it can say which part it means. By default it takes the
   branch of its own thread.

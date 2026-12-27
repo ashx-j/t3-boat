@@ -28,6 +28,7 @@ import { rawAsset } from "../rawAsset.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as BoatApi from "./BoatApi.ts";
 import * as BoatTemplateVm from "./BoatTemplateVm.ts";
+import { RUN_SETUP_COMMAND } from "./setupCommands.ts";
 
 const VERSION = "0.1.18-boat.2";
 const SERVER = "server-1";
@@ -60,7 +61,9 @@ const installed: BoatApi.BoatCommandResult = {
 /** Boat in memory, holding these stopped sandboxes, oldest first. */
 const withBoat = (
   existing: Readonly<Record<string, FakeSandbox>>,
-  runCommand: Effect.Effect<BoatApi.BoatCommandResult> = Effect.succeed(installed),
+  /** Gets the user's command, or undefined for the install script. */
+  runCommand: (command?: string) => Effect.Effect<BoatApi.BoatCommandResult> = () =>
+    Effect.succeed(installed),
 ) => {
   const sandboxes = new Map(Object.entries(existing));
   /** What each reference to a secret store leads to. */
@@ -79,7 +82,10 @@ const withBoat = (
       const [, id = "", action] = request.url.split("/api/v1/sandboxes")[1]!.split("/");
       const sandbox = sandboxes.get(id);
       const sent = request.body.toJSON() as { readonly body?: string };
-      const body = JSON.parse(sent.body ?? "{}") as { readonly labels?: Labels };
+      const body = JSON.parse(sent.body ?? "{}") as {
+        readonly labels?: Labels;
+        readonly stdin?: string;
+      };
       const wanted = UrlParams.getAll(request.urlParams, "label");
       let answer: unknown = { ok: true };
       if (request.method === "DELETE") {
@@ -89,7 +95,7 @@ const withBoat = (
       } else if (action === "stop") {
         sandboxes.set(id, { ...sandbox!, state: "archived" });
       } else if (action === "commands") {
-        answer = yield* runCommand;
+        answer = yield* runCommand(body.stdin);
       } else if (request.method === "POST") {
         const newId = `new-${++created}`;
         sandboxes.set(newId, { labels: body.labels!, state: "ready" });
@@ -172,8 +178,7 @@ it.effect(
           variables: ["T3_BOAT_VM"],
         },
       };
-      const boat = withBoat(
-        { outdated: { labels: OUTDATED }, ...spared },
+      const boat = withBoat({ outdated: { labels: OUTDATED }, ...spared }, () =>
         Deferred.succeed(running, undefined).pipe(Effect.andThen(Deferred.await(finish))),
       );
       yield* Effect.gen(function* () {
@@ -202,8 +207,7 @@ it.effect(
 );
 
 it.effect("a failed build deletes its VM only, and stays in view until the key is removed", () => {
-  const boat = withBoat(
-    { outdated: { labels: OUTDATED } },
+  const boat = withBoat({ outdated: { labels: OUTDATED } }, () =>
     Effect.succeed({ ...installed, stderr: "noise\nNo space left.\n", exitCode: 1 }),
   );
   return Effect.gen(function* () {
@@ -225,8 +229,7 @@ it.effect("a failed build deletes its VM only, and stays in view until the key i
 
 it.effect("setting up again keeps the current template until a new one is ready", () => {
   const results = [{ ...installed, exitCode: 1 }, installed];
-  const boat = withBoat(
-    { current: { labels: NEW_TEMPLATE } },
+  const boat = withBoat({ current: { labels: NEW_TEMPLATE } }, () =>
     Effect.sync(() => results.shift()!),
   );
   return Effect.gen(function* () {
@@ -236,16 +239,64 @@ it.effect("setting up again keeps the current template until a new one is ready"
     yield* setAgentSource({ enabled: true });
     assert.deepEqual([...boat.sandboxes.keys()], ["current"]);
     yield* setUp({ again: true });
-    yield* firstState("failed");
+    assert.include(yield* firstState("building"), { replacesUsable: true });
+    const kept = yield* firstState("ready");
+    assert.nestedPropertyVal(kept, "replaceFailure.reason", "install-failed");
     assert.deepEqual([...boat.sandboxes.keys()], ["current"]);
-    // The page's Retry button does not say what failed.
-    yield* setUp();
-    yield* firstState("ready");
+    yield* setUp({ again: true });
+    assert.notProperty(yield* firstState("ready"), "replaceFailure");
     assert.deepEqual([...boat.sandboxes.keys()], ["new-2"]);
     const { "t3.agent-source-id": agreement, ...labels } = boat.sandboxes.get("new-2")!.labels;
     assert.deepEqual(labels, { ...NEW_TEMPLATE, "t3.agent-source": SERVER });
     assert.isNotEmpty(agreement);
     assert.strictEqual(yield* agentSource, SERVER);
+  }).pipe(Effect.provide(boat.layer));
+});
+
+it.effect("runs the user's commands at each setup, and says when they changed since", () => {
+  const ran: Array<string> = [];
+  const boat = withBoat({ current: { labels: NEW_TEMPLATE } }, (command) =>
+    Effect.sync(() => {
+      if (command === undefined) return installed;
+      ran.push(command);
+      return command === "tpyo"
+        ? { ...installed, stdout: "10%\r100%\nbash: tpyo: command not found\n", exitCode: 127 }
+        : installed;
+    }),
+  );
+  return Effect.gen(function* () {
+    const { find, read, setUp } = yield* BoatTemplateVm.BoatTemplateVm;
+    const { updateSettings } = yield* ServerSettings.ServerSettingsService;
+    assert.notProperty(yield* read, "setupCommandsChanged");
+    yield* updateSettings({ boat: { setupCommands: "one\n\n  tpyo\nthree" } });
+    assert.include(yield* read, { status: "ready", setupCommandsChanged: true });
+
+    yield* setUp({ again: true });
+    const kept = yield* firstState("ready");
+    assert.deepInclude(kept, {
+      setupCommandsChanged: true,
+      replaceFailure: {
+        reason: "command-failed",
+        command: "tpyo",
+        output: "100%\nbash: tpyo: command not found",
+        exitCode: 127,
+      },
+    });
+    assert.deepEqual(ran, ["one", "tpyo"]);
+    assert.include(yield* find, { sandboxId: "current" });
+    assert.deepEqual(yield* read, kept);
+
+    yield* updateSettings({ boat: { setupCommands: "one\ntwo" } });
+    yield* setUp({ again: true });
+    assert.deepEqual(yield* firstState("ready"), {
+      status: "ready",
+      version: VERSION,
+      outdated: false,
+    });
+    assert.deepEqual(ran.slice(2), ["one", "two"]);
+    assert.include(yield* find, { sandboxId: "new-2" });
+    yield* updateSettings({ boat: { setupCommands: "" } });
+    assert.include(yield* read, { setupCommandsChanged: true });
   }).pipe(Effect.provide(boat.layer));
 });
 
@@ -351,6 +402,32 @@ it.layer(NodeServices.layer)("setUpTemplate.raw.sh", (it) => {
     );
     return { home, env, variablesFile, ...(yield* runBash(["-c", script], env)) };
   });
+
+  it.effect("a setup command finds what the one before it put on the PATH", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const home = yield* fs.makeTempDirectoryScoped({ prefix: "boat-commands-" });
+      // As on the VM, where the lines of an installer count only for an interactive shell.
+      yield* fs.writeFileString(`${home}/.bashrc`, "case $- in *i*) ;; *) return ;; esac\n");
+      yield* fs.writeFileString(`${home}/.profile`, ". ~/.bashrc\n");
+      const run = (command: string) =>
+        runBash(["-c", 'printf %s "$COMMAND" | bash -c "$RUN"'], {
+          HOME: home,
+          PATH: process.env["PATH"] ?? "",
+          COMMAND: command,
+          RUN: RUN_SETUP_COMMAND,
+        }).pipe(Effect.map(({ exitCode }) => exitCode));
+      const tool = "$HOME/tools/my-tool";
+      const install = `mkdir "$HOME/tools"; printf '#!/bin/sh\\n' >"${tool}"; chmod +x "${tool}"`;
+      assert.strictEqual(
+        yield* run(`${install}; echo 'PATH="$HOME/tools:$PATH"' >>"$HOME/.bashrc"`),
+        0,
+      );
+      assert.strictEqual(yield* run("my-tool"), 0);
+      // A download that fails.
+      assert.notStrictEqual(yield* run("false | sh"), 0);
+    }).pipe(Effect.scoped),
+  );
 
   it.effect("leaves a service that waits for a thread and settings that T3 can read", () =>
     Effect.gen(function* () {

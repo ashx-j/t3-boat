@@ -2,7 +2,7 @@ import type {
   BoatAgentFile,
   BoatAgentFileLeft,
   BoatAgentFiles,
-  BoatAgentFilesMissing,
+  BoatAgentFilesProblem,
   BoatAgentSourceEnd,
 } from "@t3tools/contracts/boat";
 import { mSource, msg, type M } from "gt-i18n";
@@ -210,17 +210,42 @@ export function agentSourceEndText(end: BoatAgentSourceEnd, resolve: M = mSource
   }
 }
 
-/** For a thread whose cloud machine lacks something. */
-export function agentFilesMissingText(
-  { files, settings }: Pick<BoatAgentFilesMissing, "files" | "settings">,
+/** For a thread whose cloud machine lacks something, or has what the user took back. */
+export function agentFilesProblemText(
+  { files, settings }: Pick<BoatAgentFilesProblem, "files" | "settings">,
+  /** The one that found the problem. */
+  machine: string,
   resolve: M = mSource,
-): string {
-  if (files && settings) {
-    return resolve(
-      msg("Your latest instructions, skills and MCP servers did not reach this thread"),
-    );
+): { readonly title: string; readonly description: string; readonly isLeftover: boolean } {
+  const isLeftover = files === "not-removed" || settings === "not-removed";
+  const kind = isLeftover ? "not-removed" : "missing";
+  const parts = files !== kind ? "settings" : settings !== kind ? "files" : "both";
+  if (isLeftover) {
+    return {
+      isLeftover,
+      title: {
+        both: resolve(
+          msg("Your instructions, skills and MCP servers are still on this cloud machine"),
+        ),
+        files: resolve(msg("Your instructions and skills are still on this cloud machine")),
+        settings: resolve(msg("Your MCP servers are still on this cloud machine")),
+      }[parts],
+      description: resolve(
+        msg("T3 Code tries to remove them again the next time this thread wakes."),
+      ),
+    };
   }
-  return files
-    ? resolve(msg("Your latest instructions and skills did not reach this thread"))
-    : resolve(msg("Your latest MCP servers did not reach this thread"));
+  return {
+    isLeftover,
+    title: {
+      both: resolve(
+        msg("Your latest instructions, skills and MCP servers did not reach this thread"),
+      ),
+      files: resolve(msg("Your latest instructions and skills did not reach this thread")),
+      settings: resolve(msg("Your latest MCP servers did not reach this thread")),
+    }[parts],
+    description: resolve(
+      msg`T3 Code tries again when this thread wakes while ${{ machine }} is connected.`,
+    ),
+  };
 }

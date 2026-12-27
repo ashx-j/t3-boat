@@ -2,6 +2,7 @@ import type { ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   BOAT_LOCAL_WORK_MAX_PATHS,
   BoatThreadSendError,
+  isLikelySecret,
   type BoatLocalWork,
   type BoatReadLocalWorkInput,
 } from "@t3tools/contracts/boat";
@@ -66,7 +67,8 @@ export class LocalWork extends Context.Service<
 >()("t3/boat/LocalWork") {}
 
 const failed = (failure: BoatThreadSendError["failure"]) => new BoatThreadSendError({ failure });
-const unreadable = (message: string) => failed({ reason: "local-work-unreadable", message });
+const unreadable = (message: string) =>
+  failed({ reason: "local-work-unreadable", message, githubBranch: null });
 
 /** `takeLocalWork`'s exit codes when GitHub lacks a commit, does not answer, or lacks the base. */
 export const COMMIT_MISSING = 3;
@@ -160,6 +162,8 @@ interface Base {
 
 interface CheckoutStatus {
   readonly changed: ReadonlyArray<string>;
+  /** How many of the changed ones have an unresolved conflict. */
+  readonly conflicts: number;
   readonly untracked: ReadonlyArray<string>;
   readonly ignoredFiles: ReadonlyArray<string>;
   readonly submodules: ReadonlyArray<string>;
@@ -167,6 +171,7 @@ interface CheckoutStatus {
 }
 const NO_STATUS: CheckoutStatus = {
   changed: [],
+  conflicts: 0,
   untracked: [],
   ignoredFiles: [],
   submodules: [],
@@ -179,6 +184,7 @@ const split = (output: string) => output.split("\0").filter((entry) => entry !==
 function parseStatus(output: string): CheckoutStatus {
   const status = {
     changed: new Array<string>(),
+    conflicts: 0,
     untracked: new Array<string>(),
     ignoredFiles: new Array<string>(),
     submodules: new Array<string>(),
@@ -189,7 +195,9 @@ function parseStatus(output: string): CheckoutStatus {
     switch (fields[0]) {
       case "1":
       case "u": {
-        const path = fields.slice(fields[0] === "1" ? 8 : 10).join(" ");
+        const isConflict = fields[0] === "u";
+        if (isConflict) status.conflicts += 1;
+        const path = fields.slice(isConflict ? 10 : 8).join(" ");
         (fields[2]?.startsWith("S") ? status.submodules : status.changed).push(path);
         break;
       }
@@ -206,13 +214,10 @@ function parseStatus(output: string): CheckoutStatus {
   return status;
 }
 
-const LIKELY_SECRET =
-  /(^|\/)(\.env[^/]*|id_[^/]*|[^/]*(secret|credential)[^/]*|[^/]*\.(pem|key))$/i;
-
 const firstPaths = (paths: ReadonlyArray<string>) =>
   [
-    ...paths.filter((path) => LIKELY_SECRET.test(path)),
-    ...paths.filter((path) => !LIKELY_SECRET.test(path)),
+    ...paths.filter((path) => isLikelySecret(path)),
+    ...paths.filter((path) => !isLikelySecret(path)),
   ].slice(0, BOAT_LOCAL_WORK_MAX_PATHS);
 
 /** Git's own reason, which can follow warnings and come before the line that only says it failed. */
@@ -311,7 +316,9 @@ const make = Effect.gen(function* () {
         find(cwd, ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]),
         find(cwd, ["rev-parse", "--show-toplevel"]),
       ]);
-      if (commit === null) return yield* failed({ reason: "no-commit-on-github" });
+      if (commit === null) {
+        return yield* failed({ reason: "no-commit-on-github", githubBranch: null });
+      }
       return { branch, commit, checkout };
     }
     const ref = `refs/heads/${baseRef}`;
@@ -360,9 +367,36 @@ const make = Effect.gen(function* () {
       .filter((line) => line !== "");
     const parents = lines.flatMap((line) => (line.startsWith("-") ? [line.slice(1)] : []));
     const count = lines.length - parents.length;
-    if (count > 0 && parents.length === 0) return yield* failed({ reason: "no-commit-on-github" });
+    if (count > 0 && parents.length === 0) {
+      return yield* failed({ reason: "no-commit-on-github", githubBranch: null });
+    }
     return { count, parents: count === 0 ? [commit] : parents };
   });
+
+  /**
+   * The base's branch on GitHub, as of the last fetch. Null if there is none. A checkout that fetches
+   * no branches, such as a bare clone, cannot tell, so it names the branch that GitHub should have.
+   */
+  const findGitHubBranch = Effect.fnUntraced(function* (
+    cwd: string,
+    remotes: ReadonlyArray<string>,
+    branch: string | null,
+  ) {
+    if (branch === null) return null;
+    const refs = remotes.map((remote) => `refs/remotes/${remote}/${branch}`);
+    const found = yield* find(cwd, ["for-each-ref", "--format=%(refname)", ...refs]);
+    // The pattern also matches `<ref>/...`.
+    if (found?.split("\n").some((ref) => refs.includes(ref))) return branch;
+    const all = remotes.map((remote) => `refs/remotes/${remote}`);
+    const anyRef = yield* find(cwd, ["for-each-ref", "--count=1", "--format=%(refname)", ...all]);
+    return anyRef === null ? branch : null;
+  });
+
+  /** Lets a refusal say what the message can start from without local work. */
+  const namesGitHubBranch = (githubBranch: string | null) =>
+    Effect.mapError(({ failure }: BoatThreadSendError) =>
+      failed("githubBranch" in failure ? { ...failure, githubBranch } : failure),
+    );
 
   const inspect = Effect.fn("BoatLocalWork.inspect")(function* ({
     projectId,
@@ -374,20 +408,22 @@ const make = Effect.gen(function* () {
     if (base === null) {
       const remote = remotes.find((name) => baseRef?.startsWith(`${name}/`));
       const branch = remote === undefined ? baseRef : baseRef!.slice(remote.length + 1);
-      return { base, branch, folder, status: NO_STATUS };
+      return { base, branch, folder, githubBranch: null, status: NO_STATUS };
     }
+    const githubBranch = yield* findGitHubBranch(cwd, remotes, base.branch);
     const [commits, status] = yield* Effect.all(
       [readCommits(cwd, base.commit, remotes), readStatus(base.checkout, folder)],
       { concurrency: 2 },
-    );
-    return { base, branch: base.branch, commits, cwd, folder, remotes, status };
+    ).pipe(namesGitHubBranch(githubBranch));
+    return { base, branch: base.branch, commits, cwd, folder, githubBranch, remotes, status };
   });
 
   const describe = (
     found: Effect.Success<ReturnType<typeof inspect>>,
     sent?: { readonly hasUncommitted: boolean; readonly lfsPaths: ReadonlyArray<string> },
   ): BoatLocalWork => {
-    const { changed, ignoredFiles, nestedRepositories, submodules, untracked } = found.status;
+    const { changed, conflicts, ignoredFiles, nestedRepositories, submodules, untracked } =
+      found.status;
     const goesAlong = sent?.hasUncommitted ?? true;
     return {
       commits: found.base === null ? 0 : found.commits.count,
@@ -395,6 +431,8 @@ const make = Effect.gen(function* () {
       changedFiles: goesAlong ? changed.length : 0,
       untrackedFiles: goesAlong ? untracked.length : 0,
       untrackedPaths: goesAlong ? firstPaths(untracked) : [],
+      conflictedFiles: conflicts,
+      githubBranch: found.githubBranch,
       leftBehind: {
         ignoredFiles: ignoredFiles.length,
         ignoredPaths: firstPaths(ignoredFiles),
@@ -436,6 +474,8 @@ const make = Effect.gen(function* () {
       reason: "local-work-too-large",
       bytes,
       maxBytes: MAX_BUNDLE_BYTES,
+      hasUncommitted: true,
+      githubBranch: null,
     });
   });
 
@@ -501,6 +541,11 @@ const make = Effect.gen(function* () {
         checkout,
         [
           ...readsFiles(store),
+          // Only the bundle has to be small, and Git compresses the files again for it.
+          "-c",
+          "core.looseCompression=0",
+          "-c",
+          "pack.compression=0",
           "add",
           "--all",
           ...(sparse ? ["--sparse"] : []),
@@ -550,16 +595,21 @@ const make = Effect.gen(function* () {
     return paths ?? [];
   });
 
-  const pack: LocalWork["Service"]["pack"] = Effect.fn("BoatLocalWork.pack")(function* (input) {
-    const found = yield* inspect(input);
+  const packFound = Effect.fn("BoatLocalWork.packFound")(function* (
+    found: Effect.Success<ReturnType<typeof inspect>>,
+    includeUncommitted: boolean,
+  ): Effect.fn.Return<PackedLocalWork, BoatThreadSendError, Scope.Scope> {
     const { base, branch, folder, status } = found;
     const bundlePath = path.join(folder, "bundle");
     if (base === null) return { sent: describe(found), branch, start: null, bundlePath };
+    if (includeUncommitted && status.conflicts > 0) {
+      return yield* failed({ reason: "local-work-conflicts" });
+    }
     const { commits, cwd, remotes } = found;
     const files = [...status.changed, ...status.untracked];
     const store = yield* makeStore(cwd, folder);
     let uncommitted: string | null = null;
-    if (input.includeUncommitted && base.checkout !== null && files.length > 0) {
+    if (includeUncommitted && base.checkout !== null && files.length > 0) {
       yield* requireSize(base.checkout, files);
       uncommitted = yield* snapshot(store, base.checkout, base.commit, status.nestedRepositories);
     }
@@ -575,7 +625,16 @@ const make = Effect.gen(function* () {
       ]);
       yield* execute(
         store,
-        [`--git-dir=${store}`, "bundle", "create", "--quiet", bundlePath, "--stdin"],
+        [
+          `--git-dir=${store}`,
+          "-c",
+          "pack.compression=1",
+          "bundle",
+          "create",
+          "--quiet",
+          bundlePath,
+          "--stdin",
+        ],
         { stdin: `${BUNDLE_REF}\n${onGitHub}` },
       );
       const bytes = yield* fs.stat(bundlePath).pipe(
@@ -587,6 +646,8 @@ const make = Effect.gen(function* () {
           reason: "local-work-too-large",
           bytes,
           maxBytes: MAX_BUNDLE_BYTES,
+          hasUncommitted: uncommitted !== null,
+          githubBranch: null,
         });
       }
       lfsPaths = yield* readLfsPaths(store, commits.parents, head);
@@ -610,6 +671,13 @@ const make = Effect.gen(function* () {
           : null,
       bundlePath,
     };
+  });
+
+  const pack: LocalWork["Service"]["pack"] = Effect.fn("BoatLocalWork.pack")(function* (input) {
+    const found = yield* inspect(input);
+    return yield* packFound(found, input.includeUncommitted).pipe(
+      namesGitHubBranch(found.githubBranch),
+    );
   });
 
   return LocalWork.of({

@@ -151,25 +151,36 @@ const apply = ({ hash, files, keeps }) => {
 };
 
 /**
- * Lists the MCP servers in T3 Code's settings here that the source brought. `sum` stands for the
- * settings of the last hand-over that finished, and null for none.
+ * Lists the MCP servers that the source brought into T3 Code's settings here, by name. Each has the
+ * sums of the versions that T3 Code wrote or was about to write, so a server is the source's only as
+ * long as it looks like one of them. `sum` stands for the settings of the last change that finished,
+ * and `id` for the last change that began.
  */
-const keepSettings = ({ sum, onVm, servers }) => {
+const keepSettings = ({ step, id, sum, onVm, servers }) => {
   const saved = JSON.parse(readFile(settingsFile) ?? "null");
+  if (step === "ask") return { isCurrent: (saved === null ? null : saved.sum) === sum };
   const save = (next) => write(settingsFile, JSON.stringify(next), 0o600);
-  // Asks whether these settings are there.
-  if (servers === undefined) return { isCurrent: (saved === null ? null : saved.sum) === sum };
-  // After a change.
-  if (onVm === undefined) {
-    if (sum === null) NodeFS.rmSync(settingsFile, { force: true });
-    else save({ sum, servers });
-    return {};
+  if (step === "begin") {
+    const known = new Map(Object.entries(saved?.servers ?? {}));
+    const fromSource = onVm.map(
+      ([name, looks]) => known.get(name)?.includes(sumOf(looks)) ?? false,
+    );
+    const foreign = new Set(onVm.filter((_, index) => !fromSource[index]).map(([name]) => name));
+    for (const [name, looks] of servers) {
+      if (foreign.has(name)) continue;
+      known.set(name, [...new Set([...(known.get(name) ?? []), sumOf(looks)])]);
+    }
+    save({ id, sum: "", servers: Object.fromEntries(known) });
+    return { fromSource };
   }
-  // Before a change. A new server with the name of one that somebody put here is not listed.
-  const known = saved?.servers ?? [];
-  const added = servers.filter((name) => !known.includes(name) && !onVm.includes(name));
-  save({ sum: "", servers: [...known, ...added] });
-  return { fromSource: onVm.map((name) => known.includes(name)) };
+  // A command of an older change can arrive after the next one began.
+  if (saved?.id !== id) return {};
+  if (sum === null) NodeFS.rmSync(settingsFile, { force: true });
+  else {
+    const written = servers.map(([name, looks]) => [name, [sumOf(looks)]]);
+    save({ id, sum, servers: Object.fromEntries(written) });
+  }
+  return {};
 };
 
 const readInput = () =>

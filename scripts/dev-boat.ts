@@ -143,11 +143,7 @@ const prepareTemplate = Effect.fn("devBoat.prepareTemplate")(function* (input: {
   yield* write(".boat-fake/boot", fakeVmBoot(input.webUrl), 0o755);
   yield* write(".local/bin/t3", fakeVmCommands(node, entry)["fake-t3"], 0o755);
   yield* write(".ascii/host", FAKE_VM_HOST, 0o755);
-  yield* write(
-    ".t3/service.env",
-    `${FAKE_VM_SERVICE_ENV}${input.serviceEnv}`,
-    0o600,
-  );
+  yield* write(".t3/service.env", `${FAKE_VM_SERVICE_ENV}${input.serviceEnv}`, 0o600);
   yield* write(".t3/userdata/settings.json", yield* encodeJson(REPLAY_ONLY_SETTINGS), 0o600);
   yield* call("PATCH", `/sandboxes/${template.id}`, {
     labels: { ...template.labels, ...labels },
@@ -320,9 +316,7 @@ const command = Command.make(
       Flag.withDefault(serverPackage.version),
     ),
     withoutTemplate: Flag.Boolean("without-template").pipe(
-      Flag.withDescription(
-        "Start without a template, to set one up in Settings > Cloud.",
-      ),
+      Flag.withDescription("Start without a template, to set one up in Settings > Cloud."),
       Flag.withDefault(false),
     ),
   },

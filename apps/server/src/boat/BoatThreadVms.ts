@@ -1,4 +1,4 @@
-import { EnvironmentId, type ProjectId } from "@t3tools/contracts/baseSchemas";
+import { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
 import {
   BoatThreadVmError,
   type BoatPairThreadVmInput,
@@ -32,6 +32,7 @@ import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
+import * as Digest from "effect/crypto/Digest";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as HttpClient from "effect/http/HttpClient";
 
@@ -46,8 +47,12 @@ import * as BoatApi from "./BoatApi.ts";
 import { BOAT_LABEL, boatServerVersion, extraLabels } from "./boatLabels.ts";
 import * as BoatTemplateVm from "./BoatTemplateVm.ts";
 import { decodeThreadVmRecord, THREAD_VM_RECORD_FILE } from "./ThreadVmRecord.ts";
-import { encodeThreadVmRequest, THREAD_VM_REQUEST_VARIABLE } from "./ThreadVmRequest.ts";
-import { connect, handOverSettings } from "./VmClient.ts";
+import {
+  encodeThreadVmRequest,
+  THREAD_VM_REQUEST_VARIABLE,
+  threadVmProjectVariable,
+} from "./ThreadVmRequest.ts";
+import { connect, noAnswer } from "./VmClient.ts";
 
 /** Covers a VM whose T3 Code never comes up. The server on a VM moves it on while there is work. */
 const DEFAULT_AUTO_STOP = Duration.hours(1);
@@ -79,7 +84,6 @@ const ACCEPTS_COMMANDS: ReadonlySet<string> = new Set(["ready", "idle", "running
 const PAIRING_TTL = "1m";
 /** For a VM that woke and gets newer settings. */
 const SETTINGS_SESSION_MINUTES = 5;
-const SETTINGS_LIMIT = "2 minutes";
 const REVOKE_TIMEOUT = "20 seconds";
 
 const T3 = 'PATH="$HOME/.local/bin:$PATH" t3';
@@ -269,6 +273,9 @@ const make = Effect.gen(function* () {
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const http = yield* HttpClient.HttpClient;
+  const digest = yield* Digest.Digest;
+  const projectVariable = (projectId: ProjectId) =>
+    threadVmProjectVariable(projectId).pipe(Effect.provideService(Digest.Digest, digest));
   const scope = yield* Scope.Scope;
   const locks = yield* KeyedLock.make<EnvironmentId>();
   const labels = yield* extraLabels;
@@ -401,7 +408,10 @@ const make = Effect.gen(function* () {
     const newVm = {
       sourceId: template.sandboxId,
       idempotencyKey: input.environmentId,
-      env: { [THREAD_VM_REQUEST_VARIABLE]: request },
+      env: {
+        [THREAD_VM_REQUEST_VARIABLE]: request,
+        [yield* projectVariable(project.id)]: "1",
+      },
       labels: {
         ...labels,
         [BOAT_LABEL.role]: "thread",
@@ -474,8 +484,8 @@ const make = Effect.gen(function* () {
   }
 
   /**
-   * Resumes the VM once if it is stopped, and waits until it runs commands. Undefined when a stop
-   * began since `endStop`.
+   * Resumes the VM once if it is stopped, and waits until it runs commands. Says whether it did, and
+   * is undefined when a stop began since `endStop`.
    */
   const awaitRunning = Effect.fn("BoatThreadVms.awaitRunning")(function* (
     { sandboxId, existed, repairs }: VmToReach,
@@ -488,7 +498,7 @@ const make = Effect.gen(function* () {
       if (Option.isSome(answer)) {
         const { state, url } = answer.value;
         const address = url === null ? null : portAddress(url, DEFAULT_PORT);
-        if (ACCEPTS_COMMANDS.has(state) && address !== null) return address;
+        if (ACCEPTS_COMMANDS.has(state) && address !== null) return { address, hasResumed };
         if (isStopping(answer.value) && resumedAt === undefined) return undefined;
         const now = yield* Clock.currentTimeMillis;
         const isSettled = resumedAt === undefined || now - resumedAt >= RESUME_GRACE_MS;
@@ -541,8 +551,9 @@ const make = Effect.gen(function* () {
   const boot = Effect.fn("BoatThreadVms.boot")(
     function* (vm: VmToReach, resumedAt: number | undefined) {
       const { sandboxId, environmentId } = vm;
-      const address = yield* awaitRunning(vm, resumedAt);
-      if (address === undefined) return undefined;
+      const running = yield* awaitRunning(vm, resumedAt);
+      if (running === undefined) return undefined;
+      const { address, hasResumed } = running;
       let earlier = vm.existed
         ? yield* readRecord(sandboxId, environmentId)
         : Option.some(undefined);
@@ -570,12 +581,16 @@ const make = Effect.gen(function* () {
         }
         yield* Effect.sleep(POLL_INTERVAL);
       }
-      return { sandboxId, environmentId, address, earlier: earlier.value };
+      const woke = hasResumed || resumedAt !== undefined;
+      return { sandboxId, environmentId, address, woke, earlier: earlier.value };
     },
     Effect.timeoutOrElse({ duration: BOOT_LIMIT, orElse: () => Effect.fail(failed("timed-out")) }),
   );
 
-  /** Wakes the VM if it sleeps, and waits until T3 Code on it answers. */
+  /**
+   * Wakes the VM if it sleeps, and waits until T3 Code on it answers. `woke` says whether it slept
+   * or stopped at any time since the call.
+   */
   const reach = Effect.fn("BoatThreadVms.reach")(function* (vm: VmToReach) {
     const resumedAt = vm.existed ? yield* endStop(vm.sandboxId) : undefined;
     const booted = yield* boot(vm, resumedAt);
@@ -738,39 +753,26 @@ const make = Effect.gen(function* () {
     );
 
   /** Brings a VM that woke up to date, or takes back what it has when no server is the source. */
-  const refreshAgentFiles = Effect.fn("BoatThreadVms.refreshAgentFiles")(
-    function* (vm: ReachedVm) {
-      const { sandboxId, environmentId, earlier } = vm;
-      yield* agentFiles.handOver({ sandboxId, environmentId, isNew: false });
-      if (earlier?.workspacePath == null) return;
-      const settings = yield* agentFiles.settingsFor(earlier.projectId);
-      const hasSettings =
-        settings === null ||
-        (yield* Effect.gen(function* () {
-          // Most wakes end here, without a sign-in.
-          if (yield* settings.isOnVm(sandboxId)) return true;
-          const session = yield* signInTo(vm, {
-            ttlMinutes: SETTINGS_SESSION_MINUTES,
-            branch: null,
-            changesSettings: true,
-          });
-          return yield* handOverSettings(yield* connect(session), sandboxId, settings);
-        }).pipe(
-          Effect.scoped,
-          Effect.timeout(SETTINGS_LIMIT),
-          Effect.catchCause((cause) =>
-            Effect.logWarning("A cloud VM's settings are not up to date", {
-              sandboxId,
-              cause,
-            }).pipe(Effect.as(false)),
-          ),
-        ));
-      yield* agentFiles.noteMissing(environmentId, {
-        settings: !hasSettings && settings?.takesBack === false,
-      });
-    },
-    Effect.ignore({ log: true }),
-  );
+  const refreshAgentFiles = Effect.fn("BoatThreadVms.refreshAgentFiles")(function* (
+    vm: ReachedVm,
+    variables: BoatApi.BoatSandbox["variables"],
+  ) {
+    const { sandboxId, environmentId, earlier } = vm;
+    yield* agentFiles.handOver({ sandboxId, environmentId, isNew: false });
+    // Without its record a VM gets nothing new, but what it has still has to go when the user says so.
+    const projectId = earlier?.projectId ?? ProjectId.make("unknown");
+    yield* agentFiles.handOverSettings({
+      sandboxId,
+      environmentId,
+      projectId,
+      isProjectConfirmed: variables?.includes(yield* projectVariable(projectId)) === true,
+      connect: signInTo(vm, {
+        ttlMinutes: SETTINGS_SESSION_MINUTES,
+        branch: null,
+        changesSettings: true,
+      }).pipe(Effect.flatMap(connect), Effect.catchDefect(noAnswer)),
+    });
+  });
 
   /** Runs `use` with the VM awake and nothing else working on it. */
   const withVm = <A, E>(
@@ -789,8 +791,8 @@ const make = Effect.gen(function* () {
           existed: true,
           repairs,
         });
-        if (powerOf(sandbox) !== "awake") {
-          yield* refreshAgentFiles(reached).pipe(Effect.forkIn(scope));
+        if (reached.woke || powerOf(sandbox) !== "awake") {
+          yield* refreshAgentFiles(reached, sandbox.variables).pipe(Effect.forkIn(scope));
         }
         return yield* use(reached);
       }),

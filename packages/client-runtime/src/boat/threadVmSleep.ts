@@ -17,7 +17,7 @@ import {
   SleepingMachines,
 } from "../connection/machineSleep.ts";
 import * as EnvironmentRegistry from "../connection/registry.ts";
-import { getInitialServerConfig, request } from "../rpc/client.ts";
+import { getInitialServerConfig, request, subscribe } from "../rpc/client.ts";
 import * as EnvironmentSessions from "../state/environmentSessions.ts";
 import { runEnvironmentRpcCommand } from "../state/runtime.ts";
 import { isThreadMachine } from "./threadMachines.ts";
@@ -26,6 +26,8 @@ import { threadVmErrorText } from "./threadSends.ts";
 /** How long a page that just opened gives the user's own machines to connect. */
 const HOSTS_TIMEOUT = "5 seconds";
 const READ_TIMEOUT = "20 seconds";
+/** A wake does not wait longer to find the machine that it would better go through. */
+const SOURCE_TIMEOUT = "3 seconds";
 
 const isThreadVmError = Schema.is(BoatThreadVmError);
 
@@ -102,6 +104,34 @@ export const layer = (visible: Stream.Stream<boolean>) =>
         return able.flat();
       });
 
+      /** The machine that this one takes for the source of what cloud agents get, if it knows. */
+      const sourceAsSeenBy = (host: EnvironmentId) =>
+        registry.runStream(host, subscribe(WS_METHODS.boatSubscribe, {})).pipe(
+          Stream.filter(({ template }) => template.status !== "checking"),
+          Stream.runHead,
+          Effect.map(
+            Option.map(({ template }) =>
+              template.status === "ready" ? template.agentSource : undefined,
+            ),
+          ),
+          Effect.timeout(SOURCE_TIMEOUT),
+          Effect.exit,
+          Effect.map((answer) =>
+            Exit.isSuccess(answer) ? Option.getOrUndefined(answer.value) : undefined,
+          ),
+        );
+
+      /** The source first, because only a wake through it brings the VM up to date. */
+      const hostsToWakeWith = Effect.gen(function* () {
+        const able = yield* hosts;
+        if (able.length < 2) return able;
+        const sources = yield* Effect.forEach(able, sourceAsSeenBy, { concurrency: "unbounded" });
+        return [
+          ...able.filter((host) => sources.includes(host)),
+          ...able.filter((host) => !sources.includes(host)),
+        ];
+      });
+
       return SleepingMachines.of({
         canSleep: isThreadMachine,
         visible,
@@ -134,7 +164,7 @@ export const layer = (visible: Stream.Stream<boolean>) =>
         }),
         wake: Effect.fn("ThreadVmSleep.wake")(function* (environmentId) {
           let failure: MachineSleepError | null = null;
-          for (const host of yield* hosts) {
+          for (const host of yield* hostsToWakeWith) {
             const result = yield* runEnvironmentRpcCommand(host, WS_METHODS.boatWakeThreadVm, {
               environmentId,
             }).pipe(
