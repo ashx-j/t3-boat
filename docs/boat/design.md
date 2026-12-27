@@ -1019,6 +1019,8 @@ Proposed:
   the VM names it, and says that nobody checked the work.
 - After that the line names the branch, on the client that made it, until newer work arrives. T3 does not
   look whether the user pushed or deleted it, so the panel can always make it again.
+- When the VM's own branch has nothing new, but work of an earlier one is at home, the panel offers that.
+  It cannot tell whether this is what it lists as left on the VM, so its text claims neither.
 - When only the VM has the work, the line offers to wake it instead. A failed VM can lose work on a wake,
   so there the notice above the message box offers the restart. When the VM is gone, the line says what
   was only there.

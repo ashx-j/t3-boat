@@ -39,8 +39,8 @@ export type ThreadWorkAction = "branch" | "wake" | "lost";
 
 export function threadWorkAction({ disk, work }: BoatThreadCopy): ThreadWorkAction | null {
   if (work === null || (work.state === "none" && namedLeftOut(work).length === 0)) return null;
-  if (work.state === "none") return disk === "kept" ? "wake" : "lost";
   if (work.savedAt !== null) return "branch";
+  if (work.state === "none") return disk === "kept" ? "wake" : "lost";
   if (disk !== "kept") return "lost";
   return work.state === "saved" || work.state === "coming" ? "branch" : "wake";
 }
@@ -133,6 +133,12 @@ export function olderWorkText(
   resolve: M = mSource,
 ): string | null {
   if (work === null || work.savedAt === null) return null;
+  // The VM's branch has nothing new, and an earlier one is at home. It can be what is left out.
+  if (work.state === "none") {
+    return resolve(
+      msg`This is from ${{ time }}. It can have what is listed here, or an earlier version of it.`,
+    );
+  }
   const isTooLarge = work.state === "too-large";
   // Boat answers nothing about a VM that is gone, which says nothing about its work.
   const mayBeOlder =

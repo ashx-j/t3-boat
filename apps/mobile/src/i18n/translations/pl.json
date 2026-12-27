@@ -4291,6 +4291,7 @@
   "989d9504a9e9c263": "W Boat działa zbyt wiele sandboxów.",
   "a1e941454af8243b": "Nie można jej stąd wybudzić, bo żadna maszyna z kluczem API Boat nie jest połączona.",
   "acc9d8bc355a1f64": ["Ignorowane przez Git: ", ["paths"]],
+  "38130c72266ac304": ["To wersja z ", ["time"], ". Może zawierać to, co jest tu wymienione, albo wcześniejszą wersję."],
   "8767a291226c02ba": ["To wersja z ", ["time"], " i może nie być najnowsza."],
   "c211ce788f72d5f1": ["To wersja z ", ["time"], ". Nowszą pracę ma tylko maszyna Cloud."],
   "59c53e1db3b195f4": ["To wersja z ", ["time"], ". Maszyna Cloud może mieć nowszą pracę."],

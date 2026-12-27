@@ -3974,6 +3974,7 @@
   "989d9504a9e9c263": "Too many sandboxes are running in Boat.",
   "a1e941454af8243b": "It cannot be woken from here, because no machine with a Boat API key is connected.",
   "acc9d8bc355a1f64": ["Ignored by Git: ", ["paths"]],
+  "38130c72266ac304": ["This is from ", ["time"], ". It can have what is listed here, or an earlier version of it."],
   "8767a291226c02ba": ["This is from ", ["time"], " and may not be the newest work."],
   "c211ce788f72d5f1": ["This is from ", ["time"], ". Only the cloud machine has newer work."],
   "59c53e1db3b195f4": ["This is from ", ["time"], ". The cloud machine may have newer work."],

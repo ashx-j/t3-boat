@@ -3984,6 +3984,7 @@
   "989d9504a9e9c263": "Trop de sandbox sont en cours d’exécution dans Boat.",
   "a1e941454af8243b": "Impossible de la réveiller d’ici, car aucune machine avec une clé API Boat n’est connectée.",
   "acc9d8bc355a1f64": ["Ignoré par Git : ", ["paths"]],
+  "38130c72266ac304": ["Cette version date du ", ["time"], ". Elle peut contenir ce qui est listé ici, ou une version antérieure."],
   "8767a291226c02ba": ["Cette version date du ", ["time"], " et n’est peut-être pas la plus récente."],
   "c211ce788f72d5f1": ["Cette version date du ", ["time"], ". Seule la machine Cloud a du travail plus récent."],
   "59c53e1db3b195f4": ["Cette version date du ", ["time"], ". La machine Cloud a peut-être du travail plus récent."],

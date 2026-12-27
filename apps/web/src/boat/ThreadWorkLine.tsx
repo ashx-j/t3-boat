@@ -370,7 +370,13 @@ function LeftOut({ copy, work }: { readonly copy: BoatThreadCopy; readonly work:
   return (
     <section className="flex flex-col gap-1.5 text-sm">
       <h3 className="font-medium text-muted-foreground text-xs">
-        {copy.disk === "kept" ? (
+        {work.savedAt !== null && work.state === "none" ? (
+          copy.disk === "kept" ? (
+            <T>On the cloud machine</T>
+          ) : (
+            <T>Was on the cloud machine</T>
+          )
+        ) : copy.disk === "kept" ? (
           <T>Stays on the cloud machine</T>
         ) : (
           <T>Was only on the cloud machine</T>
@@ -435,7 +441,7 @@ function CreatedBranch(props: { readonly branch: ThreadBranch; readonly isComple
       <p className="truncate text-muted-foreground text-xs">{branch.place}</p>
       {isComplete ? null : (
         <p className="text-warning-foreground text-xs">
-          <T>This branch lacks the newest work.</T>
+          <T>This branch may lack newer work.</T>
         </p>
       )}
     </div>

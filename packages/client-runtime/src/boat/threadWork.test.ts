@@ -63,6 +63,12 @@ describe("the work of a cloud thread that GitHub lacks", () => {
       action: "wake",
       gone: "lost",
     },
+    {
+      given: "nothing new on its branch, and an earlier one here",
+      change: { state: "none", leftOut: [stash] },
+      action: "branch",
+      gone: "branch",
+    },
     { given: "all of it here", change: {}, action: "branch", gone: "branch" },
     {
       given: "it on its way",
