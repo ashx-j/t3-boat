@@ -86,6 +86,12 @@ describe("RPC authorization scopes", () => {
     }
   });
 
+  it("keeps the names of a checkout's files behind the grant to see files", () => {
+    for (const method of [WS_METHODS.projectsListIgnoredFiles, WS_METHODS.boatReadLocalWork]) {
+      expect(requiredScopeForRpcMethod(method)).toBe(AuthFilesystemReadScope);
+    }
+  });
+
   it("still lets readers load settings the way installed Swift clients ask", () => {
     expect(requiredScopeForRpcMethod("server.getSettings")).toBe(AuthOrchestrationReadScope);
   });
@@ -533,6 +539,11 @@ describe("settings mutation authorization", () => {
         ).toMatchObject({ requiredPermission: AuthProvidersManageScope });
         expect(
           yield* client[WS_METHODS.serverUpdateSettings]({
+            patch: { boat: { apiKey: "boat_other" } },
+          }).pipe(Effect.flip),
+        ).toMatchObject({ requiredPermission: AuthProvidersManageScope });
+        expect(
+          yield* client[WS_METHODS.serverUpdateSettings]({
             patch: {},
             providerInstanceMutation,
           }).pipe(Effect.flip),
@@ -626,6 +637,7 @@ describe("settings mutation authorization", () => {
         { defaultProjectScripts: scripts },
         { projectScriptOverrides: { [projectId]: scripts } },
         { projectSettingsOverrides: { [projectId]: { defaultProjectScripts: scripts } } },
+        { boat: { setupCommands: "apt-get install -y ripgrep" } },
       ];
 
       const settingsOnly = yield* update([AuthSettingsWriteScope]);

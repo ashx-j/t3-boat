@@ -37,12 +37,13 @@ import { boatEnvironment, refreshBoatAccount } from "../../state/boat";
 import type { EnvironmentPresentation } from "../../state/environments";
 import { useEnvironmentQuery } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
-import { useEnvironmentScope } from "../../state/session";
+import { useEnvironmentScope, useEnvironmentScopeDenied } from "../../state/session";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { CommandBlock } from "../CommandBlock";
 import {
   AlertDialog,
   AlertDialogClose,
+  AlertDialogDescription,
   AlertDialogFooter,
   AlertDialogHeader,
   AlertDialogPopup,
@@ -434,17 +435,19 @@ function BoatKeyRow({
   readonly environment: EnvironmentPresentation;
   readonly saved: SettingsSecretValue;
 }) {
-  const { environmentId, serverConfig } = environment;
+  const { environmentId, label, serverConfig } = environment;
   const gt = useGT();
   const m = useMessages();
   const inputId = useId();
-  const canWrite = useEnvironmentScope(environmentId, AuthSettingsWriteScope);
-  const canUseReferences = useEnvironmentScope(environmentId, AuthProvidersManageScope);
+  const canWriteSettings = useEnvironmentScope(environmentId, AuthSettingsWriteScope);
+  const canManageProviders = useEnvironmentScope(environmentId, AuthProvidersManageScope);
+  const canWrite = canWriteSettings && canManageProviders;
+  const isDenied = useEnvironmentScopeDenied(environmentId, AuthProvidersManageScope);
   const checkKey = useAtomCommand(boatEnvironment.checkKey, { reportFailure: false });
   const updateSettings = useAtomCommand(serverEnvironment.updateSettings, {
     reportFailure: false,
   });
-  const sources = canUseReferences ? settingSecretSources(serverConfig, saved, m) : [];
+  const sources = canWrite ? settingSecretSources(serverConfig, saved, m) : [];
   const savedReference = isSecretReference(saved) ? saved : null;
   const [replacing, setReplacing] = useState(false);
   const [removing, setRemoving] = useState(false);
@@ -465,6 +468,9 @@ function BoatKeyRow({
     draft.trim() !== "" && apiKey === undefined
       ? (source?.invalidReferenceMessage ?? gt`A Boat API key starts with boat_.`)
       : null;
+  const lacksPermission = isDenied
+    ? gt`This connection lacks permission to change this on ${{ machine: label }}.`
+    : undefined;
   const saveFailed = gt`Couldn’t save this change. Check your connection and try again.`;
 
   const write = async (value: SettingsSecretValue) => {
@@ -503,6 +509,7 @@ function BoatKeyRow({
     <SettingsRow
       serverScoped
       managedPaths={BOAT_KEY_PATHS}
+      managed={lacksPermission}
       title={editing ? <label htmlFor={inputId}>{gt`API key`}</label> : gt`API key`}
       status={
         error !== null ? (
@@ -510,7 +517,7 @@ function BoatKeyRow({
             {error}
           </span>
         ) : (
-          invalidDraft
+          (invalidDraft ?? lacksPermission)
         )
       }
       control={
@@ -614,6 +621,9 @@ function BoatKeyRow({
         <AlertDialogPopup>
           <AlertDialogHeader>
             <AlertDialogTitle>{gt`Remove the ${{ company: "Boat" }} key?`}</AlertDialogTitle>
+            <AlertDialogDescription>
+              {gt`Replace the secrets of your MCP servers if you no longer trust a cloud thread.`}
+            </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogClose render={<Button variant="outline" />}>

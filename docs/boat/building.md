@@ -56,8 +56,8 @@ git push origin v0.1.18-boat.1.rc.1
 
 - The number before `-boat` is the version in `apps/server/package.json`. Never reuse a version. A
   machine that has it installed does not download it again.
-- `-boat.N` publishes a full release, and always-on servers of this fork then download it by
-  themselves. `-boat.N.rc.M` publishes a pre-release, which only a named version installs.
+- `-boat.N` publishes a full release, which servers of this fork install once the user updates.
+  `-boat.N.rc.M` publishes a pre-release, which only a named version installs.
 - Once the workflow file is on `main`, `gh workflow run boat-release.yml` with `--repo`, `--ref`
   and `-f version=` also starts it. It then makes the tag and always publishes a pre-release.
 

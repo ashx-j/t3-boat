@@ -116,6 +116,14 @@ const withoutCommandDetails = (template: BoatTemplate): BoatTemplate => {
     : template;
 };
 
+/**
+ * A VM can give itself T3's labels but no variable, so only both together make a template. The label
+ * is needed too, because a fork that the user makes by hand inherits the variables.
+ */
+export const TEMPLATE_VARIABLE = "T3_BOAT_TEMPLATE";
+const isMarked = ({ variables }: Pick<BoatApi.BoatSandbox, "variables">) =>
+  variables?.includes(TEMPLATE_VARIABLE) === true;
+
 const fromBoat = (error: BoatApi.BoatApiError) =>
   new BoatThreadVmError({ failure: { reason: "boat", problem: BoatApi.boatProblem(error) } });
 
@@ -190,6 +198,8 @@ export class BoatTemplateVm extends Context.Service<
     readonly setAgentSource: (
       input: BoatSetAgentSourceInput,
     ) => Effect.Effect<void, BoatThreadVmError>;
+    /** For a user who removed the Boat key. Boat cannot be asked then, so the label stays. */
+    readonly endAgentSource: Effect.Effect<void>;
   }
 >()("t3/boat/BoatTemplateVm") {}
 
@@ -234,6 +244,10 @@ const make = Effect.gen(function* () {
     again: false,
   });
 
+  /** Whether this server may fork it. A template from before the variable needs a new setup. */
+  const isCurrent = (template: Pick<BoatApi.BoatSandbox, "labels" | "variables">) =>
+    isMarked(template) && template.labels[BOAT_LABEL.version] === version;
+
   /**
    * Boat's list, newest first, of the finished templates and of this server's unfinished ones. A
    * template with a label of someone else belongs to a server with other `T3_BOAT_LABELS`, and one
@@ -255,7 +269,7 @@ const make = Effect.gen(function* () {
       return {
         finished,
         /** The one to fork, or else the one to update. */
-        newest: usable.find(({ labels }) => labels[BOAT_LABEL.version] === version) ?? usable[0],
+        newest: usable.find(isCurrent) ?? usable.find(isMarked) ?? usable[0],
         unfinished: ours.filter(({ labels }) => labels[BOAT_LABEL.building] === environmentId),
       };
     }),
@@ -266,6 +280,12 @@ const make = Effect.gen(function* () {
     Effect.sync(() => {
       lastSource = source ?? (lastSource === null ? null : "ended");
     });
+
+  /** Call it in a `sourceTurn`. */
+  const withdrawConsent = Effect.andThen(
+    consent.withdraw,
+    Effect.suspend(() => (lastSource === environmentId ? rememberSource(null) : Effect.void)),
+  );
 
   /** The source that counts, and why this server no longer is it. Call it in a `sourceTurn`. */
   const confirmedSource = Effect.fn("BoatTemplateVm.confirmedSource")(function* (
@@ -289,10 +309,9 @@ const make = Effect.gen(function* () {
 
   /** Call it in a `sourceTurn` too. */
   const describe = Effect.fn("BoatTemplateVm.describe")(function* (
-    template: Pick<BoatApi.BoatSandbox, "labels"> | undefined,
+    template: Pick<BoatApi.BoatSandbox, "labels" | "variables"> | undefined,
   ): Effect.fn.Return<BoatTemplate> {
     if (template === undefined) return { status: "missing" };
-    const templateVersion = template.labels[BOAT_LABEL.version] ?? "";
     const { label } = yield* readCommands;
     const setupCommandsChanged = setupCommandsDiffer({
       environmentId,
@@ -301,8 +320,8 @@ const make = Effect.gen(function* () {
     });
     return {
       status: "ready",
-      version: templateVersion,
-      outdated: templateVersion !== version,
+      version: template.labels[BOAT_LABEL.version] ?? "",
+      outdated: !isCurrent(template),
       ...(setupCommandsChanged ? { setupCommandsChanged } : {}),
       ...withSource(yield* confirmedSource(template)),
     };
@@ -494,7 +513,7 @@ const make = Effect.gen(function* () {
         : sourceLabels(agentSource.source, sourceIdOf(newest))),
     };
     yield* boat.updateSandbox({ sandboxId, labels });
-    return yield* describe({ labels });
+    return yield* describe({ labels, variables: [TEMPLATE_VARIABLE] });
   });
 
   const installAndSave = Effect.fn("BoatTemplateVm.installAndSave")(
@@ -554,6 +573,7 @@ const make = Effect.gen(function* () {
       name: NAME,
       size: "small",
       ttlSeconds: AUTO_STOP_SECONDS,
+      env: { [TEMPLATE_VARIABLE]: "1" },
       labels: { ...finishedLabels, [BOAT_LABEL.building]: environmentId },
       idempotencyKey: yield* random.uuidV4(),
     });
@@ -653,8 +673,7 @@ const make = Effect.gen(function* () {
     enabled,
   }: BoatSetAgentSourceInput) {
     if (!enabled) {
-      yield* consent.withdraw.pipe(Effect.catch(notSaved));
-      if (lastSource === environmentId) yield* rememberSource(null);
+      yield* withdrawConsent.pipe(Effect.catch(notSaved));
     }
     const { finished } = yield* list.pipe(Effect.mapError(fromBoat));
     if (finished.length === 0) {
@@ -720,7 +739,7 @@ const make = Effect.gen(function* () {
       Effect.flatMap(({ newest }) =>
         newest === undefined
           ? Effect.fail<BoatThreadVmFailure>({ reason: "template-missing" })
-          : newest.labels[BOAT_LABEL.version] === version
+          : isCurrent(newest)
             ? Effect.succeed({ sandboxId: newest.id, environment: newest.environment })
             : Effect.fail<BoatThreadVmFailure>({ reason: "template-outdated" }),
       ),
@@ -746,6 +765,12 @@ const make = Effect.gen(function* () {
         : Effect.succeed(lastSource),
     ),
     setAgentSource,
+    endAgentSource: withdrawConsent.pipe(
+      sourceTurn.withPermit,
+      Effect.catch((cause) =>
+        Effect.logWarning("Could not end the sharing of agent files", { cause }),
+      ),
+    ),
   });
 });
 

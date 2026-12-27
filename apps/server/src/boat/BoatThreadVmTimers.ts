@@ -43,7 +43,7 @@ export const makeSweep = Effect.gen(function* () {
     count: number,
   ) {
     yield* Effect.logInfo("Waking a cloud VM for its timer", { environmentId, wakesAt });
-    const isAwake = yield* threadVms.wake({ environmentId }).pipe(
+    const isAwake = yield* threadVms.wake({ environmentId, repairs: false }).pipe(
       Effect.as(true),
       Effect.catch(({ failure }) =>
         Effect.logWarning("Could not wake a cloud VM for its timer", {

@@ -17,6 +17,7 @@ import {
 } from "@t3tools/contracts/environment";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import { resolveProjectScripts } from "@t3tools/shared/projectScripts";
+import { getPairingTokenFromUrl, setPairingTokenOnUrl } from "@t3tools/shared/remote";
 import * as Clock from "effect/Clock";
 import * as Config from "effect/Config";
 import * as Context from "effect/Context";
@@ -29,6 +30,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import * as Predicate from "effect/Predicate";
 import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
@@ -73,6 +75,7 @@ const LABEL_GRACE_MS = Duration.toMillis("10 minutes");
 /** A sleeping VM lets a request hang. */
 const PROBE_TIMEOUT = "5 seconds";
 const COMMAND_TIMEOUT_SECONDS = 30;
+const MAX_MESSAGE_CHARS = 500;
 /** For a command of a sign-in, which may take 50 MB into the checkout. */
 const SESSION_COMMAND_TIMEOUT_SECONDS = 180;
 /** How long a running VM may stay silent before T3 Code's port, then its service, gets a push. */
@@ -187,8 +190,16 @@ type PlainFailure = Exclude<
   { readonly reason: "boat" | "project-failed" }
 >["reason"];
 const failed = (reason: PlainFailure) => new BoatThreadVmError({ failure: { reason } });
+/** Can quote the VM, which sets its record and its labels itself. */
 const projectFailed = (message: string) =>
-  new BoatThreadVmError({ failure: { reason: "project-failed", message } });
+  new BoatThreadVmError({
+    failure: { reason: "project-failed", message: message.slice(0, MAX_MESSAGE_CHARS) },
+  });
+
+const unexpectedAnswer = () =>
+  new BoatThreadVmError({
+    failure: { reason: "boat", problem: { reason: "unexpected-answer" } },
+  });
 
 const fromBoat = (error: BoatApi.BoatApiError) =>
   error._tag === "BoatNotFoundError"
@@ -273,10 +284,14 @@ const assertStartedFor = (
 };
 
 const decodeDescriptor = Schema.decodeUnknownEffect(
-  Schema.Struct({ environmentId: ExecutionEnvironmentDescriptor.fields.environmentId }),
+  Schema.fromJsonString(
+    Schema.Struct({ environmentId: ExecutionEnvironmentDescriptor.fields.environmentId }),
+  ),
 );
+/** What a T3 says about itself is a few KB, and a VM could send without end. */
+const MAX_DESCRIPTOR_BYTES = 64 * 1024;
 const decodePairing = Schema.decodeUnknownEffect(
-  Schema.fromJsonString(Schema.Struct({ pairUrl: Schema.String })),
+  Schema.fromJsonString(Schema.Struct({ pairUrl: Schema.URLFromString })),
 );
 const decodeSession = Schema.decodeUnknownEffect(
   Schema.fromJsonString(Schema.Struct({ sessionId: Schema.String, token: Schema.String })),
@@ -319,8 +334,22 @@ const make = Effect.gen(function* () {
     Config.map((minutes) => Math.ceil(minutes * 60)),
   );
 
+  /** Labels alone do not make a thread VM, because any sandbox of the account can change its own. */
+  const listThreadVms = (wanted: Readonly<Record<string, string>>) =>
+    boat.listSandboxes({ ...wanted, [BOAT_LABEL.role]: "thread" }).pipe(
+      Effect.mapError(fromBoat),
+      Effect.flatMap((sandboxes) =>
+        sandboxes.some(({ variables }) => variables === null)
+          ? Effect.fail(unexpectedAnswer())
+          : Effect.succeed(
+              sandboxes.filter(({ variables }) => variables?.includes(THREAD_VM_REQUEST_VARIABLE)),
+            ),
+      ),
+    );
+
   const vms = yield* SubscriptionRef.make<ReadonlyMap<EnvironmentId, BoatThreadVm>>(new Map());
-  const wakes = new Map<EnvironmentId, Fiber.Fiber<void, BoatThreadVmError>>();
+  /** Apart for a wake that may repair, which must not get the failure of one that may not. */
+  const wakes = new Map<string, Fiber.Fiber<void, BoatThreadVmError>>();
   const branches = new Map<EnvironmentId, string | null>();
 
   /** The VMs of deleted threads. */
@@ -374,11 +403,7 @@ const make = Effect.gen(function* () {
 
   const onBoat = yield* SubscriptionRef.make<ThreadVmsOnBoat | null>(null);
   const [list, forgetList] = yield* Effect.cachedInvalidateWithTTL(
-    Effect.zip(
-      Clock.currentTimeMillis,
-      boat.listSandboxes({ ...labels, [BOAT_LABEL.role]: "thread" }),
-    ).pipe(
-      Effect.mapError(fromBoat),
+    Effect.zip(Clock.currentTimeMillis, listThreadVms(labels)).pipe(
       Effect.tap(([, sandboxes]) => removeLateVms(sandboxes)),
       Effect.zip(SubscriptionRef.get(forgotten)),
       Effect.flatMap(([[at, sandboxes], gone]) => {
@@ -412,9 +437,7 @@ const make = Effect.gen(function* () {
   );
 
   const find = Effect.fn("BoatThreadVms.find")(function* (environmentId: EnvironmentId) {
-    const [sandbox, ...others] = yield* boat
-      .listSandboxes({ [BOAT_LABEL.role]: "thread", [BOAT_LABEL.environment]: environmentId })
-      .pipe(Effect.mapError(fromBoat));
+    const [sandbox, ...others] = yield* listThreadVms({ [BOAT_LABEL.environment]: environmentId });
     // A VM can change its own labels, so one of these could pose as the other.
     if (others.length > 0) {
       yield* Effect.logWarning("Several VMs on Boat claim one environment id", { environmentId });
@@ -479,9 +502,7 @@ const make = Effect.gen(function* () {
   ) {
     if (yield* isStartedFor(sandbox, projectId)) return;
     return yield* sandbox.variables === null
-      ? new BoatThreadVmError({
-          failure: { reason: "boat", problem: { reason: "unexpected-answer" } },
-        })
+      ? unexpectedAnswer()
       : projectFailed(
           "T3 Code cannot confirm that this cloud VM belongs to this project. Start a new cloud thread.",
         );
@@ -669,7 +690,14 @@ const make = Effect.gen(function* () {
 
   const answersAs = (address: string, environmentId: EnvironmentId) =>
     http.get(`${address}/.well-known/t3/environment`, { acceptJson: true }).pipe(
-      Effect.flatMap((response) => response.json),
+      Effect.flatMap((response) => {
+        let bytes = 0;
+        return response.stream.pipe(
+          Stream.takeWhile((chunk) => (bytes += chunk.byteLength) <= MAX_DESCRIPTOR_BYTES),
+          Stream.decodeText,
+          Stream.mkString,
+        );
+      }),
       Effect.flatMap(decodeDescriptor),
       Effect.map((descriptor) => descriptor.environmentId === environmentId),
       Effect.timeout(PROBE_TIMEOUT),
@@ -964,8 +992,9 @@ const make = Effect.gen(function* () {
 
   const pair = Effect.fn("BoatThreadVms.pair")(function* ({
     environmentId,
+    repairs,
   }: BoatPairThreadVmInput) {
-    return yield* withVm(environmentId, ({ sandboxId, address }) =>
+    const create = ({ sandboxId, address }: ReachedVm) =>
       run(
         sandboxId,
         `${T3} auth pairing create --base-url ${quote(address)} --ttl ${PAIRING_TTL} --json`,
@@ -975,28 +1004,30 @@ const make = Effect.gen(function* () {
         Effect.flatMap(({ stdout }) =>
           decodePairing(stdout).pipe(Effect.mapError(() => failed("vm-failed"))),
         ),
-        // The VM wrote the link, and the client sends its new sign-in where the link points.
-        Effect.filterOrFail(
-          ({ pairUrl }) => URL.canParse(pairUrl) && new URL(pairUrl).origin === address,
-          () => failed("vm-failed"),
-        ),
-        Effect.map(({ pairUrl }) => ({ pairingUrl: pairUrl })),
-      ),
-    );
+        // The VM wrote the link, and a client connects to wherever the link says. So only its code counts.
+        Effect.map(({ pairUrl }) => getPairingTokenFromUrl(pairUrl)),
+        Effect.filterOrFail(Predicate.isNotNull, () => failed("vm-failed")),
+        Effect.map((code) => ({
+          pairingUrl: setPairingTokenOnUrl(new URL("/pair", address), code).href,
+        })),
+      );
+    return yield* withVm(environmentId, create, repairs);
   });
 
   const wake = Effect.fn("BoatThreadVms.wake")(function* ({
     environmentId,
+    repairs = true,
   }: BoatWakeThreadVmInput) {
-    const running = wakes.get(environmentId);
+    const key = `${repairs}:${environmentId}`;
+    const running = wakes.get(key);
     if (running !== undefined) return yield* Fiber.join(running);
-    const fiber = yield* withVm(environmentId, () => Effect.void).pipe(
+    const fiber = yield* withVm(environmentId, () => Effect.void, repairs).pipe(
       // For the readers of `onBoat`, which else hear of the wake minutes later.
       Effect.tap(() => Effect.forkIn(Effect.ignore(list), scope)),
-      Effect.ensuring(Effect.sync(() => wakes.delete(environmentId))),
+      Effect.ensuring(Effect.sync(() => wakes.delete(key))),
       Effect.forkIn(scope),
     );
-    wakes.set(environmentId, fiber);
+    wakes.set(key, fiber);
     return yield* Fiber.join(fiber);
   });
 

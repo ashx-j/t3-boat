@@ -82,7 +82,7 @@ const withBoat = (
     state: "archived",
     access: "owner",
     environment: "base",
-    variables: [],
+    variables: [BoatTemplateVm.TEMPLATE_VARIABLE],
     ...sandboxes.get(id)!,
   });
   const http = HttpClient.make((request) =>
@@ -109,7 +109,11 @@ const withBoat = (
         answer = yield* runCommand(body.stdin);
       } else if (request.method === "POST") {
         const newId = `new-${++created}`;
-        sandboxes.set(newId, { labels: body.labels!, state: "ready" });
+        sandboxes.set(newId, {
+          labels: body.labels!,
+          state: "ready",
+          variables: Object.keys(body.env ?? {}),
+        });
         answer = { sandbox: view(newId) };
       } else if (id !== "") {
         answer = { sandbox: view(id) };
@@ -186,7 +190,7 @@ it.effect(
         "a teammate's": { labels: NEW_TEMPLATE, access: "use" },
         "thread VM with the labels of a template": {
           labels: NEW_TEMPLATE,
-          variables: ["T3_BOAT_VM"],
+          variables: [BoatTemplateVm.TEMPLATE_VARIABLE, "T3_BOAT_VM"],
         },
       };
       const boat = withBoat({ outdated: { labels: OUTDATED }, ...spared }, () =>
@@ -211,11 +215,30 @@ it.effect(
         assert.deepEqual(yield* find, { sandboxId: "new-1", environment: "base" });
         assert.deepEqual(Object.fromEntries(boat.sandboxes), {
           ...spared,
-          "new-1": { labels: NEW_TEMPLATE, ...STOPPED },
+          "new-1": {
+            labels: NEW_TEMPLATE,
+            ...STOPPED,
+            variables: [BoatTemplateVm.TEMPLATE_VARIABLE],
+          },
         });
       }).pipe(Effect.provide(boat.layer));
     }),
 );
+
+it.effect("asks for a new setup when no sandbox has the variable of a template", () => {
+  const boat = withBoat({
+    current: { labels: NEW_TEMPLATE },
+    // From before the variable, or another sandbox of the account that took over the labels.
+    unmarked: { labels: NEW_TEMPLATE, variables: [] },
+  });
+  return Effect.gen(function* () {
+    const { find, read } = yield* BoatTemplateVm.BoatTemplateVm;
+    assert.include(yield* find, { sandboxId: "current" });
+    boat.sandboxes.delete("current");
+    assert.deepEqual(yield* read, { status: "ready", version: VERSION, outdated: true });
+    assert.deepEqual((yield* Effect.flip(find)).failure, { reason: "template-outdated" });
+  }).pipe(Effect.provide(boat.layer));
+});
 
 it.effect("a failed build deletes its VM only, and stays in view until the key is removed", () => {
   const boat = withBoat({ outdated: { labels: OUTDATED } }, () =>
@@ -349,7 +372,8 @@ it.effect("keeps the old template when the setup commands broke the new one", ()
 it.effect("is the source of the agent files only while its own user wants that", () => {
   const boat = withBoat({ current: { labels: template({ "t3.agent-source": SERVER }) } });
   return Effect.gen(function* () {
-    const { agentSource, read, setAgentSource } = yield* BoatTemplateVm.BoatTemplateVm;
+    const { agentSource, endAgentSource, read, setAgentSource } =
+      yield* BoatTemplateVm.BoatTemplateVm;
     const { updateSettings } = yield* ServerSettings.ServerSettingsService;
     // Everybody with access to the Boat account can set the label.
     assert.isNull(yield* agentSource);
@@ -361,6 +385,12 @@ it.effect("is the source of the agent files only while its own user wants that",
     yield* updateSettings({ boat: { apiKey: "boat_key" } });
     assert.isNull(yield* agentSource);
     assert.include(yield* read, { agentSourceEnded: "key-changed" });
+
+    // The user removed the key. The label stays, and the same key does not make it count again.
+    yield* setAgentSource({ enabled: true });
+    yield* endAgentSource;
+    assert.isNull(yield* agentSource);
+    assert.notProperty(yield* read, "agentSourceEnded");
 
     // Another server became the source while this one was off, and somebody set the label back.
     yield* setAgentSource({ enabled: true });

@@ -190,19 +190,26 @@ export const layer = (visible: Stream.Stream<boolean>) =>
           }
           return power;
         }),
-        wake: Effect.fn("ThreadVmSleep.wake")(function* (environmentId) {
+        wake: Effect.fn("ThreadVmSleep.wake")(function* (environmentId, evenFailed) {
           yield* throughFirst(yield* hostsToWakeWith, (host) =>
-            runEnvironmentRpcCommand(host, WS_METHODS.boatWakeThreadVm, { environmentId }),
+            runEnvironmentRpcCommand(host, WS_METHODS.boatWakeThreadVm, {
+              environmentId,
+              repairs: evenFailed,
+            }),
           );
         }),
         signIn: Effect.fn("ThreadVmSleep.signIn")(function* (environmentId) {
           const { pairingUrl } = yield* throughFirst(yield* hosts, (host) =>
-            runEnvironmentRpcCommand(host, WS_METHODS.boatPairThreadVm, { environmentId }),
+            runEnvironmentRpcCommand(host, WS_METHODS.boatPairThreadVm, {
+              environmentId,
+              repairs: false,
+            }),
           );
           yield* onboarding
             .registerPairing({
               pairingUrl,
               expectedEnvironmentId: environmentId,
+              threadMachine: true,
               renewsSignIn: true,
             })
             .pipe(
