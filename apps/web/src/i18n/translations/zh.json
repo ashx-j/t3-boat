@@ -849,6 +849,7 @@
   "eff7d93b99b7bfdf": "Boat 没有响应。请重试。",
   "d50fbf453cec8a59": "Cloud 停止响应",
   "a1e941454af8243b": "无法从这里唤醒，因为没有已连接且带有 Boat API 密钥的计算机。",
+  "acc9d8bc355a1f64": ["被 Git 忽略：", ["paths"]],
   "8767a291226c02ba": ["这是 ", ["time"], " 的版本，可能不是最新的工作。"],
   "c7a5ce82a5328a00": [["count", "plural", { "other": [["count"], " 个提交"] }]],
   "bce31688e1daaa84": [["count", "plural", { "other": [["count"], " 个大文件"] }]],

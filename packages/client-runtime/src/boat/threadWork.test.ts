@@ -21,6 +21,7 @@ const work: BoatThreadWork = {
   leftOut: [],
 };
 const stash = { reason: "stash", count: 2, paths: [] } as const;
+const ignored = { reason: "ignored", count: 1, paths: ["node_modules/"] } as const;
 const copy: BoatThreadCopy = {
   environmentId: EnvironmentId.make("cloud-thread"),
   threadId: ThreadId.make("thread"),
@@ -44,6 +45,12 @@ const copy: BoatThreadCopy = {
 describe("the work of a cloud thread that GitHub lacks", () => {
   it.each([
     { given: "no work", change: { state: "none", savedAt: null }, action: null, gone: null },
+    {
+      given: "only what Git ignores",
+      change: { state: "none", savedAt: null, leftOut: [ignored] },
+      action: null,
+      gone: null,
+    },
     {
       given: "only what stays there",
       change: { state: "none", savedAt: null, leftOut: [stash] },

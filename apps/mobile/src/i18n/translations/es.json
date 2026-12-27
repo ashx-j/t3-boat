@@ -3980,6 +3980,7 @@
   "f83123b954a8889b": "A Boat no le queda tiempo de cómputo.",
   "989d9504a9e9c263": "Hay demasiados sandboxes en ejecución en Boat.",
   "a1e941454af8243b": "No se puede despertar desde aquí, porque no hay conectado ningún equipo con una clave de API de Boat.",
+  "acc9d8bc355a1f64": ["Ignorado por Git: ", ["paths"]],
   "8767a291226c02ba": ["Esto es del ", ["time"], " y puede que no sea el trabajo más reciente."],
   "c211ce788f72d5f1": ["Esto es del ", ["time"], ". Solo la máquina de Cloud tiene trabajo más reciente."],
   "59c53e1db3b195f4": ["Esto es del ", ["time"], ". Es posible que la máquina de Cloud tenga trabajo más reciente."],

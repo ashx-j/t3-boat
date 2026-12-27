@@ -4018,6 +4018,7 @@
   "f83123b954a8889b": "Boat hat keine Rechenzeit mehr.",
   "989d9504a9e9c263": "In Boat laufen zu viele Sandboxes.",
   "a1e941454af8243b": "Von hier aus lässt es sich nicht aufwecken, weil kein Rechner mit einem Boat-API-Schlüssel verbunden ist.",
+  "acc9d8bc355a1f64": ["Von Git ignoriert: ", ["paths"]],
   "8767a291226c02ba": ["Dieser Stand ist von ", ["time"], " und ist möglicherweise nicht die neueste Arbeit."],
   "c211ce788f72d5f1": ["Dieser Stand ist von ", ["time"], ". Neuere Arbeit hat nur der Cloud-Rechner."],
   "59c53e1db3b195f4": ["Dieser Stand ist von ", ["time"], ". Der Cloud-Rechner hat möglicherweise neuere Arbeit."],

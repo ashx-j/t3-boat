@@ -17,8 +17,19 @@ import { isCheckoutOf } from "./cloudDraft.ts";
 import type { CloudThreadCopy, OpenThreadCopy } from "./threadCopies.ts";
 
 type LeftOut = BoatThreadWork["leftOut"][number];
+type NamedLeftOut = LeftOut & { readonly reason: Exclude<LeftOut["reason"], "ignored"> };
 
 const isBranchError = Schema.is(BoatThreadBranchError);
+
+/** What stays on the VM apart from ignored files, which almost every VM has. */
+export const namedLeftOut = ({ leftOut }: BoatThreadWork): ReadonlyArray<NamedLeftOut> =>
+  leftOut.filter((entry): entry is NamedLeftOut => entry.reason !== "ignored");
+
+/** The files and folders that Git ignores, in one line. Null when there are none. */
+export function ignoredFilesText({ leftOut }: BoatThreadWork, resolve: M = mSource): string | null {
+  const paths = leftOut.flatMap((entry) => (entry.reason === "ignored" ? entry.paths : []));
+  return paths.length === 0 ? null : resolve(msg`Ignored by Git: ${{ paths: paths.join(", ") }}`);
+}
 
 /**
  * What the user can do about work that GitHub lacks: get it as a branch, wake the only machine that
@@ -27,7 +38,7 @@ const isBranchError = Schema.is(BoatThreadBranchError);
 export type ThreadWorkAction = "branch" | "wake" | "lost";
 
 export function threadWorkAction({ disk, work }: BoatThreadCopy): ThreadWorkAction | null {
-  if (work === null || (work.state === "none" && work.leftOut.length === 0)) return null;
+  if (work === null || (work.state === "none" && namedLeftOut(work).length === 0)) return null;
   if (work.state === "none") return disk === "kept" ? "wake" : "lost";
   if (work.savedAt !== null) return "branch";
   if (disk !== "kept") return "lost";
@@ -161,7 +172,7 @@ function commitsText(count: number, resolve: M) {
 }
 
 /** One kind of what no branch can bring, with its number. */
-export function leftOutText({ count, reason }: LeftOut, resolve: M = mSource): string {
+export function leftOutText({ count, reason }: NamedLeftOut, resolve: M = mSource): string {
   switch (reason) {
     case "too-large":
       return resolve(
@@ -263,7 +274,8 @@ export function leftOutText({ count, reason }: LeftOut, resolve: M = mSource): s
 
 /** The numbers of what GitHub lacks, in one short line. Null when the VM could not count it. */
 export function threadWorkAmount(work: BoatThreadWork, resolve: M = mSource): string | null {
-  const { commits, leftOut, uncommittedFiles } = work;
+  const { commits, uncommittedFiles } = work;
+  const leftOut = namedLeftOut(work);
   const parts = [
     ...(commits > 0 ? [commitsText(commits, resolve)] : []),
     ...(uncommittedFiles > 0

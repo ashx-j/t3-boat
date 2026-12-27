@@ -2,7 +2,9 @@ import { useAtomValue } from "@effect/atom-react";
 import {
   branchOfWork,
   createShownWorkAtom,
+  ignoredFilesText,
   leftOutText,
+  namedLeftOut,
   olderWorkText,
   ThreadBranch,
   threadBranchErrorText,
@@ -119,7 +121,7 @@ function ThreadWorkLine(props: {
   );
   // A machine that failed can lose work, which the banner above the composer says first.
   const canWake = action === "wake" && sleep?.power !== "failed" && !(sleep && isWaking(sleep));
-  const hasDetails = work.leftOut.some(({ paths }) => paths.length > 0);
+  const hasDetails = namedLeftOut(work).some(({ paths }) => paths.length > 0);
   const amount = threadWorkAmount(work, m);
   const label =
     action === "lost"
@@ -349,7 +351,9 @@ function TargetSelect(props: {
 /** What no branch brings along, by kind. */
 function LeftOut({ copy, work }: { readonly copy: BoatThreadCopy; readonly work: BoatThreadWork }) {
   const m = useMessages();
-  if (work.leftOut.length === 0) return null;
+  const leftOut = namedLeftOut(work);
+  const ignored = ignoredFilesText(work, m);
+  if (leftOut.length === 0 && ignored === null) return null;
   return (
     <section className="flex flex-col gap-1.5 text-sm">
       <h3 className="font-medium text-muted-foreground text-xs">
@@ -359,18 +363,23 @@ function LeftOut({ copy, work }: { readonly copy: BoatThreadCopy; readonly work:
           <T>Was only on the cloud machine</T>
         )}
       </h3>
-      <ul className="flex flex-col gap-1">
-        {work.leftOut.map((entry) => (
-          <li key={entry.reason}>
-            <p>{leftOutText(entry, m)}</p>
-            {entry.paths.length > 0 ? (
-              <p className="line-clamp-2 wrap-anywhere text-muted-foreground text-xs">
-                <bdi dir="ltr">{entry.paths.join(", ")}</bdi>
-              </p>
-            ) : null}
-          </li>
-        ))}
-      </ul>
+      {leftOut.length === 0 ? null : (
+        <ul className="flex flex-col gap-1">
+          {leftOut.map((entry) => (
+            <li key={entry.reason}>
+              <p>{leftOutText(entry, m)}</p>
+              {entry.paths.length > 0 ? (
+                <p className="line-clamp-2 wrap-anywhere text-muted-foreground text-xs">
+                  <bdi dir="ltr">{entry.paths.join(", ")}</bdi>
+                </p>
+              ) : null}
+            </li>
+          ))}
+        </ul>
+      )}
+      {ignored === null ? null : (
+        <p className="line-clamp-2 wrap-anywhere text-muted-foreground text-xs">{ignored}</p>
+      )}
     </section>
   );
 }

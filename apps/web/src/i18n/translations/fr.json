@@ -902,6 +902,7 @@
   "eff7d93b99b7bfdf": "Boat n’a pas répondu. Réessayez.",
   "d50fbf453cec8a59": "Cloud ne répond plus",
   "a1e941454af8243b": "Impossible de la réveiller d’ici, car aucune machine avec une clé API Boat n’est connectée.",
+  "acc9d8bc355a1f64": ["Ignoré par Git : ", ["paths"]],
   "8767a291226c02ba": ["Cette version date du ", ["time"], " et n’est peut-être pas la plus récente."],
   "c7a5ce82a5328a00": [["count", "plural", { "one": [["count"], " commit"], "other": [["count"], " commits"] }]],
   "bce31688e1daaa84": [["count", "plural", { "one": [["count"], " fichier volumineux"], "other": [["count"], " fichiers volumineux"] }]],

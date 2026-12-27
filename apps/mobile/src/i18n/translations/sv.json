@@ -3984,6 +3984,7 @@
   "f83123b954a8889b": "Boat har ingen beräkningstid kvar.",
   "989d9504a9e9c263": "För många sandlådor körs i Boat.",
   "a1e941454af8243b": "Den kan inte väckas härifrån eftersom ingen dator med en Boat-API-nyckel är ansluten.",
+  "acc9d8bc355a1f64": ["Ignoreras av Git: ", ["paths"]],
   "8767a291226c02ba": ["Det här är från ", ["time"], " och är kanske inte det nyaste arbetet."],
   "c211ce788f72d5f1": ["Det här är från ", ["time"], ". Bara Cloud-maskinen har nyare arbete."],
   "59c53e1db3b195f4": ["Det här är från ", ["time"], ". Cloud-maskinen kan ha nyare arbete."],

@@ -1227,6 +1227,7 @@
   "eff7d93b99b7bfdf": "Boat nie odpowiedział. Spróbuj ponownie.",
   "d50fbf453cec8a59": "Cloud przestał odpowiadać",
   "a1e941454af8243b": "Nie można jej stąd wybudzić, bo żadna maszyna z kluczem API Boat nie jest połączona.",
+  "acc9d8bc355a1f64": ["Ignorowane przez Git: ", ["paths"]],
   "8767a291226c02ba": ["To wersja z ", ["time"], " i może nie być najnowsza."],
   "c7a5ce82a5328a00": [["count", "plural", { "few": [["count"], " commity"], "many": [["count"], " commitów"], "one": [["count"], " commit"], "other": [["count"], " commita"] }]],
   "bce31688e1daaa84": [["count", "plural", { "few": [["count"], " duże pliki"], "many": [["count"], " dużych plików"], "one": [["count"], " duży plik"], "other": [["count"], " dużego pliku"] }]],

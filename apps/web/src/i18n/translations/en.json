@@ -892,6 +892,7 @@
   "eff7d93b99b7bfdf": "Boat did not answer. Try again.",
   "d50fbf453cec8a59": "Cloud stopped answering",
   "a1e941454af8243b": "It cannot be woken from here, because no machine with a Boat API key is connected.",
+  "acc9d8bc355a1f64": ["Ignored by Git: ", ["paths"]],
   "8767a291226c02ba": ["This is from ", ["time"], " and may not be the newest work."],
   "c7a5ce82a5328a00": [["count", "plural", { "one": [["count"], " commit"], "other": [["count"], " commits"] }]],
   "bce31688e1daaa84": [["count", "plural", { "one": [["count"], " large file"], "other": [["count"], " large files"] }]],

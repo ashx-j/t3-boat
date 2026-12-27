@@ -849,6 +849,7 @@
   "eff7d93b99b7bfdf": "Boat에서 응답하지 않았습니다. 다시 시도하세요.",
   "d50fbf453cec8a59": "Cloud가 응답을 멈췄습니다",
   "a1e941454af8243b": "Boat API 키가 있는 컴퓨터가 연결되어 있지 않아 여기서 깨울 수 없습니다.",
+  "acc9d8bc355a1f64": ["Git에서 무시됨: ", ["paths"]],
   "8767a291226c02ba": [["time"], " 시점의 작업이며 최신 작업이 아닐 수 있습니다."],
   "c7a5ce82a5328a00": [["count", "plural", { "other": ["커밋 ", ["count"], "개"] }]],
   "bce31688e1daaa84": [["count", "plural", { "other": ["큰 파일 ", ["count"], "개"] }]],
