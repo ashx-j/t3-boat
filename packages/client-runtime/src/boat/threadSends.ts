@@ -6,12 +6,14 @@ import {
 } from "@t3tools/contracts/boat";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
-import type {
-  OrchestrationV2ShellSnapshot,
-  OrchestrationV2ThreadFamily,
-  OrchestrationV2ThreadShell,
+import {
+  ORCHESTRATION_V2_WS_METHODS,
+  type OrchestrationV2ShellSnapshot,
+  type OrchestrationV2ThreadFamily,
+  type OrchestrationV2ThreadShell,
 } from "@t3tools/contracts/orchestrationV2";
 import * as DateTime from "effect/DateTime";
+import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
@@ -26,9 +28,12 @@ import {
   type SupervisorConnectionState,
 } from "../connection/model.ts";
 import type { EnvironmentConnectionPhase } from "../connection/presentation.ts";
+import type * as EnvironmentRegistry from "../connection/registry.ts";
 import { thrownErrorMessage } from "../errors/index.ts";
+import { request } from "../rpc/client.ts";
 import { boatProblemText } from "../state/boat.ts";
 import { type EnvironmentCatalogState, enabledEnvironmentIds } from "../state/connections.ts";
+import { createEnvironmentQueryAtomFamily } from "../state/runtime.ts";
 import { sameData } from "../state/sameData.ts";
 import type { EnvironmentShellState } from "../state/shell.ts";
 import { type AwayThread, canQueueTriages } from "../state/threadTriageOutbox.ts";
@@ -101,17 +106,18 @@ const withoutMachine = (state: SupervisorConnectionState): SupervisorConnectionS
 /** The thread before its VM lists it, as the VM will. */
 function threadShellOf(
   send: BoatThreadSend,
-  isBusy: boolean,
+  status: "failed" | "preparing" | "idle",
   modelSelection: ModelSelection,
 ): OrchestrationV2ThreadShell {
   const createdAt = DateTime.makeUnsafe(send.createdAt);
-  const failed = send.state.phase === "failed";
   return {
     ...standInShell({ ...send, createdAt, modelSelection }),
     // Only a run can show as failed. Without a time it stays so after the user has seen it.
-    latestRunId: failed ? RunId.make(`boat-send:${send.threadId}`) : null,
-    ...(isBusy ? { activityRunStatus: "preparing" as const, activityRunStartedAt: createdAt } : {}),
-    status: failed ? "failed" : isBusy ? "preparing" : "idle",
+    latestRunId: status === "failed" ? RunId.make(`boat-send:${send.threadId}`) : null,
+    ...(status === "preparing"
+      ? { activityRunStatus: status, activityRunStartedAt: createdAt }
+      : {}),
+    status,
   };
 }
 
@@ -290,6 +296,36 @@ export function createThreadSendAtoms<E>(input: {
 }
 
 /**
+ * Whether a connected VM that once had the thread is on a disk without it. Each new connection asks
+ * again, because the VM can have come back on an older disk.
+ */
+export function createLostThreadAtoms<R, ER, E>(
+  runtime: Atom.AtomRuntime<EnvironmentRegistry.EnvironmentRegistry | R, ER>,
+  shellStateAtom: (
+    environmentId: EnvironmentId,
+  ) => Atom.Atom<AsyncResult.AsyncResult<EnvironmentShellState, E>>,
+) {
+  const queryAtom = createEnvironmentQueryAtomFamily(runtime, {
+    label: "boat-lost-thread",
+    staleTimeMs: Number.POSITIVE_INFINITY,
+    idleTtlMs: 60_000,
+    execute: ({ threadId }: { readonly threadId: ThreadId; readonly generation: number }) =>
+      request(ORCHESTRATION_V2_WS_METHODS.getThreadTitles, { threadIds: [threadId] }).pipe(
+        // It names archived ones too.
+        Effect.map((titles) => titles[threadId] === undefined),
+      ),
+  });
+  return (environmentId: EnvironmentId, threadId: ThreadId) =>
+    Atom.make((get) => {
+      const shell = AsyncResult.getOrElse(get(shellStateAtom(environmentId)), () => null);
+      if (shell === null || shell.generation === 0) return AsyncResult.initial<never, never>(true);
+      // Somebody deleted, archived or settled it just now.
+      if (shell.removedAt.has(threadId)) return AsyncResult.success(false);
+      return get(queryAtom({ environmentId, input: { threadId, generation: shell.generation } }));
+    });
+}
+
+/**
  * Shows each first message as its thread, until the VM's own list has that thread, and each finished
  * thread with what its copy knows, unless its VM is connected or this client saw it later.
  */
@@ -305,14 +341,23 @@ export function createSentThreadAtoms<E>(input: {
     environmentId: EnvironmentId,
     threadId: ThreadId,
   ) => Atom.Atom<AsyncResult.AsyncResult<OrchestrationV2ThreadFamily, unknown>>;
+  readonly isLostAtom: (
+    environmentId: EnvironmentId,
+    threadId: ThreadId,
+  ) => Atom.Atom<AsyncResult.AsyncResult<boolean, unknown>>;
   /** The threads that this client once saw on their VMs. Saved, so a reload still knows them. */
   readonly arrivedAtom: Atom.Atom<ReadonlyArray<ThreadId>>;
+  /** The threads that are gone from their VMs. Saved as well, because a VM that sleeps cannot tell. */
+  readonly lostAtom: Atom.Atom<ReadonlyArray<ThreadId>>;
 }) {
   const { sends } = input;
 
-  /** The send while it stands in for its thread, `arrived` once the VM's list decides, else null. */
+  /**
+   * The send while it stands in for its thread, `arrived` once the VM's list decides, else null. It is
+   * `lost` when the VM had the thread and came back on a disk without it.
+   */
   const standInAtom = Atom.family((environmentId: EnvironmentId) =>
-    Atom.make((get): CloudThreadSend | "arrived" | null => {
+    Atom.make((get): CloudThreadSend | "arrived" | "lost" | null => {
       const entry = get(sends.sendAtom(environmentId));
       if (entry === null) return null;
       const { state, threadId } = entry.send;
@@ -320,10 +365,14 @@ export function createSentThreadAtoms<E>(input: {
       if (snapshot?.threads.some((thread) => thread.id === threadId)) return "arrived";
       const hasArrived = get(input.arrivedAtom).includes(threadId);
       if (state.phase !== "sent") return hasArrived ? "arrived" : entry;
+      if (get(input.lostAtom).includes(threadId)) return "lost";
       if (snapshot === null) return entry;
+      const isLive = get(input.shellStatusAtom(environmentId)) === "live";
+      const isLost = isLive ? get(input.isLostAtom(environmentId, threadId)) : null;
+      if (isLost && !isLost.waiting && AsyncResult.isSuccess(isLost) && isLost.value) return "lost";
       if (hasArrived) return "arrived";
       // A saved list can be from before the thread, and even a live one can be a moment behind.
-      if (get(input.shellStatusAtom(environmentId)) !== "live") return entry;
+      if (!isLive || isLost?.waiting) return entry;
       const family = get(input.threadFamilyAtom(environmentId, threadId));
       if (family.waiting || !AsyncResult.isSuccess(family)) return entry;
       const thread = family.value.threads.find(({ id }) => id === threadId);
@@ -338,8 +387,14 @@ export function createSentThreadAtoms<E>(input: {
   const standsInAtom = Atom.family((environmentId: EnvironmentId) =>
     Atom.make((get) => {
       const standIn = get(standInAtom(environmentId));
+      if (standIn === "lost") return get(sends.sendAtom(environmentId));
       return standIn === "arrived" ? null : standIn;
     }),
+  );
+  const lostIdsAtom = Atom.make((get) =>
+    [...get(sends.sendsAtom).values()].flatMap(({ send }) =>
+      get(standInAtom(send.environmentId)) === "lost" ? [send.threadId] : [],
+    ),
   );
 
   /** Whether the VM has the thread, and this client has neither been connected to it nor a copy. */
@@ -393,9 +448,10 @@ export function createSentThreadAtoms<E>(input: {
         send.modelSelection ??
         get(sends.projectAtom(environmentId))?.defaultModelSelection ??
         NO_MODEL;
-      if (send.state.phase !== "sent") {
-        return threadShellOf(send, send.state.phase !== "failed", model);
+      if (send.state.phase === "failed" || get(standInAtom(environmentId)) === "lost") {
+        return threadShellOf(send, "failed", model);
       }
+      if (send.state.phase !== "sent") return threadShellOf(send, "preparing", model);
       const connection = Option.getOrNull(
         AsyncResult.value(get(sends.connectionStateAtom(environmentId))),
       );
@@ -407,7 +463,7 @@ export function createSentThreadAtoms<E>(input: {
       const isBusy =
         power === "awake" ||
         (isRecent && (power === "unknown" || power === "waking" || power === "starting"));
-      return threadShellOf(send, isBusy, model);
+      return threadShellOf(send, isBusy ? "preparing" : "idle", model);
     }),
   );
 
@@ -538,6 +594,7 @@ export function createSentThreadAtoms<E>(input: {
     isFirstConnectionAtom,
     messageStartAtom,
     arrivedIdsAtom,
+    lostIdsAtom,
     snapshotAtom,
     awayThreadAtom,
     canSortWhileAwayAtom,

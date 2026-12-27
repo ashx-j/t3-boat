@@ -12,12 +12,12 @@ import type { useThreadActions } from "../hooks/useThreadActions";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { readThreadShell } from "../state/entities";
 import { isTakingBackAtom, takeBack } from "./takeBack";
-import { isMachineGone, readUnsentSend } from "./threadSends";
+import { isThreadGone, readUnsentSend } from "./threadSends";
 
 type CloudMenuId = "take-back" | "mark-unread" | "delete";
 
 /**
- * What a thread offers whose first message is not on its VM yet, or whose VM is gone. Null for any
+ * What a thread offers whose first message is not on its VM yet, or whose VM is gone or has lost it. Null for any
  * other thread.
  */
 export function readCloudThreadMenu(
@@ -42,7 +42,7 @@ export function readCloudThreadMenu(
       run: async () => takeBack(entry),
     };
   }
-  if (!isMachineGone(environmentId)) return null;
+  if (!isThreadGone(threadRef)) return null;
   const thread = readThreadShell(threadRef);
   // Where the VM's own record of the last visit counts, nobody can change it anymore.
   const canMarkUnread =

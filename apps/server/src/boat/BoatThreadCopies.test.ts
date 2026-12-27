@@ -39,6 +39,7 @@ import {
   decodeSnapshotLine,
   encodeSnapshotLine,
   encodeThreadCopyManifest,
+  type ThreadCopyManifest,
   MAX_LINE_BYTES,
   THREAD_COPY_FOLDER_ON_VM,
 } from "./ThreadCopyFormat.ts";
@@ -135,6 +136,8 @@ const makeWorld = Effect.gen(function* () {
     changeManifest: (text: string) => text,
     /** The file with the thread's work, which the next stops leave next to the conversation. */
     work: null as string | null,
+    /** What the next stops say of the work when there is no such file. */
+    noWork: undefined as ThreadCopyManifest["work"],
     unlinked: yield* Deferred.make<EnvironmentId>(),
     /** The VMs that nothing may wake any more. */
     forgotten: new Array<string>(),
@@ -155,6 +158,7 @@ const makeWorld = Effect.gen(function* () {
     const conversation = new TextEncoder().encode(`${yield* lines}\n`);
     const writtenAt = DateTime.makeUnsafe(at.writtenAt);
     const work = world.work === null ? null : new TextEncoder().encode(world.work);
+    const savedWork = work === null ? world.noWork : SAVED_WORK;
     const manifest = yield* encodeThreadCopyManifest({
       format: 1,
       writtenAt,
@@ -200,7 +204,7 @@ const makeWorld = Effect.gen(function* () {
             ]),
       ],
       missing: [],
-      ...(work === null ? {} : { work: SAVED_WORK }),
+      ...(savedWork === undefined ? {} : { work: savedWork }),
     });
     const folder = `snapshot-of-box-${environmentId}-${at.stoppedAt}/${THREAD_COPY_FOLDER_ON_VM}`;
     files.set(`${folder}/manifest.json`, new TextEncoder().encode(world.changeManifest(manifest)));
@@ -497,6 +501,34 @@ it.layer(Layer.merge(NodeServices.layer, NodeCryptoLayer.layer))("BoatThreadCopi
           assert.strictEqual(yield* fs.readFileString(work.bundlePath), bundleOf("newer"));
         }).pipe(Effect.scoped, Effect.provide(layerServer));
       }),
+  );
+
+  it.effect("keeps work that the VM has on another branch now, until GitHub has it", () =>
+    Effect.gen(function* () {
+      const { layerServer, stop, world } = yield* makeWorld;
+      yield* Effect.gen(function* () {
+        const copies = yield* BoatThreadCopies.BoatThreadCopies;
+        const fs = yield* FileSystem.FileSystem;
+        world.work = bundleOf("first");
+        yield* stop("vm-1", "first");
+        yield* awaitCopy(({ work }) => work?.state === "saved");
+        world.work = null;
+        const nothing = { ...SAVED_WORK, state: "none" as const, commits: 0 };
+        const leftOut = [{ reason: "other-branches" as const, count: 1, paths: [] }];
+        world.noWork = { ...nothing, leftOut };
+        yield* stop("vm-1", "second", NEXT_DAY);
+        yield* awaitCopy(({ title }) => title === "second");
+        const { bundlePath, isNewest } = yield* copies.takeWork(INPUT);
+        assert.isFalse(isNewest);
+        assert.strictEqual(yield* fs.readFileString(bundlePath), bundleOf("first"));
+
+        world.noWork = nothing;
+        yield* stop("vm-1", "third", THIRD_DAY);
+        yield* awaitCopy(({ title }) => title === "third");
+        const none = yield* Effect.flip(copies.takeWork(INPUT));
+        assert.deepStrictEqual(none.failure, { reason: "no-work" });
+      }).pipe(Effect.scoped, Effect.provide(layerServer));
+    }),
   );
 
   it.effect(

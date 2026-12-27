@@ -127,7 +127,9 @@ function setUp() {
   const familyAtom = Atom.make<AsyncResult.AsyncResult<OrchestrationV2ThreadFamily>>(
     AsyncResult.initial(true),
   );
+  const isLostAtom = Atom.make<AsyncResult.AsyncResult<boolean>>(AsyncResult.initial(true));
   const arrivedAtom = Atom.make<ReadonlyArray<ThreadId>>([]);
+  const lostAtom = Atom.make<ReadonlyArray<ThreadId>>([]);
   const sleepAtom = Atom.make<MachineSleep>({
     power: "unknown",
     problem: null,
@@ -153,10 +155,13 @@ function setUp() {
     snapshotAtom,
     shellStatusAtom: () => statusAtom,
     threadFamilyAtom: () => familyAtom,
+    isLostAtom: () => isLostAtom,
     arrivedAtom,
+    lostAtom,
   });
   registry.mount(threads.snapshotAtom(vmId));
   registry.mount(threads.arrivedIdsAtom);
+  registry.mount(threads.lostIdsAtom);
   return {
     registry,
     sends,
@@ -169,7 +174,9 @@ function setUp() {
       listAtom,
       statusAtom,
       familyAtom,
+      isLostAtom,
       arrivedAtom,
+      lostAtom,
       sleepAtom,
     },
     threads: () => registry.get(threads.snapshotAtom(vmId))?.threads ?? [],
@@ -184,6 +191,7 @@ function setUp() {
         standsIn: title !== undefined,
       })),
     arrived: () => registry.get(threads.arrivedIdsAtom),
+    lost: () => registry.get(threads.lostIdsAtom),
     pair: () =>
       registry.set(catalogAtom, {
         ...registry.get(catalogAtom),
@@ -249,7 +257,23 @@ describe("a thread that its machine still sends", () => {
     set(atoms.statusAtom, "live");
     expect(rows()).toEqual(standIn);
     set(atoms.familyAtom, AsyncResult.success({ snapshotSequence: 2, threads: [] }));
+    set(atoms.isLostAtom, AsyncResult.success(false));
     expect(rows()).toEqual([]);
+  });
+
+  it("stays as a failed one when its VM comes back without it, also while that sleeps", () => {
+    const { atoms, lost, pair, set, threads } = setUp();
+    set(atoms.sendsAtom, [sent]);
+    pair();
+    set(atoms.arrivedAtom, [threadId]);
+    set(atoms.statusAtom, "live");
+    set(atoms.listAtom, listOf());
+    expect(threads()).toEqual([]);
+    set(atoms.isLostAtom, AsyncResult.success(true));
+    expect(threads()).toMatchObject([{ id: threadId, status: "failed" }]);
+    set(atoms.lostAtom, lost());
+    set(atoms.statusAtom, "cached");
+    expect(threads()).toMatchObject([{ id: threadId, status: "failed" }]);
   });
 });
 

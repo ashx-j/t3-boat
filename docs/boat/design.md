@@ -553,7 +553,8 @@ Proposed:
   cannot have the message. The text comes first and what the user typed meanwhile below it. "Try
   again" takes a new VM only when the old one is broken and cannot have the message.
 - The client saves that the user wants a message back before it asks the machine, and goes on with it
-  after a reload. The machine can need minutes for its answer.
+  after a reload. The machine can need minutes for its answer. The request names the thread, because the
+  VM can wait for the edited message of another client by then.
 - Every client watches the list of sends for a thread that moves to a new VM or that another client
   took back. It moves what was typed there to the new VM, or to a draft in the project.
 - Pressing send marks the draft with what it holds. A reload before the answer brings the text back,
@@ -606,7 +607,8 @@ Proposed:
   project stay behind, and the send names them. It also names the first untracked files, because an
   `.env.local` that Git does not ignore goes along.
 - The VM's branches outlive a message that was taken back. The next message to that VM first sets the
-  branches that the earlier one brought back to GitHub's version. If GitHub has no such branch and the
+  branches that all earlier ones brought back to GitHub's version, whatever threads they were for. The
+  machine remembers those branches for 30 days. If GitHub has no such branch and the
   message starts from it, the send is refused, because T3 would start from the default branch.
 - A VM whose T3 is older than this feature takes unpushed commits, but not uncommitted changes. Such a
   send is refused, because the thread would start without them and nobody would notice.
@@ -745,6 +747,13 @@ Proposed:
   back to the last snapshot and loses what was written since. Only a user who asks for it gets that
   wake. No timer resumes such a VM, and opening its thread must not either. The machine that wakes a VM
   decides on that with the state it finds then, because a VM can fail after the list said that it sleeps.
+- Boat can also stop a VM by force, without saving what came after its last snapshot. The app says that
+  on the thread once for each such stop, because nobody else would notice what is missing. It goes by
+  the VM's last stop, so a stop that the user sees only after a later normal one is not mentioned.
+- A disk that goes back to before the thread's first snapshot has no thread. The send at home proves
+  that there was one, so its row stays and says that the machine lost it. Only a VM that is connected
+  can tell, and each client remembers the answer. The page still shows what that client had saved. The
+  user's machine keeps no text of a message that was sent, so another client shows none.
 - Every server with the key looks for due timers once in 5 minutes with one list, and again at the
   exact time of the next one it saw. T3 skips a run at a fixed time that comes over 10 minutes late,
   so a look must not be rarer. For the same reason a server looks again after 1 minute when Boat or
@@ -993,6 +1002,10 @@ Proposed:
   the read.
 - The user's server takes the bundle by itself, whatever its size, because it has the disk of a stopped
   VM for 14 days only. An older version stays until a newer one arrived whole.
+- When GitHub has all of the checkout, an older version goes, unless the VM has commits on other
+  branches or a stash. The agent can have switched branches, and the version at home can be that work.
+  New work on the second branch still takes the place of the older version, and the first branch is then
+  only on the VM. The summary names it.
 - The user asks for a branch, and it gets a name of its own, `t3code/cloud/` and the thread's title. T3
   never moves a branch, also not one it made, because the user can have it checked out. The same work
   gives the same branch again, also after the user added commits to it. The first entry of the branch's

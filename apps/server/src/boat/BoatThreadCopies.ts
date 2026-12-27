@@ -537,7 +537,6 @@ const make = Effect.gen(function* () {
     savedAt: string,
   ): ThreadWorkRecord | null => {
     if (work === undefined) return null;
-    // GitHub has all of it now, or the thread dropped it.
     const summary = {
       ...work,
       branch: work.branch && shown(work.branch, MAX_TITLE_LENGTH),
@@ -546,7 +545,13 @@ const make = Effect.gen(function* () {
         paths: entry.paths.slice(0, NAMED_PATHS).map((name) => shown(name, MAX_PATH_CHARS)),
       })),
     };
-    if (work.state === "none") return { summary, wanted: null, held: null };
+    if (work.state === "none") {
+      // Without one of these, GitHub has all of it now, or the thread dropped it.
+      const isElsewhere = work.leftOut.some(({ reason }) =>
+        ["other-branches", "stash"].includes(reason),
+      );
+      return { summary, wanted: null, held: isElsewhere ? held : null };
+    }
     const file = files.find(({ kind }) => kind === "work") ?? null;
     const isTooLarge = file !== null && file.bytes > MAX_WORK_BYTES;
     return {
@@ -1314,10 +1319,9 @@ const make = Effect.gen(function* () {
     return yield* Effect.gen(function* () {
       const record = yield* recordOf(environmentId);
       const copy = record?.copy;
-      if (copy?.threadId !== threadId || copy.work?.summary.state === "none") {
-        return yield* failed("no-work");
-      }
+      if (copy?.threadId !== threadId) return yield* failed("no-work");
       const { work } = copy;
+      if (work?.summary.state === "none" && !work.held) return yield* failed("no-work");
       if (!work?.held) return yield* failed(isWorkComing(work) ? "not-here-yet" : "only-on-vm");
       const folder = yield* makeNewFolder(folderOf(environmentId));
       const bundlePath = path.join(folder, "work.bundle");

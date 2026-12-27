@@ -254,7 +254,8 @@ that never paired with the VM. design.md has the decisions under "Finished threa
     - Ask one server for `boat.deleteThread`. Prefer the one that has the thread in `sends`, then one
       whose `boat.readThreadVms` lists the VM, because a server with another Boat account answers
       `not-found`. Then call `boat.deleteThreadCopy` with `forgetsVm: true` on all others. It does nothing
-      to the VM. Without `forgetsVm` it drops only this thread's copy, for any other thread on the VM.
+      to the VM. Without `forgetsVm` it drops only this thread's copy and message, for a
+      thread that its VM has deleted or lost.
     - It also works for a thread that is not sent yet, and ends its start. That can take a minute while Boat
       makes the VM.
     - With `vm` `kept` the thread is gone from T3 and the VM is still in the Boat account. `keptBecause`

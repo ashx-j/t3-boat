@@ -295,6 +295,38 @@ it.effect("starts no other VM for a message that a VM may have, and reuses no id
   }).pipe(Effect.provide(layerServerDisk)),
 );
 
+it.effect(
+  "knows what a VM got for another thread, and takes back only the message that was named",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      yield* saveNotes;
+      const { server } = yield* fakeVms;
+      const second = ThreadId.make("thread-2");
+      const edited = input("Edited");
+      yield* Effect.gen(function* () {
+        const sends = yield* BoatThreadSends.BoatThreadSends;
+        const takeBack = sends.discard({ environmentId: ENVIRONMENT, threadId: THREAD });
+        yield* sends.send({ ...input(), localWork: { includeUncommitted: true } });
+        yield* awaitSend("failed");
+        yield* takeBack;
+        yield* saveNotes;
+        yield* sends.send({ ...edited, launch: { ...edited.launch, threadId: second } });
+
+        const root = path.dirname(yield* folder);
+        const records = yield* Effect.forEach(yield* fs.readDirectory(root), (name) =>
+          fs.readFileString(path.join(root, name, "send.json")),
+        );
+        const record = records.find((text) => text.includes(second));
+        assert.include(record, '"followsDiscarded":{"branches":["main"]}');
+
+        assert.strictEqual((yield* takeBack).launch.initialMessage.text, "Read the notes");
+        assert.strictEqual((yield* awaitSend("failed"))?.threadId, second);
+      }).pipe(Effect.provide(server(templateMissing)));
+    }).pipe(Effect.provide(layerServerDisk)),
+);
+
 it.effect("ends a send with its thread, and never starts that thread again", () =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;

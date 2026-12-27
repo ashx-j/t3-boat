@@ -2,6 +2,7 @@ import { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
 import {
   BoatDeleteThreadError,
   BoatThreadVmError,
+  type BoatCloudState,
   type BoatDeleteThreadResult,
   type BoatPairThreadVmInput,
   type BoatPairThreadVmResult,
@@ -230,6 +231,14 @@ export function powerOf(sandbox: BoatApi.BoatSandbox): BoatThreadVmPower["power"
   if (sandbox.state === "error") return "failed";
   return sandbox.state === "archived" ? "asleep" : "awake";
 }
+
+/** The VMs that may have lost what they wrote last. */
+export const forcedStopsOf = (onBoat: ThreadVmsOnBoat | null): BoatCloudState["forcedStops"] =>
+  [...(onBoat?.sandboxes ?? [])].flatMap(([environmentId, { stop }]) =>
+    stop?.forced === true
+      ? [{ environmentId: EnvironmentId.make(environmentId), stopId: stop.id }]
+      : [],
+  );
 
 const isLabelledFor = ({ labels }: BoatApi.BoatSandbox, environmentId: EnvironmentId) =>
   labels[BOAT_LABEL.role] === "thread" && labels[BOAT_LABEL.environment] === environmentId;

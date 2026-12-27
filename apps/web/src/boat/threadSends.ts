@@ -4,10 +4,12 @@ import {
 } from "@t3tools/client-runtime/boat/thread-sends";
 import { createThreadCopyAtoms } from "@t3tools/client-runtime/boat/thread-copies";
 import { isThreadMachine } from "@t3tools/client-runtime/boat/thread-machines";
+import { parseScopedThreadKey, scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { AVAILABLE_CONNECTION_STATE, type MachineSleep } from "@t3tools/client-runtime/connection";
 import { enabledEnvironmentIds } from "@t3tools/client-runtime/state/connections";
 import { type EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { BoatThreadCopies, BoatThreadSend } from "@t3tools/contracts/boat";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { ServerConfig } from "@t3tools/contracts/server";
 import * as Schema from "effect/Schema";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
@@ -22,6 +24,7 @@ import { environmentSnapshotAtom } from "../state/shell";
 
 const NO_SENDS: ReadonlyArray<BoatThreadSend> = [];
 const ARRIVED_KEY = "t3code:cloud-threads-arrived:v1";
+const LOST_KEY = "t3code:cloud-threads-lost:v1";
 const DELETED_KEY = "t3code:cloud-threads-deleted:v1";
 const DELETED_LIMIT = 500;
 const ThreadIds = Schema.Array(ThreadId);
@@ -210,6 +213,23 @@ export const isMachineGoneAtom = Atom.family((environmentId: EnvironmentId) =>
 export const isMachineGone = (environmentId: EnvironmentId) =>
   appAtomRegistry.get(isMachineGoneAtom(environmentId));
 
+/** The threads that are gone from VMs that still work. */
+export const lostThreadsAtom = Atom.make<ReadonlyArray<ThreadId>>([]).pipe(Atom.keepAlive);
+
+/** Whether only the user's own machines still know of the thread, so that it can only be read. */
+export const isThreadGoneAtom = Atom.family((threadKey: string) =>
+  Atom.make((get) => {
+    const ref = parseScopedThreadKey(threadKey);
+    return (
+      ref !== null &&
+      (get(isMachineGoneAtom(ref.environmentId)) || get(lostThreadsAtom).includes(ref.threadId))
+    );
+  }),
+);
+
+export const isThreadGone = (ref: ScopedThreadRef) =>
+  appAtomRegistry.get(isThreadGoneAtom(scopedThreadKey(ref)));
+
 /** The message of this VM's thread while it is not there yet. Null for any other thread. */
 export function readUnsentSend(environmentId: EnvironmentId) {
   const entry = appAtomRegistry.get(threadSends.sendAtom(environmentId));
@@ -225,16 +245,33 @@ export const leavingVmsAtom = Atom.make<ReadonlyArray<EnvironmentId>>([]).pipe(A
 
 export const arrivedThreadsAtom = Atom.make<ReadonlyArray<ThreadId>>([]).pipe(Atom.keepAlive);
 
-/** Remembers which threads this client saw on their VMs, for as long as their messages are listed. */
-export function startSavingArrivedThreads(
-  arrivedIdsAtom: ReturnType<typeof createSentThreadAtoms>["arrivedIdsAtom"],
-): () => void {
+/**
+ * Remembers which threads this client saw on their VMs, and which are gone from there, for as long as
+ * their messages are listed.
+ */
+export function startSavingSentThreads({
+  arrivedIdsAtom,
+  lostIdsAtom,
+}: Pick<ReturnType<typeof createSentThreadAtoms>, "arrivedIdsAtom" | "lostIdsAtom">): () => void {
+  const stopArrived = startSavingIds(ARRIVED_KEY, arrivedIdsAtom, arrivedThreadsAtom);
+  const stopLost = startSavingIds(LOST_KEY, lostIdsAtom, lostThreadsAtom);
+  return () => {
+    stopArrived();
+    stopLost();
+  };
+}
+
+function startSavingIds(
+  key: string,
+  idsAtom: Atom.Atom<ReadonlyArray<ThreadId>>,
+  savedAtom: Atom.Writable<ReadonlyArray<ThreadId>>,
+) {
   // Without the saved ids, the client asks each VM once more.
-  appAtomRegistry.set(arrivedThreadsAtom, readSavedIds(ARRIVED_KEY));
+  appAtomRegistry.set(savedAtom, readSavedIds(key));
   return appAtomRegistry.subscribe(
-    arrivedIdsAtom,
+    idsAtom,
     (ids) => {
-      const saved = appAtomRegistry.get(arrivedThreadsAtom);
+      const saved = appAtomRegistry.get(savedAtom);
       const added = [...new Set(ids)].filter((id) => !saved.includes(id));
       if (added.length === 0) return;
       const listed = new Set([
@@ -246,8 +283,8 @@ export function startSavingArrivedThreads(
         ),
       ]);
       const next = [...saved.filter((id) => listed.has(id)), ...added];
-      appAtomRegistry.set(arrivedThreadsAtom, next);
-      saveIds(ARRIVED_KEY, next);
+      appAtomRegistry.set(savedAtom, next);
+      saveIds(key, next);
     },
     { immediate: true },
   );
