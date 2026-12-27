@@ -9,12 +9,14 @@ This is a fresh VM. My files came from my own computer, so a skill can be here w
 2. Find out what each one needs: commands, runtimes, packages, environment variables and files. Text that names none of these needs no test. If there are many, search all of them with one script and read only those that have scripts or name commands.
 3. Test it for real. Run \`command -v\` for each command. Look for each file that a skill names. For each MCP server, use one of its tools that only reads, or list its tools. If it offers none, run its command for at most 20 seconds and read the error. A variable in the server's own configuration counts as set.
 
-Change nothing outside this machine: do not send, post, push, deploy or buy anything, and use no tool that writes to a service. Never print the value of a secret, only whether it is set. Install and repair nothing.
+Change nothing outside this machine: do not send, post, push, deploy or buy anything, and use no tool that writes to a service. Never print the value of a secret, only whether it is set. That also goes for the output of your commands: search for text only in the folders of the skills and subagents, never in the whole home folder or in \`~/.t3\`, and from a configuration file print only names. Install and repair nothing.
 
-Then answer in a few lines:
+If there is nothing to test, your whole answer is this one sentence, without what you looked at: "There are no skills, subagents or MCP servers to check."
+
+Otherwise answer in a few lines:
 
 - First one line with how many skills, subagents and MCP servers there are and how many of them have all they need. If that is all of them, stop there.
-- Then only the problems, in at most two sentences each: the name, what is missing, and the setup command that fixes it. I add that line in T3 Code under Settings > Cloud > Setup commands. It runs once on a machine like this one, as this user, in its own login shell, so make it one complete line that asks nothing. \`sudo\` needs no password. The only variable it can give you is \`PATH\`, and a new folder for that has to go into \`~/.bashrc\`.
+- Then only the problems, in at most two sentences each: the name, what is missing, and the setup command that fixes it. I add that line in T3 Code under Settings > Cloud > Setup commands. It runs once on a machine like this one, as this user, in its own login shell, so make it one complete line that asks nothing, and name only packages and downloads that you saw exist. \`sudo\` needs no password. The only variable it can give you is \`PATH\`, and a new folder for that has to go into \`~/.bashrc\`.
 - If no command can fix it, say what does. Environment variables and secrets belong in my Boat environment, not in a setup command.
 - Name what you could not test.`;
 
