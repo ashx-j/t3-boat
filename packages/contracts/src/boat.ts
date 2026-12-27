@@ -394,7 +394,7 @@ export type BoatAgentFilesProblem = typeof BoatAgentFilesProblem.Type;
 export const BoatThreadWork = Schema.Struct({
   state: readUnknownAs(
     Schema.Literals([
-      /** There is nothing to get. `leftOut` can still have entries. */
+      /** GitHub has all of the checkout's branch. `leftOut` can still have entries. */
       "none",
       /** This server has it, and `boat.createThreadBranch` makes a branch of it. */
       "saved",
@@ -409,7 +409,8 @@ export const BoatThreadWork = Schema.Struct({
   ),
   /**
    * When the VM saved the work that this server has. Null when it has none. In a state other than
-   * `saved` it is an earlier version, of which `boat.createThreadBranch` makes a branch as well.
+   * `saved` it is an earlier version, of which `boat.createThreadBranch` makes a branch as well. With
+   * `none` it can be work that `leftOut` names now.
    */
   savedAt: Schema.NullOr(IsoDateTime),
   /** The VM's branch, or null when none was checked out. */
@@ -599,9 +600,14 @@ export const BoatDeleteThreadCopyInput = Schema.Struct({
   threadId: ThreadId,
   /**
    * For the thread that the VM was made for, which goes with its VM. The server then drops all it has of
-   * the VM and never shows or wakes it again. Without it only this thread's copy goes.
+   * the VM and never shows or wakes it again. Without it only this thread's copy and message go.
    */
   forgetsVm: Schema.optionalKey(Schema.Boolean),
+  /**
+   * Leaves a copy that has work which GitHub lacks, and only drops the message. For a delete that this
+   * client did not ask the user about. Has no effect with `forgetsVm`.
+   */
+  keepsWork: Schema.optionalKey(Schema.Boolean),
 });
 export type BoatDeleteThreadCopyInput = typeof BoatDeleteThreadCopyInput.Type;
 
@@ -693,6 +699,15 @@ export const BoatThreadLosses = Schema.Struct({
   work: Schema.NullOr(BoatThreadWork),
 });
 export type BoatThreadLosses = typeof BoatThreadLosses.Type;
+
+export const BoatReadThreadPresenceInput = Schema.Struct({ threadId: ThreadId });
+export type BoatReadThreadPresenceInput = typeof BoatReadThreadPresenceInput.Type;
+
+export const BoatThreadPresence = Schema.Struct({
+  /** `missing` when the machine's disk never had the thread, or is from before it. */
+  state: Schema.Literals(["here", "deleted", "missing"]),
+});
+export type BoatThreadPresence = typeof BoatThreadPresence.Type;
 
 export const BoatCreateThreadBranchInput = Schema.Struct({
   environmentId: EnvironmentId,
@@ -807,6 +822,13 @@ export const BoatCloudState = Schema.Struct({
    */
   sends: Schema.Array(BoatThreadSend).pipe(Schema.withDecodingDefault(Effect.succeed([]))),
   /**
+   * The VMs that stopped without a snapshot of what they wrote last, with the newest such stop that
+   * this server knows of. `stopId` tells one stop from another.
+   */
+  forcedStops: Schema.Array(
+    Schema.Struct({ environmentId: EnvironmentId, stopId: Schema.String }),
+  ).pipe(Schema.withDecodingDefault(Effect.succeed([]))),
+  /**
    * The VMs of messages whose local work this server packs right now, before it takes them. A client
    * that has such a message in a draft says so. Nothing of it outlives this server.
    */
@@ -911,6 +933,11 @@ export type BoatRetrySendInput = typeof BoatRetrySendInput.Type;
 
 export const BoatDiscardSendInput = Schema.Struct({
   environmentId: EnvironmentId,
+  /**
+   * The thread of the message. Without it the call takes back whatever message the VM waits for by
+   * then, which can be another one.
+   */
+  threadId: Schema.optionalKey(ThreadId),
   /**
    * Only stops a send that is still in `packing`, and answers `not-found` for one that this server
    * has taken by now. For a client that has the message itself.

@@ -61,7 +61,7 @@ import { isThreadMachine } from "@t3tools/client-runtime/boat/thread-machines";
 import { useCloudDraft } from "../boat/useCloudDraft";
 import { useCloudMachine } from "../boat/useCloudMachine";
 import { GoneThreadBar } from "../boat/GoneThreadBar";
-import { isMachineGoneAtom } from "../boat/threadSends";
+import { isThreadGoneAtom } from "../boat/threadSends";
 import { useCloudSend } from "../boat/useCloudSend";
 import { useLogicalProjectEnvironments } from "../hooks/useLogicalProjectEnvironments";
 import { useStableCallback } from "../hooks/useStableCallback";
@@ -2201,8 +2201,8 @@ export default function ChatView(props: ChatViewProps) {
     turnDiffSummaries.some((summary) => summary.repositories !== undefined);
   // Provider-native subagents cannot take messages; approvals and questions go to the top-level parent.
   const showProviderSubagentBar = isProviderSubagent;
-  const isThreadVmGone = useAtomValue(isMachineGoneAtom(environmentId));
-  const composerMounted = !showProviderSubagentBar && !isThreadVmGone;
+  const isThreadGone = useAtomValue(isThreadGoneAtom(routeThreadKey));
+  const composerMounted = !showProviderSubagentBar && !isThreadGone;
   const providerSubagentModels = selectedProviderEntry?.models ?? EMPTY_PROVIDER_MODELS;
   // Providers can report dated model ids or aliases.
   const providerSubagentModelSlug = selectedProviderEntry
@@ -4614,7 +4614,7 @@ export default function ChatView(props: ChatViewProps) {
                                 }
                               />
                             ) : null}
-                            {isThreadVmGone && !showProviderSubagentBar && activeThread ? (
+                            {isThreadGone && !showProviderSubagentBar && activeThread ? (
                               <GoneThreadBar
                                 threadRef={routeThreadRef}
                                 projectRef={scopeProjectRef(environmentId, activeThread.projectId)}

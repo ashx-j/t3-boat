@@ -197,8 +197,11 @@ async function putInDraft(
         ? { checkoutPullRequest: { url: launch.pullRequest.url, branch: baseRef } }
         : {}),
     });
+    const next = appAtomRegistry.get(threadSends.sendAtom(environmentId))?.send.threadId;
+    // Another client can have sent the edited message to this VM meanwhile.
+    const isTaken = next !== undefined && next !== entry.threadId;
     const cloud: CloudDraft =
-      entry.keepsVm && !mayHaveArrived
+      entry.keepsVm && !mayHaveArrived && !isTaken
         ? { environmentId, host, ref }
         : { environmentId: cloudDraftEnvironmentId(threadId, projectId), host };
     store.setDraftThreadContext(draftId, {
@@ -268,11 +271,11 @@ async function putInDraft(
 }
 
 async function finishTakeBack(entry: TakeBack, router: AppRouter) {
-  const { environmentId, hostId } = entry;
+  const { environmentId, hostId, threadId } = entry;
   const result = await runAtomCommand(
     appAtomRegistry,
     boatEnvironment.discardSend,
-    { environmentId: hostId, input: { environmentId } },
+    { environmentId: hostId, input: { environmentId, threadId } },
     QUIET,
   );
   // Without an answer the message may be back already, and only the machine still has its text.

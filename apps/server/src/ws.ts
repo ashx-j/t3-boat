@@ -267,6 +267,7 @@ import * as BoatAccount from "./boat/BoatAccount.ts";
 import * as BoatTemplateVm from "./boat/BoatTemplateVm.ts";
 import * as BoatThreadBranches from "./boat/BoatThreadBranches.ts";
 import * as BoatThreadDeletes from "./boat/BoatThreadDeletes.ts";
+import { readThreadPresence } from "./boat/ThreadVmThreads.ts";
 import * as ThreadVmLosses from "./boat/ThreadVmLosses.ts";
 import * as BoatThreadCopies from "./boat/BoatThreadCopies.ts";
 import * as BoatThreadSends from "./boat/BoatThreadSends.ts";
@@ -4522,11 +4523,13 @@ const layerWsRpc = (
                 ? boatTemplateVm.changesWithCommands
                 : boatTemplateVm.changes,
               boatThreadSends.changes,
+              boatThreadCopies.forcedStops,
               agentFiles.problems,
             ).pipe(
-              Stream.map(([template, threads, agentFilesProblems]) => ({
+              Stream.map(([template, threads, forcedStops, agentFilesProblems]) => ({
                 template,
                 ...threads,
+                forcedStops,
                 sends: currentSession.scopes.includes(AuthFilesystemReadScope)
                   ? threads.sends
                   : BoatThreadSends.withoutFileNames(threads.sends),
@@ -4560,6 +4563,16 @@ const layerWsRpc = (
           [WS_METHODS.boatDeleteThreadCopy]: (input) => boatThreadDeletes.forget(input),
           [WS_METHODS.boatDeleteThread]: (input) => boatThreadDeletes.remove(input),
           [WS_METHODS.boatReadThreadLosses]: (input) => threadVmLosses.read(input),
+          [WS_METHODS.boatReadThreadPresence]: ({ threadId }) =>
+            readThreadPresence(threadManagement, threadId).pipe(
+              Effect.mapError(
+                (cause) =>
+                  new OrchestrationV2GetShellSnapshotError({
+                    message: "Failed to look for the thread",
+                    cause,
+                  }),
+              ),
+            ),
           [WS_METHODS.boatCreateThreadBranch]: (input) => boatThreadBranches.create(input),
           [WS_METHODS.serverGetTraceDiagnostics]: (_input) =>
             TraceDiagnostics.readTraceDiagnostics({

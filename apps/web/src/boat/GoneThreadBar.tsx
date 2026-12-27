@@ -1,3 +1,4 @@
+import { useAtomValue } from "@effect/atom-react";
 import type { ScopedProjectRef, ScopedThreadRef } from "@t3tools/contracts/environment";
 import { T, useGT } from "gt-react";
 import { EyeIcon, PlusIcon } from "lucide-react";
@@ -13,15 +14,16 @@ import { useComposerDraftStore } from "../composerDraftStore";
 import { useNewThreadHandler } from "../hooks/useHandleNewThread";
 import { readNewThreadProjectRef } from "../lib/newThreadProject";
 import { useThreadCopyNotice } from "./threadCopyNotice";
-import { isOnThreadVm } from "./threadSends";
+import { isOnThreadVm, lostThreadsAtom } from "./threadSends";
 
-/** Stands where the composer would for a thread whose VM never comes back. */
+/** Stands where the composer would for a thread whose VM never comes back or has lost it. */
 export function GoneThreadBar(props: {
   readonly threadRef: ScopedThreadRef;
   readonly projectRef: ScopedProjectRef;
 }) {
   const gt = useGT();
   const notice = useThreadCopyNotice(props.threadRef);
+  const isLost = useAtomValue(lostThreadsAtom, (ids) => ids.includes(props.threadRef.threadId));
   const handleNewThread = useNewThreadHandler();
   const startNewThread = async () => {
     const projectRef = readNewThreadProjectRef(props.projectRef);
@@ -53,7 +55,10 @@ export function GoneThreadBar(props: {
         </span>
       </ReadOnlyComposerLead>
       <ReadOnlyComposerStatus role="status">
-        {[gt`Boat no longer has its machine`, notice?.title]
+        {[
+          isLost ? gt`The cloud machine lost this thread` : gt`Boat no longer has its machine`,
+          notice?.title,
+        ]
           .filter((part) => part !== undefined)
           .join(" · ")}
       </ReadOnlyComposerStatus>

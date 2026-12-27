@@ -83,6 +83,7 @@ import { readEnvironmentScope } from "../../state/session";
 import { useAtomCommand } from "../../state/use-atom-command";
 import {
   threadTriagePermitted,
+  triageGranted,
   useOrchestrationCommand,
 } from "../../state/use-orchestration-command";
 import {
@@ -272,12 +273,12 @@ export function useThreadLifecycle(input: ThreadLifecycleInput) {
   const unsettleThreadMutation = useOrchestrationCommand(
     threadEnvironment.unsettle,
     { reportFailure: false },
-    threadTriagePermitted,
+    triageGranted,
   );
   const [unsettlingThreadKey, setUnsettlingThreadKey] = useState<string | null>(null);
   const isUnsettling = unsettlingThreadKey !== null && unsettlingThreadKey === activeThreadKey;
   const handleUnsettleActiveThread = async () => {
-    if (!activeThreadRef || !threadTriagePermitted(activeThreadRef.environmentId)) return;
+    if (!activeThreadRef || !threadTriagePermitted(activeThreadRef)) return;
     const threadKey = scopedThreadKey(activeThreadRef);
     setUnsettlingThreadKey(threadKey);
     // Commands settle into a result, so this always runs.
@@ -301,12 +302,12 @@ export function useThreadLifecycle(input: ThreadLifecycleInput) {
   const unsnoozeThreadMutation = useOrchestrationCommand(
     threadEnvironment.unsnooze,
     { reportFailure: false },
-    threadTriagePermitted,
+    triageGranted,
   );
   const [unsnoozingThreadKey, setUnsnoozingThreadKey] = useState<string | null>(null);
   const isUnsnoozing = unsnoozingThreadKey !== null && unsnoozingThreadKey === activeThreadKey;
   const handleUnsnoozeActiveThread = async () => {
-    if (!activeThreadRef || !threadTriagePermitted(activeThreadRef.environmentId)) return;
+    if (!activeThreadRef || !threadTriagePermitted(activeThreadRef)) return;
     const threadKey = scopedThreadKey(activeThreadRef);
     setUnsnoozingThreadKey(threadKey);
     // Commands settle into a result, so this always runs.
@@ -795,7 +796,7 @@ export function useThreadLifecycle(input: ThreadLifecycleInput) {
     "thread.settle": ({ event }) => {
       if (eventDocument(event).querySelector(TYPE_TO_FOCUS_FLOATING_LAYER_SELECTOR) !== null)
         return false;
-      if (!threadTriagePermitted(environmentId)) return false;
+      if (activeThreadRef && !threadTriagePermitted(activeThreadRef)) return false;
       // A held key would toggle back on every repeat; act on the first press only.
       if (event.repeat || !activeThreadShell || !activeThreadRef || !serverConfigLoaded) return;
       if (activeThreadSettled) {

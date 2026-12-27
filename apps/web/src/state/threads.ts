@@ -5,7 +5,10 @@ import {
   enabledEnvironmentIds,
 } from "@t3tools/client-runtime/state/connections";
 import { createCopiedThreadAtoms } from "@t3tools/client-runtime/boat/copied-threads";
-import { createSentThreadAtoms } from "@t3tools/client-runtime/boat/thread-sends";
+import {
+  createSentThreadAtoms,
+  createThreadPresenceAtoms,
+} from "@t3tools/client-runtime/boat/thread-sends";
 import { arrayElementsEqual } from "@t3tools/client-runtime/state/entities";
 import { createPeerLinkEnvironmentAtoms } from "@t3tools/client-runtime/state/peerLinks";
 import {
@@ -31,7 +34,7 @@ import * as Atom from "effect/reactivity/Atom";
 import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import * as Stream from "effect/Stream";
 
-import { arrivedThreadsAtom, threadSends } from "../boat/threadSends";
+import { arrivedThreadsAtom, lostThreadsAtom, threadSends } from "../boat/threadSends";
 import { environmentCatalog } from "../connection/catalog";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { isDesktopLocalConnectionTarget } from "../connection/desktopLocal";
@@ -53,7 +56,9 @@ export const sentThreads = createSentThreadAtoms({
   snapshotAtom: threadFamilies.snapshotAtom,
   shellStatusAtom: environmentShell.statusAtom,
   threadFamilyAtom: threadFamilies.familyAtom,
+  presenceAtom: createThreadPresenceAtoms(connectionAtomRuntime, environmentShell.stateAtom),
   arrivedAtom: arrivedThreadsAtom,
+  lostAtom: lostThreadsAtom,
 });
 const threadCommands = createThreadEnvironmentAtoms(
   connectionAtomRuntime,

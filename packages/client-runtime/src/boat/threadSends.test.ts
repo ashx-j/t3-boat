@@ -1,11 +1,12 @@
 import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
-import type { BoatThreadCopy, BoatThreadSend } from "@t3tools/contracts/boat";
+import type { BoatThreadCopy, BoatThreadPresence, BoatThreadSend } from "@t3tools/contracts/boat";
 import type {
   OrchestrationV2ShellSnapshot,
   OrchestrationV2ThreadFamily,
   OrchestrationV2ThreadShell,
 } from "@t3tools/contracts/orchestrationV2";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
@@ -127,7 +128,11 @@ function setUp() {
   const familyAtom = Atom.make<AsyncResult.AsyncResult<OrchestrationV2ThreadFamily>>(
     AsyncResult.initial(true),
   );
+  const presenceAtom = Atom.make<AsyncResult.AsyncResult<BoatThreadPresence["state"]>>(
+    AsyncResult.initial(true),
+  );
   const arrivedAtom = Atom.make<ReadonlyArray<ThreadId>>([]);
+  const lostAtom = Atom.make<ReadonlyArray<ThreadId>>([]);
   const sleepAtom = Atom.make<MachineSleep>({
     power: "unknown",
     problem: null,
@@ -153,10 +158,13 @@ function setUp() {
     snapshotAtom,
     shellStatusAtom: () => statusAtom,
     threadFamilyAtom: () => familyAtom,
+    presenceAtom: () => presenceAtom,
     arrivedAtom,
+    lostAtom,
   });
   registry.mount(threads.snapshotAtom(vmId));
   registry.mount(threads.arrivedIdsAtom);
+  registry.mount(threads.lostIdsAtom);
   return {
     registry,
     sends,
@@ -169,7 +177,9 @@ function setUp() {
       listAtom,
       statusAtom,
       familyAtom,
+      presenceAtom,
       arrivedAtom,
+      lostAtom,
       sleepAtom,
     },
     threads: () => registry.get(threads.snapshotAtom(vmId))?.threads ?? [],
@@ -184,6 +194,8 @@ function setUp() {
         standsIn: title !== undefined,
       })),
     arrived: () => registry.get(threads.arrivedIdsAtom),
+    lost: () => registry.get(threads.lostIdsAtom),
+    deletedOnVm: () => registry.get(threads.deletedOnVmAtom),
     pair: () =>
       registry.set(catalogAtom, {
         ...registry.get(catalogAtom),
@@ -249,7 +261,42 @@ describe("a thread that its machine still sends", () => {
     set(atoms.statusAtom, "live");
     expect(rows()).toEqual(standIn);
     set(atoms.familyAtom, AsyncResult.success({ snapshotSequence: 2, threads: [] }));
+    set(atoms.presenceAtom, AsyncResult.success("here"));
     expect(rows()).toEqual([]);
+  });
+
+  it("stays as a failed one when its VM comes back without it, also while that sleeps", () => {
+    const { atoms, lost, pair, set, threads } = setUp();
+    set(atoms.sendsAtom, [sent]);
+    pair();
+    set(atoms.arrivedAtom, [threadId]);
+    set(atoms.statusAtom, "live");
+    set(atoms.listAtom, listOf());
+    expect(threads()).toEqual([]);
+    set(atoms.presenceAtom, AsyncResult.success("missing"));
+    expect(threads()).toMatchObject([{ id: threadId, status: "failed" }]);
+    set(atoms.lostAtom, lost());
+    set(atoms.statusAtom, "cached");
+    expect(threads()).toMatchObject([{ id: threadId, status: "failed" }]);
+  });
+
+  it("goes when its VM says that somebody deleted it, and is not lost where the VM cannot tell", () => {
+    const { atoms, deletedOnVm, lost, pair, set, threads } = setUp();
+    set(atoms.sendsAtom, [sent]);
+    pair();
+    set(atoms.listAtom, listOf());
+    set(atoms.statusAtom, "live");
+    set(atoms.familyAtom, AsyncResult.success({ snapshotSequence: 2, threads: [] }));
+    set(atoms.presenceAtom, AsyncResult.failure(Cause.die("Unknown request")));
+    expect(threads()).toEqual([]);
+    expect(lost()).toEqual([]);
+    expect(deletedOnVm()).toEqual([]);
+
+    set(atoms.lostAtom, [threadId]);
+    expect(threads()).toHaveLength(1);
+    set(atoms.presenceAtom, AsyncResult.success("deleted"));
+    expect(threads()).toEqual([]);
+    expect(deletedOnVm()).toEqual([{ environmentId: vmId, threadId }]);
   });
 });
 

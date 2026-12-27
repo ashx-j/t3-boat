@@ -1,12 +1,14 @@
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- Hashes a download while it is written.
 import * as NodeCrypto from "node:crypto";
 
-import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { EnvironmentId, type ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { PeerLink } from "@t3tools/contracts/peerLink";
 import {
   BOAT_LISTED_COPIES,
   BoatThreadBranchError,
   BoatThreadCopyError,
+  type BoatCloudState,
+  type BoatDeleteThreadCopyInput,
   type BoatDeleteThreadInput,
   type BoatThreadCopies as BoatThreadCopiesState,
   type BoatThreadCopy,
@@ -188,8 +190,11 @@ export class BoatThreadCopies extends Context.Service<
     readonly changes: Stream.Stream<BoatThreadCopiesState>;
     /** All of them. */
     readonly read: Effect.Effect<BoatThreadCopiesState>;
+    readonly forcedStops: Stream.Stream<BoatCloudState["forcedStops"]>;
     /** Also keeps the thread from being collected again. Does nothing for a thread it does not have. */
-    readonly remove: (input: BoatDeleteThreadInput) => Effect.Effect<void, BoatThreadCopyError>;
+    readonly remove: (
+      input: Omit<BoatDeleteThreadCopyInput, "forgetsVm">,
+    ) => Effect.Effect<void, BoatThreadCopyError>;
     /**
      * For the thread that the VM was made for. Keeps anything of the VM from being collected again, for
      * at least 30 days and as long as Boat has the VM.
@@ -238,6 +243,12 @@ const rowOf = ({ copy, environmentId, seen }: ThreadCopyRecord): ReadonlyArray<B
   if (copy === null) return [];
   const { conversationFile: _file, bytes: _bytes, isReadable: _isReadable, work, ...row } = copy;
   return [{ environmentId, ...row, ...seen, work: describeWork(work) }];
+};
+
+const lossyStopIn = (record: ThreadCopyRecord | undefined, sandbox: BoatApi.BoatSandbox) => {
+  const known = record?.sandboxId === sandbox.id ? record.lossyStop : undefined;
+  const lossyStop = BoatThreadVms.lossyStopOf(sandbox) ?? known;
+  return lossyStop === undefined ? {} : { lossyStop };
 };
 
 /** Where Boat serves T3 Code on the VM. A stopped one has only the name in the address. */
@@ -537,7 +548,6 @@ const make = Effect.gen(function* () {
     savedAt: string,
   ): ThreadWorkRecord | null => {
     if (work === undefined) return null;
-    // GitHub has all of it now, or the thread dropped it.
     const summary = {
       ...work,
       branch: work.branch && shown(work.branch, MAX_TITLE_LENGTH),
@@ -546,7 +556,11 @@ const make = Effect.gen(function* () {
         paths: entry.paths.slice(0, NAMED_PATHS).map((name) => shown(name, MAX_PATH_CHARS)),
       })),
     };
-    if (work.state === "none") return { summary, wanted: null, held: null };
+    if (work.state === "none") {
+      // Without any other reason, GitHub has all of it now, or the thread dropped it.
+      const staysOnVm = work.leftOut.some(({ reason }) => reason !== "ignored");
+      return { summary, wanted: null, held: staysOnVm ? held : null };
+    }
     const file = files.find(({ kind }) => kind === "work") ?? null;
     const isTooLarge = file !== null && file.bytes > MAX_WORK_BYTES;
     return {
@@ -666,6 +680,7 @@ const make = Effect.gen(function* () {
         ...record,
         address: addressOf(sandbox) ?? (known?.sandboxId === sandbox.id ? known.address : null),
         deleted: known?.deleted ?? [],
+        ...lossyStopIn(yield* recordOf(environmentId), sandbox),
         seen: seenOnBoat(record, latest, false),
       });
     });
@@ -839,7 +854,10 @@ const make = Effect.gen(function* () {
       locks.withLock(environmentId, effect).pipe(Effect.ignore({ log: true })),
   );
 
-  /** Takes over what Boat's list says about the VMs, also while one of them is looked at. */
+  /**
+   * Takes over what Boat's list says about the VMs, also while one of them is looked at. A VM without a
+   * record gets one for a stop that lost something, because its next stop hides that one on Boat.
+   */
   const noteSeen = Effect.fn("BoatThreadCopies.noteSeen")(function* (
     listed: BoatThreadVms.ThreadVmsOnBoat,
   ) {
@@ -854,11 +872,28 @@ const make = Effect.gen(function* () {
         const seen = {
           ...record,
           address: (isSameVm ? addressOf(sandbox) : null) ?? record.address,
+          ...(isSameVm && lossyStopIn(record, sandbox)),
           seen: seenOnBoat(record, listed, hasFailed),
         };
         const isSame = Equal.equals(seen, record);
         if (!isSame) next.set(environmentId, seen);
         if (!isSame || isLeftover(record, listed, now)) ids.push(environmentId);
+      }
+      for (const [id, sandbox] of listed.sandboxes) {
+        const environmentId = EnvironmentId.make(id);
+        const lossyStop = BoatThreadVms.lossyStopOf(sandbox);
+        if (lossyStop === null || all.has(environmentId) || environmentId === ownId) continue;
+        if (foreignFolders.has(folderOf(environmentId))) continue;
+        const record = { environmentId, sandboxId: sandbox.id, look: null, copy: null };
+        next.set(environmentId, {
+          version: 1,
+          ...record,
+          address: addressOf(sandbox),
+          deleted: [],
+          lossyStop,
+          seen: seenOnBoat(record, listed, false),
+        });
+        ids.push(environmentId);
       }
       return [ids, ids.length === 0 ? all : next];
     });
@@ -1220,7 +1255,8 @@ const make = Effect.gen(function* () {
   const remove = Effect.fn("BoatThreadCopies.remove")(function* ({
     environmentId,
     threadId,
-  }: BoatDeleteThreadInput) {
+    keepsWork = false,
+  }: Omit<BoatDeleteThreadCopyInput, "forgetsVm">) {
     yield* changeRecord(
       environmentId,
       Effect.gen(function* () {
@@ -1233,6 +1269,8 @@ const make = Effect.gen(function* () {
         // An environment that is no VM.
         if (sandboxId === undefined) return;
         const isHeld = record?.copy?.threadId === threadId;
+        const work = record?.copy?.work;
+        if (keepsWork && isHeld && work && (work.held !== null || isWorkComing(work))) return;
         yield* save({
           version: 1,
           environmentId,
@@ -1241,6 +1279,7 @@ const make = Effect.gen(function* () {
           look: record?.look ?? null,
           seen: record?.seen ?? NOT_SEEN,
           ...(record?.forgotten && { forgotten: record.forgotten }),
+          ...(record?.lossyStop !== undefined && { lossyStop: record.lossyStop }),
           deleted: yield* withNote(record?.deleted ?? [], threadId),
           copy: isHeld ? null : (record?.copy ?? null),
         });
@@ -1314,10 +1353,9 @@ const make = Effect.gen(function* () {
     return yield* Effect.gen(function* () {
       const record = yield* recordOf(environmentId);
       const copy = record?.copy;
-      if (copy?.threadId !== threadId || copy.work?.summary.state === "none") {
-        return yield* failed("no-work");
-      }
+      if (copy?.threadId !== threadId) return yield* failed("no-work");
       const { work } = copy;
+      if (work?.summary.state === "none" && !work.held) return yield* failed("no-work");
       if (!work?.held) return yield* failed(isWorkComing(work) ? "not-here-yet" : "only-on-vm");
       const folder = yield* makeNewFolder(folderOf(environmentId));
       const bundlePath = path.join(folder, "work.bundle");
@@ -1441,6 +1479,14 @@ const make = Effect.gen(function* () {
         const sandbox = list?.sandboxes.get(environmentId);
         return sandbox !== undefined && BoatThreadVms.powerOf(sandbox) === "asleep";
       }),
+    ),
+    forcedStops: SubscriptionRef.changes(records).pipe(
+      Stream.map((all) =>
+        [...all.values()].flatMap(({ environmentId, lossyStop }) =>
+          lossyStop === undefined ? [] : [{ environmentId, stopId: lossyStop }],
+        ),
+      ),
+      Stream.changes,
     ),
     awaitWake: Effect.fn("BoatThreadCopies.awaitWake")((environmentId) =>
       vms.onBoat.pipe(
