@@ -21,7 +21,7 @@ import {
 import { CloudThreadToolkit } from "./tools.ts";
 
 const RUNS_ON =
-  "A new VM in the user's Boat account, not this machine. It has its own checkout from GitHub and its own T3 Code server.";
+  "A new VM in the user's Boat account, not this machine. It has its own checkout and its own T3 Code server.";
 
 function failureText(failure: BoatThreadSendFailure): string {
   switch (failure.reason) {
@@ -70,6 +70,16 @@ const handlers = {
       const projectId = yield* resolveProjectId(caller, input.projectId);
       const clientRequestId =
         input.clientRequestId ?? (yield* (yield* SecureRandom.SecureRandom).uuidV4());
+      // Without a worktree of its own, the caller works in the project's folder, the default.
+      const inWorktree =
+        caller.caller?.projectId === projectId && caller.caller.worktreePath !== null;
+      const baseRef = input.branch ?? (inWorktree ? caller.caller?.branch : null) ?? undefined;
+      if (input.localWork && baseRef === undefined && inWorktree) {
+        return yield* new OrchestratorMcpFailure({
+          code: "invalid_request",
+          message: "Your checkout has no branch. Create one, or name one in `branch`.",
+        });
+      }
       const launch = yield* launchCommandId(
         caller.scope.requestNamespace,
         [clientRequestId, projectId, input.branch ?? ""].join("\n"),
@@ -92,7 +102,10 @@ const handlers = {
         .deliver({
           environmentId,
           projectId,
-          ref: input.branch ?? null,
+          ref: input.localWork ? null : (input.branch ?? null),
+          ...(input.localWork && {
+            localWork: { includeUncommitted: input.localWork === "all" },
+          }),
           launch: {
             commandId: launch,
             creationSource: "mcp",
@@ -101,7 +114,10 @@ const handlers = {
             modelSelection: input.modelSelection ?? null,
             runtimeMode: null,
             interactionMode: "default",
-            workspaceStrategy: { type: "worktree" },
+            workspaceStrategy: {
+              type: "worktree",
+              ...(input.localWork && baseRef !== undefined && { baseRef }),
+            },
             initialMessage: {
               messageId: MessageId.make(`${launch}:message`),
               text: input.message,

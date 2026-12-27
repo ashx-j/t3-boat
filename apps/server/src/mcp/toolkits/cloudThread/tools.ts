@@ -24,14 +24,21 @@ import * as McpInvocationContext from "../../McpInvocationContext.ts";
 
 const CloudThreadStartTool = Tool.make("t3_cloud_thread_start", {
   description:
-    "Top-level thread on a new cloud VM, only when the user asks for a cloud thread. Task in `message`. The VM clones the project from GitHub; local and unpushed work stays here.",
+    "Top-level thread on a new cloud VM, only when the user asks for a cloud thread. Task in `message`. The VM clones the project from GitHub; local work stays here unless `localWork` names it, ignored files always.",
   parameters: Schema.Struct({
     projectId: Schema.optional(ProjectId),
     message: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(120_000)),
     title: Schema.optional(TrimmedNonEmptyString),
     branch: Schema.optional(
       TrimmedNonEmptyString.annotate({
-        description: "On GitHub, without `origin/`. Default: its default branch.",
+        description:
+          "On GitHub, without `origin/`; with `localWork` a local one. Default: GitHub's default branch, with `localWork` yours.",
+      }),
+    ),
+    localWork: Schema.optional(
+      Schema.Literals(["commits", "all"]).annotate({
+        description:
+          "Take the branch's unpushed commits, with `all` also its uncommitted and untracked files.",
       }),
     ),
     modelSelection: Schema.optional(OrchestratorMcpModelSelection),

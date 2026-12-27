@@ -1,0 +1,202 @@
+import { assert, it } from "@effect/vitest";
+import { CommandId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
+import * as Layer from "effect/Layer";
+import * as Path from "effect/Path";
+
+import { makeMcpTestBaseLayer } from "../../testkit/McpToolkitSupport.ts";
+import * as ProcessRunner from "../processRunner.ts";
+import * as ProjectService from "../project/ProjectService.ts";
+import * as LocalWork from "./LocalWork.ts";
+import * as ThreadVmLocalWork from "./ThreadVmLocalWork.ts";
+
+const THREAD = ThreadId.make("thread-1");
+const layerTest = Layer.mergeAll(
+  LocalWork.layer,
+  Layer.effect(ThreadVmLocalWork.ThreadVmLocalWork, ThreadVmLocalWork.make),
+).pipe(Layer.provideMerge(ProcessRunner.layer), Layer.provideMerge(makeMcpTestBaseLayer()));
+
+/** GitHub, the user's checkout of it, and the clone on a VM. */
+const makeCheckouts = Effect.gen(function* () {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const runner = yield* ProcessRunner.ProcessRunner;
+  const home = yield* fs.makeTempDirectoryScoped({ prefix: "t3-boat-local-work-" });
+  const [gitHub, mine, vm] = ["github", "mine", "vm's clone"].map((name) => path.join(home, name));
+  const git = (cwd: string, ...args: ReadonlyArray<string>) =>
+    runner
+      .run({
+        command: "git",
+        args: ["-C", cwd, "-c", "user.name=t", "-c", "user.email=t@t", ...args],
+      })
+      .pipe(
+        Effect.tap(({ code, stderr }) =>
+          Effect.sync(() => assert.strictEqual(code, 0, `${args.join(" ")}: ${stderr}`)),
+        ),
+        Effect.map(({ stdout }) => stdout.trimEnd()),
+      );
+  const write = (cwd: string, files: Record<string, string>) =>
+    Effect.forEach(Object.entries(files), ([name, text]) =>
+      fs.writeFileString(path.join(cwd, name), text),
+    );
+  const commit = (cwd: string, files: Record<string, string>) =>
+    write(cwd, files).pipe(
+      Effect.andThen(git(cwd, "add", "--all")),
+      Effect.andThen(git(cwd, "commit", "--quiet", "--message", Object.keys(files).join())),
+    );
+  yield* git(home, "init", "--quiet", "--initial-branch", "main", gitHub!);
+  // As GitHub does, for a commit that no branch has any more.
+  yield* git(gitHub!, "config", "uploadpack.allowAnySHA1InWant", "true");
+  yield* commit(gitHub!, { ".gitignore": ".env\n", kept: "1\n", edited: "1\n", deleted: "1\n" });
+  yield* git(gitHub!, "branch", "merged");
+  yield* git(home, "clone", "--quiet", gitHub!, mine!);
+  yield* git(mine!, "remote", "set-url", "origin", "git@github.com:Me/App.git");
+  yield* (yield* ProjectService.ProjectService).create({
+    commandId: CommandId.make("create-project"),
+    projectId: ProjectId.make("project-1"),
+    title: "App",
+    workspaceRoot: mine!,
+  });
+
+  /** Everything about a checkout that a user could notice. */
+  const look = Effect.fnUntraced(function* (cwd: string) {
+    const files = yield* fs.readDirectory(path.join(cwd, ".git"), { recursive: true });
+    return {
+      files: files.toSorted(),
+      index: Buffer.from(yield* fs.readFile(path.join(cwd, ".git", "index"))).toString("hex"),
+      refs: yield* git(cwd, "for-each-ref"),
+      stash: yield* git(cwd, "stash", "list"),
+      status: yield* git(cwd, "--no-optional-locks", "status", "--porcelain", "--ignored"),
+    };
+  });
+
+  const attachments = path.join(home, ".t3/userdata/attachments");
+  yield* fs.makeDirectory(attachments, { recursive: true });
+  const pack = Effect.fnUntraced(function* (baseRef: string | null, includeUncommitted = true) {
+    const localWork = yield* LocalWork.LocalWork;
+    const directory = yield* fs.makeTempDirectoryScoped({ directory: home, prefix: "send-" });
+    const bundlePath = path.join(directory, "bundle");
+    return {
+      ...(yield* localWork.pack({
+        projectId: ProjectId.make("project-1"),
+        baseRef,
+        includeUncommitted,
+        directory,
+        bundlePath,
+      })),
+      bundlePath,
+    };
+  });
+  /** What a delivery does, and then T3 Code on the VM. Returns the thread's worktree. */
+  const arrive = Effect.fnUntraced(function* (
+    { branch, bundlePath, start }: Effect.Success<ReturnType<typeof pack>>,
+    name: string,
+  ) {
+    const bundleFile = start?.hasBundle ? "local work.bundle" : null;
+    if (bundleFile) yield* fs.copyFile(bundlePath, path.join(attachments, bundleFile));
+    const command = LocalWork.takeLocalWork({ threadId: THREAD, branch, start, bundleFile });
+    const { code, stderr } = yield* runner.run({
+      command: "bash",
+      args: ["-c", command],
+      cwd: vm!,
+      env: { HOME: home },
+    });
+    assert.strictEqual(code, 0, stderr);
+    const worktreePath = path.join(home, name);
+    yield* git(
+      vm!,
+      "worktree",
+      "add",
+      "--quiet",
+      "-b",
+      name,
+      worktreePath,
+      branch ?? start!.commit,
+    );
+    const { restore } = yield* ThreadVmLocalWork.ThreadVmLocalWork;
+    yield* restore({ threadId: THREAD, worktreePath });
+    return worktreePath;
+  });
+  return { arrive, commit, git, gitHub: gitHub!, look, mine: mine!, pack, vm: vm!, write };
+});
+
+it.effect(
+  "gives a VM the same commits and changes twice, and leaves the user's checkout alone",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const { arrive, commit, git, gitHub, look, mine, pack, vm, write } = yield* makeCheckouts;
+      yield* write(mine, { edited: "stashed\n" });
+      yield* git(mine, "stash");
+      yield* commit(mine, { committed: "1\n" });
+      yield* write(mine, { staged: "1\n", edited: "2\n", "new file": "1\n", ".env": "secret" });
+      yield* git(mine, "add", "staged");
+      yield* fs.remove(`${mine}/deleted`);
+
+      const before = yield* look(mine);
+      const packed = yield* pack(null);
+      const commitsOnly = yield* pack("main", false);
+      assert.deepStrictEqual(yield* look(mine), before);
+      assert.deepStrictEqual(packed.sent, {
+        commits: 1,
+        changedFiles: 3,
+        untrackedFiles: 1,
+        leftBehind: { ignoredFiles: [".env"], lfsFiles: [], submodules: [] },
+      });
+
+      // GitHub went on since, and the VM has `main` checked out.
+      yield* commit(gitHub, { "only on GitHub": "1\n" });
+      yield* git(gitHub, "clone", "--quiet", "--no-local", gitHub, vm);
+      yield* arrive(packed, "first");
+      // The launch got no answer, or the machine died before it left.
+      const again = yield* arrive(packed, "second");
+      assert.strictEqual(yield* git(again, "log", "--format=%s", "main..HEAD"), "");
+      assert.strictEqual(
+        yield* git(again, "status", "--porcelain"),
+        [" D deleted", " M edited", '?? "new file"', "?? staged"].join("\n"),
+      );
+      assert.strictEqual(yield* fs.readFileString(`${again}/committed`), "1\n");
+      assert.strictEqual(yield* fs.readFileString(`${again}/edited`), "2\n");
+      assert.isFalse(yield* fs.exists(`${again}/only on GitHub`));
+
+      // The user took the message back and sent it again without the uncommitted part.
+      const third = yield* arrive(commitsOnly, "third");
+      assert.strictEqual(yield* git(third, "status", "--porcelain"), "");
+      assert.strictEqual(yield* fs.readFileString(`${third}/committed`), "1\n");
+    }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("starts from a branch that GitHub lacks or has deleted, and needs a common commit", () =>
+  Effect.gen(function* () {
+    const { arrive, commit, git, gitHub, mine, pack, vm } = yield* makeCheckouts;
+    assert.isNull((yield* pack("main")).start);
+    yield* git(mine, "switch", "--quiet", "merged");
+    yield* commit(gitHub, { more: "1\n" });
+    yield* git(gitHub, "switch", "--quiet", "merged");
+    yield* commit(gitHub, { "only on merged": "1\n" });
+    yield* git(mine, "fetch", "--quiet", gitHub, "+refs/heads/*:refs/remotes/origin/*");
+    yield* git(mine, "reset", "--quiet", "--hard", "origin/merged");
+    yield* git(gitHub, "switch", "--quiet", "main");
+    yield* git(gitHub, "branch", "--quiet", "-D", "merged");
+    yield* git(gitHub, "clone", "--quiet", "--no-local", gitHub, vm);
+
+    yield* git(mine, "switch", "--quiet", "--create", "it's-new");
+    const onlyBranch = yield* pack("it's-new");
+    assert.isFalse(onlyBranch.start?.hasBundle);
+    const worktree = yield* arrive(onlyBranch, "first");
+    assert.strictEqual(
+      yield* git(worktree, "rev-parse", "HEAD"),
+      yield* git(mine, "rev-parse", "HEAD"),
+    );
+
+    yield* git(mine, "switch", "--quiet", "--orphan", "unrelated");
+    yield* commit(mine, { unrelated: "1\n" });
+    const refused = yield* Effect.flip(pack(null));
+    assert.propertyVal(
+      refused,
+      "message",
+      "This branch shares no commit with GitHub. Push it, then try again.",
+    );
+  }).pipe(Effect.provide(layerTest)),
+);

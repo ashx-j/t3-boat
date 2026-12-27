@@ -1,6 +1,7 @@
 import { AttachmentCreateUploadUrlInput } from "@t3tools/contracts/assets";
 import {
   BoatKeptLaunch,
+  BoatLocalWorkInput,
   BoatStartThreadVmInput,
   BoatThreadSend,
   BoatThreadSendFailure,
@@ -8,11 +9,13 @@ import {
 import type { ChatAttachment } from "@t3tools/contracts/chatAttachment";
 import * as Schema from "effect/Schema";
 
+import { LocalWorkStart } from "./ThreadVmLocalWork.ts";
+
 const { state: _state, ...ListedFields } = BoatThreadSend.fields;
 
 /**
  * `send.json` in a send's folder. Next to it, `attachments/<n>` has the bytes of the launch's
- * attachment `n`.
+ * attachment `n`, and `attachments/local-work.bundle` the local work if `start` has a bundle.
  */
 export const ThreadSendRecord = Schema.Struct({
   version: Schema.Literal(1),
@@ -38,6 +41,17 @@ export const ThreadSendRecord = Schema.Struct({
       driver: Schema.NullOr(Schema.String),
       /** Whether the launch has left for the VM, which may have it since. */
       launched: Schema.Boolean,
+      localWork: Schema.optionalKey(
+        Schema.Struct({
+          ...BoatLocalWorkInput.fields,
+          /** The local branch that is the base, or null for a base without one. */
+          branch: Schema.NullOr(Schema.String),
+          /** Null when GitHub has everything of it. */
+          start: Schema.NullOr(LocalWorkStart),
+        }),
+      ),
+      /** The thread's VM can still have the local work of a message that was taken back. */
+      followsDiscarded: Schema.optionalKey(Schema.Boolean),
     }),
   ),
 });

@@ -265,6 +265,7 @@ import * as BoatAccount from "./boat/BoatAccount.ts";
 import * as BoatTemplateVm from "./boat/BoatTemplateVm.ts";
 import * as BoatThreadSends from "./boat/BoatThreadSends.ts";
 import * as BoatThreadVms from "./boat/BoatThreadVms.ts";
+import * as BoatLocalWork from "./boat/LocalWork.ts";
 import * as SecretCheck from "./secrets/SecretCheck.ts";
 import * as AcpRegistrySessions from "./provider/AcpRegistrySessions.ts";
 import * as ProviderInstanceRegistry from "./provider/ProviderInstanceRegistry.ts";
@@ -3578,6 +3579,7 @@ const layerWsRpc = (
         const boatTemplateVm = yield* BoatTemplateVm.BoatTemplateVm;
         const boatThreadVms = yield* BoatThreadVms.BoatThreadVms;
         const boatThreadSends = yield* BoatThreadSends.BoatThreadSends;
+        const boatLocalWork = yield* BoatLocalWork.LocalWork;
         const otlpEndpointCheck = yield* OtlpEndpointCheck.OtlpEndpointCheck;
         const textGenerators = yield* TextGenerators.TextGenerators;
         const sourceControlRepositories =
@@ -4498,6 +4500,7 @@ const layerWsRpc = (
           [WS_METHODS.boatDiscardSend]: (input) => boatThreadSends.discard(input),
           [WS_METHODS.boatReadThreadVms]: () => boatThreadVms.read,
           [WS_METHODS.boatWakeThreadVm]: (input) => boatThreadVms.wake(input),
+          [WS_METHODS.boatReadLocalWork]: (input) => boatLocalWork.read(input),
           [WS_METHODS.serverGetTraceDiagnostics]: (_input) =>
             TraceDiagnostics.readTraceDiagnostics({
               traceFilePath: config.serverTracePath,
@@ -5344,6 +5347,7 @@ export const layer = Layer.unwrap(
     const threadHandoff = yield* ThreadHandoff.ThreadHandoff;
     const boatThreadVms = yield* BoatThreadVms.BoatThreadVms;
     const boatThreadSends = yield* BoatThreadSends.BoatThreadSends;
+    const boatLocalWork = yield* BoatLocalWork.LocalWork;
     const sql = yield* SqlClient.SqlClient;
     return makeWsRoute((connection) =>
       RpcServer.make(ServerWsRpcGroup, WS_RPC_SERVER_OPTIONS).pipe(
@@ -5396,9 +5400,10 @@ export const layer = Layer.unwrap(
               Layer.provide(Layer.succeed(PeerClientPairing.PeerClientPairing, peerClientPairing)),
               Layer.provide(Layer.succeed(ThreadHandoff.ThreadHandoff, threadHandoff)),
               Layer.provide(
-                Layer.merge(
+                Layer.mergeAll(
                   Layer.succeed(BoatThreadVms.BoatThreadVms, boatThreadVms),
                   Layer.succeed(BoatThreadSends.BoatThreadSends, boatThreadSends),
+                  Layer.succeed(BoatLocalWork.LocalWork, boatLocalWork),
                 ),
               ),
               Layer.provide(

@@ -29,6 +29,7 @@ import * as ServerConfig from "../config.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as BoatThreadSends from "./BoatThreadSends.ts";
 import * as BoatThreadVms from "./BoatThreadVms.ts";
+import * as LocalWork from "./LocalWork.ts";
 
 const ENVIRONMENT = EnvironmentId.make("cloud-1");
 const THREAD = ThreadId.make("thread-1");
@@ -60,6 +61,23 @@ const templateMissing = Effect.fail(
   new BoatThreadVmError({ failure: { reason: "template-missing" } }),
 );
 
+const LEFT_BEHIND = { ignoredFiles: [".env"], lfsFiles: [], submodules: [] };
+const layerLocalWork = Layer.effect(
+  LocalWork.LocalWork,
+  Effect.map(FileSystem.FileSystem, (fs) => ({
+    read: () => Effect.never,
+    pack: ({ bundlePath }) =>
+      fs.writeFileString(bundlePath, "bundle").pipe(
+        Effect.orDie,
+        Effect.as({
+          sent: { commits: 1, changedFiles: 2, untrackedFiles: 0, leftBehind: LEFT_BEHIND },
+          branch: "main",
+          start: { commit: "a", parents: ["b"], hasBundle: true, hasUncommitted: true },
+        }),
+      ),
+  })),
+);
+
 /** VMs that never take a message. A new `server` on the same disk is a restarted one. */
 const fakeVms = Effect.gen(function* () {
   const calls = yield* Queue.unbounded<"start" | "sign in">();
@@ -77,6 +95,7 @@ const fakeVms = Effect.gen(function* () {
           signIn: () => Effect.andThen(Queue.offer(calls, "sign in"), outcome),
         }),
       ),
+      Layer.provide(layerLocalWork),
     );
   return { calls, server };
 });
@@ -130,10 +149,11 @@ it.effect("keeps an accepted message through a restart, a failure, a repeat and 
     const { attachmentsDir } = yield* ServerConfig.ServerConfig;
     const notes = yield* saveNotes;
     const { calls, server } = yield* fakeVms;
+    const withLocalWork = { ...input(), localWork: { includeUncommitted: true } };
 
     yield* Effect.gen(function* () {
       const sends = yield* BoatThreadSends.BoatThreadSends;
-      yield* sends.send(input());
+      yield* sends.send(withLocalWork);
       yield* Queue.take(calls);
       // The files cannot be given back, so the message stays and its delivery goes on.
       const saved = path.join(yield* folder, "attachments");
@@ -149,6 +169,9 @@ it.effect("keeps an accepted message through a restart, a failure, a repeat and 
     yield* fs.remove(notes);
     // Neither is a whole send, and neither may keep the real one from loading.
     const root = path.dirname(yield* folder);
+    assert.lengthOf(yield* fs.readDirectory(root), 1);
+    const bundle = path.join(yield* folder, "attachments", "local-work.bundle");
+    assert.strictEqual(yield* fs.readFileString(bundle), "bundle");
     yield* fs.writeFileString(path.join(root, ".DS_Store"), "");
     yield* fs.makeDirectory(path.join(root, "broken"));
     yield* fs.writeFileString(path.join(root, "broken", "send.json"), "{");
@@ -157,11 +180,11 @@ it.effect("keeps an accepted message through a restart, a failure, a repeat and 
       const sends = yield* BoatThreadSends.BoatThreadSends;
       const first = yield* sends.changes.pipe(Stream.runHead, Effect.map(Option.getOrThrow));
       assert.deepStrictEqual(
-        first.sends.map(({ threadId }) => threadId),
-        [THREAD],
+        first.sends.map(({ localWork, threadId }) => [threadId, localWork?.leftBehind]),
+        [[THREAD, LEFT_BEHIND]],
       );
       assert.strictEqual(yield* Queue.take(calls), "start");
-      yield* sends.send(input());
+      yield* sends.send(withLocalWork);
       assert.strictEqual(yield* reasonOf(sends.send(input("Something else"))), "other-send");
 
       yield* awaitSend("failed");
@@ -180,7 +203,8 @@ it.effect("keeps an accepted message through a restart, a failure, a repeat and 
       assert.deepStrictEqual(yield* discard, taken);
       assert.strictEqual(yield* fs.readFileString(file), "notes");
 
-      assert.strictEqual(yield* reasonOf(sends.send(input())), "discarded");
+      assert.deepStrictEqual(taken.localWork, withLocalWork.localWork);
+      assert.strictEqual(yield* reasonOf(sends.send(withLocalWork)), "discarded");
       yield* saveNotes;
       yield* sends.send(input("Edited"));
     }).pipe(Effect.provide(server(templateMissing)));
@@ -199,7 +223,10 @@ it.effect("starts no other VM for a message that a VM may have, and reuses no id
     );
     const file = path.join(yield* folder, "send.json");
     const record = yield* fs.readFileString(file);
-    yield* fs.writeFileString(file, record.replace('"launched":false', '"launched":true'));
+    // As a server wrote it that did not know local work.
+    const older = record.replace('"localWork":null,', "");
+    assert.notInclude(older, "localWork");
+    yield* fs.writeFileString(file, older.replace('"launched":false', '"launched":true'));
 
     yield* Effect.gen(function* () {
       const sends = yield* BoatThreadSends.BoatThreadSends;

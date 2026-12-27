@@ -114,8 +114,10 @@ import {
   BoatCloudState,
   BoatDiscardSendInput,
   BoatDiscardSendResult,
+  BoatLocalWork,
   BoatPairThreadVmInput,
   BoatPairThreadVmResult,
+  BoatReadLocalWorkInput,
   BoatReadThreadVmsResult,
   BoatRetrySendInput,
   BoatSendThreadInput,
@@ -710,6 +712,7 @@ export const WS_METHODS = {
   boatDiscardSend: "boat.discardSend",
   boatReadThreadVms: "boat.readThreadVms",
   boatWakeThreadVm: "boat.wakeThreadVm",
+  boatReadLocalWork: "boat.readLocalWork",
   serverSearchAcpRegistry: "server.searchAcpRegistry",
   serverPrepareAcpRegistryAgent: "server.prepareAcpRegistryAgent",
   serverUninstallAcpRegistryManagedBinary: "server.uninstallAcpRegistryManagedBinary",
@@ -1288,6 +1291,15 @@ const WsBoatSendThreadRpc = Rpc.make(WS_METHODS.boatSendThread, {
 
 const WsBoatRetrySendRpc = Rpc.make(WS_METHODS.boatRetrySend, {
   payload: BoatRetrySendInput,
+  error: Schema.Union([BoatThreadSendError, EnvironmentAuthorizationError]),
+});
+
+// Runs Git in the checkout, so only for a draft that goes to Cloud: once when it does, after a change
+// of its project or base, and when the window gets the focus again. Never while the user types. Fails
+// with the reason for which a send with `localWork` would be refused, but does not know the size.
+const WsBoatReadLocalWorkRpc = Rpc.make(WS_METHODS.boatReadLocalWork, {
+  payload: BoatReadLocalWorkInput,
+  success: BoatLocalWork,
   error: Schema.Union([BoatThreadSendError, EnvironmentAuthorizationError]),
 });
 
@@ -2967,6 +2979,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsBoatDiscardSendRpc,
   WsBoatReadThreadVmsRpc,
   WsBoatWakeThreadVmRpc,
+  WsBoatReadLocalWorkRpc,
   WsServerSearchAcpRegistryRpc,
   WsServerPrepareAcpRegistryAgentRpc,
   WsServerUninstallAcpRegistryManagedBinaryRpc,
