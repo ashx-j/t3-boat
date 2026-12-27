@@ -116,7 +116,10 @@ const withoutCommandDetails = (template: BoatTemplate): BoatTemplate => {
     : template;
 };
 
-/** Boat lets nobody add a variable later, so this tells a template from a VM with its labels. */
+/**
+ * A VM can give itself T3's labels but no variable, so only both together make a template. The label
+ * is needed too, because a fork that the user makes by hand inherits the variables.
+ */
 export const TEMPLATE_VARIABLE = "T3_BOAT_TEMPLATE";
 const isMarked = ({ variables }: Pick<BoatApi.BoatSandbox, "variables">) =>
   variables?.includes(TEMPLATE_VARIABLE) === true;

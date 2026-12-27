@@ -138,7 +138,9 @@ Proposed:
 - Only a sandbox that was created with `T3_BOAT_TEMPLATE` is the template, and one that was forked with
   `T3_BOAT_VM` never is, whatever their labels say. A sandbox can change its own labels but not its
   variables, and an agent on any sandbox of the account could otherwise offer its disk for every later
-  thread. Boat lists the variables' names only. A template without the variable counts as outdated.
+  thread. Boat lists the variables' names only. A template without the variable counts as outdated. The
+  label `t3.role` has to be there as well, because a fork that the user makes of the template by hand
+  inherits its variables and not its labels.
 - For the same reason, only a sandbox with `T3_BOAT_VM` counts as the VM of a thread.
 - A fork names the template's Boat environment, so a new thread gets the variables and sign-ins that
   the user has in Boat now. A fork that names none gets the version the template was built with. When
@@ -1197,6 +1199,7 @@ Measured on 2026-12-27 with Boat's snapshot calls:
   and never for the list. The error `inventory_too_large` did not appear.
 - A stop took between 11 and 80 seconds. A sandbox is `archived` only after its last save, and its
   newest snapshot can be asked for right after that.
+- A fork without variables of its own has the names of all variables of its source.
 - A key with `sandbox.delete-own` cannot delete what an earlier key of the same account made. After
   another key, the old template and VMs therefore stay until the user deletes them in Boat.
 - A key without `snapshot.read` gets 403 with the code `api_key_action_forbidden`.
@@ -1216,7 +1219,8 @@ Measured on 2026-12-27 with Boat's snapshot calls:
 - A sandbox keeps the version of its Boat environment for life. A fork gets the version of its
   source, or the current one when it names the environment.
 - `include=variables` on the sandbox list adds the names of the variables that each sandbox was
-  created or forked with. An update of a sandbox takes no variables.
+  created or forked with. An update of a sandbox takes no variables. The owner of the account can
+  replace them with `boat resume ID -e`, and a VM's own key cannot.
 - `access` on a sandbox is `owner` for the person who created it, and `use` or `view` for a
   teammate's sandbox.
 - A sandbox has the address `https://<name>.on.boat.dev`, and a hosted port
