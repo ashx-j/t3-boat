@@ -19,7 +19,7 @@ import {
   useEnvironmentScope,
   useEnvironmentScopeDenied,
 } from "./session";
-import { canSendToMachine } from "./threadPermission";
+import { canWakeAtom } from "./threadPermission";
 import { waitForAtomValue } from "./waitForAtomValue";
 
 const PERMISSION_TIMEOUT_MS = 6_000;
@@ -28,14 +28,6 @@ export const machineSleep = createMachineSleepAtoms(connectionAtomRuntime);
 
 const connectionOf = (environmentId: EnvironmentId) =>
   appAtomRegistry.get(environmentPresentations.connectionAtom(environmentId));
-
-const canWakeAtom = Atom.family((environmentId: EnvironmentId | null) =>
-  Atom.make(
-    (get) =>
-      environmentId !== null &&
-      canSendToMachine(get(environmentPresentations.connectionAtom(environmentId))?.sleep),
-  ),
-);
 
 /** See `readCanOperateThreads`. */
 export function useCanOperateThreads(environmentId: EnvironmentId | null): boolean {
