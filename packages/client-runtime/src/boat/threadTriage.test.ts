@@ -41,6 +41,7 @@ const copy: BoatThreadCopy = {
   unknownBecause: null,
   disk: "kept",
   diskKeptUntil: null,
+  work: null,
 };
 const running: OrchestrationV2ThreadShell = {
   ...v2ThreadShell,
