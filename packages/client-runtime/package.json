@@ -166,6 +166,8 @@
     "./boat/agent-files": "./src/boat/agentFiles.ts",
     "./boat/cloud-draft": "./src/boat/cloudDraft.ts",
     "./boat/local-work": "./src/boat/localWork.ts",
+    "./boat/thread-copies": "./src/boat/threadCopies.ts",
+    "./boat/copied-threads": "./src/boat/copiedThreads.ts",
     "./boat/thread-machines": "./src/boat/threadMachines.ts",
     "./boat/thread-sends": "./src/boat/threadSends.ts",
     "./boat/thread-vm-sleep": "./src/boat/threadVmSleep.ts",

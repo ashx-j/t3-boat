@@ -75,6 +75,7 @@ export const ThreadCopyManifest = Schema.Struct({
       outcome: BoatThreadCopy.fields.outcome,
       needsAnswer: Schema.Boolean,
       endedAt: Schema.NullOr(Schema.DateTimeUtcFromString),
+      createdAt: ForwardCompatibleOptional(Schema.DateTimeUtcFromString),
       modelSelection: ForwardCompatibleOptional(ModelSelection),
       archivedAt: OptionalTime,
       settledAt: OptionalTime,

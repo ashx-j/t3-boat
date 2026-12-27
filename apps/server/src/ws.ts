@@ -4537,8 +4537,8 @@ const layerWsRpc = (
           [WS_METHODS.boatWakeThreadVm]: (input) => boatThreadVms.wake(input),
           [WS_METHODS.boatReadLocalWork]: (input) => boatLocalWork.read(input),
           [WS_METHODS.boatSubscribeThreadCopies]: () =>
-            boatThreadCopies.changes.pipe(
-              // Many VMs can stop or be collected at once, and each message has every row.
+            BoatThreadCopies.updatesOf(boatThreadCopies.changes).pipe(
+              // Many VMs can stop or be collected at once, and then each message has every row.
               Stream.throttle({
                 cost: () => 1,
                 units: 1,

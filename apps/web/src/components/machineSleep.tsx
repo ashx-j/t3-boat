@@ -2,12 +2,15 @@ import { useAtomValue } from "@effect/atom-react";
 import type { MachineSleep } from "@t3tools/client-runtime/connection";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import * as Atom from "effect/reactivity/Atom";
 import { T, useGT, useMessages } from "gt-react";
 import { CloudOffIcon, MoonIcon } from "lucide-react";
 import { useEffect, useRef } from "react";
 
-import { openThreadVm } from "../boat/connectThreadVms";
+import { connectAwakeThreadVm, openThreadVm } from "../boat/connectThreadVms";
+import { isReadableAtom, useThreadCopyNotice } from "../boat/threadCopyNotice";
+import { isCopyOnlyAtom } from "../boat/threadSends";
 import { isPageInView, subscribePageInView } from "../lib/documentActivity";
 import { isElementOfAnyWindow, useOwnerWindow } from "../lib/ownerWindow";
 import { appAtomRegistry } from "../rpc/atomRegistry";
@@ -21,7 +24,7 @@ import { Spinner } from "./ui/spinner";
 
 const NOT_NEW_ATOM = Atom.make(false);
 
-async function wake(input: {
+export async function wake(input: {
   readonly environmentId: EnvironmentId;
   readonly evenFailed?: boolean;
 }) {
@@ -37,16 +40,20 @@ async function wake(input: {
 }
 
 /** Whether the user's last request is on its way to a machine that is off or still starts. */
-const isWaking = ({ power, wakeRequest }: MachineSleep) =>
+export const isWaking = ({ power, wakeRequest }: MachineSleep) =>
   power === "waking" || power === "starting" || (wakeRequest !== null && power !== "gone");
 
-/** Wakes the machine when the user first looks at its thread or types in the composer. */
+/**
+ * Wakes the machine when the user types in the composer of its thread, or first looks at one that
+ * has nothing to read without its machine.
+ */
 export function useWakeForThread(threadKey: string, environment: EnvironmentPresentation | null) {
   const ownerWindow = useOwnerWindow();
   const openedKeyRef = useRef<string | null>(null);
   const environmentId = environment?.environmentId ?? null;
   const sleep = environment?.connection.sleep;
   const canSleep = sleep !== undefined;
+  const isReadable = useAtomValue(canSleep ? isReadableAtom(threadKey) : NOT_NEW_ATOM);
   const wakesByTyping =
     environment?.connection.phase !== "connected" &&
     sleep !== undefined &&
@@ -57,15 +64,16 @@ export function useWakeForThread(threadKey: string, environment: EnvironmentPres
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- opening a thread has no single handler: a link, a shortcut and a page load all end here
   useEffect(() => {
-    if (environmentId === null || !canSleep || openedKeyRef.current === threadKey) return;
+    if (environmentId === null || !canSleep || isReadable === null) return;
+    if (openedKeyRef.current === threadKey) return;
     const open = () => {
       if (openedKeyRef.current === threadKey || !isPageInView(ownerWindow)) return;
       openedKeyRef.current = threadKey;
-      void wake({ environmentId });
+      void (isReadable ? connectAwakeThreadVm(environmentId) : wake({ environmentId }));
     };
     open();
     return subscribePageInView(open, ownerWindow);
-  }, [canSleep, environmentId, ownerWindow, threadKey]);
+  }, [canSleep, environmentId, isReadable, ownerWindow, threadKey]);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the draft also changes without the user, so only the browser's input events tell that someone types
   useEffect(() => {
@@ -105,10 +113,16 @@ export function useIsFirstConnection(environment: EnvironmentPresentation | null
 /** What a thread says about its sleeping machine. Undefined when the connection says it all. */
 export function useMachineSleepBanner(
   environment: EnvironmentPresentation | null,
+  threadRef: ScopedThreadRef | null,
 ): ComposerBannerStackItem | null | undefined {
   const gt = useGT();
   const messages = useMessages();
-  const isNew = useIsFirstConnection(environment);
+  const isFirstConnection = useIsFirstConnection(environment);
+  const isCopyOnly = useAtomValue(
+    environment === null ? NOT_NEW_ATOM : isCopyOnlyAtom(environment.environmentId),
+  );
+  const isNew = isFirstConnection || isCopyOnly;
+  const notice = useThreadCopyNotice(threadRef);
   const sleep = environment?.connection.sleep;
   if (environment === null || environment.connection.phase === "connected") return undefined;
   const machine = environment.label;
@@ -126,13 +140,8 @@ export function useMachineSleepBanner(
     };
   }
   if (isUp) return undefined;
-  if (sleep.power === "gone") {
-    return {
-      ...item,
-      icon: <CloudOffIcon />,
-      title: gt`The machine of this thread no longer exists`,
-    };
-  }
+  // The bar in place of the composer says that the machine is gone.
+  if (sleep.power === "gone") return null;
   const { power } = sleep;
   const problem = sleep.wakeProblem ?? sleep.problem;
   if (power === "unknown" && problem === null) return null;
@@ -144,6 +153,8 @@ export function useMachineSleepBanner(
     };
   }
   const failed = power === "failed";
+  const isResting = !failed && power !== "unknown" && problem === null;
+  if (isResting && notice === null) return null;
   return {
     ...item,
     icon: power === "unknown" || failed ? <CloudOffIcon /> : <MoonIcon />,
@@ -154,6 +165,7 @@ export function useMachineSleepBanner(
         : gt`${{ machine }} is asleep`,
     description:
       problem?.(messages) ?? (failed ? gt`Waking it can lose its latest work.` : undefined),
+    ...(isResting ? notice : {}),
     actions: (
       <Button
         size="xs"

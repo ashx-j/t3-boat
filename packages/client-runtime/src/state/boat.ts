@@ -7,11 +7,13 @@ import {
   type BoatSendThreadInput,
   type BoatTemplate,
   type BoatTemplateFailure,
+  type BoatThreadCopies,
 } from "@t3tools/contracts/boat";
 import { WS_METHODS } from "@t3tools/contracts/rpc";
 import type { SettingsSecretValue } from "@t3tools/contracts/settingsSecretValue";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
+import * as Stream from "effect/Stream";
 import type * as Atom from "effect/reactivity/Atom";
 import { mSource, msg, type M } from "gt-i18n";
 
@@ -42,6 +44,13 @@ const sendCloudThread = (input: BoatSendThreadInput) =>
   awaitSession().pipe(
     Effect.andThen(sendRequest(requestGuarded(WS_METHODS.boatSendThread, input))),
   );
+
+const noThreadCopies = (): BoatThreadCopies => ({
+  copies: [],
+  copyCount: 0,
+  askedAt: null,
+  problem: null,
+});
 
 export const BOAT_API_KEYS_URL = "https://boat.dev/dashboard?tab=api-keys";
 export const BOAT_BILLING_URL = "https://boat.dev/dashboard?tab=billing";
@@ -111,6 +120,27 @@ export function createBoatEnvironmentAtoms<R, E>(
     readThreadVms: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:boat:read-thread-vms",
       tag: WS_METHODS.boatReadThreadVms,
+    }),
+    /** The newest finished threads whose text this environment keeps, and how much Boat said about them. */
+    threadCopies: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
+      label: "environment-data:boat:thread-copies",
+      tag: WS_METHODS.boatSubscribeThreadCopies,
+      transform: (updates) =>
+        updates.pipe(
+          Stream.scan(noThreadCopies, (before, update) => ({ copies: before.copies, ...update })),
+          Stream.drop(1),
+        ),
+      idleTtlMs: 0,
+    }),
+    /** All of them, for an environment that has more than `threadCopies` lists. */
+    allThreadCopies: createEnvironmentRpcQueryAtomFamily(runtime, {
+      label: "environment-data:boat:all-thread-copies",
+      tag: WS_METHODS.boatReadThreadCopies,
+      staleTimeMs: Number.POSITIVE_INFINITY,
+    }),
+    deleteThreadCopy: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:boat:delete-thread-copy",
+      tag: WS_METHODS.boatDeleteThreadCopy,
     }),
     /** What GitHub lacks of a draft's base. Runs Git, so only for a draft that goes to Cloud, on each mount. */
     localWork: createEnvironmentRpcQueryAtomFamily(runtime, {

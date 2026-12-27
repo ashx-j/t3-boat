@@ -179,11 +179,11 @@ import { threadEnvironment } from "../state/threads";
 import { useOlderSettledShelf, useOlderSettledShelfGrowth } from "../state/olderSettledShelf";
 import { useThreadSearch } from "../state/queries";
 import { useCanOperateThreads } from "../state/machineSleep";
-import { readCanChangeThread, readSupportsThreadActions } from "../state/threadWake";
+import { isMachineGone, readCanChangeThread, readSupportsThreadActions } from "../state/threadWake";
 import { threadTriagePermitted, useOrchestrationCommand } from "../state/use-orchestration-command";
 import { readEnvironmentScope, useEnvironmentsWithScope } from "../state/session";
 import { appAtomRegistry } from "../rpc/atomRegistry";
-import { readUnsentThreadMenu } from "../boat/unsentThreadMenu";
+import { readCloudThreadMenu } from "../boat/cloudThreadMenu";
 import { canShareWithGuestAtom } from "./chat/guestShareAvailability";
 import { openGuestShareDialog } from "./chat/guestShareDialogState";
 import { threadCanStartHandoff } from "@t3tools/client-runtime/state/peerLinks";
@@ -980,6 +980,11 @@ function canOperateThreads(
   );
 }
 
+/** Without the threads whose VM is gone, which only the user's own machines have to delete. */
+const deletedOnServer = <T extends Pick<SidebarThreadSummary, "environmentId">>(
+  threads: ReadonlyArray<T>,
+) => threads.filter(({ environmentId }) => !isMachineGone(environmentId));
+
 function checkThreadOperations(
   threads: ReadonlyArray<Pick<SidebarThreadSummary, "environmentId">>,
   triage = false,
@@ -1054,6 +1059,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     markThreadUnread,
     archiveThread,
     deleteThread,
+    confirmAndDeleteThread,
   } = useThreadActions();
   const updateThreadMetadata = useOrchestrationCommand(threadEnvironment.updateMetadata, {
     reportFailure: false,
@@ -3168,7 +3174,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                 id: "delete",
                 label: gt`Delete (${{ count }})`,
                 destructive: true,
-                disabled: !canOperateThreads(selectedThreads),
+                disabled: !canOperateThreads(deletedOnServer(selectedThreads)),
               },
             ],
           ]),
@@ -3189,7 +3195,9 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                   );
                   return current && current.settledOverride !== "settled" ? [current] : [];
                 })
-              : selectedThreads;
+              : clicked.value === "delete"
+                ? deletedOnServer(selectedThreads)
+                : selectedThreads;
       if (clicked.value === "settle" && actionTargets.length === 0) return;
       if (
         clicked.value !== "mark-unread" &&
@@ -3289,10 +3297,12 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       }
       if (
         !checkThreadOperations(
-          threadKeys.flatMap((threadKey) => {
-            const thread = threadByKeyRef.current.get(threadKey);
-            return thread ? [thread] : [];
-          }),
+          deletedOnServer(
+            threadKeys.flatMap((threadKey) => {
+              const thread = threadByKeyRef.current.get(threadKey);
+              return thread ? [thread] : [];
+            }),
+          ),
           undefined,
           messages,
         )
@@ -3408,12 +3418,15 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
           threadByKeyRef.current.get(threadKey) ??
           searchableThreads.find((candidate) => threadShellKey(candidate) === threadKey);
         if (!thread) return;
-        const unsentMenu = readUnsentThreadMenu(threadRef, messages);
-        if (unsentMenu !== null) {
+        const cloudMenu = readCloudThreadMenu(threadRef, messages, {
+          confirmAndDeleteThread,
+          markThreadUnread,
+        });
+        if (cloudMenu !== null) {
           const picked = await settlePromise(() =>
-            api.contextMenu.show(unsentMenu.items, position, source),
+            api.contextMenu.show(cloudMenu.items, position, source),
           );
-          if (picked._tag === "Success" && picked.value !== null) void unsentMenu.run();
+          if (picked._tag === "Success" && picked.value !== null) void cloudMenu.run(picked.value);
           return;
         }
         const threadWorkspacePath =

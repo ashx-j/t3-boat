@@ -16,6 +16,7 @@ import {
   MachineSleepError,
   SleepingMachines,
 } from "../connection/machineSleep.ts";
+import * as ConnectionOnboarding from "../connection/onboarding.ts";
 import * as EnvironmentRegistry from "../connection/registry.ts";
 import { getInitialServerConfig, request, subscribe } from "../rpc/client.ts";
 import * as EnvironmentSessions from "../state/environmentSessions.ts";
@@ -69,6 +70,7 @@ export const layer = (visible: Stream.Stream<boolean>) =>
     Effect.gen(function* () {
       const registry = yield* EnvironmentRegistry.EnvironmentRegistry;
       const sessions = yield* EnvironmentSessions.EnvironmentSessions;
+      const onboarding = yield* ConnectionOnboarding.ConnectionOnboarding;
 
       const connectedHost = (environmentId: EnvironmentId) =>
         registry.stateChanges(environmentId).pipe(
@@ -132,6 +134,32 @@ export const layer = (visible: Stream.Stream<boolean>) =>
         ];
       });
 
+      /** Asks one machine after the other, until one did it or said what every other would say. */
+      const throughFirst = Effect.fnUntraced(function* <A, E>(
+        able: ReadonlyArray<EnvironmentId>,
+        ask: (
+          host: EnvironmentId,
+        ) => Effect.Effect<
+          A,
+          E,
+          EnvironmentRegistry.EnvironmentRegistry | EnvironmentSessions.EnvironmentSessions
+        >,
+      ) {
+        let failure: MachineSleepError | null = null;
+        for (const host of able) {
+          const result = yield* ask(host).pipe(
+            Effect.provideService(EnvironmentRegistry.EnvironmentRegistry, registry),
+            Effect.provideService(EnvironmentSessions.EnvironmentSessions, sessions),
+            Effect.exit,
+          );
+          if (Exit.isSuccess(result)) return result.value;
+          const { lacksKey, isFinal, error } = problemOf(result.cause);
+          if (isFinal) return yield* error;
+          if (!lacksKey) failure = error;
+        }
+        return yield* failure ?? noHost;
+      });
+
       return SleepingMachines.of({
         canSleep: isThreadMachine,
         visible,
@@ -163,22 +191,35 @@ export const layer = (visible: Stream.Stream<boolean>) =>
           return power;
         }),
         wake: Effect.fn("ThreadVmSleep.wake")(function* (environmentId, evenFailed) {
-          let failure: MachineSleepError | null = null;
-          for (const host of yield* hostsToWakeWith) {
-            const result = yield* runEnvironmentRpcCommand(host, WS_METHODS.boatWakeThreadVm, {
+          yield* throughFirst(yield* hostsToWakeWith, (host) =>
+            runEnvironmentRpcCommand(host, WS_METHODS.boatWakeThreadVm, {
               environmentId,
               repairs: evenFailed,
-            }).pipe(
-              Effect.provideService(EnvironmentRegistry.EnvironmentRegistry, registry),
-              Effect.provideService(EnvironmentSessions.EnvironmentSessions, sessions),
-              Effect.exit,
+            }),
+          );
+        }),
+        signIn: Effect.fn("ThreadVmSleep.signIn")(function* (environmentId) {
+          const { pairingUrl } = yield* throughFirst(yield* hosts, (host) =>
+            runEnvironmentRpcCommand(host, WS_METHODS.boatPairThreadVm, {
+              environmentId,
+              repairs: false,
+            }),
+          );
+          yield* onboarding
+            .registerPairing({
+              pairingUrl,
+              expectedEnvironmentId: environmentId,
+              threadMachine: true,
+              renewsSignIn: true,
+            })
+            .pipe(
+              Effect.mapError(
+                (error) =>
+                  new MachineSleepError({
+                    text: (resolve: M = mSource) => threadVmErrorText(error, resolve),
+                  }),
+              ),
             );
-            if (Exit.isSuccess(result)) return;
-            const { lacksKey, isFinal, error } = problemOf(result.cause);
-            if (isFinal) return yield* error;
-            if (!lacksKey) failure = error;
-          }
-          return yield* failure ?? noHost;
         }),
       });
     }),
