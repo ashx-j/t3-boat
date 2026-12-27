@@ -68,6 +68,8 @@ const prepareTemplate = Effect.fn("devBoat.prepareTemplate")(function* (input: {
   readonly homes: string;
   readonly webUrl: string;
   readonly version: string;
+  readonly idleSeconds: number;
+  readonly waitingSeconds: number;
 }) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -101,10 +103,13 @@ const prepareTemplate = Effect.fn("devBoat.prepareTemplate")(function* (input: {
     yield* fs.writeFileString(path.join(home, file), contents, { mode });
   });
   const entry = path.resolve(import.meta.dirname, "../apps/server/src/bin.ts");
+  const service = `${FAKE_VM_SERVICE_ENV}T3_BOAT_IDLE_STOP_SECONDS=${input.idleSeconds}
+T3_BOAT_WAITING_STOP_SECONDS=${input.waitingSeconds}
+`;
   yield* write(".boat-fake/boot", fakeVmBoot(input.webUrl), 0o755);
   yield* write(".local/bin/t3", fakeVmCommands(node, entry)["fake-t3"], 0o755);
   yield* write(".ascii/host", FAKE_VM_HOST, 0o755);
-  yield* write(".t3/service.env", FAKE_VM_SERVICE_ENV, 0o600);
+  yield* write(".t3/service.env", service, 0o600);
   yield* write(".t3/userdata/settings.json", yield* encodeJson(REPLAY_ONLY_SETTINGS), 0o600);
   yield* call("PATCH", `/sandboxes/${template.id}`, { labels });
   yield* call("POST", `/sandboxes/${template.id}/stop`, { exact: true });
@@ -116,6 +121,8 @@ const startDevBoat = Effect.fn("devBoat.start")(function* (input: {
   readonly port: number;
   readonly startSeconds: number;
   readonly templateVersion: string;
+  readonly idleSeconds: number;
+  readonly waitingSeconds: number;
   readonly withoutTemplate: boolean;
 }) {
   const fs = yield* FileSystem.FileSystem;
@@ -162,6 +169,8 @@ const startDevBoat = Effect.fn("devBoat.start")(function* (input: {
       homes: path.join(boatDirectory, "sandboxes"),
       webUrl,
       version: input.templateVersion,
+      idleSeconds: input.idleSeconds,
+      waitingSeconds: input.waitingSeconds,
     });
   }
 
@@ -234,6 +243,14 @@ const command = Command.make(
     startSeconds: Flag.Int("start-seconds").pipe(
       Flag.withDescription("How long a sandbox is provisioning. A real fork takes 12."),
       Flag.withDefault(2),
+    ),
+    idleSeconds: Flag.Int("idle-seconds").pipe(
+      Flag.withDescription("After how long a VM with nothing to do stops itself."),
+      Flag.withDefault(600),
+    ),
+    waitingSeconds: Flag.Int("waiting-seconds").pipe(
+      Flag.withDescription("The same for a VM that waits for a timer or an answer."),
+      Flag.withDefault(3600),
     ),
     templateVersion: Flag.String("template-version").pipe(
       Flag.withDescription("The version on the template. Another one shows it as outdated."),

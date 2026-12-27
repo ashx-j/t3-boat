@@ -101,6 +101,7 @@ Use the cheapest test that can show the behaviour.
    dev server with a key and a public GitHub project. Each thread VM is a second T3 server from this
    checkout with the Replay provider. Ctrl-C stops all of it. The same folder goes on where it
    stopped, and `--help` lists the options, such as another repository or an outdated template.
+   With `--idle-seconds 30` a VM goes to sleep half a minute after its last work.
    To see other answers from Boat, run `vp run dev:fake-boat <state folder>` and start dev with
    `T3CODE_BOAT_API_URL` set to the address it prints. The key you save picks how it answers, and
    it prints the keys. A sandbox is a folder that acts as HOME. An executable `.boat-fake/boot` in

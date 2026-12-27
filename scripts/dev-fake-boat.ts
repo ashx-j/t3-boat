@@ -56,6 +56,8 @@ const BOOT_FILE = ".boat-fake/boot";
 const BOOT_LOG = ".boat-fake/boot.log";
 /** Where Boat puts a key on a VM. The real one works for that VM only. */
 const VM_KEY_FILE = ".config/ascii/boat/config.json";
+/** `CLOCKS_FILE` of ThreadVmSleep.ts. */
+const VM_CLOCKS_FILE = ".t3/userdata/boat-thread-vm-clocks.json";
 
 const Variables = Schema.Record(Schema.String, Schema.String);
 const Ttl = Schema.NullOr(Schema.Int.check(Schema.isGreaterThan(0)));
@@ -348,6 +350,8 @@ const makeFakeBoat = Effect.fn("devFakeBoat.make")(function* (options: {
       stop: sandbox.stop && { ...sandbox.stop, status: "superseded" as const },
     };
     yield* put(started);
+    // T3 keeps these for one boot of the kernel, and every boot here has this machine's boot id.
+    yield* fs.remove(path.join(homeOf(sandbox.id), VM_CLOCKS_FILE), { force: true });
     yield* boot(started);
     return started;
   });
