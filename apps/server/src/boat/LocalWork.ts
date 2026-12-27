@@ -1,12 +1,12 @@
 import type { ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
-  BOAT_LEFT_BEHIND_MAX_PATHS,
+  BOAT_LOCAL_WORK_MAX_PATHS,
   BoatThreadSendError,
   type BoatLocalWork,
   type BoatReadLocalWorkInput,
-  type BoatSentLocalWork,
 } from "@t3tools/contracts/boat";
 import { PROVIDER_SEND_TURN_MAX_FILE_BYTES } from "@t3tools/contracts/chatAttachment";
+import type { RepositoryIdentity } from "@t3tools/contracts/environment";
 import type { GitCommandError } from "@t3tools/contracts/git";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -14,11 +14,14 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import type * as Scope from "effect/Scope";
 
+import * as ServerConfig from "../config.ts";
 import * as ProjectEnrichmentService from "../project/ProjectEnrichmentService.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import { gitHubRepository, quote } from "./BoatThreadVms.ts";
+import { SENDS_FOLDER, UNFINISHED_PREFIX } from "./ThreadSendRecord.ts";
 import { BUNDLE_REF, uncommittedRef, type LocalWorkStart } from "./ThreadVmLocalWork.ts";
 
 /** A VM takes no larger upload over Boat's address. */
@@ -37,16 +40,18 @@ const IDENTITY = {
 };
 
 interface PackedLocalWork {
-  readonly sent: BoatSentLocalWork;
-  /** The local branch that is the base. Null for a detached checkout or a base that is not local. */
+  readonly sent: BoatLocalWork;
+  /** The base as GitHub names it, or would. Null for a detached checkout. */
   readonly branch: string | null;
   /** Where the thread starts. Null when it starts from GitHub's state of the base. */
   readonly start: LocalWorkStart | null;
+  /** The bundle, if `start` has one. It goes with the scope. */
+  readonly bundlePath: string;
 }
 
 /**
  * What a project's checkout has and GitHub lacks. Reads the checkout and never writes to it: new
- * objects, the index they are made with and their ref live in the folder that `pack` is given.
+ * objects, the index they are made with and their ref live in a folder next to the sends.
  */
 export class LocalWork extends Context.Service<
   LocalWork,
@@ -54,26 +59,36 @@ export class LocalWork extends Context.Service<
     readonly read: (
       input: BoatReadLocalWorkInput,
     ) => Effect.Effect<BoatLocalWork, BoatThreadSendError>;
-    /** Writes the bundle to `bundlePath`, if `start` has one. Leaves other files in `directory`. */
     readonly pack: (
-      input: BoatReadLocalWorkInput & {
-        readonly includeUncommitted: boolean;
-        readonly directory: string;
-        readonly bundlePath: string;
-      },
-    ) => Effect.Effect<PackedLocalWork, BoatThreadSendError>;
+      input: BoatReadLocalWorkInput & { readonly includeUncommitted: boolean },
+    ) => Effect.Effect<PackedLocalWork, BoatThreadSendError, Scope.Scope>;
   }
 >()("t3/boat/LocalWork") {}
 
 const failed = (failure: BoatThreadSendError["failure"]) => new BoatThreadSendError({ failure });
 const unreadable = (message: string) => failed({ reason: "local-work-unreadable", message });
 
-/** `takeLocalWork`'s exit code when GitHub does not give the VM a commit. */
+/** `takeLocalWork`'s exit codes when a commit is not on GitHub, and when GitHub does not answer. */
 export const COMMIT_MISSING = 3;
+export const GITHUB_SILENT = 4;
+
+/** T3 Code on the VM can hold a lock of the same checkout for a moment. */
+const SHELL_FUNCTIONS = `again() {
+  for _ in 1 2 3 4 5 6 7 8 9; do "$@" 2>/dev/null && return; sleep 0.3; done
+  "$@"
+}
+move() {
+  if [ "$(git symbolic-ref --quiet --short HEAD)" = "$1" ]; then again git reset --quiet --keep "$2"
+  else again git branch --quiet --force --no-track "$1" "$2"; fi
+}
+drop() {
+  if git rev-parse --verify --quiet "refs/remotes/origin/$1" >/dev/null; then move "$1" "refs/remotes/origin/$1"
+  elif git rev-parse --verify --quiet "refs/heads/$1" >/dev/null; then again git branch --quiet -D "$1"; fi
+}`;
 
 /**
  * The command that brings local work into the VM's checkout, where it runs. The base becomes a
- * branch there as on the user's machine. Another run of it changes nothing.
+ * branch there as on the user's machine. Another run of it ends in the same state.
  */
 export function takeLocalWork(input: {
   readonly threadId: ThreadId;
@@ -82,19 +97,26 @@ export function takeLocalWork(input: {
   readonly start: LocalWorkStart | null;
   /** The bundle in the VM's folder of attachments. */
   readonly bundleFile: string | null;
+  /** Branches that an earlier message of the thread brought. They go back to GitHub's state. */
+  readonly formerBranches: ReadonlyArray<string>;
 }): string {
-  const { branch, bundleFile, start, threadId } = input;
+  const { branch, bundleFile, formerBranches, start, threadId } = input;
   const ref = uncommittedRef(threadId);
   const lines = [
     "set -e",
     "export GIT_TERMINAL_PROMPT=0",
-    ...(start?.hasUncommitted ? [] : [`git update-ref -d ${ref}`]),
+    SHELL_FUNCTIONS,
+    ...formerBranches.map((former) => `drop ${quote(former)}`),
+    ...(start?.hasUncommitted ? [] : [`again git update-ref -d ${ref}`]),
   ];
   if (start === null) return lines.join("\n");
   // A checkout does not notice a branch that was deleted on GitHub, whose commits a clone lacks.
   lines.push(
     `for commit in ${start.parents.join(" ")}; do`,
-    `  git cat-file -e "$commit^{commit}" 2>/dev/null || git fetch --quiet --no-tags origin "$commit" || exit ${COMMIT_MISSING}`,
+    '  git cat-file -e "$commit^{commit}" 2>/dev/null && continue',
+    '  git fetch --quiet --no-tags origin "$commit" && continue',
+    `  git ls-remote origin HEAD >/dev/null 2>&1 && exit ${COMMIT_MISSING}`,
+    `  exit ${GITHUB_SILENT}`,
     "done",
   );
   if (bundleFile !== null) {
@@ -105,16 +127,8 @@ export function takeLocalWork(input: {
     );
   }
   // Without it, a checkout fails on a file whose contents were never pushed.
-  lines.push("git config lfs.skipdownloaderrors true");
-  if (branch !== null) {
-    lines.push(
-      `if [ "$(git symbolic-ref --quiet --short HEAD)" = ${quote(branch)} ]; then`,
-      `  git reset --quiet --keep ${start.commit}`,
-      "else",
-      `  git branch --quiet --force --no-track ${quote(branch)} ${start.commit}`,
-      "fi",
-    );
-  }
+  lines.push("again git config lfs.skipdownloaderrors true");
+  if (branch !== null) lines.push(`move ${quote(branch)} ${start.commit}`);
   return lines.join("\n");
 }
 
@@ -173,7 +187,26 @@ function parseStatus(output: string): CheckoutStatus {
   return status;
 }
 
-const firstPaths = (paths: ReadonlyArray<string>) => paths.slice(0, BOAT_LEFT_BEHIND_MAX_PATHS);
+const LIKELY_SECRET =
+  /(^|\/)(\.env[^/]*|id_[^/]*|[^/]*(secret|credential)[^/]*|[^/]*\.(pem|key))$/i;
+
+const firstPaths = (paths: ReadonlyArray<string>) =>
+  [
+    ...paths.filter((path) => LIKELY_SECRET.test(path)),
+    ...paths.filter((path) => !LIKELY_SECRET.test(path)),
+  ].slice(0, BOAT_LOCAL_WORK_MAX_PATHS);
+
+/** Git's own reason, which can follow warnings and come before the line that only says it failed. */
+function gitReason(stderr: string): string {
+  const lines = stderr.trim().split(/\r?\n/);
+  const reason = lines.find((line) => /^(error|fatal): /.test(line)) ?? lines.at(-1);
+  return (reason || "It gave no reason.").slice(0, 500);
+}
+
+/** The remotes that are the repository a VM clones. T3 Code names one of several for the same. */
+const cloneRemotes = ({ locator, origin }: RepositoryIdentity) => [
+  ...new Set(origin === undefined ? [locator.remoteName, "origin"] : ["origin"]),
+];
 
 const make = Effect.gen(function* () {
   const driver = yield* GitVcsDriver.GitVcsDriver;
@@ -181,6 +214,26 @@ const make = Effect.gen(function* () {
   const enrichment = yield* ProjectEnrichmentService.ProjectEnrichmentService;
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
+  const { stateDir } = yield* ServerConfig.ServerConfig;
+
+  const makeFolder = Effect.gen(function* () {
+    const directory = path.join(stateDir, SENDS_FOLDER);
+    yield* fs.makeDirectory(directory, { recursive: true, mode: 0o700 });
+    return yield* fs.makeTempDirectoryScoped({ directory, prefix: UNFINISHED_PREFIX });
+  }).pipe(Effect.mapError(({ message }) => unreadable(message)));
+
+  /** Keeps a command that reads the files from running the repository's monitor or writing to `.git`. */
+  const readsFiles = (folder: string) => [
+    "-c",
+    "core.fsmonitor=false",
+    "-c",
+    "core.splitIndex=false",
+    "-c",
+    "splitIndex.sharedIndexExpire=never",
+    // Git LFS keeps a copy of each changed file that Git compares.
+    "-c",
+    `lfs.storage=${path.join(folder, "lfs")}`,
+  ];
 
   const execute = (
     cwd: string,
@@ -195,11 +248,16 @@ const make = Effect.gen(function* () {
         timeoutMs: TIMEOUT_MS,
         maxOutputBytes: MAX_OUTPUT_BYTES,
         ...options,
+        allowNonZeroExit: true,
       })
       .pipe(
         Effect.provideService(GitVcsDriver.RepositoryHooks, { _tag: "none" }),
-        Effect.tapError((cause) => Effect.logWarning("Could not read local work", { cause })),
         Effect.mapError(({ detail }: GitCommandError) => unreadable(detail)),
+        Effect.filterOrFail(
+          ({ exitCode }) => exitCode === 0 || options.allowNonZeroExit === true,
+          ({ stderr }) => unreadable(gitReason(stderr)),
+        ),
+        Effect.tapError((cause) => Effect.logWarning("Could not read local work", { cause })),
       );
   const read = (...input: Parameters<typeof execute>) =>
     execute(...input).pipe(Effect.map(({ stdout }) => stdout));
@@ -218,10 +276,10 @@ const make = Effect.gen(function* () {
     );
     const { workspaceRoot } = project;
     const identity = yield* enrichment.readRepositoryIdentity(workspaceRoot);
-    if (gitHubRepository(identity) === null) {
+    if (identity === null || gitHubRepository(identity) === null) {
       return yield* failed({ reason: "project-not-on-github" });
     }
-    return workspaceRoot;
+    return { cwd: workspaceRoot, remotes: cloneRemotes(identity) };
   });
 
   const findBase = Effect.fn("BoatLocalWork.findBase")(function* (
@@ -251,10 +309,11 @@ const make = Effect.gen(function* () {
     return { branch: baseRef, commit, checkout: exists ? folder : null };
   });
 
-  const readStatus = (checkout: string | null) =>
+  const readStatus = (checkout: string | null, folder: string) =>
     checkout === null
       ? Effect.succeed(NO_STATUS)
       : read(checkout, [
+          ...readsFiles(folder),
           "status",
           "--porcelain=v2",
           "-z",
@@ -262,20 +321,21 @@ const make = Effect.gen(function* () {
           "--untracked-files=all",
           // Names an ignored folder, not everything in it.
           "--ignored=matching",
-          "--ignore-submodules=dirty",
+          "--ignore-submodules=none",
         ]).pipe(Effect.map(parseStatus));
 
   /** The commits that no branch of GitHub has, and the ones of GitHub that they build on. */
   const readCommits = Effect.fn("BoatLocalWork.readCommits")(function* (
     cwd: string,
     commit: string,
+    remotes: ReadonlyArray<string>,
   ) {
     const lines = (yield* read(cwd, [
       "rev-list",
       "--boundary",
       commit,
       "--not",
-      "--remotes=origin",
+      ...remotes.map((remote) => `--remotes=${remote}`),
     ]))
       .split("\n")
       .filter((line) => line !== "");
@@ -289,15 +349,41 @@ const make = Effect.gen(function* () {
     projectId,
     baseRef,
   }: BoatReadLocalWorkInput) {
-    const cwd = yield* readProject(projectId);
+    const { cwd, remotes } = yield* readProject(projectId);
+    const folder = yield* makeFolder;
     const base = yield* findBase(cwd, baseRef);
-    if (base === null) return null;
+    if (base === null) {
+      const remote = remotes.find((name) => baseRef?.startsWith(`${name}/`));
+      const branch = remote === undefined ? baseRef : baseRef!.slice(remote.length + 1);
+      return { base, branch, folder, status: NO_STATUS };
+    }
     const [commits, status] = yield* Effect.all(
-      [readCommits(cwd, base.commit), readStatus(base.checkout)],
+      [readCommits(cwd, base.commit, remotes), readStatus(base.checkout, folder)],
       { concurrency: 2 },
     );
-    return { cwd, base, commits, status };
+    return { base, branch: base.branch, commits, cwd, folder, remotes, status };
   });
+
+  const describe = (
+    found: Effect.Success<ReturnType<typeof inspect>>,
+    sent?: { readonly hasUncommitted: boolean; readonly lfsPaths: ReadonlyArray<string> },
+  ): BoatLocalWork => {
+    const { changed, ignoredFiles, nestedRepositories, submodules, untracked } = found.status;
+    const goesAlong = sent?.hasUncommitted ?? true;
+    return {
+      commits: found.base === null ? 0 : found.commits.count,
+      checkout: found.base?.checkout ?? null,
+      changedFiles: goesAlong ? changed.length : 0,
+      untrackedFiles: goesAlong ? untracked.length : 0,
+      untrackedPaths: goesAlong ? firstPaths(untracked) : [],
+      leftBehind: {
+        ignoredFiles: ignoredFiles.length,
+        ignoredPaths: firstPaths(ignoredFiles),
+        lfsPaths: firstPaths(sent?.lfsPaths ?? []),
+        submodulePaths: firstPaths([...submodules, ...nestedRepositories]),
+      },
+    };
+  };
 
   const isLfs = Effect.fnUntraced(function* (checkout: string, files: ReadonlyArray<string>) {
     const fields = split(
@@ -369,6 +455,14 @@ const make = Effect.gen(function* () {
         GIT_INDEX_FILE: index,
         GIT_OBJECT_DIRECTORY: path.join(store, "objects"),
       };
+      // Git otherwise refuses files outside a sparse checkout's folders. Older versions take them.
+      const sparse =
+        (yield* find(checkout, ["config", "--type=bool", "core.sparseCheckout"])) === "true" &&
+        /--(\[no-\])?sparse\b/.test(
+          yield* execute(checkout, ["add", "-h"], { allowNonZeroExit: true }).pipe(
+            Effect.map(({ stderr, stdout }) => stdout + stderr),
+          ),
+        );
       const own = (yield* read(checkout, [
         "rev-parse",
         "--path-format=absolute",
@@ -387,18 +481,17 @@ const make = Effect.gen(function* () {
       yield* execute(
         checkout,
         [
-          // Git LFS otherwise keeps a copy of each changed file in the checkout's `.git`.
-          "-c",
-          `lfs.storage=${path.join(store, "lfs")}`,
+          ...readsFiles(store),
           "add",
           "--all",
+          ...(sparse ? ["--sparse"] : []),
           "--",
           ":/",
           ...nestedRepositories.map((folder) => `:(top,exclude,literal)${folder}`),
         ],
         { env },
       );
-      const tree = (yield* read(checkout, ["write-tree"], { env })).trim();
+      const tree = (yield* read(checkout, [...readsFiles(store), "write-tree"], { env })).trim();
       if (tree === (yield* read(checkout, ["rev-parse", `${base}^{tree}`])).trim()) return null;
       const args = ["commit-tree", tree, "-p", base, "-m", "Uncommitted changes"];
       return (yield* read(checkout, args, { env })).trim();
@@ -406,39 +499,66 @@ const make = Effect.gen(function* () {
     Effect.catchTags({ PlatformError: ({ message }) => Effect.fail(unreadable(message)) }),
   );
 
-  const pack: LocalWork["Service"]["pack"] = Effect.fn("BoatLocalWork.pack")(function* (input) {
-    const { bundlePath, directory, includeUncommitted } = input;
-    const found = yield* inspect(input);
-    if (found === null) {
-      const leftBehind = { ignoredFiles: [], lfsFiles: [], submodules: [] };
-      return {
-        sent: { commits: 0, changedFiles: 0, untrackedFiles: 0, leftBehind },
-        branch: null,
-        start: null,
-      };
+  /** The files in Git LFS whose version in `head` none of `parents` has. */
+  const readLfsPaths = Effect.fnUntraced(function* (
+    store: string,
+    parents: ReadonlyArray<string>,
+    head: string,
+  ) {
+    let paths: ReadonlyArray<string> | undefined;
+    for (const parent of parents) {
+      const changed = new Set(
+        split(
+          yield* read(store, [
+            `--git-dir=${store}`,
+            "diff",
+            "--name-only",
+            "-z",
+            "--no-renames",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--diff-filter=d",
+            // Every change to such a file changes this line of its pointer.
+            "-G^oid sha256:[0-9a-f]{64}$",
+            parent,
+            head,
+          ]),
+        ),
+      );
+      paths = paths === undefined ? [...changed] : paths.filter((entry) => changed.has(entry));
+      if (paths.length === 0) break;
     }
-    const { base, commits, cwd, status } = found;
+    return paths ?? [];
+  });
+
+  const pack: LocalWork["Service"]["pack"] = Effect.fn("BoatLocalWork.pack")(function* (input) {
+    const found = yield* inspect(input);
+    const { base, branch, folder, status } = found;
+    const bundlePath = path.join(folder, "bundle");
+    if (base === null) return { sent: describe(found), branch, start: null, bundlePath };
+    const { commits, cwd, remotes } = found;
     const files = [...status.changed, ...status.untracked];
-    const store = yield* makeStore(cwd, directory);
-    const inStore = (...args: ReadonlyArray<string>) => [`--git-dir=${store}`, ...args];
+    const store = yield* makeStore(cwd, folder);
     let uncommitted: string | null = null;
-    if (includeUncommitted && base.checkout !== null && files.length > 0) {
+    if (input.includeUncommitted && base.checkout !== null && files.length > 0) {
       yield* requireSize(base.checkout, files);
       uncommitted = yield* snapshot(store, base.checkout, base.commit, status.nestedRepositories);
     }
     const hasBundle = commits.count > 0 || uncommitted !== null;
-    let lfsFiles: ReadonlyArray<string> = [];
+    let lfsPaths: ReadonlyArray<string> = [];
     if (hasBundle) {
       const head = uncommitted ?? base.commit;
-      yield* execute(directory, inStore("update-ref", BUNDLE_REF, head));
+      yield* execute(store, [`--git-dir=${store}`, "update-ref", BUNDLE_REF, head]);
       const onGitHub = yield* read(cwd, [
         "for-each-ref",
         "--format=^%(objectname)",
-        "refs/remotes/origin",
+        ...remotes.map((remote) => `refs/remotes/${remote}`),
       ]);
-      yield* execute(directory, inStore("bundle", "create", "--quiet", bundlePath, "--stdin"), {
-        stdin: `${BUNDLE_REF}\n${onGitHub}`,
-      });
+      yield* execute(
+        store,
+        [`--git-dir=${store}`, "bundle", "create", "--quiet", bundlePath, "--stdin"],
+        { stdin: `${BUNDLE_REF}\n${onGitHub}` },
+      );
       const bytes = yield* fs.stat(bundlePath).pipe(
         Effect.map(({ size }) => Number(size)),
         Effect.mapError(({ message }) => unreadable(message)),
@@ -450,68 +570,36 @@ const make = Effect.gen(function* () {
           maxBytes: MAX_BUNDLE_BYTES,
         });
       }
-      // Every change to a file in Git LFS changes this line of its pointer.
-      lfsFiles = split(
-        yield* read(
-          directory,
-          inStore(
-            "diff",
-            "--name-only",
-            "-z",
-            "--no-renames",
-            "--no-ext-diff",
-            "--no-textconv",
-            "--diff-filter=d",
-            "-G^oid sha256:[0-9a-f]{64}$",
-            commits.parents[0]!,
-            head,
-          ),
-        ),
-      );
+      lfsPaths = yield* readLfsPaths(store, commits.parents, head);
     }
-    const isOnGitHub =
-      base.branch !== null &&
-      (yield* find(cwd, [
-        "rev-parse",
-        "--verify",
-        "--quiet",
-        `refs/remotes/origin/${base.branch}`,
-      ])) !== null;
+    // GitHub can have the commit without having it on this branch.
+    let isOnGitHub = false;
+    for (const remote of branch === null ? [] : remotes) {
+      isOnGitHub ||= yield* execute(
+        cwd,
+        ["merge-base", "--is-ancestor", base.commit, `refs/remotes/${remote}/${branch}`],
+        { allowNonZeroExit: true },
+      ).pipe(Effect.map(({ exitCode }) => exitCode === 0));
+    }
+    const hasUncommitted = uncommitted !== null;
     return {
-      sent: {
-        commits: commits.count,
-        changedFiles: uncommitted === null ? 0 : status.changed.length,
-        untrackedFiles: uncommitted === null ? 0 : status.untracked.length,
-        leftBehind: {
-          ignoredFiles: firstPaths(status.ignoredFiles),
-          lfsFiles: firstPaths(lfsFiles),
-          submodules: firstPaths([...status.submodules, ...status.nestedRepositories]),
-        },
-      },
-      branch: base.branch,
+      sent: describe(found, { hasUncommitted, lfsPaths }),
+      branch,
       start:
         hasBundle || !isOnGitHub
-          ? {
-              commit: base.commit,
-              parents: commits.parents,
-              hasBundle,
-              hasUncommitted: uncommitted !== null,
-            }
+          ? { commit: base.commit, parents: commits.parents, hasBundle, hasUncommitted }
           : null,
+      bundlePath,
     };
   });
 
   return LocalWork.of({
-    read: Effect.fn("BoatLocalWork.read")(function* (input) {
-      const found = yield* inspect(input);
-      const { changed, ignoredFiles, untracked } = found?.status ?? NO_STATUS;
-      return {
-        commits: found?.commits.count ?? 0,
-        changedFiles: changed.length,
-        untrackedFiles: untracked.length,
-        ignoredFiles: firstPaths(ignoredFiles),
-      };
-    }),
+    read: Effect.fn("BoatLocalWork.read")((input: BoatReadLocalWorkInput) =>
+      inspect(input).pipe(
+        Effect.map((found) => describe(found)),
+        Effect.scoped,
+      ),
+    ),
     pack,
   });
 });

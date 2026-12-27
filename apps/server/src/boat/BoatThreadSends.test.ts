@@ -10,6 +10,7 @@ import {
 } from "@t3tools/contracts/baseSchemas";
 import {
   BoatThreadVmError,
+  type BoatLocalWork,
   type BoatThreadSend,
   type BoatThreadSendError,
 } from "@t3tools/contracts/boat";
@@ -61,20 +62,29 @@ const templateMissing = Effect.fail(
   new BoatThreadVmError({ failure: { reason: "template-missing" } }),
 );
 
-const LEFT_BEHIND = { ignoredFiles: [".env"], lfsFiles: [], submodules: [] };
+const LOCAL_WORK: BoatLocalWork = {
+  commits: 1,
+  checkout: "/app",
+  changedFiles: 2,
+  untrackedFiles: 0,
+  untrackedPaths: [],
+  leftBehind: { ignoredFiles: 1, ignoredPaths: [".env"], lfsPaths: [], submodulePaths: [] },
+};
 const layerLocalWork = Layer.effect(
   LocalWork.LocalWork,
   Effect.map(FileSystem.FileSystem, (fs) => ({
     read: () => Effect.never,
-    pack: ({ bundlePath }) =>
-      fs.writeFileString(bundlePath, "bundle").pipe(
-        Effect.orDie,
-        Effect.as({
-          sent: { commits: 1, changedFiles: 2, untrackedFiles: 0, leftBehind: LEFT_BEHIND },
+    pack: () =>
+      Effect.gen(function* () {
+        const bundlePath = yield* fs.makeTempFileScoped();
+        yield* fs.writeFileString(bundlePath, "bundle");
+        return {
+          sent: LOCAL_WORK,
           branch: "main",
           start: { commit: "a", parents: ["b"], hasBundle: true, hasUncommitted: true },
-        }),
-      ),
+          bundlePath,
+        };
+      }).pipe(Effect.orDie),
   })),
 );
 
@@ -180,8 +190,8 @@ it.effect("keeps an accepted message through a restart, a failure, a repeat and 
       const sends = yield* BoatThreadSends.BoatThreadSends;
       const first = yield* sends.changes.pipe(Stream.runHead, Effect.map(Option.getOrThrow));
       assert.deepStrictEqual(
-        first.sends.map(({ localWork, threadId }) => [threadId, localWork?.leftBehind]),
-        [[THREAD, LEFT_BEHIND]],
+        first.sends.map(({ localWork, threadId }) => [threadId, localWork]),
+        [[THREAD, LOCAL_WORK]],
       );
       assert.strictEqual(yield* Queue.take(calls), "start");
       yield* sends.send(withLocalWork);

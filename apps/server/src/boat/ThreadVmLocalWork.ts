@@ -57,7 +57,7 @@ export const make = Effect.gen(function* () {
       const { exitCode } = yield* run(["rev-parse", "--verify", "--quiet", ref], true);
       if (exitCode !== 0) return;
       // T3 Code can still save this worktree's index in the background.
-      yield* run(["read-tree", "-m", "-u", "HEAD", ref]).pipe(Effect.retry(LOCK_RETRY));
+      yield* run(["read-tree", "-m", "-u", `${ref}^`, ref]).pipe(Effect.retry(LOCK_RETRY));
       yield* run(["reset", "--quiet"]).pipe(Effect.retry(LOCK_RETRY));
     }),
   });

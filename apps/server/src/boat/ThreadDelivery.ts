@@ -37,7 +37,7 @@ import * as Socket from "effect/socket/Socket";
 import { attachmentRelativePath } from "../attachmentStore.ts";
 import * as OrchestratorMcp from "../mcp/OrchestratorMcpService.ts";
 import type { BoatVmSession } from "./BoatThreadVms.ts";
-import { COMMIT_MISSING, takeLocalWork } from "./LocalWork.ts";
+import { COMMIT_MISSING, GITHUB_SILENT, takeLocalWork } from "./LocalWork.ts";
 import type { LocalWorkStart } from "./ThreadVmLocalWork.ts";
 import { uploadOf } from "./ThreadSendRecord.ts";
 
@@ -237,8 +237,8 @@ interface DeliveryLocalWork {
   readonly branch: string | null;
   readonly start: LocalWorkStart | null;
   readonly bundle: DeliveryFile | null;
-  /** Whether the VM can have local work of an earlier message, also when this one has none. */
-  readonly clears: boolean;
+  /** Null unless the VM can have local work of an earlier message, also when this one has none. */
+  readonly formerBranches: ReadonlyArray<string> | null;
 }
 
 /** 507 is a full disk. Any other 5xx can come from Boat's proxy while the VM is away. */
@@ -254,6 +254,9 @@ const takeOnVm = Effect.fn("ThreadDelivery.takeOnVm")(function* (
   if (timedOut) return yield* new ThreadDeliveryError({ failure: { reason: "timed-out" } });
   if (exitCode === 0) return;
   yield* Effect.logWarning("A cloud VM did not take the local work", { exitCode });
+  if (exitCode === GITHUB_SILENT) {
+    return yield* new ThreadDeliveryError({ failure: { reason: "timed-out" } });
+  }
   return yield* refused(
     exitCode === COMMIT_MISSING
       ? "GitHub did not give the cloud VM a commit that this branch builds on. Push the branch, then try again."
@@ -282,10 +285,11 @@ export const deliver = Effect.fn("ThreadDelivery.deliver")(
     const { workspaceStrategy } = launch;
     const baseRef = localWork.start ? (localWork.branch ?? localWork.start.commit) : session.branch;
     if (baseRef === null) {
+      const asked = workspaceStrategy.baseRef ?? localWork.branch;
       return yield* refused(
-        workspaceStrategy.baseRef === undefined
+        asked === null
           ? "The project on the cloud VM has no branch checked out."
-          : `The branch ${workspaceStrategy.baseRef} is not on GitHub.`,
+          : `The branch ${asked} is not on GitHub.`,
       );
     }
     const readConfig = client[WS_METHODS.serverGetConfig]({}).pipe(
@@ -301,6 +305,11 @@ export const deliver = Effect.fn("ThreadDelivery.deliver")(
         while: ({ failure }) => failure.reason !== "no-answer",
       }),
     );
+    if (localWork.start?.hasUncommitted && config.environment.capabilities.boatLocalWork !== true) {
+      return yield* refused(
+        "This cloud VM has an older T3 Code, which cannot take uncommitted changes. Send again on a new cloud VM or without them.",
+      );
+    }
     const send = (file: DeliveryFile) =>
       upload(client, session.address, file).pipe(
         Effect.flatMap(({ attachment, status }) => {
@@ -311,10 +320,11 @@ export const deliver = Effect.fn("ThreadDelivery.deliver")(
         }),
       );
     const attachments = yield* Effect.forEach(input.files, send);
-    if (localWork.start !== null || localWork.clears) {
+    if (localWork.start !== null || localWork.formerBranches !== null) {
       const bundle = localWork.bundle && (yield* send(localWork.bundle));
       yield* takeOnVm(session, {
         ...localWork,
+        formerBranches: localWork.formerBranches ?? [],
         threadId: launch.threadId,
         bundleFile: bundle && attachmentRelativePath(bundle),
       });

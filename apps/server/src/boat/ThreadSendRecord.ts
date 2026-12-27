@@ -13,6 +13,11 @@ import { LocalWorkStart } from "./ThreadVmLocalWork.ts";
 
 const { state: _state, ...ListedFields } = BoatThreadSend.fields;
 
+/** Holds a folder for each send, in the server's state folder. */
+export const SENDS_FOLDER = "boat-sends";
+/** Of a folder in it that is still being filled. The next start removes one that a crash left. */
+export const UNFINISHED_PREFIX = "new-";
+
 /**
  * `send.json` in a send's folder. Next to it, `attachments/<n>` has the bytes of the launch's
  * attachment `n`, and `attachments/local-work.bundle` the local work if `start` has a bundle.
@@ -50,8 +55,13 @@ export const ThreadSendRecord = Schema.Struct({
           start: Schema.NullOr(LocalWorkStart),
         }),
       ),
-      /** The thread's VM can still have the local work of a message that was taken back. */
-      followsDiscarded: Schema.optionalKey(Schema.Boolean),
+      /**
+       * The thread's VM can still have the local work of a message that was taken back, and these
+       * branches as they were on this machine then.
+       */
+      followsDiscarded: Schema.optionalKey(
+        Schema.Struct({ branches: Schema.Array(Schema.String) }),
+      ),
     }),
   ),
 });

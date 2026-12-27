@@ -214,9 +214,8 @@ export type BoatThreadSendFailure = typeof BoatThreadSendFailure.Type;
 
 export const BOAT_SEND_TEXT_START_MAX_CHARS = 300;
 
-/** Names at most `BOAT_LEFT_BEHIND_MAX_PATHS` ignored files, such as `.env`, but no ignored folder. */
-const ignoredFiles = Schema.Array(Schema.String);
-export const BOAT_LEFT_BEHIND_MAX_PATHS = 20;
+/** How many paths each list of `BoatLocalWork` names. The likely secrets, such as `.env`, come first. */
+export const BOAT_LOCAL_WORK_MAX_PATHS = 20;
 
 export const BoatReadLocalWorkInput = Schema.Struct({
   projectId: ProjectId,
@@ -226,34 +225,36 @@ export const BoatReadLocalWorkInput = Schema.Struct({
 export type BoatReadLocalWorkInput = typeof BoatReadLocalWorkInput.Type;
 
 /**
- * What the base has and GitHub lacks, as of the checkout's last fetch. All zero for a base that is
- * not a local branch, such as `origin/main`.
+ * What the base has and GitHub lacks, as of the checkout's last fetch, or what a send took of it.
+ * Nothing for a base that is not a local branch, such as `origin/main`.
  */
 export const BoatLocalWork = Schema.Struct({
   commits: NonNegativeInt,
-  /** Those of the checkout that has the base checked out. 0 when none has. */
+  /**
+   * The folder that has the base checked out, whose files the rest is about. Null when none has, and
+   * then only commits can go along.
+   */
+  checkout: Schema.NullOr(Schema.String),
+  /** For a send 0 also when it was asked to leave the uncommitted part. The same for untracked ones. */
   changedFiles: NonNegativeInt,
   untrackedFiles: NonNegativeInt,
-  ignoredFiles,
-});
-export type BoatLocalWork = typeof BoatLocalWork.Type;
-
-/** What a send took along. A thread without any of it starts from GitHub's state. */
-export const BoatSentLocalWork = Schema.Struct({
-  commits: NonNegativeInt,
-  /** 0 also when the send was asked to leave them. */
-  changedFiles: NonNegativeInt,
-  untrackedFiles: NonNegativeInt,
-  /** Paths in the repository that the VM does not get, at most `BOAT_LEFT_BEHIND_MAX_PATHS` of each. */
+  /** The first of the untracked files, to show that one like `.env.local` goes along. */
+  untrackedPaths: Schema.Array(Schema.String),
+  /** What the VM does not get. */
   leftBehind: Schema.Struct({
-    ignoredFiles,
-    /** Changed Git LFS files. The VM has only their pointers unless their contents were pushed. */
-    lfsFiles: Schema.Array(Schema.String),
+    /** Does not count an ignored folder or what is in it. */
+    ignoredFiles: NonNegativeInt,
+    ignoredPaths: Schema.Array(Schema.String),
+    /**
+     * Changed Git LFS files, for a send only. The VM has their pointers, and their contents if
+     * those were pushed.
+     */
+    lfsPaths: Schema.Array(Schema.String),
     /** Changed submodules, and repositories inside this one that it does not track. */
-    submodules: Schema.Array(Schema.String),
+    submodulePaths: Schema.Array(Schema.String),
   }),
 });
-export type BoatSentLocalWork = typeof BoatSentLocalWork.Type;
+export type BoatLocalWork = typeof BoatLocalWork.Type;
 
 /** The first message of a cloud thread, which this server keeps until the VM has it. */
 export const BoatThreadSend = Schema.Struct({
@@ -271,9 +272,7 @@ export const BoatThreadSend = Schema.Struct({
   /** Null for the VM's default model, which only an agent can ask for. */
   modelSelection: Schema.NullOr(ModelSelection),
   /** Null when the send did not ask for it. */
-  localWork: Schema.NullOr(BoatSentLocalWork).pipe(
-    Schema.withDecodingDefault(Effect.succeed(null)),
-  ),
+  localWork: Schema.NullOr(BoatLocalWork).pipe(Schema.withDecodingDefault(Effect.succeed(null))),
   state: readUnknownAs(
     Schema.Union([
       Schema.Struct({
@@ -336,7 +335,10 @@ export const BoatThreadLaunch = Schema.Struct({
   threadId: ThreadId,
   workspaceStrategy: Schema.Struct({
     type: Schema.Literal("worktree"),
-    /** A branch on GitHub, with or without `origin/`. Without it, the branch that the VM checked out. */
+    /**
+     * A branch on GitHub, with or without `origin/`, or the branch that the VM checked out. With
+     * `localWork` a local branch, or what the project's folder has checked out.
+     */
     baseRef: Schema.optional(GitRefName),
     branch: Schema.optional(GitRefName),
     /** Without it, the VM's own setting. */

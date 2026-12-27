@@ -4,7 +4,7 @@ import {
   ThreadId,
   TrimmedNonEmptyString,
 } from "@t3tools/contracts/baseSchemas";
-import { BoatTemplate } from "@t3tools/contracts/boat";
+import { BoatLocalWork, BoatTemplate } from "@t3tools/contracts/boat";
 import {
   OrchestratorMcpClientRequestId,
   OrchestratorMcpEnvironmentTarget,
@@ -51,6 +51,8 @@ const CloudThreadStartTool = Tool.make("t3_cloud_thread_start", {
     /** The VM's own environment. This server has no link to it. */
     environmentId: EnvironmentId,
     clientRequestId: Schema.String,
+    /** What went along, if `localWork` asked for it. */
+    localWork: Schema.optionalKey(BoatLocalWork),
     runsOn: Schema.String,
     next: Schema.String,
   }),

@@ -181,8 +181,11 @@ design.md has the decisions under "Sending a thread".
         numbers from `boat.readLocalWork`. The contract says when to call it. Send `localWork` with
         `ref: null`, only to a server with the capability `boatLocalWork`.
   - [ ] The app offers to go without the uncommitted changes, or without local work, after
-        `local-work-too-large`. It shows what `leftBehind` names, and turns the switch back to
+        `local-work-too-large`. It shows `untrackedPaths` before the send and what `leftBehind`
+        names. If `checkout` is null, only commits can go. It turns the switch back to
         `localWork` of the answer when a message is taken back.
+  - [ ] During a merge with conflicts, the files travel with their conflict markers and the VM does not
+        know about the merge. Decide whether to refuse such a send.
 
 - [ ] **3.4 Check on real VMs.** Record a clip and write the timings into design.md. Then show the
       maintainer.

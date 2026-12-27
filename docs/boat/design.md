@@ -396,9 +396,15 @@ Proposed:
 - The uncommitted changes stay on the VM under a ref named after the thread. A repeated delivery and a
   setup that starts again both find them. All of them arrive unstaged.
 - "GitHub has it" means what the checkout knew at its last fetch, so a send does not wait for the
-  network. If a branch was deleted on GitHub since, the VM asks GitHub for the single commit.
+  network. If a branch was deleted on GitHub since, the VM asks GitHub for the single commit. Only the
+  remote that is the project's repository on GitHub counts, whatever its name is.
 - Ignored files, the contents of changed Git LFS files, changed submodules and repositories inside the
-  project stay behind, and the send names them.
+  project stay behind, and the send names them. It also names the first untracked files, because an
+  `.env.local` that Git does not ignore goes along.
+- The VM's branches outlive a message that was taken back. The next message to that VM first sets the
+  branches that the earlier one brought back to GitHub's version.
+- A VM whose T3 is older than this feature takes unpushed commits, but not uncommitted changes. Such a
+  send is refused, because the thread would start without them and nobody would notice.
 - An agent's `t3_cloud_thread_start` takes local work only when it asks for it. An agent often runs in
   a checkout with half-finished work, and it can say which part it means. By default it takes the
   branch of its own thread.
