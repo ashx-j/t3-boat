@@ -86,14 +86,15 @@ git push origin v0.1.18-boat.1.rc.1
 - The number before `-boat` is the version in `apps/server/package.json`. Never reuse a version. A
   machine that has it installed does not download it again.
 - `-boat.N` publishes a full release, which servers of this fork install once the user updates.
-  `-boat.N.rc.M` publishes a pre-release, which only a named version installs.
+  `-boat.N.rc.M` publishes a pre-release, which only a named version installs, such as with
+  `t3 update 0.1.18-boat.1.rc.7`.
 - Once the workflow file is on `main`, `gh workflow run boat-release.yml` with `--repo`, `--ref`
   and `-f version=` also starts it. It then makes the tag and always publishes a pre-release.
 
 Install a build by its version. The installer finds no fork version by itself:
 
 ```sh
-version=0.1.18-boat.1.rc.1
+version=0.1.18-boat.1.rc.7
 curl -fsSL "https://raw.githubusercontent.com/ashx-j/t3-boat/v$version/scripts/install.sh" |
   T3CODE_RELEASE_BASE_URL=https://github.com/ashx-j/t3-boat/releases/download \
   T3CODE_VERSION="$version" sh
@@ -104,6 +105,11 @@ Without `T3CODE_VERSION` and the address they install upstream's official build,
 this fork. With only the version of a fork build they fail with a 404. Code that prints an install
 command takes it from `cliInstallCommand`. `t3 update`, the update of a running server and
 `t3 service install` don't use these scripts and know this fork's releases by themselves.
+
+On a machine that ran upstream's build, follow with `t3 service install --allow-downgrade`, because a
+fork version counts as older. The projects and the environment id stay. The way back is upstream's own
+install and `t3 service install`, with a release at least as new as the last upstream sync. An older one
+refuses the database.
 
 ## The live T3 Code on the build machine
 
@@ -179,7 +185,7 @@ the `Mobile Native Static Analysis` job, because at busy hours no Mac runner tak
 - Start your dev server with `T3_BOAT_LABELS=t3boat=dev`, which puts that label on every sandbox it
   creates. It then ignores templates without the label, and an install without it ignores yours.
   It wakes only VMs with the label, while an install with the same key also wakes yours.
-- A dev server's own version has no release. `T3_BOAT_SERVER_VERSION=0.1.18-boat.1.rc.1` names the
+- A dev server's own version has no release. `T3_BOAT_SERVER_VERSION=0.1.18-boat.1.rc.7` names the
   one to put on the template, and the server then compares templates with that version.
 - Fork a template, never resume one. If a template has to boot for an update, T3 must not start
   on it, because a template that ran T3 once gives every fork the same identity. Check that the
