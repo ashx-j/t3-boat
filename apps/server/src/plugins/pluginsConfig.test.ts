@@ -1,6 +1,7 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import { PluginId } from "@t3tools/contracts/plugins";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
@@ -76,6 +77,38 @@ it.layer(NodeServices.layer)("plugins.json", (it) => {
       assert.instanceOf(yield* Effect.flip(config.reread(false)), PluginConfigError);
       assert.instanceOf(yield* Effect.flip(config.writeEnabled(id, true)), PluginConfigError);
       assert.strictEqual(yield* fs.readFileString(file), invalid);
+      config.recordCrash(id, "failed");
+      const backup = (yield* fs.readDirectory(stateDir)).find((name) =>
+        name.startsWith("plugins.json.invalid-"),
+      );
+      assert.isDefined(backup);
+      assert.strictEqual(yield* fs.readFileString(path.join(stateDir, backup)), invalid);
+      assert.strictEqual((yield* config.reread(false)).plugins?.[id]?.crashed, "failed");
+    }).pipe(Effect.provide(testConfig)),
+  );
+
+  it.effect("crash recovery respects a removed config and writes through a replacement link", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const { stateDir } = yield* ServerConfig.ServerConfig;
+      const file = path.join(stateDir, "plugins.json");
+      const config = yield* makePluginsConfig;
+      yield* config.setAgentTools(true);
+      yield* fs.remove(file);
+      config.recordCrash(id, "failed");
+      assert.deepStrictEqual(yield* config.reread(false), {
+        plugins: { example: { enabled: false, crashed: "failed" } },
+      });
+
+      if (!(yield* HostProcess.isWindows)) {
+        const target = path.join(stateDir, "linked.json");
+        yield* fs.rename(file, target);
+        yield* fs.symlink(target, file);
+        config.recordCrash(id, "failed again");
+        assert.strictEqual(yield* fs.readLink(file), target);
+        assert.strictEqual((yield* config.reread(false)).plugins?.[id]?.crashed, "failed again");
+      }
     }).pipe(Effect.provide(testConfig)),
   );
 });

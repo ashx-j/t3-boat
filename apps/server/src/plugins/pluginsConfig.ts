@@ -116,20 +116,30 @@ export const makePluginsConfig = Effect.gen(function* () {
   ) => write((config) => withPlugin(config, pluginId, update(config.plugins?.[pluginId] ?? {})));
 
   const recordCrash = (pluginId: PluginId, message: string) => {
-    let last = Ref.getUnsafe(current);
-    try {
-      last = decodeConfigSync(NodeFS.readFileSync(configPath, "utf8"));
-    } catch {
-      // Keep the last good config if the file became unreadable before the crash.
+    const file = NodeFS.lstatSync(configPath, { throwIfNoEntry: false });
+    const target = file?.isSymbolicLink() ? NodeFS.realpathSync.native(configPath) : configPath;
+    let last = empty;
+    if (file) {
+      const contents = NodeFS.readFileSync(target, "utf8");
+      try {
+        last = decodeConfigSync(contents);
+      } catch {
+        // Save the invalid edit before disabling the crashed plugin without restoring old opt-ins.
+        NodeFS.copyFileSync(
+          target,
+          `${target}.invalid-${process.pid}`,
+          NodeFS.constants.COPYFILE_EXCL,
+        );
+      }
     }
     const next = withPlugin(last, pluginId, {
       ...last.plugins?.[pluginId],
       enabled: false,
       crashed: message,
     });
-    const temporary = `${configPath}.crash-${process.pid}.tmp`;
-    NodeFS.writeFileSync(temporary, `${encodeConfigSync(next)}\n`, { mode: 0o600 });
-    NodeFS.renameSync(temporary, configPath);
+    const temporary = `${target}.crash-${process.pid}.tmp`;
+    NodeFS.writeFileSync(temporary, `${encodeConfigSync(next)}\n`, { mode: 0o600, flag: "wx" });
+    NodeFS.renameSync(temporary, target);
   };
 
   return {
