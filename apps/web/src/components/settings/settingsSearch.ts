@@ -1862,6 +1862,13 @@ const SETTINGS_SEARCH_ITEMS = [
     environmentOnly: true,
   },
   {
+    id: "cloud-machine-size",
+    title: msg("Machine size"),
+    to: "/settings/cloud",
+    searchTerms: [msg("cloud vm cpu memory ram price cost")],
+    environmentOnly: true,
+  },
+  {
     id: "cloud-setup-commands",
     title: msg("Setup commands"),
     to: "/settings/cloud",

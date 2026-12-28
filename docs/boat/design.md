@@ -108,6 +108,9 @@ Decided:
 - Each top-level thread gets one VM, forked from a stopped template. A top-level thread is one the
   user starts. Its subagents and child threads run on its VM.
 - The VM starts booting when the user opens a cloud thread and starts typing.
+- The size of a new thread's VM is a setting of the machine that starts it, `small` or `default`. It
+  starts at `default`, because an agent that builds or tests a project needs the memory. The template
+  stays `small`, and a VM keeps its size for good.
 - The template holds only what cannot be downloaded: T3, the tools the user installed and the
   user's agent files. It holds no repositories and no dependencies.
 
@@ -684,7 +687,7 @@ Decided:
 
 - An idle VM stops 10 minutes after its last run.
 - A waiting VM stays awake for up to 1 hour. An hour is longer than a slow CI run and costs
-  $0.018 on a `small` VM.
+  $0.036 on a `default` VM.
 - A scheduled task or the end of a usage limit keeps a VM awake only when it is due within 15 minutes of
   the last use. With an hour, a task of every hour would keep its VM on all month, which is 720 hours. Now
   the VM sleeps between the runs, which is about 160 hours and 24 starts a day. The price is that one of
