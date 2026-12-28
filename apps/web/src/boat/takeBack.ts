@@ -41,6 +41,7 @@ import { assetEnvironment } from "../state/assets";
 import { boatEnvironment } from "../state/boat";
 import { readProject } from "../state/entities";
 import { environmentPresentations } from "../state/presentation";
+import { waitForAtomValue } from "../state/waitForAtomValue";
 import { isThreadRoutePathname } from "../threadRoutes";
 import { endVm } from "./draftVms";
 import { isDeletedThread, leaveThread, listsSends, threadSends } from "./threadSends";
@@ -198,9 +199,6 @@ async function putInDraft(
     const cloud: CloudDraft = goesToSameVm
       ? { environmentId, host, isStarted: true }
       : { environmentId: cloudDraftEnvironmentId(threadId, projectId), host };
-    // The agent can be at work on one that may have the message.
-    if (!entry.keepsVm && !mayHaveArrived && !isTaken)
-      endVm({ hostId, environmentId, threadId: entry.threadId, isTakenBack: true });
     store.setDraftThreadContext(draftId, {
       cloud: withLocalWork(cloud, askedLocalWork(localWork)),
     });
@@ -291,6 +289,19 @@ async function finishTakeBack(entry: TakeBack, router: AppRouter) {
   try {
     if (result._tag === "Failure") throw squashAtomCommandFailure(result);
     if (!(await putInDraft(entry, result.value, router))) return;
+    // The agent can be at work on a VM that may have the message.
+    if (!entry.keepsVm && !result.value.mayHaveArrived) {
+      // While the message is listed, it counts as a use of the VM.
+      const isUnlisted = await waitForAtomValue({
+        registry: appAtomRegistry,
+        atom: threadSends.sendAtom(environmentId),
+        predicate: (next) => next?.send.threadId !== threadId,
+        timeoutMs: 5_000,
+      });
+      if (!isUnlisted && !isConnected(hostId)) return;
+      // Last, because this also removes the message and its attachments from the machine.
+      endVm({ hostId, environmentId, threadId });
+    }
   } catch (error) {
     toastManager.add(
       stackedThreadToast({

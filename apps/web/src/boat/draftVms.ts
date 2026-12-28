@@ -30,8 +30,6 @@ const EndingVm = Schema.Struct({
   hostId: EnvironmentId,
   environmentId: EnvironmentId,
   threadId: ThreadId,
-  /** Its message was taken back. The machine's list can still have that one for a moment. */
-  isTakenBack: Schema.optional(Schema.Boolean),
 });
 type EndingVm = typeof EndingVm.Type;
 const EndingVms = Schema.Array(EndingVm);
@@ -162,9 +160,8 @@ async function deleteVm(entry: EndingVm) {
 const readyVmsAtom = Atom.make((get) => {
   const held = get(heldVmsAtom);
   return get(endingVmsAtom).filter(
-    ({ environmentId, hostId, isTakenBack, threadId }) =>
+    ({ environmentId, hostId }) =>
       !held.has(environmentId) &&
-      !(isTakenBack && get(threadSends.sendAtom(environmentId))?.send.threadId === threadId) &&
       get(environmentPresentations.connectionPhaseAtom(hostId)) === "connected" &&
       canDelete(get, hostId) &&
       // Without its list, a message that another window sent would not count.
