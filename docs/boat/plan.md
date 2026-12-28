@@ -169,10 +169,8 @@ design.md has the decisions under "Sending a thread".
   - [x] A picture that waits in the composer of a sleeping thread does not wake the VM.
   - [ ] With 2 machines that hold the key, archived threads of one that is offline come back until
         their VMs are awake. `startSavingArrivedThreads` forgets ids of a machine without an answer.
-  - [ ] When somebody stops the VM on Boat's website minutes after an "Archive", the copy at home is from
-        before it. The thread is then neither in the sidebar nor in the archive until its VM wakes.
-  - [ ] A machine where no agent is signed in cannot start a cloud thread, because the app takes the
-        agents and models from it. The composer asks for a provider also when "Run on" is Cloud.
+  - [ ] A machine where no agent is signed in, and none is picked, cannot start a cloud thread, because
+        the app takes the agents and models from it. The composer asks for a provider also when "Run on" is Cloud.
   - [x] A draft that is edited and sent right after a reload keeps the edit when the first version of
         the message arrives.
   - [x] An agent that has an error or no sign-in on the VM fails the send with that reason.
@@ -210,6 +208,8 @@ that never paired with the VM. design.md has the decisions under "Finished threa
         takes them from the copies. A VM's other threads are only there while it is connected.
   - Not done: a reload while the VM wakes for an archive or its undo can lose the change.
   - Not done: a thread that was archived right before its VM stopped is in no list until the new copy is home.
+    When Boat stops the VM and not T3, no new copy comes. The thread then stays in no list until its VM
+    wakes, and a client that never saw it on the VM shows it as not archived.
   - Not done: an archived thread that another device deleted on the VM is back in Settings once the VM sleeps.
   - Not done: an archived thread is missing in Settings when it is in the VM's second project.
   - Not done: "Unarchive" shows for a thread that the VM lost or that is restored already, and then fails.
