@@ -239,9 +239,9 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("PluginSettingsSt
         token: SECRET_REDACTED,
       });
       assert.deepStrictEqual(JSON.parse(yield* readSettingsFile), { token: reference });
-      assert.deepStrictEqual(yield* store.getForClient(hello, undefined), {
-        token: SECRET_REDACTED,
-      });
+      const redacted = yield* store.getForClient(hello, undefined);
+      assert.deepStrictEqual(redacted, { token: SECRET_REDACTED });
+      yield* store.update(hello, undefined, redacted);
       yield* store.forget(hello);
       assert.deepStrictEqual(yield* store.get(hello, settingsSchema), { token: "from-vault" });
       assert.deepStrictEqual(yield* store.getForClient(hello, settingsSchema), {

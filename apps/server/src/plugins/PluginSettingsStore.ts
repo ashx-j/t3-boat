@@ -523,7 +523,11 @@ const make = Effect.gen(function* () {
         const merged: Record<string, Schema.Json> = { ...current.values, ...current.secrets };
         for (const key of stale) delete merged[key];
         for (const [key, value] of Object.entries(patch)) {
-          if (fields.has(key) && value === SECRET_REDACTED) continue;
+          if (
+            value === SECRET_REDACTED &&
+            (fields.has(key) || isSecretReference(current.values[key]))
+          )
+            continue;
           if (value === null) delete merged[key];
           else merged[key] = value;
         }
