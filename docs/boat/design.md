@@ -32,6 +32,8 @@ Decided:
 Proposed:
 
 - All Boat code sits in its own folder, so a sync with upstream only conflicts where that code is called.
+- A machine with the official server gets nothing installed. When its files have to go to a VM, the app
+  runs one short script in a terminal there, see [Files from another machine](#files-from-another-machine).
 - A version is upstream's plus `-boat.N`, such as `0.1.18-boat.1`. `N` counts up and compares as a
   number. A test build adds a name and a number after a dot, such as `0.1.18-boat.1.rc.1`, which
   sorts between `boat.1` and `boat.2`. With a dash it would sort above every `boat.N`, so the
@@ -54,6 +56,44 @@ Proposed:
   The builds report telemetry as `dev`.
 - Semver puts `0.1.18-boat.1` below upstream's `0.1.18` and below `0.1.18-nightly.*`. Moving a machine
   from stock 0.1.18 to a fork build of 0.1.18 therefore needs `--allow-downgrade`.
+
+## Picking Cloud
+
+Decided:
+
+- Cloud is always in the "Run on" picker of a new thread, and always a destination for a started thread. No
+  rule says when it is available, and it is never greyed out without a way forward.
+- It works from machines that run the official T3 server.
+- Agents get the same abilities through the existing tools.
+
+Proposed:
+
+- Two machines can take part. One has the project, and one with the Boat key starts the VM. Often they are
+  the same. Where the sections below say "the user's machine" for a VM or a send, they mean the one that
+  starts the VM.
+- Title, scripts, branches and Git status come from the machine that has the project. Key, template, models
+  and settings come from the one that starts the VM. The agent files come from the machine that the user
+  named for that, see [Agent files and tools](#agent-files-and-tools). The composer says once that the
+  instructions and skills of the project's machine can be others.
+- Every connected machine with the `boat` capability can start the VM, also one that lacks the project. The
+  draft stays in its own project, and only its attachments go to the machine that starts the VM.
+- That machine gets a short description of a project that it does not know. It says where the code comes
+  from, which is GitHub, an empty folder or the files of another machine. The machine checks a GitHub address
+  as it does for its own projects and hands on the rest as data. Nothing of it reaches a shell.
+- A "No project" thread starts in an empty folder on the VM, as it does on any machine.
+- When something is missing, the draft shows the one next step above the composer, with a button. The steps
+  are to save the key, to set up the template or update an outdated one, to pick an agent that Boat supports,
+  and to sign in at Boat. The setup shows its progress there. The user stays in the draft where the parts of
+  the Cloud page allow that.
+- T3 sees a missing sign-in only on a running VM. That step can therefore come after a send that failed.
+- If no connected machine can start VMs, the draft says so and what to do. It has no button that moves a
+  machine to this fork, because the fork changes the database and older builds of upstream then refuse it.
+- The send button waits and gives the reason, and the text stays in the draft. After the last step the draft
+  starts its VM by itself, and the app says that Cloud is ready. A queue for the message was rejected. Only
+  the app would have that message, although the user takes it for sent.
+- `t3_cloud_thread_start` takes a project of the machine it runs on, a GitHub address or no project. An
+  official server does not have this tool. An agent there can ask the user to move its thread, see
+  [Moving a started thread](#moving-a-started-thread).
 
 ## Boat access
 
@@ -153,9 +193,10 @@ Proposed:
   start.
 - An agent can read the state of the setup. Starting it needs full access, like a change to the
   settings, because it creates a VM in the user's account.
-- Everything the VM has to know travels in one variable of the fork request, `T3_BOAT_VM`, as
-  versioned JSON. The VM keeps a copy in its state folder. One schema serves both sides, so a new
-  field changes one file.
+- Everything the VM has to know travels in one variable of the fork request, `T3_BOAT_VM`, as versioned
+  JSON. The VM keeps a copy in its state folder. One schema serves both sides, so a new field changes one
+  file. It stays at version 1 for code that does not come from GitHub, because a server forks only a
+  template of its own version and so never meets a VM that is older.
 - The request counts only on a server whose own environment marks it as a thread VM, with
   `T3_BOAT_THREAD_VM=1` and the machine kind `cloud` from the service's settings. Every shell on a VM has
   `T3_BOAT_VM`, so a T3 dev server that an agent starts there would otherwise get the VM's identity too.
@@ -164,7 +205,7 @@ Proposed:
   start under a new identity would leave the user's machine waiting for a server that never comes.
 - The VM records on disk how far it got with preparing the project, because T3's own clone tracker keeps
   its state in memory. A clone that a restart cut short is then started again and never taken for a
-  finished one.
+  finished one. The same record says which files from another machine have arrived.
 - T3 deletes a VM only with its thread or draft, or when a new VM took its place for the same message,
   see [Deleting a thread](#deleting-a-thread). Nothing looks for unused VMs. A stopped VM costs nothing,
   and a label that says "unused" can be wrong after a crash.
@@ -210,9 +251,10 @@ Proposed:
   client remembers it from the pairing, so a VM that sleeps stays hidden after a reload. A client that
   got its code from the VM itself goes by a capability that the VM announces. No new thread, load
   balancing or settings change for all machines picks a VM either.
-- A VM's project belongs to the user's project it was started from, which has the same id, or else to one
-  of the same repository, in every grouping mode. If the user's machines have neither, it keeps a group of
-  its own, so its thread stays reachable.
+- A VM's project belongs to the user's project it was started from, which has the same id and can be on a
+  machine that did not start the VM. Otherwise it belongs to one of the same repository, in every grouping
+  mode. If the user's machines have neither, it keeps a group of its own, so its thread stays reachable. A
+  cloud thread without a project is listed under "No project".
 - The Usage page leaves out the tokens that threads used on VMs, because it adds up machines.
 - Every client connected to the machine that started a VM pairs with it by itself once it is ready, also
   when an agent or another client started it. Pairing wakes a VM, so a client asks once a minute, while
@@ -225,15 +267,15 @@ Proposed:
 - Only an agent with full access can start a cloud thread, also when an administrator allows less
   on the user's machine. The thread runs under the VM's own settings, which no limit from that
   machine reaches.
-- T3 gets 3 minutes to answer on a VM and 15 minutes to clone the project. A start that takes longer
-  fails and can be repeated on the same VM. When T3 stays silent, the user's machine hosts the port once
-  after 15 seconds if the VM could not, and starts the service once after 40 seconds. It restarts a
-  running service only when the project failed. Otherwise a silent server can be busy, and a restart
-  would end its turns.
-- A VM keeps the repository of its first start, and a label names it. A start for another one fails and
-  says so. The branch comes with the message, so a VM also starts before the user picks one. For an
-  agent's thread the branch and the project are part of the environment id, so a corrected branch gets a
-  new VM.
+- T3 gets 3 minutes to answer on a VM and 15 minutes to clone the project. A start that takes longer fails
+  and can be repeated on the same VM. Files from another machine have no such limit while bytes arrive.
+  When T3 stays silent, the user's machine hosts the port once after 15 seconds if the VM could not, and
+  starts the service once after 40 seconds. It restarts a running service only when the project failed.
+  Otherwise a silent server can be busy, and a restart would end its turns.
+- A VM keeps the repository of its first start, and a label names it or says that the code came another
+  way. A start for anything else fails and says so. The branch comes with the message, so a VM also starts
+  before the user picks one. For an agent's thread the branch and the project are part of the environment
+  id, so a corrected branch gets a new VM.
 - Whoever asks for a pairing link needs every permission of a standard client, because the link gives
   them all on the VM.
 - What a VM says about a failed start is cut at 500 characters. An agent that started the thread gets it
@@ -261,6 +303,7 @@ can adapt to it.
   machine by hand, which does not help here.
 - Deleting a cloud thread on the phone deletes it on the VM only. The VM stays in Boat until the thread
   is deleted in the fork's app.
+- The original of a thread that moved to Cloud shows as archived there, without a link to the cloud thread.
 - The app's Update button asks for upstream's version. The home machine refuses, and the app hides the
   button for that version until the server restarts.
 
@@ -273,11 +316,13 @@ which the fork's own app leaves them out.
 
 Decided:
 
-- Every new thread clones its repository from GitHub. Whatever GitHub does not have travels
-  separately. A project has to be on GitHub to run in the cloud.
+- If GitHub cannot provide the code, it comes from the machine that has it. There is no fixed size limit.
+- Secrets and ignored files do not travel, and the app says so.
 
 Proposed:
 
+- A project on GitHub is cloned from there, and only what GitHub does not have travels separately. Such a
+  thread waits for no other machine unless that one has local work for it.
 - The clone starts as soon as the VM boots, before the user sends. It is a full clone. Fetching
   file contents on demand saved 0.7 seconds on a large monorepo, which does not pay for a change
   to T3's clone code. A repository with 41,700 files and 1.3 GB of history took 86 seconds.
@@ -287,25 +332,80 @@ Proposed:
   checked out, and the thread's worktree starts from its own.
 - The VM clones the repository that the checkout has as `origin`. In a checkout of a fork that is the
   fork, where the user can push, although T3 shows such a project under the repository it came from.
-- A failed clone is tried 3 more times within about 15 seconds, also when GitHub refuses the VM.
-  Boat writes the VM's GitHub sign-in about a second after it starts T3, so the first try of a
-  private repository can come too early. The user chooses in Boat which private repositories it may read.
+- A failed clone is tried 3 more times within about 15 seconds, also when GitHub refuses the VM. Boat
+  writes the VM's GitHub sign-in about a second after it starts T3, so the first try of a private
+  repository can come too early.
+- The user chooses in Boat which private repositories a VM may read. When it may not read one, the failure
+  offers the link that gives Boat access, and to send the code from the machine that has it. T3 never does
+  the second by itself, because it goes past the user's choice in Boat. It takes a new VM, because a VM
+  keeps its first way to the code. The agent there cannot push to GitHub, so its work comes back as a branch.
 - T3 hosts its port with Boat's `host` command, through a login shell, because the command needs
   `ASCII_API_URL`, which Boat sets in `~/.bashrc` and not for services. Boat's API would take one more
   permission on the user's key. The clone does not wait when hosting fails. T3 keeps trying, and the
   record says whether it did, so the user's machine can do it through exec instead.
-- The app gets the VM once the clone is done, because T3 refuses a thread during a clone and one on a
+- The app gets the VM once the code is there, because T3 refuses a thread during a clone and one on a
   half-finished checkout would work on the wrong files.
-- A cloud thread uses T3's normal worktree. That names the branch, runs the project's setup
-  script and feeds the pull request flow without new code. The setup therefore starts with the
-  send. Measure that delay before running setup earlier.
-- A Git bundle carries what GitHub does not have, see [Local work](#local-work).
-- Ignored files such as `.env` do not travel, as in a new worktree on the user's own machine.
-  Their values belong in Boat's environment variables.
+- Code that comes as files becomes a repository on the VM, also when it was a plain folder at home. Such a
+  thread then works like one with a clone.
+- A cloud thread with a project uses T3's normal worktree. That names the branch, runs the project's setup
+  script and feeds the pull request flow without new code. The setup therefore starts with the send.
+  Measure that delay before running setup earlier.
+- A Git bundle or a push carries what GitHub does not have, see [Local work](#local-work).
+- The values of an `.env` that stays at home belong in Boat's environment variables.
 
 A template per project and one template holding every project were both rejected, because they store
 gigabytes that GitHub and the package registry already hold. The download is cheap. A large monorepo with
 1,077 packages went from nothing to installed dependencies in about 25 seconds on a `small` VM.
+
+### Files from another machine
+
+Proposed:
+
+- The files travel with Git over https, as a push to the VM. Git sends only what the VM lacks, and the
+  machine needs no other program. The VM takes them into a temporary bare repository, behind a route that
+  belongs to this fork.
+- On a machine with the official server, the app starts the script in a hidden terminal, which any client
+  with the permission for terminals may open. The app says once in words that T3 Code sends this folder from
+  that machine. The terminal's id comes from the thread's, so a second window finds the same one.
+- Only a click of the user starts the script. Nothing that a VM says becomes part of a command on a machine
+  of the user's, because an agent has root on the VM.
+- The script takes its snapshot first, then asks the VM until that accepts the token, and then pushes. So the
+  files are those from the moment of the send, and the app can close as soon as the script runs. It cannot
+  leave the files with the machine that starts the VM, because that one often has no address it can reach.
+- The snapshot is in a temporary folder. The script checks the free space first and avoids `/tmp` where that
+  is memory. The user's checkout gets no ref, no object and no changed index.
+- The machine that starts the VM makes a random token for each transfer and keeps it with the send. Once
+  the VM is up, it registers only the token's hash there through exec, because Boat keeps a command and
+  its output for a while. A token counts for one transfer in one direction and ends with it. A hash in the
+  fork request was rejected, because a repeated request would carry another one and Boat would refuse it.
+- The VM closes the transfer when the last ref has arrived, and the user's machine notes the commit. A late
+  push can then not change the files under a thread that starts.
+- T3's web server ends a request after 5 minutes. The route needs the exception that large uploads have.
+- For its own projects, the machine that starts the VM needs no script. `LocalWork` packs there in every
+  case. It writes a bundle as long as the work fits 50 MB. Above that, or without GitHub, it pushes from
+  the send's own repository to the same route. The work is on its disk before the VM exists either way.
+- So 2 packers decide what travels. One written list says what they must do, and one set of fixtures tests
+  both. Otherwise the same file could travel from one machine and stay on another.
+- Ignored files, `.env` and `.env.*` never travel. One that was committed is the exception, because it is in
+  the history.
+- A plain folder has no `.gitignore` that says what is private. So `node_modules` stays there too, and so do
+  the usual files with keys and sign-ins, such as `.ssh`, `.aws`, `.npmrc` and `*.pem`. The list is fixed and
+  cannot know every secret. The home folder itself is refused.
+- Before the send the composer says what stays, and for a plain folder also what goes, with the number of
+  files and their size. An official server has no call that lists ignored files, so for those the composer
+  has only a general sentence. Afterwards the thread names what stayed.
+- Upstream can close the way through the terminal at any time. The app then says that this machine cannot
+  send its files. A scheduled workflow tries the transfer against upstream's current nightly on Linux,
+  Windows and macOS, so that a maintainer sees it first. It is no part of a sync.
+
+### What cannot work
+
+- A machine that is not connected cannot send its files, and neither can one without Git. A second format
+  for machines without Git was rejected, because it would serve few users. The app says what is missing.
+- An official server before 0.1.11 does not let a client choose the shell of a terminal, so it has to update.
+- Of several repositories in one project only the outer one travels. The contents of Git LFS files and
+  submodules stay too, because a VM has no `git lfs` and a submodule is a repository of its own. The app
+  names all of them.
 
 ## Agent files and tools
 
@@ -419,10 +519,10 @@ Proposed:
   source has the same one.
 - T3's own settings go over the connection that delivers the thread: the MCP servers with their secrets,
   disabled skills and servers, the names of custom models, the instruction texts and the project's
-  override. The VM gets the servers that count for the thread's project as its own, and a server that is
-  a command goes with its arguments and variables. MCP servers at a local or private address and browser
-  sign-ins to MCP servers stay behind. Of the agents' own settings only the custom models go, and no
-  program path, home folder, variable or key.
+  override, if this machine knows the project. The VM gets the servers that count for the thread's project
+  as its own, and a server that is a command goes with its arguments and variables. MCP servers at a local
+  or private address and browser sign-ins to MCP servers stay behind. Of the agents' own settings only the
+  custom models go, and no program path, home folder, variable or key.
 - A wake brings those settings through a session, with the same calls as a delivery. Writing them through
   exec was rejected, because a script would have to repeat how T3 writes its settings file and its
   separate store for MCP secrets, while T3 on the VM is running. The session costs a sign-in, so T3 first
@@ -493,7 +593,7 @@ Proposed:
   could end the sharing.
 - The template has a label with a checksum of the commands and the machine that ran them, so the page can
   say that they changed since. The commands are in the settings of one machine, so a setup by another one
-  builds a template without the tools. That is open until several machines share the setup in milestone 6.
+  builds a template without the tools. That is open until several machines share the setup in milestone 7.
 - Setup commands are no place for a secret. They are plain text in T3's settings, and everybody with
   access to the Boat account can read what Boat keeps: the output for 24 hours, and the command line of
   each process that wrote something. T3 sends a command through standard input, but a program that it
@@ -509,9 +609,9 @@ Proposed:
   message in it, for Claude or for Codex. An agent on a fresh VM tries what each skill, subagent and MCP
   server needs and names the setup command for what is missing. T3 does not read the answer, and never
   starts the check by itself, because it uses the user's plan.
-- That draft starts no VM before the user sends it, because its text is not theirs. It takes no local
-  work along, and stays in Cloud when the user picks another project that can run there, because an
-  answer from their own machine would say nothing about a VM.
+- That draft starts no VM before the user sends it, because its text is not theirs. It takes no local work
+  along, and stays in Cloud when the user picks another project, because an answer from their own machine
+  would say nothing about a VM.
 - The message sends the agent to `t3_mcp_servers_read`, which hides the secrets of the MCP servers, and
   away from configuration files. Asked for only the names in such a file, Codex once printed all of it,
   token included, and the output of a command stays in the thread.
@@ -520,10 +620,10 @@ Proposed:
 
 Proposed:
 
-- The VM starts while the user types, so the prompt is written after the fork request has left. The
-  user's machine keeps the message and hands it to the VM once the VM is ready. The app can close as soon
-  as that machine has accepted the send. If the machine goes off before the VM has the message, it goes
-  on when it next starts.
+- The VM starts while the user types, so the prompt is written after the fork request has left. The user's
+  machine keeps the message and hands it to the VM once the VM is ready. The app can close as soon as that
+  machine has accepted the send. If the files come from another machine, the script must also run there.
+  If the user's machine goes off before the VM has the message, it goes on when it next starts.
 - The user's machine is an ordinary client of the VM. It uploads the attachments and launches the thread
   with the calls that the app uses. A peer link was rejected because it is a lasting connection with full
   access, and this takes one short visit. `t3 thread start` through exec was rejected because it takes no
@@ -549,6 +649,12 @@ Proposed:
 - A VM or a Boat that does not answer gets repeated tries for 10 minutes. Then the send fails and
   waits for "Try again" or for the user to take the message back. The 10 minutes start at the first
   failure, because a start alone can take longer. Every other failure shows at once.
+- A send that waits for files from another machine is in a state of its own, and the VM says how much has
+  arrived. It has no time limit while bytes arrive. If nothing starts or arrives for some minutes, the send
+  fails and keeps the message. "Try again" needs a connection to that machine. It takes a new snapshot and
+  says so, because the files can have changed.
+- A VM that sleeps cannot take a push, and Boat does not wake it for one. So the user's machine wakes it
+  before it registers the token.
 - A delivery does not repair a VM that Boat reports as broken when the VM may have the thread. A repair
   goes back to Boat's last snapshot and can lose the thread's work. The user's "Try again" does it.
 - The machine checks the model, its options and the mode against what the VM lists, because the VM
@@ -562,8 +668,8 @@ Proposed:
   at the start of a VM. "Edit message" keeps the VM, because it can have another agent that works.
 - The link to a pull request goes to the VM after the launch, as a command with an id of its own. A
   repeated delivery sends it again and the VM takes it once. A VM that refuses it does not fail the send.
-- A send without local work needs a base branch on GitHub. One that was pushed after the VM's clone is
-  fetched at the delivery.
+- A send without local work needs a base branch on GitHub if the project is there. One that was pushed
+  after the VM's clone is fetched at the delivery.
 - Until the VM has the thread, the user's machine lists the send under the thread's final id. A sent one
   stays in the list, without its text, until Boat no longer has its VM. It shows the thread to a client
   that has not paired with the VM, also while the VM sleeps. The list keeps the newest 100 for at most 30
@@ -603,8 +709,8 @@ Proposed:
 - A send that fails notifies like a turn that failed, in each web or desktop client that watched it wait.
   A phone gets nothing, because its notifications come from the machine that has the thread.
 - A cloud draft stays on the user's machine, so writing, attaching and picking another machine work as
-  before. It always starts in a new worktree, from the branch the user picked, also after the VM started,
-  or from the repository's default branch.
+  before. With a repository it always starts in a new worktree, from the branch the user picked, also
+  after the VM started, or from the repository's default branch.
 - The start while the user types shows no failure. The send repeats the start and says what went wrong.
 - A VM signs in to Claude and Codex only. Picking Cloud with another agent chosen switches the draft to
   the user's Claude or Codex model at once, where the user sees it, and the other agents cannot be
@@ -615,9 +721,10 @@ Proposed:
 
 Proposed:
 
-- A send takes the unpushed commits of its base branch along, and the uncommitted and untracked files
-  if the user wants that. They are saved when the machine accepts the send, because the user goes on
-  working in that checkout.
+- A send takes the unpushed commits of its base branch along, and the uncommitted and untracked files if
+  the user wants that. Without GitHub, all commits of that branch go. The user's machine saves them when
+  it accepts the send, because the user goes on working in that checkout. On another machine that is the
+  first thing the script does. The rules below hold for both.
 - The changes are those of the checkout that has the base branch checked out. If no checkout has it,
   only the commits go, because the changes in the project's folder belong to another branch.
 - The thread then starts from the local branch, also when T3 is set to start new worktrees from
@@ -627,22 +734,24 @@ Proposed:
   middle. T3's thread move does not fit, because it always takes the uncommitted changes, packs only the
   branch that is checked out, writes temporary refs into the checkout and refuses changed files in Git
   LFS.
-- The bundle may have 50 MB in Git's compressed form, because a VM takes no larger upload. Git writes the
-  user's files into the temporary repository without compression and uses its fastest level for the
-  bundle, which took 4.5 seconds instead of 7.4 for 60 MB of random data. No compression at all would be
-  faster, but 45 MB of text would then upload as 45 MB instead of 8.
-- On the VM, one command fetches the bundle and sets the base branch, so the diff and the pull request
-  compare with the branch the user works on. T3 then makes its normal worktree and puts the uncommitted
-  changes into it before the setup script runs. A launch into an existing worktree was rejected, because
-  T3 then neither waits for the setup script nor checks out submodules.
+- The bundle may have 50 MB in Git's compressed form, because T3 takes no larger upload. More than that
+  goes as a push, see [Files from another machine](#files-from-another-machine). Git writes the user's
+  files into the temporary repository without compression and uses its fastest level for the bundle, which
+  took 4.5 seconds instead of 7.4 for 60 MB of random data. No compression at all would be faster, but 45
+  MB of text would then upload as 45 MB instead of 8.
+- On the VM, one command fetches from the bundle or from what was pushed, and sets the base branch, so the
+  diff and the pull request compare with the branch the user works on. T3 then makes its normal worktree
+  and puts the uncommitted changes into it before the setup script runs. A launch into an existing
+  worktree was rejected, because T3 then neither waits for the setup script nor checks out submodules.
 - The uncommitted changes stay on the VM under a ref named after the thread. A repeated delivery and a
   setup that starts again both find them. All of them arrive unstaged.
 - "GitHub has it" means what the checkout knew at its last fetch, so a send does not wait for the
   network. If a branch was deleted on GitHub since, the VM asks GitHub for the single commit. Only the
   remote that is the project's repository on GitHub counts, whatever its name is.
 - Ignored files, the contents of changed Git LFS files, changed submodules and repositories inside the
-  project stay behind, and the send names them. It also names the first untracked files, because an
-  `.env.local` that Git does not ignore goes along. A VM has no `git lfs`, so such a file is a pointer there.
+  project stay behind, and the send names them. So does an `.env.local` that Git does not ignore. The send
+  also names the first untracked files, because one of them can still hold a secret. A VM has no
+  `git lfs`, so such a file is a pointer there.
 - The VM's branches outlive a message that was taken back. The next message to that VM first sets the
   branches that all earlier ones brought back to GitHub's version, whatever threads they were for. The
   machine remembers them for 30 days. If GitHub has no such branch and the message starts from it, the
@@ -674,13 +783,49 @@ Proposed:
   a checkout with half-finished work, and it can say which part it means. By default it takes the
   branch of its own thread.
 
+### Moving a started thread
+
+Decided:
+
+- The original stays usable until the cloud thread has everything.
+
+Proposed:
+
+- A move is a send with the conversation in place of a message, for a thread on any machine. The app reads
+  the conversation and uploads it to the machine that starts the VM. The files go as for a new thread.
+  "Try again" works as for every send. Taking a move back only ends it, because the original is still there.
+- Once the files are on the VM, it prepares the checkout and gives the conversation to the import that
+  T3's own move uses. That import makes the thread's id from the original and the move, so the id is known
+  from the start and a repeat finds the same thread.
+- Only an idle thread moves. The app compares the original's last position before and after the copy, and
+  copies again if it changed. It looks once more before it archives, because the app can have been closed in
+  between. An original that went on stays open, and the app says so.
+- The app archives the original once the VM lists the cloud thread, never before. It does not lock it. If the
+  user goes on there, the conversation continues in 2 places. The original is also the way back when the VM is gone,
+  so the question before a delete names it.
+- The machine that started the VM remembers which cloud thread continues which original. The app links the 2
+  on every device that is connected to that machine.
+- As in every move of T3, at most 2,000 messages and 4 MiB of text go along, without attachments and the
+  output of tools. The reports of subagents stay behind too, because the original's server puts those
+  together. The cloud thread says so.
+- An agent asks for a move with `t3_thread_handoff`, and the user answers a card. In this fork's app the card
+  offers Cloud too, also for a thread on an official server. The app waits for the end of the agent's turn,
+  starts the move and takes the agent's text for the remaining work along.
+- The app then answers the card with the call that declines it, because an official server knows no other
+  answer for a machine it has no link to. That call starts no turn. The card reads "Declined" there, and the
+  link to the cloud thread tells the rest. The text of the tool stays as upstream has it.
+
+T3's own move over a peer link was rejected. It refuses a plain folder and more than 50 MiB before it asks the
+VM. To get around that, the app would point the user's thread at an empty folder for a moment, and a crash
+right then leaves it there. The link would also be a lasting connection with full access.
+
 ## Sleep and wake
 
 A VM is in one of three states.
 
 | State   | Meaning                                                                                        | VM                                                                      |
 | ------- | ---------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------- |
-| Working | A thread on the VM shows as Working in T3.                                                     | Stays awake, with no cap.                                               |
+| Working | A thread on the VM shows as Working in T3, or the VM waits for files or receives them.         | Stays awake, with no cap.                                               |
 | Waiting | Nothing runs, but an event such as an answer of the user or of a watched PR restarts a thread. | Stays awake for up to 1 hour.                                           |
 | Idle    | Nothing is pending, or only a scheduled task or a usage limit.                                 | Stops after 10 minutes, or after a timer that is due within 15 minutes. |
 
@@ -700,7 +845,10 @@ Every path that starts a VM:
 | What happens                                                            | Starts                                                                                   |
 | ----------------------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
 | Typing, pasting or adding a file in a new cloud draft, or picking Cloud | 1 for each draft, also after a reload                                                    |
-| Send, "Try again" or `t3_cloud_thread_start`                            | 1 if none runs. Retries for 10 minutes use the same VM                                   |
+| The last missing setup step of an open cloud draft                      | 1                                                                                        |
+| Send, "Try again", moving a thread to Cloud or `t3_cloud_thread_start`  | 1 if none runs. Retries for 10 minutes use the same VM                                   |
+| Sending the code of a repository that Boat may not read                 | 1, always a new one                                                                      |
+| Fetching results to the machine the code came from                      | 1 if it sleeps                                                                           |
 | An unfinished send after a restart of the server                        | 0 or 1, on the same VM                                                                   |
 | "Set up Cloud"                                                          | 1                                                                                        |
 | Opening a thread that has nothing saved to read                         | 1 for each time it is opened, and only while the page is visible                         |
@@ -724,6 +872,7 @@ Every rule that stops a VM:
 | T3 on the VM is dead or cannot reach Boat                                                                 | Up to 1 hour, by Boat's auto-stop, which also cuts off a working agent                                                            |
 | A stop fails                                                                                              | Tried again after 1, 2, 4 and 8 minutes, then every 15. The auto-stop ends it within the hour                                     |
 | The first start fails                                                                                     | 1 hour by the auto-stop if T3 never comes up. 10 minutes if only the clone of the project fails                                   |
+| Files from another machine do not arrive                                                                  | 10 minutes after the send failed                                                                                                  |
 | The setup of a template takes too long                                                                    | 45 minutes. A setup that fails deletes its VM                                                                                     |
 
 Open terminals, dev servers and an open app do not keep a VM awake.
@@ -732,6 +881,7 @@ Proposed:
 
 - Working covers a turn in progress with its tools and subagents, a working child thread, and a
   command that the agent told T3 it is waiting for.
+- A VM that waits for files is Working only until their send fails, which takes some minutes without a byte.
 - A turn that waits for the user's answer is Waiting, and so is a message queued behind it. A
   question that the agent asks while it works on leaves the thread Working.
 - A message in the queue of a thread that runs nothing is Waiting. T3 starts such a message within
@@ -1030,9 +1180,9 @@ Proposed:
   that has it, the role of a thread and this environment's label. When a sandbox has only the variable,
   as a copy that the user makes by hand, or two have all of it, T3 is not sure.
 - The threads of a VM that is gone go one by one, because the client can still show the others.
-- A delete ends a start, a delivery, a wake or a download of the copy that is under way on that server.
-  It waits for a fork that Boat is just making, and then deletes that VM. If Boat's answer to the fork
-  gets lost, the server deletes the VM once Boat's list has it, for at least 30 days.
+- A delete ends a start, a delivery, a transfer of files, a wake or a download of the copy that is under
+  way on that server. It waits for a fork that Boat is just making, and then deletes that VM. If Boat's
+  answer to the fork gets lost, the server deletes the VM once Boat's list has it, for at least 30 days.
 - Boat gives the same refusal to a key without `sandbox.delete-own` and for a VM of another key. After a
   change of the key, the old template and VMs therefore stay until the user deletes them in Boat.
 - A crash of the server between Boat's answer and the note that follows can start a thread again that was
@@ -1051,6 +1201,8 @@ Proposed:
   take a minute. It comes back with the reason when no machine could delete the VM.
 - The app always asks when something would be lost, also when the user turned the question off or
   deletes several threads at once. For work that is at home, the question offers the branch.
+- For code that is not on GitHub, the question says that the work is only on the VM and offers to fetch it.
+  For a "No project" thread it names the files in its folder.
 - With several machines the app first asks each one whether its Boat account has the VM, because a delete
   makes the server forget the thread also when it finds no VM. Then it asks those that have it, one after
   the other, because a key may only delete what it made. If none may and one could not be asked, that one
@@ -1066,11 +1218,15 @@ Proposed:
   - The note about a deleted thread ends after 30 days, once Boat's list no longer has the VM. One list
     without it proves nothing, because the key can belong to another account for a while.
   - The message of a send and its attachments end when the VM has the thread, a day after the user took
-    the message back, or with the thread. What is left recognises a repeated call for 30 days.
+    the message back, or with the thread. So do the conversation of a move and the token for its files. What
+    is left recognises a repeated call for 30 days.
+  - The note about which original a cloud thread continues ends when the user deletes the cloud thread.
   - A send that failed waits for the user. One that this version cannot read goes after 30 days, because
     no client can show it.
 
 ### Work that GitHub lacks
+
+This is about projects on GitHub. For all other code see [Results](#results).
 
 Proposed:
 
@@ -1088,7 +1244,7 @@ Proposed:
   worktrees and staged versions of files that changed again stay there, and the summary names them. It
   does not know of repositories that the agent cloned elsewhere on the VM.
 - A file that stays is in the branch as GitHub has it, also when the agent had staged it.
-- The bundle may have 50 MB, like local work on its way out, and an uncommitted file 25 MB. Packing may
+- The bundle may have 50 MB, like one on its way out, and an uncommitted file 25 MB. Packing may
   take 15 seconds. Beyond these limits the work stays on the VM, and the summary says so. With 41,700 files
   and 2 changed ones it took 0.6 seconds. The conversation comes home in any case.
 - "None" and "could not be read" are different answers, because only the first one means that nothing is
@@ -1117,13 +1273,68 @@ Proposed:
 - The app names the work in one line under the last message, and says nothing when GitHub has everything.
   The line hides while the VM is connected, because the numbers are from its last stop.
 - The button makes the branch in the project that the thread was sent from, or in another checkout of the
-  same repository on a connected machine. The panel names the project, its machine and the repository,
-  because the VM names that one, and says that nobody checked the work.
+  same repository on a connected machine. A machine with the official server gets the branch from the VM,
+  see [Results](#results). The panel names the project, its machine and the repository, because the VM
+  names that one, and says that nobody checked the work.
 - After that the line names the branch, on the client that made it, until newer work arrives. T3 does not
   look whether the user pushed or deleted it, so the panel can always make it again. The panel also
   offers work of an earlier branch that is at home when the VM's own branch has nothing new.
 - When only the VM has the work, the line offers to wake it. For a failed VM, which can lose work on a
   wake, the notice above the message box offers the restart instead.
+
+### Results
+
+Decided:
+
+- Work on code that is not on GitHub can come back to the machine it came from.
+
+Proposed:
+
+- A repository gets a new branch, named as above, and T3 never moves a branch. That also holds for a project
+  on GitHub that only a machine with the official server has.
+- The files of a plain folder come back into a new folder next to the original. Those of a "No project"
+  thread go to a folder that the user can find. This comes first, because it cannot damage anything and a
+  merge that has a conflict needs it as well.
+- A merge into the original folder comes after that. The question before it says how many files change,
+  are new and go away, and how large the result is. The script checks everything before it writes. After a
+  conflict, or with a file in the way, it writes nothing and the user still has the new folder.
+- A write that fails halfway is rolled back. The old versions of the changed files stay on the user's machine
+  until the user confirms the result, and never go to the VM.
+- After a stop, only the VM has work on code that is not on GitHub. The copy at home has the conversation
+  and not the work. The thread's row and the question before a delete say so, with the date until which Boat promises to keep the
+  disk. Fetching the work wakes the VM.
+- The files come through the same route as on the way out. On a machine with the official server a script
+  fetches them, and the machine that started the VM does it itself, under the same rules. The VM can
+  answer with anything, so there is a limit for the size and the number of objects. Git follows no
+  redirect, which could lead into the user's network, and fetches no submodule. The temporary repository
+  checks every object and runs no hook, by its own settings, so that Git's follow-up fetches obey
+  them too.
+- Nothing goes to the VM on the way back. A push of the folder's current state would hand over files that the
+  user added after the send.
+
+## When something fails
+
+These cases could cost a message, work or the original of a thread.
+
+| What happens                                                | What the user still has                                                                                                  |
+| ----------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
+| The user presses send while a setup step is missing         | The text in the draft. Nothing counts as sent                                                                            |
+| The app closes before the script runs, or the terminal ends | The message, on the machine that starts the VM. The send fails after some minutes, and "Try again" takes a new snapshot  |
+| The connection breaks during a push                         | The message and the files at home. Git cannot resume a push, so it starts over                                           |
+| A second window or a late repeat pushes again               | The files of the first push. The VM refuses a transfer that is closed                                                    |
+| Boat may not read the repository                            | The message. The user gives Boat access or sends the code from the machine                                               |
+| The conversation of a move gets lost on its way             | The original, unchanged. The send was never accepted                                                                     |
+| The files do not fit on the VM                              | Everything at home. The VM refuses the push while it still has room, because Boat cannot save a disk that is 95% full    |
+| The snapshot does not fit on the user's machine             | Everything as before. The script checks that first and says so                                                           |
+| Fewer files arrive than the script counted                  | The message. The VM compares the 2 and the send fails                                                                    |
+| The checkout is in a merge or a rebase                      | The commits go. The files stay at home, and the send says so                                                             |
+| The original takes a turn during the copy                   | All of it. The app copies again, or leaves the original open                                                             |
+| The original cannot be archived                             | Both threads, with a link between them. The next connection tries again                                                  |
+| The VM of a moved thread is gone                            | The original up to the move, after "Unarchive". The copy of the cloud thread, and its work if that was fetched or pushed |
+| Boat drops the disk of a stopped VM                         | The conversation. Work on code that is not on GitHub is lost unless it was fetched                                       |
+| A merge into a plain folder fails                           | The folder as it was, and the new folder with the result                                                                 |
+| The result is larger than the limit                         | The work on the VM. Nothing is written at home                                                                           |
+| Upstream closes the way through the terminal                | Threads without a project and clones from GitHub still work. That machine cannot send files                              |
 
 ## Not in the first version
 
@@ -1131,6 +1342,7 @@ Proposed:
   manager.
 - Notifications while every machine is off.
 - VMs that start more VMs.
+- Moving a cloud thread back to a machine as a thread. Only its work comes back.
 - A hosted wake service. It would hold a grant that can only resume VMs, and it is the one place
   where a paid feature could fit later.
 - A "Sign in with Boat" button.
@@ -1163,7 +1375,13 @@ yes in a discussion first. That discussion is drafted and not posted.
 - Boat's list has the names of a new sandbox's variables at once, also while it is provisioning, and `[]`
   for one without any. A fork whose call has no variables inherits all names of its source. Labels are
   never inherited.
-- T3 rejects an environment link through a proxy that rewrites the address.
+- T3 rejects an environment link through a proxy that rewrites the address. Boat's proxy keeps it. A link
+  to a VM's public address and 2 thread moves over it worked.
+- Boat's proxy passed 1,200 MiB in one request, 10 minutes of silence before an answer and an upload of 195
+  seconds at 5 KB/s. It showed no limit.
+- Files went from an official Linux server to a `small` VM with `git push`. A repository of 330 MB took
+  112 seconds, and a second push without changes 1.3. A plain folder of 220 MB took 81 seconds. A result
+  of 120 MB came back in 31 seconds. The line at home was probably what limited this.
 
 ### From Boat's docs, not tested
 
@@ -1187,3 +1405,17 @@ yes in a discussion first. That discussion is drafted and not posted.
 
 - A stop that Boat cannot finish within 10 minutes. The VM's server then takes new work, and Boat may
   still freeze it.
+- The script on Windows and macOS. A check for both is written and has not run. Without it, nothing shows
+  that a machine with one of them can send or fetch files.
+- The route in T3's own server. The pushes above went to a small separate program on the VM. Open are a
+  push of over 1 GB, one of over 5 minutes, and how much memory they take.
+- A VM that goes to sleep during a transfer, or that waits 10 minutes for one.
+- A push that the VM refuses for lack of space, and whether Boat can still save that VM.
+- That Boat's record of the command shows only the hash of a token.
+- The import with a checkout that is already prepared. The code allows it.
+- Closing the agent's card on an official server. In the code, declining it only records the answer.
+- A push whose connection breaks. That it leaves nothing behind is an assumption.
+- Whether a line that the script prints gets through the Windows console unchanged. The counts before a
+  send or a merge need that. Without them, a merge cannot be offered there.
+- The rollback of a merge on Windows, such as with a file that another program holds open.
+- The oldest Git that works. By its release notes that is 2.31 for sending and 2.38 for a merge.

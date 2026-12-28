@@ -280,7 +280,7 @@ design.md has the decisions under "Agent files and tools".
       turns the report into that list. `refreshAgentFiles` in `BoatThreadVms.ts` runs on every wake. It
       brings the current files and T3 settings, or takes both back when no machine is the source.
 
-- **5.3** moved to milestone 6.
+- **5.3** moved to milestone 7.
 
 - [x] **5.4 Setup commands.** `BoatTemplateVm.ts` runs the commands from `boat.setupCommands` at each
       setup, and `setupCommands.ts` has the shell and the checksum. `SetupCommands.tsx` in
@@ -299,11 +299,109 @@ design.md has the decisions under "Agent files and tools".
   - [x] Check on a real VM that a `deny` rule stops Claude in a thread with full access.
   - [ ] The first turn after a wake can run before the hand-over has arrived. It then uses the old rules.
 
+## Milestone 6: Cloud for every thread
+
+Cloud is there for every new and every started thread, also from a machine that runs the official server and for
+code that is not on GitHub. design.md has the decisions under "Picking Cloud", "Getting code onto a VM", "Moving
+a started thread" and "Results". It comes in 3 parts, and each one is useful without the next.
+
+### Part 1: "No project", GitHub projects on any machine, and the setup in the draft
+
+- [ ] **6.1 A project that the server does not know.** `boat.startThreadVm` and `boat.sendThread` take a
+      description of the project next to a `projectId`, and `ThreadVmRequest` gets an optional `source`. This
+      step has GitHub only. Done when a dev server starts a thread for a repository that it has no project of.
+
+- [ ] **6.2 "No project" on a VM.** The source `empty`. `ThreadVmPreparation.ts` makes no clone, and the thread
+      works in its own folder. At the stop, `ThreadWorkPack.ts` calls such a folder unreadable today. It has to
+      count the files, so that the row and the question before a delete can name them.
+
+- [ ] **6.3 Two machines in the app.** `CloudDraft.host` means both the machine with the project and the one that
+      starts the VM. Split it, and let `selectCloudHost` choose from all machines with the `boat` capability.
+      `useCloudMachine.ts` drops its conditions for GitHub projects on any machine and for "No project". On a
+      machine other than the one that starts the VM, the thread starts from GitHub's version of its branch, and
+      the composer says that local changes stay for now. Until part 3, a project that is not on GitHub does not
+      get Cloud yet.
+
+- [ ] **6.4 The setup in the draft.** Cloud can be picked before anything is set up. The draft shows the next
+      missing step above the composer, the send button waits with the reason, and the VM starts after the last
+      step. Reuse the parts of the Cloud page.
+
+- [ ] **6.5 The agents' tool.** `t3_cloud_thread_start` takes a GitHub address or no project too. Run the evals
+      that `evals/README.md` names.
+
+- [ ] **6.6 Check on real VMs.** A "No project" thread that sleeps and wakes, and a GitHub project that only a
+      machine with the official server has.
+
+### Part 2: local work from any machine, and moving a thread
+
+- [ ] **6.7 Prove the transfer.** Before the main code, because each answer can change the design.
+  - [ ] The script against an official server on Windows and on macOS.
+  - [ ] The route in T3's own server on a real VM, with over 1 GB and with a push of over 5 minutes.
+  - [ ] A VM that sleeps or waits 10 minutes, and a push that would fill the disk.
+  - [ ] What Boat's record shows of the command that registers a token.
+  - [ ] The import with a prepared checkout, with `scripts/dev-boat.ts`.
+  - Write the results into design.md and take them out of "Not tested yet".
+
+- [ ] **6.8 The route on the VM.** In `apps/server/src/boat/`, with the token for each transfer and one line in
+      upstream's `http.ts`. The VM counts as working while it waits or receives.
+
+- [ ] **6.9 A send that waits for files.** The user's machine makes and registers the token, shows the state,
+      fails the send when nothing arrives and notes the commit. `takeLocalWork` reads from the route as it
+      reads from a bundle.
+
+- [ ] **6.10 The script, and local work of a GitHub project from any machine.** The script and the hidden
+      terminal belong into `packages/client-runtime/src/boat/`. Write the list of what travels, with one set of
+      fixtures for the script and for `LocalWork.ts`, which then leaves `.env` and `.env.*` behind too. The app
+      says when a machine no longer lets it run the script.
+
+- [ ] **6.11 `LocalWork` above 50 MB.** It pushes from the send's repository to the route.
+
+- [ ] **6.12 A send with a conversation.** The server side of a move, up to the import on the VM. The user's
+      machine remembers which original the thread continues.
+
+- [ ] **6.13 Moving a thread in the app, for GitHub projects.** Cloud as a destination where a thread moves to
+      another machine, the comparison before and after, the archive and the link between the 2 threads.
+
+- [ ] **6.14 Moving a "No project" thread.** Its folder is a plain folder with files in it. So the packing of a
+      plain folder, the list of credential files and the refusal of the home folder come with this step.
+
+- [ ] **6.15 The branch on the machine the code came from.** For every repository there, with all limits on
+      what the VM may answer.
+
+- [ ] **6.16 Cloud on the card of `t3_thread_handoff`.** Check on an official server that closing the card starts
+      no turn. If it does, show the maintainer.
+
+- [ ] **6.17 The scheduled check against upstream's nightly.** GitHub runs a schedule only from `main`, and at
+      busy hours no Mac runner takes a job. building.md says what to do when it fails.
+
+- [ ] **6.18 Check on real VMs.** Moves from both kinds of server, with Claude and with Codex.
+
+### Part 3: code that is not on GitHub
+
+- [ ] **6.19 Git without GitHub.** The source `files`. The VM makes the project from the commit that arrived. New
+      threads and moves, from both kinds of server, and `t3_cloud_thread_start` for every project of its
+      machine.
+
+- [ ] **6.20 Plain folders.** New threads and moves. The composer says what goes and what stays before the send.
+      Cloud is now there for every project.
+
+- [ ] **6.21 A repository that Boat may not read.** The failure offers the link to Boat and to send the code from
+      the machine that has it.
+
+- [ ] **6.22 Results into a new folder.** For plain folders and "No project". The row and the question before a
+      delete say that only the VM has the work, and until when.
+
+- [ ] **6.23 The merge into the original folder.** The question with its counts, the checks before the first
+      write, the rollback and the old versions. It has to pass on Windows as well.
+
+- [ ] **6.24 Check on real VMs.** A large plain folder there and back, and a stop that only leaves the
+      conversation at home.
+
 ## Later milestones
 
 Each gets its steps when its turn comes. This is what is known now.
 
-### 6. More machines, manager and timers
+### 7. More machines, manager and timers
 
 - **The key on other machines.** The client can write the key to every connected machine when
   the user pastes it, as "All environments" does for other settings. A machine that is offline
@@ -329,7 +427,7 @@ Each gets its steps when its turn comes. This is what is known now.
   then the app shows what design.md says under "The official phone app".
 - **The template's disk.** A machine wakes the template at least every two weeks.
 
-### 7. Ship it
+### 8. Ship it
 
 - A desktop build needs the fork's own name and icons. Ask the maintainer.
 - A fork server refuses the version that a stock app's Update button asks for, and says why. The
