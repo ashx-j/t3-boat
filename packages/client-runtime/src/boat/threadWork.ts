@@ -198,6 +198,13 @@ function commitsText(count: number, resolve: M) {
 /** One kind of what no branch can bring, with its number. */
 export function leftOutText({ count, reason }: NamedLeftOut, resolve: M = mSource): string {
   switch (reason) {
+    case "files":
+      return resolve(
+        msg`${plural(
+          { count },
+          { one: part`${{ count }} new file`, other: part`${{ count }} new files` },
+        )}`,
+      );
     case "too-large":
       return resolve(
         msg`${plural(

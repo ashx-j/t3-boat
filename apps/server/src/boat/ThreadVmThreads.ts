@@ -6,11 +6,16 @@ import {
 } from "@t3tools/contracts/orchestrationV2";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
+import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 
+import * as ServerConfig from "../config.ts";
 import { ProjectionStoreThreadNotFoundError } from "../orchestration-v2/ProjectionStore.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
+import { scratchFolderRoot } from "../project/ManagedProjectFolders.ts";
 import * as ProjectService from "../project/ProjectService.ts";
+import type { ThreadVmRequest } from "./ThreadVmRequest.ts";
+import * as ThreadWorkPack from "./ThreadWorkPack.ts";
 
 const isThreadNotFound = Schema.is(ProjectionStoreThreadNotFoundError);
 
@@ -34,7 +39,12 @@ export const readThreadPresence = Effect.fn("ThreadVmThreads.readThreadPresence"
 });
 
 /** What a cloud VM knows of its threads. */
-export const makeThreadVmThreads = Effect.gen(function* () {
+export const makeThreadVmThreads = Effect.fn("ThreadVmThreads.make")(function* (
+  request: ThreadVmRequest,
+) {
+  const path = yield* Path.Path;
+  const root = scratchFolderRoot((yield* ServerConfig.ServerConfig).baseDir, path);
+  const pack = yield* ThreadWorkPack.make;
   const threads = yield* ThreadManagement.ThreadManagementService;
   const projects = yield* ProjectService.ProjectService;
   return {
@@ -51,12 +61,19 @@ export const makeThreadVmThreads = Effect.gen(function* () {
         .filter(({ deletedAt, lineage }) => deletedAt === null && isListedThreadLineage(lineage))
         .toSorted((a, b) => a.createdAt.epochMilliseconds - b.createdAt.epochMilliseconds);
     }),
-    findCheckout: Effect.fn("ThreadVmThreads.findCheckout")(function* ({
-      projectId,
-      worktreePath,
-    }: OrchestrationV2ThreadShell) {
-      if (worktreePath !== null) return worktreePath;
-      return Option.getOrUndefined(yield* projects.getById(projectId))?.workspaceRoot;
+    readWork: Effect.fn("ThreadVmThreads.readWork")(function* (
+      { id, projectId, worktreePath }: OrchestrationV2ThreadShell,
+      folder: string | null,
+      previous: ThreadWorkPack.PackedWork | null,
+    ) {
+      const plain = request.project.source === "empty" && projectId === request.project.id;
+      if (plain && (worktreePath === null || path.dirname(path.resolve(worktreePath)) !== root)) {
+        return ThreadWorkPack.unreadableWork("no-scratch-folder");
+      }
+      const cwd =
+        worktreePath ?? Option.getOrUndefined(yield* projects.getById(projectId))?.workspaceRoot;
+      if (cwd === undefined) return ThreadWorkPack.unreadableWork("no-checkout");
+      return yield* pack({ cwd, plain, threadId: id, folder, previous });
     }),
   };
 });

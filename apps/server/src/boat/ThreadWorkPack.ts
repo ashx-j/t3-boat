@@ -57,6 +57,7 @@ const isLfsCommand = (command: string) => /^git[- ]lfs /.test(command);
 interface PackInput {
   /** A folder in the thread's checkout. */
   readonly cwd: string;
+  readonly plain?: boolean;
   readonly threadId: ThreadId;
   /** Gets the bundle. Null for no bundle, only a look at what there is. */
   readonly folder: string | null;
@@ -396,15 +397,52 @@ export const make = Effect.gen(function* () {
     };
   });
 
+  const countFiles = Effect.fn("ThreadWorkPack.countFiles")(function* (
+    cwd: string,
+  ): Effect.fn.Return<PackedWork, PlatformError.PlatformError> {
+    if ((yield* fs.lstat(cwd)).type !== "Directory") return unreadableWork("no-scratch-folder");
+    const paths: string[] = [];
+    let count = 0;
+    const folders = [cwd];
+    while (folders.length > 0) {
+      const directory = folders.pop()!;
+      for (const entry of yield* fs.readDirectoryEntries(directory)) {
+        const file = path.join(directory, entry.name);
+        const type = entry.type === "Unknown" ? (yield* fs.lstat(file)).type : entry.type;
+        if (type === "Directory") {
+          folders.push(file);
+        } else if (type === "File" || type === "SymbolicLink") {
+          count++;
+          if (paths.length < NAMED_PATHS) {
+            paths.push(path.relative(cwd, file).slice(0, MAX_PATH_CHARS));
+          }
+        }
+      }
+    }
+    return {
+      work: {
+        ...NOTHING,
+        state: "none",
+        problem: null,
+        fingerprint: null,
+        changedFiles: count,
+        leftOut: count === 0 ? [] : [{ reason: "files", count, paths }],
+      },
+      file: null,
+    };
+  });
+
   return Effect.fn("ThreadWorkPack.pack")((input: PackInput) =>
-    fs
-      .makeTempDirectoryScoped({
-        prefix: "packing-",
-        ...(input.folder !== null && { directory: input.folder }),
-      })
-      .pipe(
-        Effect.flatMap((scratch) => inspect(input, scratch)),
-        Effect.scoped,
-      ),
+    input.plain
+      ? countFiles(input.cwd)
+      : fs
+          .makeTempDirectoryScoped({
+            prefix: "packing-",
+            ...(input.folder !== null && { directory: input.folder }),
+          })
+          .pipe(
+            Effect.flatMap((scratch) => inspect(input, scratch)),
+            Effect.scoped,
+          ),
   );
 });

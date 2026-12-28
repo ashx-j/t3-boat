@@ -307,17 +307,17 @@ a started thread" and "Results". It comes in 3 parts, and each one is useful wit
 
 ### Part 1: "No project", GitHub projects on any machine, and the setup in the draft
 
-- [ ] **6.1 A project that the server does not know.** `boat.startThreadVm` and `boat.sendThread` take a
-      description of the project next to a `projectId`, and `ThreadVmRequest` gets an optional `source`. This
-      step has GitHub only. A new capability tells the app which servers take these requests.
-  - [ ] A dev server starts a thread for a repository it has no project for. It refuses a description
+- [x] **6.1 A project that the server does not know.** `boat.startThreadVm` and `boat.sendThread` take a
+      description of the project next to a `projectId`, and `ThreadVmRequest` gets an optional `source`. The
+      `boatThreadProjects` capability tells the app which servers take these requests.
+  - [x] A dev server starts a thread for a repository it has no project for. It refuses a description
         with the id of one of its own projects.
-  - [ ] On delivery and after every wake, only the starter's own projects get their overrides and MCP
+  - [x] On delivery and after every wake, only the starter's own projects get their overrides and MCP
         servers. A project on another machine gets only what counts for all projects.
 
-- [ ] **6.2 "No project" on a VM.** The source `empty`. `ThreadVmPreparation.ts` makes no clone, and the thread
-      works in its own folder. At the stop, `ThreadWorkPack.ts` calls such a folder unreadable today. It has to
-      count the files, so that the row and the question before a delete can name them.
+- [x] **6.2 "No project" on a VM.** The source `empty`. `ThreadVmPreparation.ts` makes no clone, and the thread
+      works in its own folder. At the stop and before a delete, `ThreadWorkPack.ts` counts the files
+      that only the VM has and names the first few.
 
 - [ ] **6.3 Two machines in the app.** Split `CloudDraft.host` into the machine with the project and the
       starter. `selectCloudHost` picks among all connected machines with the new capability.
@@ -336,7 +336,7 @@ a started thread" and "Results". It comes in 3 parts, and each one is useful wit
       step. For a starter with only `boat`, the next step is to update that server. Reuse the parts of the
       Cloud page.
 
-- [ ] **6.5 The agents' tool.** `t3_cloud_thread_start` takes a GitHub address or no project too. Run the evals
+- [x] **6.5 The agents' tool.** `t3_cloud_thread_start` takes a GitHub address or no project too. Run the evals
       that `evals/README.md` names.
 
 - [ ] **6.6 Check on real VMs.** A "No project" thread that sleeps and wakes, and a GitHub project that only a

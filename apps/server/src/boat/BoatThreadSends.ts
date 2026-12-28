@@ -64,6 +64,7 @@ import { ThreadDeliveryError } from "./VmClient.ts";
 import {
   decodeThreadSendRecord,
   encodeKeptLaunch,
+  encodeProject,
   encodeThreadSendRecord,
   SENDS_FOLDER,
   UNFINISHED_PREFIX,
@@ -367,7 +368,7 @@ const make = Effect.gen(function* () {
 
   const signIn = (
     { environmentId, projectId }: ThreadSendRecord,
-    { launch, localWork }: Payload,
+    { launch, localWork, project }: Payload,
     repairs: boolean,
     bundleBytes = 0,
     changesSettings = false,
@@ -379,10 +380,16 @@ const make = Effect.gen(function* () {
     return vms.signIn({
       environmentId,
       projectId,
+      ...(project && { project }),
       repairs,
+      scratch: launch.workspaceStrategy.type === "root",
       ttlMinutes: SIGN_IN_MINUTES + Math.ceil(bytes / UPLOAD_BYTES_PER_MINUTE),
       branch:
-        localWork?.branch ?? launch.workspaceStrategy.baseRef?.replace(/^origin\//, "") ?? null,
+        launch.workspaceStrategy.type === "root"
+          ? null
+          : (localWork?.branch ??
+            launch.workspaceStrategy.baseRef?.replace(/^origin\//, "") ??
+            null),
       changesSettings,
     });
   };
@@ -407,7 +414,13 @@ const make = Effect.gen(function* () {
     const { environmentId, projectId, threadId } = record;
     const { driver, launch, launched } = payload;
     // A VM that may have the message is only woken. A start could fork a second one.
-    if (!launched) yield* vms.ready({ environmentId, projectId });
+    if (!launched) {
+      yield* vms.ready({
+        environmentId,
+        projectId,
+        ...(payload.project && { project: payload.project }),
+      });
+    }
     yield* put(threadId, (send) => ({ ...send, delivering: true }));
     const folder = yield* folderOf(threadId);
     const bundle = payload.localWork?.start?.hasBundle
@@ -432,7 +445,7 @@ const make = Effect.gen(function* () {
               environmentId,
               projectId,
               // By the sign-in.
-              isProjectConfirmed: true,
+              projectScope: payload.project ? "external" : "local",
               connect: Effect.succeed(client),
             })
           : Effect.void,
@@ -658,10 +671,16 @@ const make = Effect.gen(function* () {
     { includeUncommitted }: BoatLocalWorkInput,
   ) {
     const { environmentId, projectId } = input;
+    const strategy = input.launch.workspaceStrategy;
+    if (input.project || strategy.type === "root") {
+      return yield* new BoatThreadSendError({
+        failure: { reason: input.project ? "project-not-found" : "project-not-on-github" },
+      });
+    }
     const fiber = yield* localWork
       .pack({
         projectId,
-        baseRef: input.launch.workspaceStrategy.baseRef ?? input.localBase ?? null,
+        baseRef: strategy.baseRef ?? input.localBase ?? null,
         includeUncommitted,
       })
       .pipe(Effect.interruptible, Effect.forkScoped);
@@ -696,9 +715,13 @@ const make = Effect.gen(function* () {
 
   const accept = Effect.fn("BoatThreadSends.accept")(function* (input: SendInput) {
     const { environmentId, projectId } = input;
-    const fingerprint = yield* encodeKeptLaunch(input.launch).pipe(
-      Effect.flatMap((text) => {
+    const fingerprint = yield* Effect.all([
+      encodeKeptLaunch(input.launch),
+      input.project ? encodeProject(input.project) : Effect.undefined,
+    ]).pipe(
+      Effect.flatMap(([text, project]) => {
         const parts = [environmentId, projectId, text];
+        if (project) parts.push(project);
         const { localWork } = input;
         if (localWork !== undefined) parts.push(`local-work:${localWork.includeUncommitted}`);
         return hash(parts.join("\n"));
@@ -724,11 +747,14 @@ const make = Effect.gen(function* () {
     const attachments = input.launch.initialMessage.attachments.map(withStoredName);
     const { workspaceStrategy } = input.launch;
     // A user who takes the message back gets only the launch, which has to name the branch.
-    const baseRef = workspaceStrategy.baseRef ?? input.localBase ?? packed?.branch ?? undefined;
+    const baseRef =
+      workspaceStrategy.type === "worktree"
+        ? (workspaceStrategy.baseRef ?? input.localBase ?? packed?.branch)
+        : null;
     const launch = {
       ...input.launch,
       modelSelection: input.launch.modelSelection ?? input.defaultModel ?? null,
-      workspaceStrategy: { ...workspaceStrategy, ...(baseRef !== undefined && { baseRef }) },
+      workspaceStrategy: baseRef == null ? workspaceStrategy : { ...workspaceStrategy, baseRef },
       initialMessage: { ...input.launch.initialMessage, attachments },
     };
     const files = yield* Effect.forEach(attachments, checkAttachment);
@@ -745,6 +771,9 @@ const make = Effect.gen(function* () {
       fingerprint,
       environmentId,
       projectId,
+      ...(input.project?.environmentId && { projectEnvironmentId: input.project.environmentId }),
+      ...(input.project && { projectTitle: input.project.title, source: input.project.source }),
+      ...(workspaceStrategy.type === "root" && { source: "empty" }),
       threadId,
       title: launch.title,
       // `truncate` adds three dots.
@@ -757,6 +786,7 @@ const make = Effect.gen(function* () {
       localWork: packed?.sent ?? null,
       state: { phase: "pending" },
       payload: {
+        ...(input.project && { project: input.project }),
         launch,
         driver,
         launched: false,
@@ -945,12 +975,18 @@ const make = Effect.gen(function* () {
             Effect.mapError(() => failed("not-saved")),
           );
           yield* removeReplacedVmsLater(threadId);
-          return { launch, mayHaveArrived, ...askedLocalWork(payload) };
+          return {
+            launch,
+            ...(payload.project && { project: payload.project }),
+            mayHaveArrived,
+            ...askedLocalWork(payload),
+          };
         }
         const { launch } = record.payload;
         yield* putBack(threadId, launch).pipe(Effect.mapError(() => failed("not-saved")));
         return {
           launch,
+          ...(record.payload.project && { project: record.payload.project }),
           mayHaveArrived: record.state.mayHaveArrived,
           ...askedLocalWork(record.payload),
         };

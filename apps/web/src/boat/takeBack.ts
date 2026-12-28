@@ -179,7 +179,10 @@ async function putInDraft(
   const isResumed = store.getDraftSession(draftId) !== null;
   if (!isResumed) {
     const host = { environmentId: hostId, projectId };
-    const baseRef = launch.workspaceStrategy.baseRef ?? null;
+    const baseRef =
+      launch.workspaceStrategy.type === "worktree"
+        ? (launch.workspaceStrategy.baseRef ?? null)
+        : null;
     createDraft(host, draftId, {
       threadId,
       branch: baseRef,

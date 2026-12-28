@@ -77,7 +77,11 @@ describe("the local work of a cloud draft", () => {
       },
       ...input,
     });
-    return { localWork, baseRef: launch.workspaceStrategy.baseRef };
+    return {
+      localWork,
+      baseRef:
+        launch.workspaceStrategy.type === "worktree" ? launch.workspaceStrategy.baseRef : undefined,
+    };
   };
 
   it("is sent with the base as the user sees it, and without what the user leaves here", () => {

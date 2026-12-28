@@ -612,7 +612,7 @@ const make = Effect.gen(function* () {
 
   /** What the user sees of a copy, without what a VM could make up to disturb the list. */
   const detailsOf = (
-    { project, repository, missing }: ThreadCopyManifest,
+    { project, projectEnvironmentId, source, repository, missing }: ThreadCopyManifest,
     thread: NonNullable<ThreadCopyManifest["thread"]>,
     savedAt: DateTime.Utc,
   ) => ({
@@ -620,6 +620,9 @@ const make = Effect.gen(function* () {
     title: shown(thread.title, MAX_TITLE_LENGTH),
     projectId: project.id,
     projectTitle: shown(project.title, MAX_TITLE_LENGTH),
+    ...(projectEnvironmentId &&
+      projectEnvironmentId.length <= MAX_ID_LENGTH && { projectEnvironmentId }),
+    ...(source && { source }),
     repository: shown(repository, MAX_TITLE_LENGTH),
     outcome: thread.outcome,
     needsAnswer: thread.needsAnswer,

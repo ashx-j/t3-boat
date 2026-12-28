@@ -83,7 +83,12 @@ Proposed:
   from, which is GitHub, an empty folder or files. The starter refuses an id that belongs to one of its
   own projects. It checks a GitHub address as for its own projects and passes the rest on as data.
   Nothing of it reaches a shell.
-- A "No project" thread starts in an empty folder on the VM, as it does on any machine.
+- Servers announce `boatThreadProjects` for these requests. The description carries the project's
+  machine, title and scripts. For GitHub it also has the HTTPS address and any folder within the
+  checkout. Git takes its author from the starter's global configuration when there is no checkout there.
+- A "No project" thread starts in an empty folder on the VM, as it does on any machine. The VM gives
+  its own "No project" the id of the draft's project. The ordinary launch then makes the thread's folder.
+  Until files can come back, the VM counts them and names the first few at each stop and before a delete.
 - When something is missing, the draft shows the one next step above the composer, with a button. The steps
   are to save the key, to set up the template or update an outdated one, to pick an agent that Boat supports,
   and to sign in at Boat. The setup shows its progress there. The user stays in the draft where the parts of
@@ -531,7 +536,9 @@ Proposed:
   browser sign-ins to MCP servers stay behind. Of the agents' own settings only the custom models go,
   and no program path, home folder, variable or key.
 - The starter's overrides and MCP servers for a project count only for its own projects. A project from
-  another machine gets only what counts for all projects, at delivery and at every wake.
+  another machine gets only what counts for all projects, at delivery and at every wake. The names of
+  variables on the fork distinguish the two even after a restart. The VM can change its labels and its
+  own record, so neither of those decides which settings it gets.
 - A wake brings those settings through a session, with the same calls as a delivery. Writing them through
   exec was rejected, because a script would have to repeat how T3 writes its settings file and its
   separate store for MCP secrets, while T3 on the VM is running. The session costs a sign-in, so T3 first
