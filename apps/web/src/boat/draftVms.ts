@@ -63,8 +63,9 @@ const heldVmsAtom = Atom.make<ReadonlySet<EnvironmentId>>(new Set<EnvironmentId>
 );
 
 function setEnding(entries: ReadonlyArray<EndingVm>) {
-  appAtomRegistry.set(endingVmsAtom, entries);
+  // First, because the next line can start a delete that changes the entries again.
   save(ENDING_KEY, entries, EndingVms);
+  appAtomRegistry.set(endingVmsAtom, entries);
 }
 
 const forgetEnding = (vmId: EnvironmentId) =>
