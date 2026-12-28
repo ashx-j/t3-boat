@@ -320,7 +320,7 @@ export function boatComputeText(
   );
 }
 
-/** From https://docs.boat.dev/pricing, because Boat's API has no prices per machine. */
+/** From https://docs.boat.dev/pricing. Boat's API has a price for `default` only. */
 const BOAT_MACHINES: Readonly<
   Record<BoatMachineSize, { cpus: number; memoryGb: number; hourDollars: number }>
 > = {

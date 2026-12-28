@@ -188,8 +188,9 @@ Proposed:
 - T3 on a VM needs no setting for its public address. A session is bound to a device key and to the address
   of the request, and Boat's proxy passes `Host` on unchanged and sets `X-Forwarded-Proto`.
 - The app makes up the environment id of a VM when the user picks Cloud, and the VM takes that id before
-  T3 first starts there. The app and the user's machine then know which server to expect. The id is also
-  Boat's idempotency key, so a repeated request finds the same VM with nothing stored on the machine. The
+  T3 first starts there. The app and the user's machine then know which server to expect. The id and
+  the VM's size are Boat's idempotency key, so a repeated request finds the same VM with nothing stored on
+  the machine. The size is in it because Boat refuses a key that comes back with another request. The
   app derives it from the draft and its project, so a second window asks for the same VM. Only a VM that
   broke gets a new id, because Boat would answer the old id with the broken VM. After a delete Boat would
   make a new VM for the old id, so T3 refuses it.
