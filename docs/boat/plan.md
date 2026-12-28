@@ -40,13 +40,10 @@ themselves yet. Boat's auto-stop ends them.
   - If stock T3 Code and the dev client disagree on the protocol number, do this step after 1.3
     with the fork's own build.
 
-- [ ] **1.3 The fork ships its own server.** `.github/workflows/boat-release.yml` builds and
-      publishes it, and building.md says how to cut a build. The server, the command line and
+- [x] **1.3 The fork ships its own server.** `.github/workflows/boat-release.yml` builds and
+      publishes it, and building.md says how to cut and install a build. The server, the command line and
       the service download only from this repository. The install scripts are upstream's and do so
-      only with the address that building.md names. design.md has the version rules. Left for a VM:
-      install a build of `cloud-threads` on a new VM, check `t3 --version`, run `t3 service install`,
-      and check that it starts the installed version. With a second, higher version published, check
-      that the server updates itself to it.
+      only with the address that building.md names. design.md has the version rules.
 
 - [x] **1.4 Boat client and key.**
   - `apps/server/src/boat/` gets an Effect service for Boat's API with the calls the design
@@ -172,6 +169,8 @@ design.md has the decisions under "Sending a thread".
   - [x] A picture that waits in the composer of a sleeping thread does not wake the VM.
   - [ ] With 2 machines that hold the key, archived threads of one that is offline come back until
         their VMs are awake. `startSavingArrivedThreads` forgets ids of a machine without an answer.
+  - [ ] A machine where no agent is signed in, and none is picked, cannot start a cloud thread, because
+        the app takes the agents and models from it. The composer asks for a provider also when "Run on" is Cloud.
   - [x] A draft that is edited and sent right after a reload keeps the edit when the first version of
         the message arrives.
   - [x] An agent that has an error or no sign-in on the VM fails the send with that reason.
@@ -209,6 +208,8 @@ that never paired with the VM. design.md has the decisions under "Finished threa
         takes them from the copies. A VM's other threads are only there while it is connected.
   - Not done: a reload while the VM wakes for an archive or its undo can lose the change.
   - Not done: a thread that was archived right before its VM stopped is in no list until the new copy is home.
+    When Boat stops the VM and not T3, no new copy comes. The thread then stays in no list until its VM
+    wakes, and a client that never saw it on the VM shows it as not archived.
   - Not done: an archived thread that another device deleted on the VM is back in Settings once the VM sleeps.
   - Not done: an archived thread is missing in Settings when it is in the VM's second project.
   - Not done: "Unarchive" shows for a thread that the VM lost or that is restored already, and then fails.
@@ -295,7 +296,7 @@ design.md has the decisions under "Agent files and tools".
       list of what travels from Claude's `settings.json`, and `claudeRules.ts` gives the `deny` and
       `ask` rules to Claude on the VM. MCP servers from the agents' own config stay,
       and the report says how to add them to T3's list.
-  - [ ] Check on a real VM that a `deny` rule stops Claude in a thread with full access.
+  - [x] Check on a real VM that a `deny` rule stops Claude in a thread with full access.
   - [ ] The first turn after a wake can run before the hand-over has arrived. It then uses the old rules.
 
 ## Later milestones

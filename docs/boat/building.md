@@ -86,14 +86,16 @@ git push origin v0.1.18-boat.1.rc.1
 - The number before `-boat` is the version in `apps/server/package.json`. Never reuse a version. A
   machine that has it installed does not download it again.
 - `-boat.N` publishes a full release, which servers of this fork install once the user updates.
-  `-boat.N.rc.M` publishes a pre-release, which only a named version installs.
+  `-boat.N.rc.M` publishes a pre-release, which only a named version installs, such as with
+  `t3 update 0.1.18-boat.1.rc.7` on a machine that already runs this fork. `-boat.N` sorts below
+  `-boat.N.rc.M`, so the full release after `-boat.1.rc.7` is `-boat.2`.
 - Once the workflow file is on `main`, `gh workflow run boat-release.yml` with `--repo`, `--ref`
   and `-f version=` also starts it. It then makes the tag and always publishes a pre-release.
 
 Install a build by its version. The installer finds no fork version by itself:
 
 ```sh
-version=0.1.18-boat.1.rc.1
+version=0.1.18-boat.1.rc.7
 curl -fsSL "https://raw.githubusercontent.com/ashx-j/t3-boat/v$version/scripts/install.sh" |
   T3CODE_RELEASE_BASE_URL=https://github.com/ashx-j/t3-boat/releases/download \
   T3CODE_VERSION="$version" sh
@@ -104,6 +106,25 @@ Without `T3CODE_VERSION` and the address they install upstream's official build,
 this fork. With only the version of a fork build they fail with a 404. Code that prints an install
 command takes it from `cliInstallCommand`. `t3 update`, the update of a running server and
 `t3 service install` don't use these scripts and know this fork's releases by themselves.
+
+To move a user's machine from upstream's build to this fork, install the build as above, in a terminal
+outside T3 Code. Then:
+
+```sh
+t3 --version  # must print the fork's version, because another t3 can come first on the PATH
+systemctl --user stop t3code.service
+cp -a ~/.t3/userdata ~/t3-userdata-before-fork
+t3 service install --allow-downgrade
+```
+
+- The flag is needed because a fork version counts as older than upstream's. The projects and the
+  environment id stay.
+- The new build changes the database at its first start and makes no copy of its own. A build that
+  lacks one of the changes then refuses the database, and the fork's server keeps running.
+- The way back is `curl -fsSL https://t3.codes/install.sh | T3CODE_CHANNEL=nightly sh` and
+  `t3 service install`. An older upstream build needs the copied folder back in its place first.
+- While the service is stopped, no desktop app may open that machine. It would start upstream's server
+  on the same data.
 
 ## The live T3 Code on the build machine
 
@@ -179,7 +200,7 @@ the `Mobile Native Static Analysis` job, because at busy hours no Mac runner tak
 - Start your dev server with `T3_BOAT_LABELS=t3boat=dev`, which puts that label on every sandbox it
   creates. It then ignores templates without the label, and an install without it ignores yours.
   It wakes only VMs with the label, while an install with the same key also wakes yours.
-- A dev server's own version has no release. `T3_BOAT_SERVER_VERSION=0.1.18-boat.1.rc.1` names the
+- A dev server's own version has no release. `T3_BOAT_SERVER_VERSION=0.1.18-boat.1.rc.7` names the
   one to put on the template, and the server then compares templates with that version.
 - Fork a template, never resume one. If a template has to boot for an update, T3 must not start
   on it, because a template that ran T3 once gives every fork the same identity. Check that the
