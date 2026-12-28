@@ -42,10 +42,10 @@ export type {
 export type { ManagedServerProvider } from "@t3tools/provider-core/server/snapshot";
 export type { ProviderTextGeneration } from "@t3tools/provider-core/server/textGeneration";
 export type {
-  ProviderAdapterEvent,
-  ProviderAdapterOpenSessionInput,
-  ProviderAdapterSessionRuntime,
-  ProviderAdapterTurnInput,
+  ProviderAdapterEvent as ProviderAdapterV2Event,
+  ProviderAdapterOpenSessionInput as ProviderAdapterV2OpenSessionInput,
+  ProviderAdapterSessionRuntime as ProviderAdapterV2SessionRuntime,
+  ProviderAdapterTurnInput as ProviderAdapterV2TurnInput,
 } from "@t3tools/provider-core/server/ProviderAdapter";
 export type { OrchestrationV2ProviderCapabilities } from "@t3tools/contracts/orchestrationV2";
 export type { ServerProvider, ServerProviderModel } from "@t3tools/contracts/server";
@@ -155,7 +155,7 @@ export interface PluginProviderRuntime {
   readonly SecureRandom: typeof SecureRandom.SecureRandom;
   readonly ChildProcessSpawner: typeof ChildProcessSpawner.ChildProcessSpawner;
   readonly ProviderHost: typeof ProviderHost.ProviderHost;
-  readonly ProviderAdapter: typeof ProviderAdapter.ProviderAdapter;
+  readonly ProviderAdapterV2: typeof ProviderAdapter.ProviderAdapter;
   readonly ProviderDriverError: typeof ProviderDriverError;
   readonly TextGenerationError: typeof TextGenerationError;
   readonly defaultProviderContinuationIdentity: typeof ProviderDriverModule.defaultProviderContinuationIdentity;
