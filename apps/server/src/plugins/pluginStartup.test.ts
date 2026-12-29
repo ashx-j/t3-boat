@@ -113,6 +113,7 @@ it.layer(Layer.merge(NodeServices.layer, NodeCrypto.layerSecureRandom))("plugin 
       yield* startup.recoverStarting(interrupted);
       assert.isTrue((yield* config.reread(false)).plugins?.[id]?.enabled);
       assert.sameMembers(yield* fs.readDirectory(directory), [id]);
+      yield* fs.writeFileString(path.join(directory, id), "next-start");
       yield* leaveMarks("exited");
       const replacements = yield* makePluginReplacements(config);
       const restored = yield* replacements.recoverStaging;
@@ -120,7 +121,7 @@ it.layer(Layer.merge(NodeServices.layer, NodeCrypto.layerSecureRandom))("plugin 
       yield* fs.writeFileString(file, "{");
       yield* startup.recoverStarting(restored);
       assert.strictEqual(yield* fs.readFileString(file), "{");
-      assert.deepStrictEqual(yield* fs.readDirectory(directory), ["exited"]);
+      assert.sameMembers(yield* fs.readDirectory(directory), [id, "exited"]);
 
       yield* fs.writeFileString(file, repaired);
       const restarted = yield* makePluginsConfig;
@@ -128,7 +129,8 @@ it.layer(Layer.merge(NodeServices.layer, NodeCrypto.layerSecureRandom))("plugin 
       const nextReplacements = yield* makePluginReplacements(restarted);
       yield* next.recoverStarting(yield* nextReplacements.recoverStaging);
       const plugins = (yield* restarted.reread(false)).plugins;
-      assert.deepStrictEqual(plugins?.[id], record);
+      assert.strictEqual(plugins?.[id]?.installed, "old");
+      assert.isFalse(plugins?.[id]?.enabled);
       assert.isFalse(plugins?.exited?.enabled);
       assert.deepStrictEqual(yield* fs.readDirectory(directory), []);
     }).pipe(Effect.provide(testConfig)),
