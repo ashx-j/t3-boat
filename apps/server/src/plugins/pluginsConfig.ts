@@ -22,16 +22,21 @@ export class PluginConfigError extends Schema.TaggedError<PluginConfigError>()(
   }
 }
 
-// A toggle in an older build must preserve fields written by a newer one.
+// Older builds must preserve fields written by newer ones, including inside known objects.
+const futureFields = [Schema.Record(Schema.String, Schema.Json)] as const;
+const storedSource = PluginInstallSource.mapMembers((members) =>
+  members.map((source) => Schema.StructWithRest(source, futureFields)),
+);
+
 export const PluginConfigRecord = Schema.StructWithRest(
   Schema.Struct({
     enabled: Schema.optionalKey(Schema.Boolean),
-    source: Schema.optionalKey(PluginInstallSource),
+    source: Schema.optionalKey(storedSource),
     installed: Schema.optionalKey(Schema.String),
     availableUpdate: Schema.optionalKey(Schema.String),
     crashed: Schema.optionalKey(Schema.String),
   }),
-  [Schema.Record(Schema.String, Schema.Json)],
+  futureFields,
 );
 export type PluginConfigRecord = typeof PluginConfigRecord.Type;
 
@@ -40,9 +45,11 @@ const PluginsConfigFile = Schema.StructWithRest(
     plugins: Schema.optionalKey(Schema.Record(Schema.String, PluginConfigRecord)),
     agentTools: Schema.optionalKey(Schema.Boolean),
     devPaths: Schema.optionalKey(Schema.Array(Schema.String)),
-    updates: Schema.optionalKey(Schema.Struct({ checkedAt: Schema.Number })),
+    updates: Schema.optionalKey(
+      Schema.StructWithRest(Schema.Struct({ checkedAt: Schema.Number }), futureFields),
+    ),
   }),
-  [Schema.Record(Schema.String, Schema.Json)],
+  futureFields,
 );
 type PluginsConfigFile = typeof PluginsConfigFile.Type;
 const decodeConfig = Schema.decodeUnknownEffect(Schema.fromJsonString(PluginsConfigFile));
@@ -60,6 +67,12 @@ const withPlugin = (
 };
 
 const withoutCrash = ({ crashed: _cleared, ...record }: PluginConfigRecord) => record;
+
+const withCrashes = (config: PluginsConfigFile, ids: ReadonlyArray<PluginId>, message: string) => {
+  const plugins = { ...config.plugins };
+  for (const id of ids) plugins[id] = { ...plugins[id], enabled: false, crashed: message };
+  return { ...config, plugins };
+};
 
 export const makePluginsConfig = Effect.gen(function* () {
   const { stateDir } = yield* ServerConfig.ServerConfig;
@@ -132,11 +145,7 @@ export const makePluginsConfig = Effect.gen(function* () {
         );
       }
     }
-    const next = withPlugin(last, pluginId, {
-      ...last.plugins?.[pluginId],
-      enabled: false,
-      crashed: message,
-    });
+    const next = withCrashes(last, [pluginId], message);
     const temporary = `${target}.crash-${process.pid}.tmp`;
     NodeFS.writeFileSync(temporary, `${encodeConfigSync(next)}\n`, { mode: 0o600, flag: "wx" });
     NodeFS.renameSync(temporary, target);
@@ -156,6 +165,8 @@ export const makePluginsConfig = Effect.gen(function* () {
           ? config
           : withPlugin(config, pluginId, withoutCrash(record));
       }),
+    writeCrashes: (ids: ReadonlyArray<PluginId>, message: string) =>
+      write((config) => withCrashes(config, ids, message)),
     recordCrash,
     agentTools: Ref.get(current).pipe(Effect.map((config) => config.agentTools ?? false)),
     setAgentTools: (enabled: boolean) => write((config) => ({ ...config, agentTools: enabled })),
