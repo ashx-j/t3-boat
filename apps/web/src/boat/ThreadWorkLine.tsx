@@ -389,7 +389,7 @@ export function BranchButton(props: {
             </p>
           ) : attempt.state === "asking" ? (
             <p role="alert" className="text-sm">
-              {gt`This work takes about ${{ size: formatBytes(attempt.prepared.ticket.bytes) }} on ${{ machine }}.`}
+              {gt`With its branch checked out, this work takes about ${{ size: formatBytes(attempt.prepared.ticket.bytes) }} on ${{ machine }}.`}
             </p>
           ) : attempt.state === "downloading" ? (
             <p role="status" className="text-muted-foreground text-xs">

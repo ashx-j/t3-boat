@@ -274,7 +274,7 @@
   "f8ba7f1be81999fe": [["machine"], " is not connected. The branch goes into another checkout of this project."],
   "9d3b238cc29e1f95": [["machine"], " is not connected. Connect it to create the branch there."],
   "a980752b9787208b": ["You can create the branch from the copy of ", ["time"], ". It may lack newer work."],
-  "416ed1907f6057a9": ["This work takes about ", ["size"], " on ", ["machine"], "."],
+  "9df24cd169073906": ["With its branch checked out, this work takes about ", ["size"], " on ", ["machine"], "."],
   "57cb9fbcf90b9e7c": [["machine"], " is downloading the work."],
   "585e5b246a5f2c65": "Work not on GitHub",
   "c211ce788f72d5f1": ["This is from ", ["time"], ". Only the cloud machine has newer work."],

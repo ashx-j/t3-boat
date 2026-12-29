@@ -274,7 +274,7 @@
   "f8ba7f1be81999fe": [["machine"], " ist nicht verbunden. Der Branch kommt in einen anderen Checkout dieses Projekts."],
   "9d3b238cc29e1f95": [["machine"], " ist nicht verbunden. Verbinde den Rechner, um den Branch dort zu erstellen."],
   "a980752b9787208b": ["Du kannst den Branch aus der Kopie vom ", ["time"], " erstellen. Neuere Arbeit kann darin fehlen."],
-  "416ed1907f6057a9": ["Diese Arbeit braucht etwa ", ["size"], " auf ", ["machine"], "."],
+  "9df24cd169073906": ["Mit ausgechecktem Branch braucht diese Arbeit etwa ", ["size"], " auf ", ["machine"], "."],
   "57cb9fbcf90b9e7c": [["machine"], " lädt die Arbeit herunter."],
   "585e5b246a5f2c65": "Arbeit, die nicht auf GitHub ist",
   "c211ce788f72d5f1": ["Dieser Stand ist von ", ["time"], ". Neuere Arbeit hat nur der Cloud-Rechner."],

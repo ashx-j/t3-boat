@@ -284,7 +284,7 @@
   "f8ba7f1be81999fe": ["Brak połączenia z ", ["machine"], ". Gałąź trafi do innego checkoutu tego projektu."],
   "9d3b238cc29e1f95": ["Brak połączenia z ", ["machine"], ". Połącz się, aby utworzyć tam gałąź."],
   "a980752b9787208b": ["Możesz utworzyć gałąź z kopii: ", ["time"], ". Może w niej brakować nowszej pracy."],
-  "416ed1907f6057a9": ["Ta praca zajmie około ", ["size"], " na ", ["machine"], "."],
+  "9df24cd169073906": ["Po przełączeniu na jej gałąź ta praca zajmie około ", ["size"], " na ", ["machine"], "."],
   "57cb9fbcf90b9e7c": [["machine"], " pobiera pracę."],
   "585e5b246a5f2c65": "Praca, której nie ma na GitHubie",
   "c211ce788f72d5f1": ["To wersja z ", ["time"], ". Nowszą pracę ma tylko maszyna Cloud."],

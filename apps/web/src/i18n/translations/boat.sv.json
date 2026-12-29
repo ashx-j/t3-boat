@@ -274,7 +274,7 @@
   "f8ba7f1be81999fe": [["machine"], " är inte ansluten. Branchen hamnar i en annan utcheckning av det här projektet."],
   "9d3b238cc29e1f95": [["machine"], " är inte ansluten. Anslut den för att skapa branchen där."],
   "a980752b9787208b": ["Du kan skapa branchen från kopian från ", ["time"], ". Den kan sakna nyare arbete."],
-  "416ed1907f6057a9": ["Det här arbetet tar ungefär ", ["size"], " på ", ["machine"], "."],
+  "9df24cd169073906": ["Med branchen utcheckad tar det här arbetet ungefär ", ["size"], " på ", ["machine"], "."],
   "57cb9fbcf90b9e7c": [["machine"], " laddar ner arbetet."],
   "585e5b246a5f2c65": "Arbete som inte finns på GitHub",
   "c211ce788f72d5f1": ["Det här är från ", ["time"], ". Bara Cloud-maskinen har nyare arbete."],

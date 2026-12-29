@@ -274,7 +274,7 @@
   "f8ba7f1be81999fe": [["machine"], " no está conectada. La rama irá a otro checkout de este proyecto."],
   "9d3b238cc29e1f95": [["machine"], " no está conectada. Conéctala para crear la rama allí."],
   "a980752b9787208b": ["Puedes crear la rama a partir de la copia de ", ["time"], ". Puede que le falte trabajo más reciente."],
-  "416ed1907f6057a9": ["Este trabajo ocupa unos ", ["size"], " en ", ["machine"], "."],
+  "9df24cd169073906": ["Con su rama extraída, este trabajo ocupa unos ", ["size"], " en ", ["machine"], "."],
   "57cb9fbcf90b9e7c": [["machine"], " está descargando el trabajo."],
   "585e5b246a5f2c65": "Trabajo que no está en GitHub",
   "c211ce788f72d5f1": ["Esto es del ", ["time"], ". Solo la máquina de Cloud tiene trabajo más reciente."],

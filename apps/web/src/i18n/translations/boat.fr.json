@@ -274,7 +274,7 @@
   "f8ba7f1be81999fe": [["machine"], " n’est pas connectée. La branche ira dans un autre checkout de ce projet."],
   "9d3b238cc29e1f95": [["machine"], " n’est pas connectée. Connectez-la pour y créer la branche."],
   "a980752b9787208b": ["Vous pouvez créer la branche à partir de la copie de ", ["time"], ". Du travail plus récent peut y manquer."],
-  "416ed1907f6057a9": ["Ce travail prend environ ", ["size"], " sur ", ["machine"], "."],
+  "9df24cd169073906": ["Une fois sa branche extraite, ce travail prend environ ", ["size"], " sur ", ["machine"], "."],
   "57cb9fbcf90b9e7c": [["machine"], " télécharge le travail."],
   "585e5b246a5f2c65": "Travail absent de GitHub",
   "c211ce788f72d5f1": ["Cette version date du ", ["time"], ". Seule la machine Cloud a du travail plus récent."],
