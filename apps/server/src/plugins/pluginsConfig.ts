@@ -1,0 +1,163 @@
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Node exits immediately after a crash, so the write must be synchronous.
+import * as NodeFS from "node:fs";
+
+import { type PluginId, PluginInstallSource } from "@t3tools/contracts/plugins";
+import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
+import { fromJsonStringPretty } from "@t3tools/shared/schemaJson";
+import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
+import * as Path from "effect/Path";
+import * as Ref from "effect/Ref";
+import * as Schema from "effect/Schema";
+import * as Semaphore from "effect/Semaphore";
+
+import * as ServerConfig from "../config.ts";
+
+export class PluginConfigError extends Schema.TaggedError<PluginConfigError>()(
+  "PluginConfigError",
+  { path: Schema.String, cause: Schema.Defect() },
+) {
+  override get message(): string {
+    return `Could not update ${this.path}. If it was edited by hand, fix or delete it.`;
+  }
+}
+
+// A toggle in an older build must preserve fields written by a newer one.
+const PluginConfigRecord = Schema.StructWithRest(
+  Schema.Struct({
+    enabled: Schema.optionalKey(Schema.Boolean),
+    source: Schema.optionalKey(PluginInstallSource),
+    installed: Schema.optionalKey(Schema.String),
+    availableUpdate: Schema.optionalKey(Schema.String),
+    crashed: Schema.optionalKey(Schema.String),
+  }),
+  [Schema.Record(Schema.String, Schema.Json)],
+);
+type PluginConfigRecord = typeof PluginConfigRecord.Type;
+
+const PluginsConfigFile = Schema.StructWithRest(
+  Schema.Struct({
+    plugins: Schema.optionalKey(Schema.Record(Schema.String, PluginConfigRecord)),
+    agentTools: Schema.optionalKey(Schema.Boolean),
+    devPaths: Schema.optionalKey(Schema.Array(Schema.String)),
+    updates: Schema.optionalKey(Schema.Struct({ checkedAt: Schema.Number })),
+  }),
+  [Schema.Record(Schema.String, Schema.Json)],
+);
+type PluginsConfigFile = typeof PluginsConfigFile.Type;
+const decodeConfig = Schema.decodeUnknownEffect(Schema.fromJsonString(PluginsConfigFile));
+const decodeConfigSync = Schema.decodeUnknownSync(Schema.fromJsonString(PluginsConfigFile));
+const encodeConfig = Schema.encodeEffect(fromJsonStringPretty(PluginsConfigFile));
+const encodeConfigSync = Schema.encodeSync(fromJsonStringPretty(PluginsConfigFile));
+
+const withPlugin = (
+  config: PluginsConfigFile,
+  pluginId: PluginId,
+  record: PluginConfigRecord,
+): PluginsConfigFile => ({
+  ...config,
+  plugins: { ...config.plugins, [pluginId]: record },
+});
+
+const withoutCrash = ({ crashed: _cleared, ...record }: PluginConfigRecord) => record;
+
+export const makePluginsConfig = Effect.gen(function* () {
+  const { stateDir } = yield* ServerConfig.ServerConfig;
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const configPath = path.join(stateDir, "plugins.json");
+  const empty: PluginsConfigFile = {};
+  const current = yield* Ref.make(empty);
+  // Update checks and toggles share the same file, including the read before each write.
+  const lock = yield* Semaphore.make(1);
+
+  const read = fs.readFileString(configPath).pipe(
+    Effect.flatMap(decodeConfig),
+    Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed(empty)),
+    Effect.mapError((cause) => new PluginConfigError({ path: configPath, cause })),
+  );
+
+  const reread = Effect.fn("PluginsConfig.reread")(function* (lenient: boolean) {
+    const next = yield* lenient
+      ? read.pipe(
+          Effect.catchTags({
+            PluginConfigError: (error) =>
+              Effect.logWarning("ignoring unreadable plugins.json", { path: error.path }).pipe(
+                Effect.as(empty),
+              ),
+          }),
+        )
+      : read;
+    yield* Ref.set(current, next);
+    return next;
+  }, lock.withPermits(1));
+
+  const write = Effect.fn("PluginsConfig.write")(function* (
+    update: (current: PluginsConfigFile) => PluginsConfigFile,
+  ) {
+    const latest = yield* read;
+    const next = update(latest);
+    if (next !== latest) {
+      const contents = yield* encodeConfig(next).pipe(
+        Effect.mapError((cause) => new PluginConfigError({ path: configPath, cause })),
+      );
+      yield* writeFileStringAtomically({ filePath: configPath, contents: `${contents}\n` }).pipe(
+        Effect.provideService(FileSystem.FileSystem, fs),
+        Effect.provideService(Path.Path, path),
+        Effect.mapError((cause) => new PluginConfigError({ path: configPath, cause })),
+      );
+    }
+    yield* Ref.set(current, next);
+  }, lock.withPermits(1));
+
+  const writePlugin = (
+    pluginId: PluginId,
+    update: (record: PluginConfigRecord) => PluginConfigRecord,
+  ) => write((config) => withPlugin(config, pluginId, update(config.plugins?.[pluginId] ?? {})));
+
+  const recordCrash = (pluginId: PluginId, message: string) => {
+    const file = NodeFS.lstatSync(configPath, { throwIfNoEntry: false });
+    const target = file?.isSymbolicLink() ? NodeFS.realpathSync.native(configPath) : configPath;
+    let last = empty;
+    if (file) {
+      const contents = NodeFS.readFileSync(target, "utf8");
+      try {
+        last = decodeConfigSync(contents);
+      } catch {
+        // Save the invalid edit before disabling the crashed plugin without restoring old opt-ins.
+        NodeFS.copyFileSync(
+          target,
+          `${target}.invalid-${process.pid}`,
+          NodeFS.constants.COPYFILE_EXCL,
+        );
+      }
+    }
+    const next = withPlugin(last, pluginId, {
+      ...last.plugins?.[pluginId],
+      enabled: false,
+      crashed: message,
+    });
+    const temporary = `${target}.crash-${process.pid}.tmp`;
+    NodeFS.writeFileSync(temporary, `${encodeConfigSync(next)}\n`, { mode: 0o600, flag: "wx" });
+    NodeFS.renameSync(temporary, target);
+  };
+
+  return {
+    current: Ref.get(current),
+    reread,
+    write,
+    writePlugin,
+    writeEnabled: (pluginId: PluginId, enabled: boolean) =>
+      writePlugin(pluginId, (record) => ({ ...withoutCrash(record), enabled })),
+    clearCrash: (pluginId: PluginId) =>
+      write((config) => {
+        const record = config.plugins?.[pluginId];
+        return record?.crashed === undefined
+          ? config
+          : withPlugin(config, pluginId, withoutCrash(record));
+      }),
+    recordCrash,
+    agentTools: Ref.get(current).pipe(Effect.map((config) => config.agentTools ?? false)),
+    setAgentTools: (enabled: boolean) => write((config) => ({ ...config, agentTools: enabled })),
+  };
+});

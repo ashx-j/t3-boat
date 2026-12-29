@@ -877,7 +877,7 @@ jobs:
     name: Mobile Native Static Analysis
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.mobile_native != 'false' }}
-    runs-on: macos-latest
+    runs-on: ${{ github.base_ref == 'ports' && 'ubuntu-24.04' || 'macos-latest' }}
     timeout-minutes: 10
     steps:
       # The excluded paths hold no Swift or Kotlin that lint:mobile checks. Manifests and
@@ -919,6 +919,10 @@ jobs:
             /infra/relay/package.json
           sparse-checkout-cone-mode: false
 
+      - name: Add the runner's Homebrew installation to PATH
+        if: runner.os == 'Linux'
+        run: echo "/home/linuxbrew/.linuxbrew/bin" >> "$GITHUB_PATH"
+
       # Runs in the background while Vite+ installs; the step before linting waits for it.
       - name: Start installing mobile native static analysis tools
         run: |
@@ -943,6 +947,11 @@ jobs:
           cat "$RUNNER_TEMP/brew.log"
           test -s "$RUNNER_TEMP/brew-status" || { echo "::error::brew bundle install did not finish in 280s"; exit 1; }
           exit "$(cat "$RUNNER_TEMP/brew-status")"
+
+      # The local lint command skips Swift when SwiftLint is missing.
+      - name: Require SwiftLint on Linux
+        if: runner.os == 'Linux'
+        run: swiftlint version
 
       - name: Lint mobile native sources
         run: vp run lint:mobile
