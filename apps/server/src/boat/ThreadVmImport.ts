@@ -7,6 +7,8 @@ import {
   type ThreadId,
 } from "@t3tools/contracts/baseSchemas";
 import {
+  BOAT_MOVE_NOTICE,
+  BOAT_MOVE_PREFIX,
   BoatImportThreadError,
   type BoatImportThreadInput,
 } from "@t3tools/contracts/boat/threadMove";
@@ -20,18 +22,19 @@ import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 
 import * as ServerConfig from "../config.ts";
+import { GitWorkflowService } from "../git/GitWorkflowService.ts";
 import * as CommandReceiptStore from "../orchestration-v2/CommandReceiptStore.ts";
 import * as EventSink from "../orchestration-v2/EventSink.ts";
 import * as ThreadImportService from "../orchestration-v2/ThreadImportService.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
 import * as ProjectService from "../project/ProjectService.ts";
+import { ThreadWorktreeRestore } from "../workspace/restoreMissingWorktree.ts";
 import * as CheckoutWork from "./CheckoutWork.ts";
 import * as ThreadVm from "./ThreadVm.ts";
 import * as ThreadVmLocalWork from "./ThreadVmLocalWork.ts";
 
 export const DELIVERY_SESSION_FILE = "boat-move-session";
-const LEFT_BEHIND = "Attachments, tool outputs and subagent reports stayed in the original thread.";
 const refused = (message: string) => new BoatImportThreadError({ message });
 const failed = ({ message }: { readonly message: string }) => refused(message);
 
@@ -56,6 +59,8 @@ const make = Effect.gen(function* () {
   const threads = yield* ThreadManagement.ThreadManagementService;
   const receipts = yield* CommandReceiptStore.CommandReceiptStoreV2;
   const sink = yield* EventSink.EventSinkV2;
+  const git = yield* GitWorkflowService;
+  const setup = yield* ThreadWorktreeRestore;
   const { restore } = yield* ThreadVmLocalWork.make;
   const { execute, read, find, readWorktrees } = yield* CheckoutWork.make;
 
@@ -90,6 +95,13 @@ const make = Effect.gen(function* () {
       ])).trim();
       if (baseRef !== null) yield* execute(cwd, ["update-ref", start, tip]);
 
+      const checkoutName = `cloud-${threadId.slice(-12)}`;
+      const checkout = path.join(worktreesDir, path.basename(cwd), checkoutName);
+      const removeCheckout = execute(cwd, ["worktree", "remove", "--force", checkout]);
+      // The import lock calls workspace only before the thread exists, including after a VM crash.
+      if ((yield* readWorktrees(cwd)).some(({ folder }) => folder === checkout)) {
+        yield* removeCheckout;
+      }
       const taken = (name: string) =>
         readWorktrees(cwd).pipe(Effect.map((trees) => trees.some((tree) => tree.branch === name)));
       let name = branch;
@@ -111,8 +123,16 @@ const make = Effect.gen(function* () {
             allowNonZeroExit: true,
           })).exitCode !== 0
         ) {
-          name = `cloud-${threadId.slice(-12)}`;
-          previous = null;
+          name = checkoutName;
+          previous = yield* find(cwd, [
+            "show-ref",
+            "--hash",
+            "--verify",
+            "--",
+            `refs/heads/${name}`,
+          ]);
+          if (previous !== null && previous !== tip)
+            return yield* refused("The cloud branch is already in use.");
         }
         if (previous !== tip) {
           const ref = `refs/heads/${name}`;
@@ -124,15 +144,7 @@ const make = Effect.gen(function* () {
           );
         }
       }
-      const worktreePath = path.join(
-        worktreesDir,
-        path.basename(cwd),
-        `cloud-${threadId.slice(-12)}`,
-      );
-      const undo = execute(cwd, ["worktree", "remove", "--force", worktreePath]).pipe(
-        Effect.ignore,
-        Effect.andThen(undoBranch),
-      );
+      const undo = removeCheckout.pipe(Effect.ignore, Effect.andThen(undoBranch));
       yield* execute(
         cwd,
         [
@@ -140,21 +152,29 @@ const make = Effect.gen(function* () {
           "add",
           "--quiet",
           ...(name === null ? ["--detach"] : []),
-          worktreePath,
+          checkout,
           name ?? tip,
         ],
         { env: { GIT_LFS_SKIP_SMUDGE: "1" } },
       ).pipe(Effect.onError(() => undoBranch));
-      yield* Effect.gen(function* () {
-        const head = (yield* read(worktreePath, ["rev-parse", "HEAD"])).trim();
+      return yield* Effect.gen(function* () {
+        const head = (yield* read(checkout, ["rev-parse", "HEAD"])).trim();
         if (head !== tip)
           return yield* refused("The branch changed while the checkout was being prepared.");
-        yield* restore({ threadId, worktreePath });
+        yield* git.updateWorktreeSubmodules({ cwd, worktreePath: checkout });
+        yield* restore({ threadId, worktreePath: checkout });
+        const prefix = (yield* read(cwd, ["rev-parse", "--show-prefix"])).trimEnd();
+        const worktreePath = path.resolve(checkout, prefix);
+        if (
+          prefix &&
+          (yield* fs.realPath(worktreePath)) !== path.resolve(yield* fs.realPath(checkout), prefix)
+        ) {
+          return yield* refused("The project folder is missing from this checkout.");
+        }
+        const actual = yield* find(checkout, ["symbolic-ref", "--quiet", "--short", "HEAD"]);
+        yield* setup.markSetupPending(worktreePath);
+        return { worktreePath, branch: actual, undo };
       }).pipe(Effect.onError(() => undo));
-      const actual = yield* find(worktreePath, ["symbolic-ref", "--quiet", "--short", "HEAD"]).pipe(
-        Effect.onError(() => undo),
-      );
-      return { worktreePath, branch: actual, undo };
     },
     Effect.mapError(failed),
     Effect.uninterruptible,
@@ -180,11 +200,7 @@ const make = Effect.gen(function* () {
         ...conversation,
         projectId,
         linkOrigin: undefined,
-        continuationPrompt:
-          `This thread was moved here with its conversation. You are now running on a cloud VM. ${LEFT_BEHIND} ${prompt}`.slice(
-            0,
-            120_000,
-          ),
+        continuationPrompt: BOAT_MOVE_PREFIX + prompt,
         workspace: (id) => workspace(input, id),
       })
       .pipe(Effect.mapError(failed));
@@ -212,7 +228,7 @@ const make = Effect.gen(function* () {
                 id: turnItemId,
                 threadId,
                 type: "system_notice",
-                message: LEFT_BEHIND,
+                message: BOAT_MOVE_NOTICE,
                 runId: null,
                 nodeId: null,
                 providerThreadId: null,

@@ -175,8 +175,15 @@ const clientHasThread = (client: VmClient, threadId: BoatKeptLaunch["threadId"])
 
 /** Whether the VM has the thread. A new thread carries its first message from the start. */
 export const hasThread = Effect.fn("ThreadDelivery.hasThread")(
-  function* (session: BoatVmSession, threadId: BoatKeptLaunch["threadId"]) {
-    return yield* clientHasThread(yield* connect(session), threadId);
+  function* (session: BoatVmSession, threadId: BoatKeptLaunch["threadId"], move: boolean) {
+    const client = yield* connect(session);
+    if (!move) return yield* clientHasThread(client, threadId);
+    const { state, continuation } = yield* client[BOAT_WS_METHODS.readThreadPresence]({
+      threadId,
+      checkMove: true,
+    }).pipe(Effect.timeout(CALL_TIMEOUT), Effect.catch(noAnswer));
+    if (state !== "here") return false;
+    return continuation === undefined ? null : continuation === threadMoveMessageId(threadId);
   },
   Effect.scoped,
   Effect.catchDefect(noAnswer),

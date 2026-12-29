@@ -1,6 +1,7 @@
 import { CommandId, type EnvironmentId, type ThreadId } from "@t3tools/contracts/baseSchemas";
 import type {
   BoatConversation,
+  BoatDiscardMoveResult,
   BoatMoveTarget,
   BoatSendConversationInput,
 } from "@t3tools/contracts/boat/threadMove";
@@ -148,7 +149,9 @@ export class BoatThreadSends extends Context.Service<
     ) => Effect.Effect<void, BoatThreadSendError>;
     readonly readTransfer: (threadId: ThreadId) => Effect.Effect<BoatReadTransferResult>;
     readonly retry: (input: BoatRetrySendInput) => Effect.Effect<void, BoatThreadSendError>;
-    readonly discardMove: (input: BoatMoveTarget) => Effect.Effect<void, BoatThreadSendError>;
+    readonly discardMove: (
+      input: BoatMoveTarget,
+    ) => Effect.Effect<BoatDiscardMoveResult, BoatThreadSendError>;
     readonly discard: (
       input: BoatDiscardSendInput,
     ) => Effect.Effect<BoatDiscardSendResult, BoatThreadSendError>;
@@ -475,7 +478,6 @@ const make = Effect.gen(function* () {
       ready: false,
       maxBytes: null,
     };
-    if (!saved.previous) yield* put(threadId, (send) => ({ ...send, ticket }));
     const { previous, ...rest } = saved;
     const pinned = payload.localWork.start?.transfer;
     const folder = yield* folderOf(threadId);
@@ -486,6 +488,13 @@ const make = Effect.gen(function* () {
         ),
         Effect.mapError(() => new ThreadDeliveryError({ failure: { reason: "no-answer" } })),
       );
+    if (!previous) {
+      if (record.original && transfer.from && !rest.issued) {
+        rest.issued = true;
+        yield* persist({ ...record, payload: { ...payload, transfer: rest } });
+      }
+      yield* put(threadId, (send) => ({ ...send, ticket }));
+    }
     const { tryId, start, head, branch, bytes } = yield* ThreadTransfer.receive({
       vm,
       ticket,
@@ -826,7 +835,7 @@ const make = Effect.gen(function* () {
         projectId,
         baseRef: strategy.baseRef ?? input.localBase ?? null,
         includeUncommitted,
-        ...(input.conversation && { pinStart: true }),
+        ...(input.conversation && { original: input.conversation.source }),
       })
       .pipe(Effect.interruptible, Effect.forkScoped);
     yield* SubscriptionRef.update(packing, (all) =>
@@ -1070,9 +1079,15 @@ const make = Effect.gen(function* () {
           ...(record.replacedVms ?? []),
           ...(isMoved ? [record.environmentId] : []),
         ];
+        const needsSnapshot = record.original && record.transfer?.from;
+        const issued =
+          payload.transfer?.issued ||
+          payload.transfer?.previous ||
+          payload.transfer?.lastActivity !== undefined ||
+          record.transfer?.phase === "arrived";
         if (isMoved) {
           if (payload.launched) return yield* failed("may-be-sent");
-          if (record.original && record.transfer?.from) return yield* failed("invalid-workspace");
+          if (needsSnapshot && issued) return yield* failed("invalid-workspace");
           const all = [...(yield* SubscriptionRef.get(sends)).values()];
           const isTaken = all.some(
             (other) =>
@@ -1103,7 +1118,10 @@ const make = Effect.gen(function* () {
                 transfer: {
                   token: next.token,
                   ...(payload.transfer?.local && { local: payload.transfer.local }),
-                  ...(!isMoved && { previous: payload.transfer?.previous ?? currentTry.tryId }),
+                  ...(!isMoved &&
+                    (!needsSnapshot || issued) && {
+                      previous: payload.transfer?.previous ?? currentTry.tryId,
+                    }),
                 },
               },
             }),
@@ -1157,7 +1175,7 @@ const make = Effect.gen(function* () {
     const question = yield* Deferred.make<void>();
     questions.set(threadId, question);
     return yield* signIn(record, payload, false).pipe(
-      Effect.flatMap((session) => ThreadDelivery.hasThread(session, threadId)),
+      Effect.flatMap((session) => ThreadDelivery.hasThread(session, threadId, !!record.original)),
       Effect.scoped,
       Effect.orElseSucceed(() => null),
       Effect.raceFirst(Effect.as(Deferred.await(question), null)),
@@ -1166,26 +1184,41 @@ const make = Effect.gen(function* () {
   });
 
   const discardMove = Effect.fn("BoatThreadSends.discardMove")(function* (input: BoatMoveTarget) {
-    yield* withSend(input, (held) =>
+    return yield* withSend(input, (held) =>
       Effect.gen(function* () {
         if (!held.original) return yield* failed("not-found");
         yield* FiberMap.remove(deliveries, held.threadId);
         const record = yield* current(held.threadId);
-        if (!record || record.state.phase === "discarded") return;
+        if (!record) return yield* failed("not-found");
+        if (record.state.phase === "discarded")
+          return { mayHaveArrived: record.state.mayHaveArrived };
         if (record.state.phase === "sent") return yield* failed("sent");
+        const arrived = record.payload?.launched
+          ? yield* askWhetherArrived(record, record.payload)
+          : false;
+        if (arrived) {
+          yield* markSent(record).pipe(Effect.mapError(() => failed("not-saved")));
+          return yield* failed("sent");
+        }
+        const mayHaveArrived = arrived === null;
         const at = yield* Clock.currentTimeMillis;
         yield* forgetMessage({
           ...record,
-          state: { phase: "discarded", at, mayHaveArrived: record.payload?.launched ?? false },
-        }).pipe(
-          Effect.mapError(() => failed("not-saved")),
-          Effect.tapError(() =>
-            record.state.phase === "pending" ? deliverInBackground(record.threadId) : Effect.void,
-          ),
-        );
+          state: { phase: "discarded", at, mayHaveArrived },
+        }).pipe(Effect.mapError(() => failed("not-saved")));
         yield* cleanTransfer(record);
         yield* removeReplacedVmsLater(record.threadId);
-      }).pipe(Effect.uninterruptible),
+        return { mayHaveArrived };
+      }).pipe(
+        Effect.ensuring(
+          current(held.threadId).pipe(
+            Effect.flatMap((record) =>
+              record?.state.phase === "pending" ? deliverInBackground(held.threadId) : Effect.void,
+            ),
+          ),
+        ),
+        Effect.uninterruptible,
+      ),
     );
   });
 

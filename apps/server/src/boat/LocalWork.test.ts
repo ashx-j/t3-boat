@@ -12,6 +12,10 @@ import {
   transferFixture,
 } from "../../../../packages/client-runtime/testkit/boatTransfer.ts";
 import { makeMcpTestBaseLayer } from "../../testkit/McpToolkitSupport.ts";
+import { threadCreatedEvent } from "../../testkit/PersistenceFixtures.ts";
+import { ServerEnvironment } from "../environment/ServerEnvironment.ts";
+import { idleThreadProjection, liveThreadShell } from "../mcp/McpToolAccess.testkit.ts";
+import { EventSinkV2 } from "../orchestration-v2/EventSink.ts";
 import * as ProcessRunner from "../processRunner.ts";
 import { makeCheckouts, PROJECT } from "./checkouts.testkit.ts";
 import * as LocalWork from "./LocalWork.ts";
@@ -290,4 +294,43 @@ it.effect("packs the same checkout as the official server transfer", () =>
     yield* git(vm, "fetch", "--quiet", packed.bundlePath, ThreadVmLocalWork.BUNDLE_REF);
     assert.deepStrictEqual(yield* checkTransferTree(git, vm, "FETCH_HEAD"), []);
   }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect(
+  "packs the original thread's detached checkout even when the project names another branch",
+  () =>
+    Effect.gen(function* () {
+      const { mine, home, git, commit, write, arrive, gitHub, vm } = yield* makeTravel;
+      const checkout = `${home}/detached`;
+      yield* git(mine, "worktree", "add", "--detach", checkout, "HEAD");
+      yield* commit(checkout, { change: "only in the thread" });
+      yield* write(checkout, { note: "thread note" });
+      yield* write(mine, { unrelated: "project file" });
+      const thread = idleThreadProjection({
+        ...liveThreadShell(THREAD, { activeRunId: null }),
+        projectId: PROJECT,
+        branch: null,
+        worktreePath: checkout,
+      }).thread;
+      yield* (yield* EventSinkV2).write({ events: [threadCreatedEvent("event:created", thread)] });
+      const packed = yield* (yield* LocalWork.LocalWork).pack({
+        projectId: PROJECT,
+        baseRef: "main",
+        includeUncommitted: true,
+        original: {
+          environmentId: yield* (yield* ServerEnvironment).getEnvironmentId,
+          threadId: THREAD,
+          handoffId: "move",
+        },
+      });
+      assert.isNull(packed.branch);
+      assert.equal(packed.start?.commit, yield* git(checkout, "rev-parse", "HEAD"));
+      yield* git(gitHub, "clone", "--quiet", "--no-local", gitHub, vm);
+      const moved = yield* arrive(packed, "moved");
+      assert.equal(yield* git(moved, "status", "--short"), "?? note");
+      assert.equal(
+        yield* (yield* FileSystem.FileSystem).readFileString(`${moved}/note`),
+        "thread note",
+      );
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
 );

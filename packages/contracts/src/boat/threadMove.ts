@@ -1,6 +1,13 @@
 import * as Schema from "effect/Schema";
 
-import { EnvironmentId, GitRefName, NonNegativeInt, ProjectId, ThreadId } from "../baseSchemas.ts";
+import {
+  EnvironmentId,
+  GitRefName,
+  NonNegativeInt,
+  ProjectId,
+  ThreadId,
+  TrimmedNonEmptyString,
+} from "../baseSchemas.ts";
 import {
   OrchestratorMcpThreadImportInput,
   type OrchestratorMcpImportedMessage,
@@ -11,6 +18,10 @@ import { BoatStartThreadVmInput } from "./threadVm.ts";
 
 const fields = OrchestratorMcpThreadImportInput.fields;
 export const BOAT_CONVERSATION_BYTES = 4 * 1024 * 1024;
+export const BOAT_MOVE_NOTICE =
+  "Attachments, tool outputs and subagent reports stayed in the original thread.";
+export const BOAT_MOVE_PREFIX = `This thread was moved here with its conversation. You are now running on a cloud VM. ${BOAT_MOVE_NOTICE} `;
+export const BOAT_MOVE_PROMPT_MAX_CHARS = 120_000 - BOAT_MOVE_PREFIX.length;
 const encoder = new TextEncoder();
 
 // Same accounting as ThreadHandoff, including escaping, timestamps and a separator per message.
@@ -45,7 +56,9 @@ export const BoatConversation = Schema.Struct({
       return true;
     }),
   ),
-  continuationPrompt: fields.continuationPrompt,
+  continuationPrompt: Schema.optional(
+    TrimmedNonEmptyString.check(Schema.isMaxLength(BOAT_MOVE_PROMPT_MAX_CHARS)),
+  ),
 });
 export type BoatConversation = typeof BoatConversation.Type;
 
@@ -59,6 +72,9 @@ export type BoatSendConversationInput = typeof BoatSendConversationInput.Type;
 
 export const BoatMoveTarget = Schema.Struct({ environmentId: EnvironmentId, threadId: ThreadId });
 export type BoatMoveTarget = typeof BoatMoveTarget.Type;
+
+export const BoatDiscardMoveResult = Schema.Struct({ mayHaveArrived: Schema.Boolean });
+export type BoatDiscardMoveResult = typeof BoatDiscardMoveResult.Type;
 
 export const BoatImportThreadInput = Schema.Struct({
   projectId: ProjectId,

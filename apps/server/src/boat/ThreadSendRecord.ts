@@ -61,6 +61,7 @@ export const ThreadSendRecord = Schema.Struct({
       transfer: Schema.optionalKey(
         Schema.Struct({
           token: Schema.String,
+          issued: Schema.optionalKey(Schema.Boolean),
           lastActivity: Schema.optionalKey(Schema.Number),
           local: Schema.optionalKey(Schema.Struct({ bytes: Schema.Number, head: Schema.String })),
           previous: Schema.optionalKey(Schema.String.check(Schema.isPattern(TransferIdPattern))),

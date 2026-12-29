@@ -16,7 +16,12 @@ import { MessageId, ThreadId } from "../baseSchemas.ts";
 import { OrchestrationV2GetShellSnapshotError } from "../orchestrationV2.ts";
 import { BoatAccountInput, BoatAccountStatus } from "./account.ts";
 import { BoatAgentFiles, BoatSetAgentSourceInput } from "./agentFiles.ts";
-import { BoatImportThreadError, BoatImportThreadInput, BoatMoveTarget } from "./threadMove.ts";
+import {
+  BoatDiscardMoveResult,
+  BoatImportThreadError,
+  BoatImportThreadInput,
+  BoatMoveTarget,
+} from "./threadMove.ts";
 import { BoatCloudState } from "./cloudState.ts";
 import { BoatLocalWork, BoatReadLocalWorkInput } from "./localWork.ts";
 import { BoatSetUpTemplateInput } from "./template.ts";
@@ -251,6 +256,7 @@ export const BoatRpcGroup = RpcGroup.make(
   }),
   Rpc.make(BOAT_WS_METHODS.discardMove, {
     payload: BoatMoveTarget,
+    success: BoatDiscardMoveResult,
     error: Schema.Union([BoatThreadSendError, EnvironmentAuthorizationError]),
   }),
   BoatReadTransferRpc,

@@ -9,7 +9,10 @@ import {
   ThreadId,
 } from "@t3tools/contracts/baseSchemas";
 import type { BoatLocalWork } from "@t3tools/contracts/boat/localWork";
-import { BoatSendConversationInput } from "@t3tools/contracts/boat/threadMove";
+import {
+  BOAT_MOVE_PROMPT_MAX_CHARS,
+  BoatSendConversationInput,
+} from "@t3tools/contracts/boat/threadMove";
 import { BoatDeleteThreadError } from "@t3tools/contracts/boat/threadDelete";
 import type { BoatThreadSend, BoatThreadSendError } from "@t3tools/contracts/boat/threadSend";
 import { BoatThreadVmError } from "@t3tools/contracts/boat/threadVm";
@@ -812,6 +815,10 @@ it("rejects oversized conversations at the RPC boundary without trimming them", 
         messages: Array.from({ length: count }, () => ({ ...message, text })),
       },
     });
+  const prompt = (size: number) =>
+    valid({ ...move, conversation: { ...conversation, continuationPrompt: "p".repeat(size) } });
+  assert.isTrue(prompt(BOAT_MOVE_PROMPT_MAX_CHARS));
+  assert.isFalse(prompt(BOAT_MOVE_PROMPT_MAX_CHARS + 1));
   assert.isTrue(accepts(2000, "a"));
   assert.isFalse(accepts(2001, "a"));
   assert.isFalse(accepts(1, "a".repeat(200_001)));
@@ -921,6 +928,58 @@ it.effect("refuses a second snapshot when a moved thread's completed transfer is
         transferProblem: "snapshot-lost",
       });
       assert.isNull(yield* sends.readTransfer(first.threadId));
+    }).pipe(Effect.provide(vm));
+  }).pipe(Effect.provide(layerServerDisk)),
+);
+
+it.effect("warns on every take-back after a lost move reply when the VM cannot answer", () =>
+  Effect.gen(function* () {
+    const { server, calls } = yield* fakeVms;
+    const fs = yield* FileSystem.FileSystem;
+    yield* BoatThreadSends.BoatThreadSends.use(({ send }) => send(move)).pipe(
+      Effect.andThen(Queue.take(calls)),
+      Effect.provide(server(Effect.never)),
+    );
+    const file = (yield* folder) + "/send.json";
+    const saved = yield* fs.readFileString(file);
+    yield* fs.writeFileString(file, saved.replace('"launched":false', '"launched":true'));
+    yield* Effect.gen(function* () {
+      const sends = yield* BoatThreadSends.BoatThreadSends;
+      const send = (yield* awaitSend("failed"))!;
+      const target = { environmentId: ENVIRONMENT, threadId: send.threadId };
+      assert.deepStrictEqual(yield* sends.discardMove(target), { mayHaveArrived: true });
+      assert.deepStrictEqual(yield* sends.discardMove(target), { mayHaveArrived: true });
+      assert.deepStrictEqual(yield* Queue.clear(calls), ["sign in", "sign in"]);
+    }).pipe(Effect.provide(server(templateMissing)));
+  }).pipe(Effect.provide(layerServerDisk)),
+);
+
+it.effect("issues the first ticket on retry when a move failed before reaching the VM", () =>
+  Effect.gen(function* () {
+    const { server } = yield* fakeVms;
+    let first = true;
+    const vm = server(Effect.never, {
+      transferVm: () => {
+        if (first) {
+          first = false;
+          return templateMissing;
+        }
+        return Effect.succeed({
+          address: "https://vm.example",
+          ready: Effect.void,
+          run: () => Effect.succeed(reply("limit=500")),
+        });
+      },
+    });
+    yield* Effect.gen(function* () {
+      const sends = yield* BoatThreadSends.BoatThreadSends;
+      const { project, projectId, localWork } = fromAnotherMachine;
+      yield* sends.send({ ...move, project, projectId, localWork });
+      const send = (yield* awaitSend("failed"))!;
+      yield* sends.retry({ environmentId: ENVIRONMENT });
+      const ticket = yield* sends.readTransfer(send.threadId);
+      assert.isNotNull(ticket);
+      assert.notEqual(ticket?.tryId, send.transfer?.tryId);
     }).pipe(Effect.provide(vm));
   }).pipe(Effect.provide(layerServerDisk)),
 );

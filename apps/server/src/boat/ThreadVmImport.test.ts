@@ -2,6 +2,7 @@ import { assert, it } from "@effect/vitest";
 import { AuthSessionId, CommandId, EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { threadMoveMessageId } from "@t3tools/contracts/orchestratorMcp";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -20,10 +21,16 @@ import * as CommandReceiptStore from "../orchestration-v2/CommandReceiptStore.ts
 import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
 import * as ThreadImportService from "../orchestration-v2/ThreadImportService.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
+import { ProjectService } from "../project/ProjectService.ts";
+import {
+  layerThreadWorktreeRestore,
+  ThreadWorktreeRestore,
+} from "../workspace/restoreMissingWorktree.ts";
 import * as ProcessRunner from "../processRunner.ts";
 import { makeCheckouts, PROJECT } from "./checkouts.testkit.ts";
 import * as ThreadVm from "./ThreadVm.ts";
 import * as ThreadVmImport from "./ThreadVmImport.ts";
+import { readThreadPresence } from "./ThreadVmThreads.ts";
 import { startRef, uncommittedRef } from "./ThreadVmLocalWork.ts";
 
 const instanceId = ProviderInstanceId.make("codex");
@@ -96,6 +103,7 @@ const layer = ThreadVmImport.layer.pipe(
       ),
     ),
   ),
+  Layer.provideMerge(Layer.fresh(layerThreadWorktreeRestore)),
   Layer.provideMerge(ProcessRunner.layer),
   Layer.provideMerge(base),
 );
@@ -123,6 +131,8 @@ it.effect(
       assert.isTrue(Exit.hasInterrupts(yield* Fiber.await(attempt)));
       const before = yield* threads.getThreadRecords(id, ["messages"]);
       assert.equal(before.messages.length, 1);
+      const checkMove = readThreadPresence(threads, id, true);
+      assert.deepStrictEqual(yield* checkMove, { state: "here", continuation: null });
       assert.isNull(before.thread.branch);
       const folder = before.thread.worktreePath!;
       assert.equal(yield* git(folder, "status", "--short"), " M edited\n?? added");
@@ -131,6 +141,10 @@ it.effect(
         assert.equal(yield* moves.importThread(request, session), threadMoveMessageId(id));
       }
       const after = yield* threads.getThreadRecords(id, ["messages", "turnItems"]);
+      assert.deepStrictEqual(yield* checkMove, {
+        state: "here",
+        continuation: threadMoveMessageId(id),
+      });
       assert.equal(after.thread.worktreePath, folder);
       assert.equal(after.messages.length, 2);
       assert.include(
@@ -170,4 +184,44 @@ it.effect(
       assert.match(rejected.thread.branch!, /^cloud-/);
       assert.equal(yield* git(mine, "rev-parse", "feature"), existing);
     }).pipe(Effect.provide(layer)),
+);
+
+it.effect("rebuilds an unfinished checkout and leaves setup pending in the project subfolder", () =>
+  Effect.gen(function* () {
+    const { mine, git, gitHub, write } = yield* makeCheckouts;
+    yield* git(mine, "-c", "protocol.file.allow=always", "submodule", "add", gitHub, "in/lib");
+    yield* git(mine, "commit", "-qm", "Include a library");
+    const fs = yield* FileSystem.FileSystem;
+    const { stateDir, worktreesDir } = yield* ServerConfig.ServerConfig;
+    const moves = yield* ThreadVmImport.ThreadVmImport;
+    const threads = yield* ThreadManagement.ThreadManagementService;
+    const setup = yield* ThreadWorktreeRestore;
+    yield* (yield* ProjectService).finishClone({
+      projectId: PROJECT,
+      workspaceRoot: mine,
+      subdirectory: "in",
+    });
+    yield* fs.writeFileString(`${stateDir}/boat-move-session`, session);
+    const id = yield* ThreadImportService.importedThreadId(
+      yield* Digest.Digest,
+      request.conversation.source,
+    );
+    const checkout = `${worktreesDir}/in/cloud-${id.slice(-12)}`;
+    yield* git(mine, "worktree", "add", "--quiet", "-b", "feature", checkout, "HEAD");
+    yield* write(checkout, { "in/partial": "unfinished" });
+    const input = { ...request, baseRef: "main", branch: "feature" };
+    const first = yield* moves.importThread(input, session).pipe(Effect.forkChild);
+    assert.isTrue(Exit.hasInterrupts(yield* Fiber.await(first)));
+    assert.equal(yield* moves.importThread(input, session), threadMoveMessageId(id));
+    const { thread } = yield* threads.getThreadRecords(id, []);
+    assert.equal(thread.branch, "feature");
+    assert.equal(thread.worktreePath, `${checkout}/in`);
+    assert.isFalse(yield* fs.exists(`${checkout}/in/partial`));
+    assert.equal(yield* fs.readFileString(`${checkout}/in/lib/kept`), "1\n");
+    assert.equal((yield* setup.pendingSetup(thread))?.worktreePath, thread.worktreePath);
+  }).pipe(Effect.provide(layer), (test) =>
+    Effect.flatMap(HostProcess.Environment, (env) =>
+      Effect.provideService(test, HostProcess.Environment, { ...env, GIT_ALLOW_PROTOCOL: "file" }),
+    ),
+  ),
 );

@@ -96,8 +96,8 @@ export const makeBoatRpcLayer = Effect.gen(function* () {
       [BOAT_WS_METHODS.deleteThread]: (input) => deletes.remove(input),
       [BOAT_WS_METHODS.readVmOwner]: (input) => deletes.ownerOf(input),
       [BOAT_WS_METHODS.readThreadLosses]: (input) => losses.read(input),
-      [BOAT_WS_METHODS.readThreadPresence]: ({ threadId }) =>
-        readThreadPresence(threads, threadId).pipe(
+      [BOAT_WS_METHODS.readThreadPresence]: ({ threadId, checkMove }) =>
+        readThreadPresence(threads, threadId, checkMove).pipe(
           Effect.mapError(
             (cause) =>
               new OrchestrationV2GetShellSnapshotError({
