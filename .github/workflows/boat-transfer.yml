@@ -1,8 +1,6 @@
 name: Boat transfer against upstream nightly
 
 on:
-  push:
-    branches: [t3/boat-file-transfer-and-nightly-check]
   schedule:
     - cron: "19 5 * * *"
   workflow_dispatch:
