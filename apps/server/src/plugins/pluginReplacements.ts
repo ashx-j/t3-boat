@@ -26,10 +26,20 @@ export const makePluginReplacements = Effect.fn("PluginReplacements.make")(funct
   const pluginsDir = path.resolve(stateDir, "plugins");
   const stagingRoot = path.join(stateDir, "plugin-staging");
   const unfinished = new Map<string, string>();
+  // An unidentified journal could undo a later installation on the next restart.
+  let inspectionError: PluginInstallError | undefined;
+  const cannotInspect = (cause: unknown) =>
+    new PluginInstallError({
+      reason: "Could not read the plugin install journal. Restore access and restart T3 Code.",
+      cause,
+    });
   // Take the snapshot before requests can create staging folders of their own.
-  const leftovers = yield* fs
-    .readDirectory(stagingRoot)
-    .pipe(Effect.orElseSucceed((): ReadonlyArray<string> => []));
+  const leftovers = yield* fs.readDirectory(stagingRoot).pipe(
+    Effect.catch((cause) => {
+      if (cause.reason._tag !== "NotFound") inspectionError = cannotInspect(cause);
+      return Effect.succeed([]);
+    }),
+  );
 
   const isPluginFolder = (target: string) =>
     target === path.resolve(target) && path.dirname(target) === pluginsDir;
@@ -95,10 +105,11 @@ export const makePluginReplacements = Effect.fn("PluginReplacements.make")(funct
     pluginId: PluginId,
     folder: string,
   ) {
+    if (inspectionError) return yield* inspectionError;
     for (const [target, dir] of unfinished) {
       // Moving the failed version aside can leave a hand-named folder undiscoverable.
       if (target !== folder) {
-        const replaced = yield* readReplaced(dir).pipe(Effect.orElseSucceed(Option.none));
+        const replaced = yield* readReplaced(dir).pipe(Effect.mapError(cannotInspect));
         if (Option.getOrUndefined(replaced)?.pluginId !== pluginId) continue;
       }
       return Option.some({
@@ -122,7 +133,7 @@ export const makePluginReplacements = Effect.fn("PluginReplacements.make")(funct
       if ((yield* fs.lstat(dir)).type !== "Directory") return;
       const target = yield* readJournalFile(dir, "target");
       if (Option.isNone(target)) {
-        yield* remove(dir);
+        yield* remove(dir).pipe(Effect.ignore);
         return;
       }
       if (!isPluginFolder(target.value)) {
@@ -133,11 +144,12 @@ export const makePluginReplacements = Effect.fn("PluginReplacements.make")(funct
       }
       return yield* rollBack(dir, target.value);
     }).pipe(
-      Effect.catch(() =>
-        Effect.logWarning("could not recover an interrupted plugin install", { path: dir }).pipe(
-          Effect.as(undefined),
-        ),
-      ),
+      Effect.catch((cause) => {
+        if (cause._tag === "PlatformError") inspectionError = cannotInspect(cause);
+        return Effect.logWarning("could not recover an interrupted plugin install", {
+          path: dir,
+        }).pipe(Effect.as(undefined));
+      }),
     );
   }).pipe(Effect.map((ids) => new Set(ids.filter((id) => id !== undefined))));
 
@@ -165,6 +177,11 @@ export const makePluginReplacements = Effect.fn("PluginReplacements.make")(funct
       if (!isPluginFolder(target)) {
         return yield* new PluginInstallError({ reason: "Expected an installed plugin folder." });
       }
+      if (Option.isSome(yield* unfinishedRollbackOf(pluginId, target))) {
+        return yield* new PluginInstallError({
+          reason: "Finish the previous rollback before replacing this plugin.",
+        });
+      }
       yield* encodeReplaced({ pluginId, ...(record === undefined ? {} : { record }) }).pipe(
         Effect.flatMap((contents) => fs.writeFileString(path.join(dir, "replaced.json"), contents)),
         Effect.andThen(fs.writeFileString(marker, target)),
@@ -173,6 +190,7 @@ export const makePluginReplacements = Effect.fn("PluginReplacements.make")(funct
         ),
       );
       journaled = true;
+      unfinished.set(target, dir);
       const rollback = rollBack(dir, target);
       yield* move(
         target,
@@ -185,9 +203,13 @@ export const makePluginReplacements = Effect.fn("PluginReplacements.make")(funct
 
       // Removing the marker first prevents a crash during cleanup from undoing the commit.
       const commit = fs.remove(marker).pipe(
-        Effect.ignore,
+        Effect.mapError(
+          (cause) =>
+            new PluginInstallError({ reason: "Could not commit the plugin replacement.", cause }),
+        ),
         Effect.andThen(
           Effect.sync(() => {
+            unfinished.delete(target);
             journaled = false;
           }),
         ),

@@ -36,15 +36,32 @@ const fixture = Effect.gen(function* () {
 it.layer(Layer.merge(NodeServices.layer, NodeCrypto.layerSecureRandom))(
   "plugin replacements",
   (it) => {
-    it.effect("rolls back an uncommitted swap to the original folder and absent record", () =>
+    it.effect("keeps the original folder and absent record recoverable when commit fails", () =>
       Effect.gen(function* () {
         const { fs, path, config, staging, target, release, version, start } = yield* fixture;
         yield* release(target, "1");
         yield* Effect.gen(function* () {
-          const { staged, replace } = yield* (yield* start).stage();
+          const journal = yield* start.pipe(
+            Effect.provideService(FileSystem.FileSystem, {
+              ...fs,
+              remove: (file, options) =>
+                path.basename(file) === "target"
+                  ? Effect.fail(
+                      PlatformError.systemError({
+                        _tag: "PermissionDenied",
+                        module: "FileSystem",
+                        method: "remove",
+                      }),
+                    )
+                  : fs.remove(file, options),
+            }),
+          );
+          const { staged, replace } = yield* journal.stage();
           yield* release(staged, "2");
-          yield* replace(id, target, undefined);
+          const swap = yield* replace(id, target, undefined);
           yield* config.writeEnabled(id, true);
+          assert.instanceOf(yield* Effect.flip(swap.commit), PluginInstallError);
+          assert.isTrue(Option.isSome(yield* journal.unfinishedRollbackOf(id, target)));
           assert.strictEqual(yield* version, "2");
         }).pipe(Effect.scoped);
 
@@ -55,6 +72,38 @@ it.layer(Layer.merge(NodeServices.layer, NodeCrypto.layerSecureRandom))(
         assert.deepStrictEqual((yield* config.reread(false)).plugins, { other: { enabled: true } });
         assert.deepStrictEqual(yield* fs.readDirectory(staging), []);
       }).pipe(Effect.provide(testConfig)),
+    );
+
+    it.effect("blocks newer replacements when an older journal cannot be inspected", () =>
+      Effect.gen(function* () {
+        const { fs, path, staging, target, release, version, start } = yield* fixture;
+        const dir = path.join(staging, "interrupted");
+        yield* release(path.join(dir, "previous"), "1");
+        yield* fs.writeFileString(path.join(dir, "target"), target);
+        yield* release(target, "2");
+        for (const method of ["readDirectory", "readFileString"] as const) {
+          const journal = yield* start.pipe(
+            Effect.provideService(FileSystem.FileSystem, {
+              ...fs,
+              [method]: () =>
+                Effect.fail(
+                  PlatformError.systemError({
+                    _tag: "PermissionDenied",
+                    module: "FileSystem",
+                    method,
+                  }),
+                ),
+            }),
+          );
+          yield* journal.recoverStaging;
+          const { staged, replace } = yield* journal.stage();
+          yield* release(staged, "3");
+          assert.instanceOf(yield* Effect.flip(replace(id, target, undefined)), PluginInstallError);
+          assert.strictEqual(yield* version, "2");
+        }
+        yield* (yield* start).recoverStaging;
+        assert.strictEqual(yield* version, "1");
+      }).pipe(Effect.scoped, Effect.provide(testConfig)),
     );
 
     it.effect("puts a relative link back when moving the new version into place fails", () =>
