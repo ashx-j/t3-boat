@@ -25,10 +25,12 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Queue from "effect/Queue";
+import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as TestClock from "effect/testing/TestClock";
+import { vi } from "vite-plus/test";
 
 import { resolveAttachmentPath } from "../attachmentStore.ts";
 import * as ServerConfig from "../config.ts";
@@ -38,6 +40,7 @@ import * as AgentFiles from "./AgentFiles.ts";
 import * as BoatThreadSends from "./BoatThreadSends.ts";
 import * as BoatThreadVms from "./BoatThreadVms.ts";
 import * as LocalWork from "./LocalWork.ts";
+import * as ThreadDelivery from "./ThreadDelivery.ts";
 import { decodeThreadSendRecord, encodeThreadSendRecord } from "./ThreadSendRecord.ts";
 
 const ENVIRONMENT = EnvironmentId.make("cloud-1");
@@ -108,12 +111,14 @@ const fakeVms = Effect.gen(function* () {
     outcome: Outcome,
     {
       ready = outcome,
+      signIn = outcome,
       transferVm = () => Effect.never,
       clearTransfer = () => Effect.void,
       beforePack = Effect.void,
       removed = Effect.never,
     }: {
       readonly ready?: Effect.Effect<void, BoatThreadVmError>;
+      readonly signIn?: ReturnType<BoatThreadVms.BoatThreadVms["Service"]["signIn"]>;
       readonly transferVm?: BoatThreadVms.BoatThreadVms["Service"]["transferVm"];
       readonly clearTransfer?: BoatThreadVms.BoatThreadVms["Service"]["clearTransfer"];
       readonly beforePack?: Effect.Effect<void>;
@@ -142,7 +147,7 @@ const fakeVms = Effect.gen(function* () {
           ready: () => Effect.andThen(Queue.offer(calls, "start"), ready),
           transferVm,
           clearTransfer,
-          signIn: () => Effect.andThen(Queue.offer(calls, "sign in"), outcome),
+          signIn: () => Effect.andThen(Queue.offer(calls, "sign in"), signIn),
           remove: (environmentId) => Effect.andThen(Queue.offer(removals, environmentId), removed),
           forget: () => Effect.void,
         }),
@@ -851,8 +856,8 @@ it.effect("keeps a move on disk through restart and takes it back without restor
       yield* sends.retry(move);
       yield* awaitSend("failed");
       const target = { environmentId: ENVIRONMENT, threadId: send.threadId };
-      yield* sends.discardMove(target);
-      yield* sends.discardMove(target);
+      assert.deepStrictEqual(yield* sends.discardMove(target), { mayHaveArrived: false });
+      assert.deepStrictEqual(yield* sends.discardMove(target), { mayHaveArrived: false });
       assert.equal(yield* reasonOf(sends.send(move)), "discarded");
       assert.notInclude(
         yield* fs.readFileString((yield* folder) + "/send.json"),
@@ -932,13 +937,30 @@ it.effect("refuses a second snapshot when a moved thread's completed transfer is
   }).pipe(Effect.provide(layerServerDisk)),
 );
 
-it.effect("warns on every take-back after a lost move reply when the VM cannot answer", () =>
+it.effect.each([
+  ["is unreachable", null],
+  ["has no continuation yet", false],
+  ["confirms the continuation", true],
+] as const)("checks a launched move on take-back when the VM %s", ([, confirmed]) =>
   Effect.gen(function* () {
     const { server, calls } = yield* fakeVms;
     const fs = yield* FileSystem.FileSystem;
     yield* BoatThreadSends.BoatThreadSends.use(({ send }) => send(move)).pipe(
       Effect.andThen(Queue.take(calls)),
       Effect.provide(server(Effect.never)),
+    );
+    let checking = false;
+    const signIn = Effect.suspend(() =>
+      checking && confirmed !== null
+        ? Effect.succeed({
+            sessionId: "delivery",
+            sandboxId: "sandbox",
+            address: "https://vm.example",
+            token: Redacted.make("test"),
+            branch: null,
+            run: () => Effect.never,
+          })
+        : templateMissing,
     );
     const file = (yield* folder) + "/send.json";
     const saved = yield* fs.readFileString(file);
@@ -947,10 +969,17 @@ it.effect("warns on every take-back after a lost move reply when the VM cannot a
       const sends = yield* BoatThreadSends.BoatThreadSends;
       const send = (yield* awaitSend("failed"))!;
       const target = { environmentId: ENVIRONMENT, threadId: send.threadId };
-      assert.deepStrictEqual(yield* sends.discardMove(target), { mayHaveArrived: true });
-      assert.deepStrictEqual(yield* sends.discardMove(target), { mayHaveArrived: true });
+      checking = true;
+      using presence = vi
+        .spyOn(ThreadDelivery, "hasThread")
+        .mockReturnValue(Effect.succeed(confirmed === true));
+      for (let n = 0; n < 2; n++) {
+        if (confirmed) assert.equal(yield* reasonOf(sends.discardMove(target)), "sent");
+        else assert.deepStrictEqual(yield* sends.discardMove(target), { mayHaveArrived: true });
+      }
+      assert.equal(presence.mock.calls.length, confirmed === null ? 0 : 1);
       assert.deepStrictEqual(yield* Queue.clear(calls), ["sign in", "sign in"]);
-    }).pipe(Effect.provide(server(templateMissing)));
+    }).pipe(Effect.provide(server(templateMissing, { signIn })));
   }).pipe(Effect.provide(layerServerDisk)),
 );
 

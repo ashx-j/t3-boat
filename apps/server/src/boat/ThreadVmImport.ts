@@ -13,6 +13,7 @@ import {
   type BoatImportThreadInput,
 } from "@t3tools/contracts/boat/threadMove";
 import { threadMoveMessageId } from "@t3tools/contracts/orchestratorMcp";
+import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -33,6 +34,7 @@ import { ThreadWorktreeRestore } from "../workspace/restoreMissingWorktree.ts";
 import * as CheckoutWork from "./CheckoutWork.ts";
 import * as ThreadVm from "./ThreadVm.ts";
 import * as ThreadVmLocalWork from "./ThreadVmLocalWork.ts";
+import { readThreadPresence } from "./ThreadVmThreads.ts";
 
 export const DELIVERY_SESSION_FILE = "boat-move-session";
 const refused = (message: string) => new BoatImportThreadError({ message });
@@ -51,6 +53,7 @@ export class ThreadVmImport extends Context.Service<
 const make = Effect.gen(function* () {
   const request = yield* ThreadVm.ThreadVm;
   const { stateDir, worktreesDir } = yield* ServerConfig.ServerConfig;
+  const context = yield* Effect.context<FileSystem.FileSystem | Path.Path>();
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const projects = yield* ProjectService.ProjectService;
@@ -82,6 +85,7 @@ const make = Effect.gen(function* () {
           undo: fs.remove(worktreePath, { recursive: true }).pipe(Effect.ignore),
         };
       }
+      const prefix = request?.project.subdirectory ?? "";
       const { workspaceRoot: cwd } = yield* projects.getById(projectId).pipe(
         Effect.flatMap(Effect.fromOption),
         Effect.mapError(() => refused("The cloud project was not found.")),
@@ -96,12 +100,24 @@ const make = Effect.gen(function* () {
       if (baseRef !== null) yield* execute(cwd, ["update-ref", start, tip]);
 
       const checkoutName = `cloud-${threadId.slice(-12)}`;
-      const checkout = path.join(worktreesDir, path.basename(cwd), checkoutName);
-      const removeCheckout = execute(cwd, ["worktree", "remove", "--force", checkout]);
-      // The import lock calls workspace only before the thread exists, including after a VM crash.
-      if ((yield* readWorktrees(cwd)).some(({ folder }) => folder === checkout)) {
-        yield* removeCheckout;
+      const preferred = path.join(worktreesDir, path.basename(cwd), checkoutName);
+      const marker = path.join(stateDir, `boat-import-${threadId.slice(-32)}`);
+      const unfinished = yield* fs.readFileString(marker).pipe(Effect.orElseSucceed(() => null));
+      const registered = new Set((yield* readWorktrees(cwd)).map(({ folder }) => folder));
+      let checkout = preferred;
+      for (let n = 2; registered.has(checkout) || (yield* fs.exists(checkout)); n++) {
+        // A deleted thread can leave a shared checkout, even if a crash left its marker too.
+        if (
+          checkout === unfinished &&
+          registered.has(checkout) &&
+          (yield* readThreadPresence(threads, threadId)).state === "missing"
+        ) {
+          yield* execute(cwd, ["worktree", "remove", "--force", "--force", checkout]);
+          break;
+        }
+        checkout = `${preferred}-${n}`;
       }
+      const clearMarker = fs.remove(marker, { force: true }).pipe(Effect.ignore({ log: true }));
       const taken = (name: string) =>
         readWorktrees(cwd).pipe(Effect.map((trees) => trees.some((tree) => tree.branch === name)));
       let name = branch;
@@ -144,8 +160,12 @@ const make = Effect.gen(function* () {
           );
         }
       }
-      const undo = removeCheckout.pipe(Effect.ignore, Effect.andThen(undoBranch));
-      yield* execute(
+      const undo = execute(cwd, ["worktree", "remove", "--force", checkout]).pipe(
+        Effect.andThen(clearMarker),
+        Effect.ignore,
+        Effect.andThen(undoBranch),
+      );
+      const add = execute(
         cwd,
         [
           "worktree",
@@ -156,14 +176,18 @@ const make = Effect.gen(function* () {
           name ?? tip,
         ],
         { env: { GIT_LFS_SKIP_SMUDGE: "1" } },
-      ).pipe(Effect.onError(() => undoBranch));
+      );
+      yield* writeFileStringAtomically({ filePath: marker, contents: checkout }).pipe(
+        Effect.provide(context),
+        Effect.andThen(add),
+        Effect.onError(() => Effect.andThen(clearMarker, undoBranch)),
+      );
       return yield* Effect.gen(function* () {
         const head = (yield* read(checkout, ["rev-parse", "HEAD"])).trim();
         if (head !== tip)
           return yield* refused("The branch changed while the checkout was being prepared.");
         yield* git.updateWorktreeSubmodules({ cwd, worktreePath: checkout });
         yield* restore({ threadId, worktreePath: checkout });
-        const prefix = (yield* read(cwd, ["rev-parse", "--show-prefix"])).trimEnd();
         const worktreePath = path.resolve(checkout, prefix);
         if (
           prefix &&
@@ -173,7 +197,7 @@ const make = Effect.gen(function* () {
         }
         const actual = yield* find(checkout, ["symbolic-ref", "--quiet", "--short", "HEAD"]);
         yield* setup.markSetupPending(worktreePath);
-        return { worktreePath, branch: actual, undo };
+        return { worktreePath, branch: actual, undo, commit: clearMarker };
       }).pipe(Effect.onError(() => undo));
     },
     Effect.mapError(failed),

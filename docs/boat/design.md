@@ -858,15 +858,16 @@ Decided:
   It saves the snapshot before answering. For local work the starter looks up the original thread's
   checkout, including a detached one. On another machine the transfer runs in the thread's folder.
 - `boat.discardMove` leaves the original alone. If delivery lost its reply, the starter asks the VM for
-  the continuation id. A confirmed move returns the error `sent` and keeps its link. If the VM cannot
-  answer, the result says `mayHaveArrived` so the app can warn before another move.
+  the continuation id. A confirmed move returns the error `sent` and keeps its link. After launch,
+  any other result says `mayHaveArrived` because the VM may still be starting the continuation.
 - On the VM `boat.importThread` requires `orchestration:operate` and the session id that the starter
   wrote through Boat for this delivery. It prepares the checkout in the workspace callback of
   `ThreadImportService`. An occupied branch stays with its checkout and the move lands detached.
   A free branch can advance to the starting commit. A divergent one stays put and the move gets a
   new branch. `t3_thread_import` takes only linked machines and refuses a prepared checkout for "No project".
-- Until the import writes the thread, another try can rebuild its unfinished checkout. The VM uses
-  the project's submodule settings and leaves setup pending for the first turn in the project's folder.
+- The VM marks the checkout before Git creates it and clears the marker once the thread exists.
+  Another try can rebuild only a checkout still marked for that unfinished import. The VM uses the
+  project's submodule settings and leaves setup pending in the requested folder of the restored checkout.
 - The import writes the thread first and can report success even when the message that continues it
   failed. The move counts as delivered only when the VM confirms that message by its fixed id.
 - The id of the cloud thread comes from the original and the move. A repeat finds that thread, keeps

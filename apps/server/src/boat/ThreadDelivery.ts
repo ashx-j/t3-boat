@@ -182,8 +182,7 @@ export const hasThread = Effect.fn("ThreadDelivery.hasThread")(
       threadId,
       checkMove: true,
     }).pipe(Effect.timeout(CALL_TIMEOUT), Effect.catch(noAnswer));
-    if (state !== "here") return false;
-    return continuation === undefined ? null : continuation === threadMoveMessageId(threadId);
+    return state === "here" && continuation === threadMoveMessageId(threadId);
   },
   Effect.scoped,
   Effect.catchDefect(noAnswer),

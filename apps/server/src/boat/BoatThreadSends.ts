@@ -1193,14 +1193,12 @@ const make = Effect.gen(function* () {
         if (record.state.phase === "discarded")
           return { mayHaveArrived: record.state.mayHaveArrived };
         if (record.state.phase === "sent") return yield* failed("sent");
-        const arrived = record.payload?.launched
-          ? yield* askWhetherArrived(record, record.payload)
-          : false;
-        if (arrived) {
+        if (record.payload?.launched && (yield* askWhetherArrived(record, record.payload))) {
           yield* markSent(record).pipe(Effect.mapError(() => failed("not-saved")));
           return yield* failed("sent");
         }
-        const mayHaveArrived = arrived === null;
+        // A negative reply can precede the import's continuation dispatch.
+        const mayHaveArrived = record.payload?.launched ?? false;
         const at = yield* Clock.currentTimeMillis;
         yield* forgetMessage({
           ...record,
