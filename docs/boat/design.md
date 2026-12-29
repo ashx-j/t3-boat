@@ -1510,6 +1510,8 @@ yes in a discussion first. That discussion is drafted and not posted.
 
 - A terminal on macOS lost the first command in 18 of 300 tries. Waiting for the first output before
   typing lost none. The script runs through a Git alias so even on Windows it can use Git's own shell.
+- On Windows a Git download in the background swallows the `exit` that waits as input, so the terminal
+  stays open after the script. The app stops at the script's last line and closes the terminal itself.
 - The script counts the blobs in the same snapshot it would send. The Windows nightly check read the
   file count and byte count from a short marker after removing console cursor sequences. A missing
   marker is a failed count. A send still needs the answer on the VM.
