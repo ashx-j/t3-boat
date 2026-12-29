@@ -27,15 +27,19 @@ export type TransferAction =
     })
   | (TransferRemote & { readonly mode: "branch" | "folder"; readonly name: string });
 
-export interface MachineTransfer {
+export type MachineTransfer = {
   readonly threadId: string;
   readonly tryId: string;
-  readonly cwd: string;
-  readonly os: ExecutionEnvironmentPlatformOs;
-  readonly serverVersion: string;
-  readonly action: TransferAction;
-  readonly follow?: boolean;
-}
+} & (
+  | { readonly follow: true; readonly action: Pick<TransferAction, "mode"> }
+  | {
+      readonly follow?: false;
+      readonly cwd: string;
+      readonly os: ExecutionEnvironmentPlatformOs;
+      readonly serverVersion: string;
+      readonly action: TransferAction;
+    }
+);
 
 interface Terminal<R> {
   readonly open: (input: TerminalOpenInput) => Effect.Effect<TerminalSessionSnapshot, Error, R>;
@@ -94,7 +98,7 @@ function terminalResult(history: string, mode: TransferAction["mode"]) {
   if (!text.includes("T3B:started!")) return { status: "unavailable" } as const;
   if (text.includes("T3B:network!")) return { status: "network" } as const;
   const refusal = /T3B:refused:([a-z-]+)!/.exec(text);
-  if (refusal) return { status: "refused", reason: refusal[1] } as const;
+  if (refusal?.[1]) return { status: "refused", reason: refusal[1] } as const;
   if (!text.includes("T3B:end:0!")) return { status: "failed" } as const;
   // Only the starter can confirm a send, by reading refs/t3b/answer on the VM.
   if (mode === "send") return { status: "await-answer" } as const;
@@ -110,21 +114,24 @@ function terminalResult(history: string, mode: TransferAction["mode"]) {
 
 export const runTransferTerminal = Effect.fn("Boat.runTransferTerminal")(
   function* <R>(terminal: Terminal<R>, input: MachineTransfer) {
-    const { action, cwd, os, serverVersion, follow } = input;
-    const windows = os === "windows";
-    if (windows && cwd.length > 240) return { status: "path-too-long" } as const;
-    if (/^0\.1\.(?:[0-9]|10)(?:\D|$)/.test(serverVersion))
-      return { status: "unavailable" } as const;
-    if (action.mode === "folder" && (!action.name || /[\\/:\x00-\x1f]|[. ]$/.test(action.name))) {
-      return { status: "refused", reason: "invalid-name" } as const;
-    }
     const session = {
       threadId: `cloud-transfer-${input.threadId}-${input.tryId}`,
-      terminalId: action.mode,
+      terminalId: input.action.mode,
     };
-    const close = terminal.close({ ...session, deleteHistory: true }).pipe(Effect.ignore);
-    const events = terminal.attach(session);
-    if (!follow) {
+    const close = Effect.suspend(() => terminal.close({ ...session, deleteHistory: true })).pipe(
+      Effect.ignore,
+    );
+    const events = Stream.suspend(() => terminal.attach(session));
+    if (!input.follow) {
+      const { action, cwd, os, serverVersion } = input;
+      const windows = os === "windows";
+      if (windows && cwd.length > 240) return { status: "path-too-long" } as const;
+      if (/^0\.1\.(?:[0-9]|10)(?:\D|$)/.test(serverVersion))
+        return { status: "unavailable" } as const;
+      if (action.mode === "folder" && (!action.name || /[\\/:\x00-\x1f]|[. ]$/.test(action.name))) {
+        return { status: "refused", reason: "invalid-name" } as const;
+      }
+
       const env = transferEnvironment(action, windows);
       if (!env) return { status: "unavailable" } as const;
       const opened = yield* terminal.open({ ...session, cwd, cols: 200, rows: 50, env });
@@ -159,13 +166,13 @@ export const runTransferTerminal = Effect.fn("Boat.runTransferTerminal")(
             history = event.snapshot.history;
             return event.snapshot.status === "running" || event.snapshot.status === "starting";
           }
-          if (event.type === "output") history += event.data;
+          if (event.type === "output") history = (history + event.data).slice(-8192);
           return event.type !== "closed" && event.type !== "exited" && event.type !== "error";
         }),
       ),
     );
     yield* close;
-    return terminalResult(history, action.mode);
+    return terminalResult(history, input.action.mode);
   },
   Effect.orElseSucceed(() => ({ status: "unavailable" }) as const),
 );

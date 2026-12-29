@@ -34,7 +34,7 @@ for disk in "$HOME" /var/tmp; do
   available=$(space "$disk")
   if [ "$available" -gt "$best" ]; then best=$available; target=$disk; fi
 done
-[ "$best" -gt 1048576 ] || { echo 'T3B:no-space!'; exit 1; }
+[ "$best" -gt 1048576 ] || { echo 'T3B:refused:no-space!'; exit 1; }
 tmp=$(mktemp -d "$target/t3b-XXXXXX")
 if command -v cygpath >/dev/null 2>&1; then native=$(cygpath -m "$tmp"); tmp=$native; fi
 g=$tmp/g
@@ -82,10 +82,17 @@ answer() {
   push "$T3B_URL" "$id:refs/t3b/answer"
 }
 refuse() {
-  echo "T3B:refused:$1!"
+  echo "T3B:refused:$1!" >&2
   if [ "$T3B_MODE" = send ]; then
     (unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY
-     { echo "refused=$1"; shift; for line in "$@"; do echo "$line"; done; } | answer)
+     {
+       echo "refused=$1"
+       if [ "$1" = unreadable ] && [ -f "$tmp/err" ]; then
+         sed -n "s/^error: open(\"\(.*\)\"): .*/path=\1/p; s/^warning: could not open directory '\(.*\)': .*/path=\1/p" "$tmp/err"
+       fi
+       shift
+       for line in "$@"; do echo "$line"; done
+     } | answer)
   fi
   exit 1
 }
@@ -130,15 +137,20 @@ if [ "$kind" = folder ] || [ "$T3B_FILES" = 1 ]; then
     "$@" 2>"$tmp/err" || refuse unreadable
     if grep -q '^warning: could not open directory' "$tmp/err"; then refuse unreadable; fi
   }
-  list $G ls-files --others --ignored --exclude-standard --directory >"$tmp/ignored"
+  set -- --others --exclude-standard
+  if [ "$kind" = folder ]; then
+    set -- "$@" --exclude=node_modules/ --exclude=.ssh/ --exclude=.aws/ --exclude=.gnupg/ --exclude=.kube/
+  fi
+  list $G ls-files "$@" --ignored --directory >"$tmp/ignored"
   sed 's/^/ignored=/' "$tmp/ignored" >>"$tmp/stayed"
-  list $G ls-files --others --exclude-standard >"$tmp/files"
+  list $G ls-files "$@" >"$tmp/files"
   : >"$tmp/skip"
   if [ "$kind" = repo ]; then
-    $G ls-files -m >>"$tmp/files"
+    list $G ls-files -m >>"$tmp/files"
     $G diff --cached --name-only --no-renames "$start" >>"$tmp/files"
     $G ls-tree -r "$start" >"$tmp/base"
-    awk -F '\t' '/^160000 / {print $2}' "$tmp/base" >"$tmp/skip"
+    $G ls-files --stage >"$tmp/index-files"
+    awk -F '\t' '/^160000 / && !seen[$2]++ {print $2}' "$tmp/base" "$tmp/index-files" >"$tmp/skip"
     sed 's/^/nested=/' "$tmp/skip" >>"$tmp/stayed"
     if [ "$(git config --type=bool core.ignorecase || :)" = true ]; then
       awk -F '\t' '{k=tolower($2); n[k]++; p[k]=p[k] $2 "\n"} END {for(k in n) if(n[k]>1) printf "%s",p[k]}' "$tmp/base" >"$tmp/case"
@@ -172,7 +184,7 @@ if [ "$kind" = folder ] || [ "$T3B_FILES" = 1 ]; then
   [ "$need" -lt "$(space "$tmp")" ] || refuse no-space
   export GIT_INDEX_FILE="$tmp/index" GIT_OBJECT_DIRECTORY="$g/objects"
   if [ "$kind" = repo ]; then $G read-tree "$start"; fi
-  list $G update-index --add --remove --stdin <"$tmp/include"
+  list $G -c lfs.storage="$tmp/lfs" update-index --add --remove --stdin <"$tmp/include"
   tree=$($G write-tree)
   if [ "$kind" = folder ]; then
     start=$($G commit-tree "$tree" -m 'Project files')

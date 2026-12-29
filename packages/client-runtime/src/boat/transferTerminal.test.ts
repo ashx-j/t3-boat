@@ -1,4 +1,4 @@
-import { TerminalOpenInput } from "@t3tools/contracts/terminal";
+import { type TerminalCloseInput, TerminalOpenInput } from "@t3tools/contracts/terminal";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
@@ -69,13 +69,7 @@ it.effect(
               terminalId: "count",
             } as const,
           ),
-        close: ({
-          threadId,
-          deleteHistory,
-        }: {
-          threadId: string;
-          deleteHistory?: boolean | undefined;
-        }) =>
+        close: ({ threadId, deleteHistory }: TerminalCloseInput) =>
           Effect.sync(() => {
             if (deleteHistory) calls.push(threadId);
           }),

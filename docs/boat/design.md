@@ -430,9 +430,10 @@ Proposed:
   both. Otherwise the same file could travel from one machine and stay on another.
 - Ignored files, `.env` and `.env.*` stay behind. A committed version goes with the history, but even
   for a tracked file the uncommitted changes stay behind.
-- A plain folder has no `.gitignore` that says what is private. So `node_modules` stays there too, and so do
-  the usual files with keys and sign-ins, such as `.ssh`, `.aws`, `.npmrc` and `*.pem`. The list is fixed and
-  cannot know every secret. The home folder itself is refused.
+- A plain folder also leaves out `node_modules`, `.ssh`, `.aws`, `.gnupg`, `.kube`, `.docker/config.json`,
+  `.npmrc`, `.netrc`, `_netrc`, `.git-credentials`, and files ending in `.pem`, `.key`, `.p12` or `.pfx`.
+  Names starting with `id_rsa`, `id_dsa`, `id_ecdsa`, `id_ed25519`, `id_ed448` or `id_xmss` stay too.
+  These rules apply at any depth and ignore case. A fixed list cannot know every secret.
 - Before the send the composer says what stays, and for a plain folder also what goes, with the number of
   files and their size. An official server has no call that lists ignored files, so for those the composer
   has only a general sentence. Afterwards the thread names what stayed.
@@ -446,6 +447,11 @@ Proposed:
 - A machine that is not connected cannot send its files, and neither can one without Git. A second format
   for machines without Git was rejected, because it would serve few users. The app says what is missing.
 - An official server before 0.1.11 does not let a client choose the shell of a terminal, so it has to update.
+  Git must be at least 2.31 to take the alias and the authorization header from the environment.
+- A disk root and the home folder itself cannot be sent. On Windows the project path may have at most
+  240 characters. At 259, opening the terminal stopped the official server in tests.
+- A file name that Git must quote even with `core.quotePath=false`, such as one with a newline, stops the
+  snapshot. The script reads one name per line and must be able to check every one.
 - Of several repositories in one project only the outer one travels. The contents of Git LFS files and
   submodules stay too, because a VM has no `git lfs` and a submodule is a repository of its own. The app
   names all of them.
@@ -1373,7 +1379,8 @@ Proposed:
   answer with anything, so there is a limit for the size and the number of objects. Git follows no
   redirect, which could lead into the user's network, and fetches no submodule. The temporary repository
   checks every object and runs no hook, by its own settings, so that Git's follow-up fetches obey
-  them too.
+  them too. The script checks the downloaded objects and the full result tree separately, before
+  creating a branch or writing files. Each may have up to 200,000 entries and 1 GiB unpacked.
 - Nothing goes to the VM on the way back. A push of the folder's current state would hand over files that the
   user added after the send.
 
@@ -1429,6 +1436,14 @@ yes in a discussion first. That discussion is drafted and not posted.
 - How the key travels between the user's machines.
 
 ## Evidence
+
+### On an official server
+
+- A terminal on macOS lost the first command in 18 of 300 tries. Waiting for the first output before
+  typing lost none. The script runs through a Git alias so even on Windows it can use Git's own shell.
+- The script counts the blobs in the same snapshot it would send. The Windows nightly check read the
+  file count and byte count from a short marker after removing console cursor sequences. A missing
+  marker is a failed count. A send still needs the answer on the VM.
 
 ### Measured on Boat
 
@@ -1491,10 +1506,6 @@ yes in a discussion first. That discussion is drafted and not posted.
 
 - A stop that Boat cannot finish within 10 minutes. The VM's server then takes new work, and Boat may
   still freeze it.
-- The script on Windows and macOS. A check for both is written and has not run. Without it, nothing shows
-  that a machine with one of them can send or fetch files.
 - Closing the agent's card on an official server. In the code, declining it only records the answer.
-- Whether a line that the script prints gets through the Windows console unchanged. The counts before a
-  send or a merge need that. Without them, a merge cannot be offered there.
 - The rollback of a merge on Windows, such as with a file that another program holds open.
 - The oldest Git that works. By its release notes that is 2.31 for sending and 2.38 for a merge.

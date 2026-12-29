@@ -344,8 +344,8 @@ a started thread" and "Results". It comes in 3 parts, and each one is useful wit
 
 ### Part 2: local work from any machine, and moving a thread
 
-- [ ] **6.7 Prove the transfer.** Before the main code, because each answer can change the design.
-  - [ ] The script against an official server on Windows and on macOS.
+- [x] **6.7 Prove the transfer.** Before the main code, because each answer can change the design.
+  - [x] The script against an official server on Windows and on macOS.
   - [x] The route in T3's own server on a real VM, with over 1 GB and with a push of over 5 minutes.
   - [x] A VM that sleeps or waits 10 minutes, and a push that would fill the disk.
   - [x] What Boat's record shows of the command that registers a token.
@@ -367,6 +367,9 @@ a started thread" and "Results". It comes in 3 parts, and each one is useful wit
       terminal belong in `packages/client-runtime/src/boat/`. The app says when a machine no longer lets it
       run the script. One list and one set of fixtures cover the script and `LocalWork.ts`. For `.env` and
       `.env.*` both leave behind untracked files and uncommitted changes to tracked ones.
+  - [x] Send and take through the hidden terminal. Count a folder and test the rules with
+        `packages/client-runtime/testkit/boatTransfer.ts`.
+  - [ ] Connect the composer and run the same fixtures against `LocalWork.ts`.
 
 - [x] **6.11 `LocalWork` above 50 MiB.** In `CheckoutWork.ts` and `LocalWork.ts`, check free disk space
       in place of the fixed 500 MiB limit. Before accepting a send the starter saves the repository for
@@ -404,7 +407,7 @@ a started thread" and "Results". It comes in 3 parts, and each one is useful wit
       and the card still waits for an answer. Check on an official server that closing the card starts no
       turn. If it does, show the maintainer.
 
-- [ ] **6.17 The scheduled check against upstream's nightly.** Run the transfer on Linux, Windows and
+- [x] **6.17 The scheduled check against upstream's nightly.** Run the transfer on Linux, Windows and
       macOS. Report a missing runner separately from a failed transfer. GitHub runs a schedule only from
       `main`, and at busy hours no Mac runner takes a job.
 

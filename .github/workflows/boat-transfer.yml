@@ -1,8 +1,6 @@
 name: Boat transfer against upstream nightly
 
 on:
-  push:
-    branches: [t3/boat-file-transfer-and-nightly-check]
   schedule:
     - cron: "19 5 * * *"
   workflow_dispatch:
@@ -66,6 +64,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          echo '### Official nightly' >> "$GITHUB_STEP_SUMMARY"
           gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs" --jq '
             .jobs[] | select(.name | startswith("Transfer on ")) |
             .name + " | " +
