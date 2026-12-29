@@ -28,11 +28,11 @@ export const makePluginSkillFolders = Effect.gen(function* () {
     function* (plugin: Extract<DiscoveredPlugin, { manifest: PluginManifest }>) {
       const target = folderOf(plugin.id);
       yield* removeFolder(target);
-      const source = path.join(plugin.rootDir, "skills");
-      const info = yield* fs
-        .lstat(source)
+      const source = yield* fs
+        .realPath(path.join(plugin.rootDir, "skills"))
         .pipe(Effect.catchReason("PlatformError", "NotFound", () => Effect.undefined));
-      if (info?.type !== "Directory") return undefined;
+      if (!source?.startsWith(`${plugin.rootDir}${path.sep}`)) return undefined;
+      if ((yield* fs.stat(source)).type !== "Directory") return undefined;
 
       // Claude loads commands, hooks and MCP servers too if it gets the plugin's own folder.
       const manifestDir = path.join(target, ".claude-plugin");

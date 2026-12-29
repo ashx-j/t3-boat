@@ -1,5 +1,6 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
@@ -100,6 +101,30 @@ it.layer(NodeServices.layer)("plugin skill folders", (it) => {
       assert.isFalse(yield* fs.exists(target));
       assert.isTrue(yield* fs.exists(source));
     }).pipe(Effect.provide(Layer.merge(PluginHooks.layer, testConfig))),
+  );
+
+  it.effect("copies a linked skills directory only when it resolves inside the plugin", () =>
+    Effect.gen(function* () {
+      if (yield* HostProcess.isWindows) return;
+      const { fs, path, source, plugin, skills, writeSkill } = yield* fixture;
+      const folders = yield* makePluginSkillFolders;
+      yield* writeSkill("notes", "Draft release notes");
+      const original = path.join(source, "shared");
+      yield* fs.rename(skills, original);
+      yield* fs.symlink(original, skills);
+      const prepared = yield* folders.prepare(plugin);
+      assert.isDefined(prepared);
+      assert.strictEqual(prepared.skills[0]?.folder, "notes");
+      assert.strictEqual((yield* fs.lstat(prepared.folder.skills)).type, "Directory");
+
+      const outside = source + "-other";
+      yield* fs.rename(original, outside);
+      yield* fs.remove(skills);
+      yield* fs.symlink(outside, skills);
+      assert.isUndefined(yield* folders.prepare(plugin));
+      assert.isFalse(yield* fs.exists(prepared.folder.plugin));
+      assert.isTrue(yield* fs.exists(outside));
+    }).pipe(Effect.provide(testConfig)),
   );
 
   it.effect("clears abandoned folders and removes partial or obsolete copies", () =>
