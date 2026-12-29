@@ -25,6 +25,7 @@ export const makePluginReplacements = Effect.fn("PluginReplacements.make")(funct
   const random = yield* SecureRandom.SecureRandom;
   const pluginsDir = path.resolve(stateDir, "plugins");
   const stagingRoot = path.join(stateDir, "plugin-staging");
+  const starting = path.join(stateDir, "plugin-starting");
   const unfinished = new Map<string, string>();
   // An unidentified journal could undo a later installation on the next restart.
   let inspectionError: PluginInstallError | undefined;
@@ -57,13 +58,16 @@ export const makePluginReplacements = Effect.fn("PluginReplacements.make")(funct
       Effect.asSome,
       Effect.catchReason("PlatformError", "NotFound", () => Effect.succeedNone),
     );
-  const readReplaced = (dir: string) =>
-    readJournalFile(dir, "replaced.json").pipe(
-      Effect.flatMap((raw) => Effect.transposeOption(Option.map(raw, decodeReplaced))),
-    );
+  const readReplaced = Effect.fn("PluginReplacements.readReplaced")(function* (dir: string) {
+    const saved = yield* readJournalFile(dir, "replaced.json");
+    const restored = Option.isNone(saved);
+    const raw = restored ? yield* readJournalFile(dir, "restored.json") : saved;
+    if (Option.isNone(raw)) return Option.none();
+    return Option.some({ ...(yield* decodeReplaced(raw.value)), restored });
+  });
 
   const rollBack = Effect.fn("PluginReplacements.rollBack")(
-    function* (dir: string, target: string) {
+    function* (dir: string, target: string, restored?: Set<PluginId>) {
       const previous = path.join(dir, "previous");
       if (yield* entryExists(previous)) {
         const failed = path.join(dir, "failed");
@@ -78,12 +82,23 @@ export const makePluginReplacements = Effect.fn("PluginReplacements.make")(funct
       const replaced = yield* readReplaced(dir);
       if (Option.isSome(replaced)) {
         const { pluginId, record } = replaced.value;
-        yield* writePlugin(pluginId, () => record);
+        if (!replaced.value.restored) yield* writePlugin(pluginId, () => record);
+        restored?.add(pluginId);
+        const directory = yield* fs
+          .lstat(starting)
+          .pipe(Effect.catchReason("PlatformError", "NotFound", () => Effect.undefined));
+        if (directory?.type === "Directory") {
+          // A retry after failed marker cleanup must not overwrite a later disable or crash.
+          if (!replaced.value.restored) {
+            yield* fs.rename(path.join(dir, "replaced.json"), path.join(dir, "restored.json"));
+          }
+          yield* fs.remove(path.join(starting, pluginId), { force: true });
+        }
       }
       yield* remove(dir);
       return Option.getOrUndefined(replaced)?.pluginId;
     },
-    (effect, dir, target) =>
+    (effect, dir, target, _restored?: Set<PluginId>) =>
       effect.pipe(
         Effect.onExit((exit) =>
           Effect.sync(() => {
@@ -127,7 +142,7 @@ export const makePluginReplacements = Effect.fn("PluginReplacements.make")(funct
     return Option.none();
   });
 
-  const recoverStaging = Effect.forEach(leftovers, (entry) => {
+  const recoverEntry = (entry: string, restored: Set<PluginId>) => {
     const dir = path.join(stagingRoot, entry);
     return Effect.gen(function* () {
       if ((yield* fs.lstat(dir)).type !== "Directory") return;
@@ -142,7 +157,7 @@ export const makePluginReplacements = Effect.fn("PluginReplacements.make")(funct
         });
         return;
       }
-      return yield* rollBack(dir, target.value);
+      yield* rollBack(dir, target.value, restored);
     }).pipe(
       Effect.catch((cause) => {
         if (cause._tag === "PlatformError") inspectionError = cannotInspect(cause);
@@ -151,7 +166,13 @@ export const makePluginReplacements = Effect.fn("PluginReplacements.make")(funct
         }).pipe(Effect.as(undefined));
       }),
     );
-  }).pipe(Effect.map((ids) => new Set(ids.filter((id) => id !== undefined))));
+  };
+
+  const recoverStaging = Effect.gen(function* () {
+    const restored = new Set<PluginId>();
+    for (const entry of leftovers) yield* recoverEntry(entry, restored);
+    return restored;
+  });
 
   const stage = Effect.fn("PluginReplacements.stage")(function* () {
     const dir = path.join(stagingRoot, yield* random.uuidV4().pipe(Effect.orDie));

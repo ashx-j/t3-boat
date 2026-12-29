@@ -23,10 +23,14 @@ export const makePluginStartup = Effect.fn("PluginStartup.make")(function* (
   const directory = path.join(stateDir, "plugin-starting");
   const marker = (id: PluginId) => path.join(directory, id);
 
+  const starting = new Set<PluginId>();
   const mark = (pluginId: PluginId) =>
     fs.makeDirectory(directory, { recursive: true }).pipe(
       Effect.andThen(fs.writeFileString(marker(pluginId), "", { flag: "wx" })),
-      Effect.as(true),
+      Effect.map(() => {
+        starting.add(pluginId);
+        return true;
+      }),
       Effect.catch((error) =>
         Effect.logWarning("could not mark a plugin as starting", {
           pluginId,
@@ -40,7 +44,11 @@ export const makePluginStartup = Effect.fn("PluginStartup.make")(function* (
     Effect.acquireUseRelease(
       mark(id),
       () => start,
-      (marked) => (marked ? unmark(id) : Effect.void),
+      (marked) => {
+        if (!marked) return Effect.void;
+        starting.delete(id);
+        return unmark(id);
+      },
     );
 
   const recoverStarting = Effect.fn("PluginStartup.recoverStarting")(
@@ -49,9 +57,7 @@ export const makePluginStartup = Effect.fn("PluginStartup.make")(function* (
       const crashed: Array<PluginId> = [];
       for (const id of yield* fs.readDirectory(directory)) {
         if (!isPluginId(id) || (yield* fs.lstat(marker(id))).type !== "File") continue;
-        // A later retry won't have the consumed rollback journal to identify the restored copy.
-        if (rolledBack.has(id)) yield* unmark(id);
-        else crashed.push(id);
+        if (!rolledBack.has(id)) crashed.push(id);
       }
       if (crashed.length === 0) return;
       yield* config.writeCrashes(crashed, STOPPED_WHILE_STARTING);
@@ -68,8 +74,8 @@ export const makePluginStartup = Effect.fn("PluginStartup.make")(function* (
 
   const recordCrash = (pluginId: PluginId, message: string) => {
     config.recordCrash(pluginId, message);
-    // The guard identified the culprit. Concurrent starts did not cause this exit.
-    NodeFS.rmSync(directory, { recursive: true, force: true });
+    // An earlier startup may still have unsaved crash markers in the same directory.
+    for (const id of starting) NodeFS.rmSync(marker(id), { force: true });
   };
 
   return { withStarting, recoverStarting, recordCrash };

@@ -6,6 +6,7 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
+import * as PlatformError from "effect/PlatformError";
 
 import * as ServerConfig from "../config.ts";
 import { makePluginReplacements } from "./pluginReplacements.ts";
@@ -122,23 +123,82 @@ it.layer(Layer.merge(NodeServices.layer, NodeCrypto.layerSecureRandom))("plugin 
     }).pipe(Effect.provide(testConfig)),
   );
 
-  it.effect("clears concurrent starts synchronously only after saving an attributed crash", () =>
+  it.effect("keeps the journal when a restored plugin's startup marker cannot be removed", () =>
+    Effect.gen(function* () {
+      const { fs, path, stateDir, directory, config, leaveMarks } = yield* fixture;
+      const journal = path.join(stateDir, "plugin-staging", "interrupted");
+      const record = { enabled: true, installed: "old" };
+      yield* fs.makeDirectory(path.join(journal, "previous"), { recursive: true });
+      yield* fs.writeFileString(path.join(journal, "target"), path.join(stateDir, "plugins", id));
+      yield* fs.writeFileString(
+        path.join(journal, "replaced.json"),
+        JSON.stringify({ pluginId: id, record }),
+      );
+      yield* leaveMarks(id);
+      const recover = Effect.gen(function* () {
+        const startup = yield* makePluginStartup(config);
+        const replacements = yield* makePluginReplacements(config.writePlugin);
+        yield* startup.recoverStarting(yield* replacements.recoverStaging);
+      });
+      yield* recover.pipe(
+        Effect.provideService(FileSystem.FileSystem, {
+          ...fs,
+          remove: (file, options) =>
+            file === path.join(directory, id)
+              ? Effect.fail(
+                  PlatformError.systemError({
+                    _tag: "PermissionDenied",
+                    module: "FileSystem",
+                    method: "remove",
+                  }),
+                )
+              : fs.remove(file, options),
+        }),
+      );
+      assert.deepStrictEqual((yield* config.reread(false)).plugins?.[id], record);
+      assert.isTrue(yield* fs.exists(journal));
+      yield* config.writeEnabled(id, false);
+      yield* recover;
+      assert.deepStrictEqual((yield* config.reread(false)).plugins?.[id], {
+        ...record,
+        enabled: false,
+      });
+      assert.isFalse(yield* fs.exists(journal));
+      assert.deepStrictEqual(yield* fs.readDirectory(directory), []);
+    }).pipe(Effect.provide(testConfig)),
+  );
+
+  it.effect("clears concurrent starts after saving a crash but keeps older unsaved markers", () =>
     Effect.gen(function* () {
       const { fs, file, directory, config, startup, leaveMarks } = yield* fixture;
-      yield* leaveMarks(id, "bystander");
-      yield* config.writeEnabled(PluginId.make("bystander"), true);
-      const blocked = `${file}.crash-${process.pid}.tmp`;
-      yield* fs.writeFileString(blocked, "");
-      assert.throws(() => startup.recordCrash(id, "thrown in a timer"));
-      assert.sameMembers(yield* fs.readDirectory(directory), [id, "bystander"]);
-      yield* fs.remove(blocked);
-      startup.recordCrash(id, "thrown in a timer");
-      assert.isFalse(yield* fs.exists(directory));
+      const bystander = PluginId.make("bystander");
+      yield* config.writeEnabled(bystander, true);
+      const valid = yield* fs.readFileString(file);
+      yield* fs.writeFileString(file, "{");
+      yield* leaveMarks("earlier");
       yield* startup.recoverStarting(new Set());
-      assert.deepStrictEqual((yield* config.reread(false)).plugins, {
-        example: { enabled: false, crashed: "thrown in a timer" },
-        bystander: { enabled: true },
-      });
+      yield* fs.writeFileString(file, valid);
+
+      yield* startup.withStarting(
+        id,
+        startup.withStarting(
+          bystander,
+          Effect.gen(function* () {
+            const blocked = `${file}.crash-${process.pid}.tmp`;
+            yield* fs.writeFileString(blocked, "");
+            assert.throws(() => startup.recordCrash(id, "thrown in a timer"));
+            assert.sameMembers(yield* fs.readDirectory(directory), [id, "bystander", "earlier"]);
+            yield* fs.remove(blocked);
+            startup.recordCrash(id, "thrown in a timer");
+            assert.deepStrictEqual(yield* fs.readDirectory(directory), ["earlier"]);
+          }),
+        ),
+      );
+      yield* startup.recoverStarting(new Set());
+      const plugins = (yield* config.reread(false)).plugins;
+      assert.deepStrictEqual(plugins?.[id], { enabled: false, crashed: "thrown in a timer" });
+      assert.isTrue(plugins?.bystander?.enabled);
+      assert.isFalse(plugins?.earlier?.enabled);
     }).pipe(Effect.provide(testConfig)),
   );
 });
