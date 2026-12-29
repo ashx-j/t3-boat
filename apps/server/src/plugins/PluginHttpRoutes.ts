@@ -26,6 +26,8 @@ const METHODS = ["GET", "POST", "PUT", "DELETE"] as const;
 type PluginHttpMethod = (typeof METHODS)[number];
 const WITHHELD_HEADERS = new Set(["authorization", "cookie", "dpop"]);
 
+const FRAMING_HEADERS = new Set(["content-length", "transfer-encoding", "trailer"]);
+
 const isMethod = Schema.is(Schema.Literals(METHODS));
 // Plugins are untyped JavaScript, so their responses are checked before they reach the socket.
 const decodePluginResponse = Schema.decodeUnknownSync(
@@ -159,10 +161,9 @@ const make = () => {
       } = yield* Effect.try({
         try: () => {
           const decoded = decodePluginResponse(response);
-          const headers = Object.entries(decoded.headers ?? {}).filter(([name]) => {
-            const key = name.toLowerCase();
-            return key !== "content-length" && key !== "transfer-encoding";
-          });
+          const headers = Object.entries(decoded.headers ?? {}).filter(
+            ([name]) => !FRAMING_HEADERS.has(name.toLowerCase()),
+          );
           for (const [name, value] of headers) {
             NodeHttp.validateHeaderName(name);
             NodeHttp.validateHeaderValue(name, value);

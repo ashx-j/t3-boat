@@ -150,7 +150,7 @@ it.layer(layerAuth)("plugin HTTP routes", (it) => {
     Effect.gen(function* () {
       const { activation, http, httpRoutes } = yield* setup;
       http.route("GET", "/data", () => ({
-        headers: { "Transfer-Encoding": "chunked", "Content-Length": "1" },
+        headers: { "Transfer-Encoding": "chunked", "Content-Length": "1", Trailer: "Digest" },
         body: "hello",
       }));
       markStarted(activation);
@@ -159,6 +159,7 @@ it.layer(layerAuth)("plugin HTTP routes", (it) => {
         request: { method: "GET", path: "/data", headers: {}, query: {}, body: "" },
       });
       assert.isUndefined(response.headers["transfer-encoding"]);
+      assert.isUndefined(response.headers.trailer);
       assert.strictEqual(response.headers["content-length"], "5");
     }),
   );
