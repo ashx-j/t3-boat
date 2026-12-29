@@ -269,7 +269,7 @@ export function createThreadSendAtoms<E>(input: {
       const copy = get(copyAtom(environmentId))?.copy;
       const projectId = send?.projectId ?? copy?.projectId;
       if (sourceId === null || projectId === undefined) return null;
-      return (
+      const project =
         get(input.snapshotAtom(sourceId))?.projects.find(({ id }) => id === projectId) ??
         (copy && !copy.archivedAt
           ? projectOfCopy(copy)
@@ -281,8 +281,11 @@ export function createThreadSendAtoms<E>(input: {
                 savedAt: send.createdAt,
                 ...(send.source && { source: send.source }),
               })
-            : null)
-      );
+            : null);
+      // Until the VM connects, its scratch workspace root is unknown.
+      return project && (send?.source ?? copy?.source) === "empty"
+        ? { ...project, isScratch: true as const }
+        : project;
     }).pipe(Atom.withEquality(sameData)),
   );
 

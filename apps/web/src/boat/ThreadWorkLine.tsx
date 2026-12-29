@@ -21,7 +21,7 @@ import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import * as Schema from "effect/Schema";
 import * as Atom from "effect/reactivity/Atom";
 import { msg, T, useGT, useMessages } from "gt-react";
-import { CheckIcon, CopyIcon, GitBranchIcon } from "lucide-react";
+import { CheckIcon, CopyIcon, FileIcon, GitBranchIcon } from "lucide-react";
 import { useRef, useState } from "react";
 
 import { ThreadStatusLine } from "../components/chat/ThreadStatusLine";
@@ -95,7 +95,7 @@ type Attempt =
   | { readonly state: "pending" }
   | { readonly state: "failed"; readonly error: unknown };
 
-/** One line about a cloud thread's work that GitHub lacks. Null when there is none. */
+/** One line about work kept on a cloud machine. Null when there is none. */
 export function useThreadWorkLine(ref: ScopedThreadRef | null) {
   const copy = useAtomValue(ref === null ? NO_COPY_ATOM : shownWorkAtom(ref));
   const action = copy && threadWorkAction(copy);
@@ -122,19 +122,27 @@ function ThreadWorkLine(props: {
   const canWake = action === "wake" && sleep?.power !== "failed" && !(sleep && isWaking(sleep));
   const hasDetails = namedLeftOut(work).some(({ paths }) => paths.length > 0);
   const amount = threadWorkAmount(work, m);
-  const label =
-    action === "lost"
-      ? amount === null
+  const noProject = copy.source === "empty";
+  let label;
+  if (noProject && amount === null) {
+    label = gt`T3 Code cannot tell what is only on the cloud machine.`;
+  } else if (action === "lost") {
+    label =
+      amount === null
         ? gt`The cloud machine may have had work that is not on GitHub`
-        : gt`Was only on the cloud machine: ${{ amount }}`
-      : action === "branch" && branch !== null && hasAllWork(branch, copy)
-        ? gt`In your branch ${{ branch: branch.branch }}`
-        : amount === null
-          ? gt`The cloud machine may have work that is not on GitHub`
-          : gt`Not on GitHub: ${{ amount }}`;
+        : gt`Was only on the cloud machine: ${{ amount }}`;
+  } else if (action === "branch" && branch !== null && hasAllWork(branch, copy)) {
+    label = gt`In your branch ${{ branch: branch.branch }}`;
+  } else if (amount === null) {
+    label = gt`The cloud machine may have work that is not on GitHub`;
+  } else {
+    label = noProject
+      ? gt`Only on the cloud machine: ${{ amount }}`
+      : gt`Not on GitHub: ${{ amount }}`;
+  }
   return (
     <ThreadStatusLine
-      icon={<GitBranchIcon />}
+      icon={noProject ? <FileIcon /> : <GitBranchIcon />}
       label={label}
       action={
         action === "branch" ? (
@@ -144,7 +152,12 @@ function ThreadWorkLine(props: {
             <PopoverTrigger render={<InlineButton />}>
               <T>Details</T>
             </PopoverTrigger>
-            <PopoverPopup align="end" side="top" width="md" aria-label={gt`Work not on GitHub`}>
+            <PopoverPopup
+              align="end"
+              side="top"
+              width="md"
+              aria-label={noProject ? gt`Only on the cloud machine` : gt`Work not on GitHub`}
+            >
               <div className="flex flex-col gap-3">
                 <LeftOut copy={copy} work={work} />
                 {canWake ? (

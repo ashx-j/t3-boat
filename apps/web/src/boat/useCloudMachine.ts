@@ -19,12 +19,13 @@ export function useCloudMachine({
 }): ReadonlyArray<EnvironmentOption> {
   const gt = useGT();
   if (!project || (!draft && !project.threadMachine)) return machines;
+  const cloudId = draft
+    ? (draft.cloud?.environmentId ?? cloudDraftEnvironmentId(draft.threadId, project.id))
+    : environmentId;
   return [
-    ...machines,
+    ...machines.filter((machine) => machine.environmentId !== cloudId),
     {
-      environmentId: draft
-        ? (draft.cloud?.environmentId ?? cloudDraftEnvironmentId(draft.threadId, project.id))
-        : environmentId,
+      environmentId: cloudId,
       projectId: project.id,
       label: gt`Cloud`,
       isPrimary: false,
