@@ -1,0 +1,301 @@
+export const commonScript = String.raw`
+set -eu
+exec </dev/null
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY
+export GIT_TERMINAL_PROMPT=0 GCM_INTERACTIVE=never GIT_LFS_SKIP_SMUDGE=1 GIT_LFS_SKIP_PUSH=1
+export GIT_NO_LAZY_FETCH=1 GIT_OPTIONAL_LOCKS=0 GIT_ASK_YESNO=false LC_ALL=C.UTF-8
+export GIT_AUTHOR_NAME='T3 Code' GIT_AUTHOR_EMAIL=t3code@localhost GIT_COMMITTER_NAME='T3 Code' GIT_COMMITTER_EMAIL=t3code@localhost
+export GIT_AUTHOR_DATE='1000000000 +0000' GIT_COMMITTER_DATE='1000000000 +0000'
+
+if command -v cygpath >/dev/null 2>&1; then
+  export MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*'
+fi
+printf '\nT3B:started!\n'
+tmp=
+partial=
+cleanup() {
+  code=$?
+  trap - EXIT
+  if [ -n "$partial" ]; then rm -rf "$partial"; fi
+  if [ -n "$tmp" ]; then rm -rf "$tmp"; fi
+  printf '\nT3B:end:%s!\n' "$code"
+}
+trap cleanup EXIT
+trap 'exit 130' HUP INT TERM
+space() { df -Pk "$1" | awk 'END {printf "%.0f\n",$4 * 1024}'; }
+best=0
+for disk in "$HOME" /var/tmp; do
+  [ -d "$disk" ] && [ -w "$disk" ] || continue
+  if [ "$disk" != "$HOME" ] && command -v cygpath >/dev/null 2>&1; then continue; fi
+  if [ -f /proc/mounts ]; then
+    case "$(stat -f -c %T "$disk" 2>/dev/null || :)" in tmpfs|ramfs) continue ;; esac
+  fi
+  available=$(space "$disk")
+  if [ "$available" -gt "$best" ]; then best=$available; target=$disk; fi
+done
+[ "$best" -gt 1048576 ] || { echo 'T3B:refused:no-space!'; exit 1; }
+tmp=$(mktemp -d "$target/t3b-XXXXXX")
+if command -v cygpath >/dev/null 2>&1; then native=$(cygpath -m "$tmp"); tmp=$native; fi
+g=$tmp/g
+git init -q --bare --object-format=sha1 --template= "$g"
+mkdir -p "$g/info" "$g/objects/info"
+vm() { GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null git --git-dir="$g" "$@"; }
+cat >>"$g/config" <<'CONFIG'
+[core]
+  hooksPath = /dev/null
+  longpaths = true
+  autocrlf = false
+  bigFileThreshold = 32m
+[transfer]
+  fsckObjects = true
+[fetch]
+  fsckObjects = true
+  recurseSubmodules = false
+  unpackLimit = 1
+[submodule]
+  recurse = false
+[http]
+  followRedirects = false
+  lowSpeedLimit = 1
+  lowSpeedTime = 60
+[pack]
+  window = 0
+  compression = 1
+CONFIG
+borrow() {
+  [ "$(git rev-parse --show-object-format)" = sha1 ] || refuse object-format
+  if git config --get-regexp '^(remote\..*\.promisor|extensions\.partialclone)$' >/dev/null; then
+    # Older Git ignores GIT_NO_LAZY_FETCH.
+    git --no-lazy-fetch version >/dev/null 2>&1 || refuse partial-clone
+  fi
+  git rev-parse --path-format=absolute --git-path objects >"$g/objects/info/alternates"
+}
+missing='^fatal: (unable to read [0-9a-f]{40}|bad (tree |blob |commit )?object|missing (blob|tree|commit)|did not receive expected object)'
+deadline=0
+again() {
+  if [ "$deadline" = 0 ]; then deadline=$(($(date +%s) + 600)); fi
+  until "$@" 2>"$tmp/network"; do
+    if grep -Eq "$missing" "$tmp/network"; then return 1; fi
+    if grep -Eiq 'remote rejected|unpacker error|exceeds maximum|HTTP 413|error: 413' "$tmp/network"; then return 1; fi
+    grep -Eiq 'not found|HTTP (408|429|5..)|error: (408|429|5..)|curl [0-9]|connect|resolve host|timed out|unexpected disconnect|hung up|early EOF' "$tmp/network" || return 1
+    [ "$(date +%s)" -lt "$deadline" ] || { echo 'T3B:network!'; exit 1; }
+    sleep 3
+  done
+}
+`;
+
+export const sendScript = String.raw`
+push() {
+  again vm -c http.lowSpeedTime=120 push --no-recurse-submodules -q --force "$@" && return
+  [ -n "$max" ] || return 1
+  if grep -Eiq 'exceeds maximum|HTTP 413|error: 413' "$tmp/network"; then
+    ceiling=$(sed -nE 's/.*exceeds maximum allowed size \(([0-9]{1,16}) bytes\).*/\1/p' "$tmp/network")
+    case "$ceiling" in ''|*[!0-9]*) ;; *) max=$ceiling ;; esac
+    refuse too-large "bytes=$bytes" "maxBytes=$max"
+  fi
+  if grep -Eq "$missing" "$tmp/network"; then refuse missing-object; fi
+  refuse rejected
+}
+refuse() {
+  echo "T3B:refused:$1!" >&2
+  if [ "$T3B_MODE" = send ]; then
+    unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY
+    max=
+    id=$({
+      echo "refused=$1"
+      if [ "$1" = unreadable ] && [ -f "$tmp/err" ]; then
+        sed -n "s/^error: open(\"\(.*\)\"): .*/path=\1/p; s/^warning: could not open directory '\(.*\)': .*/path=\1/p" "$tmp/err"
+      fi
+      shift
+      for line in "$@"; do echo "$line"; done
+    } | vm hash-object -w --stdin)
+    push "$T3B_URL" "$id:refs/t3b/answer"
+  fi
+  exit 1
+}
+branch= start= prefix=
+files=$T3B_FILES
+if git rev-parse --git-dir >/dev/null 2>&1; then
+  kind=repo
+  prefix=$GIT_PREFIX
+  borrow
+  shallow=$(git rev-parse --path-format=absolute --git-path shallow)
+  [ ! -f "$shallow" ] || cp "$shallow" "$g/shallow"
+  branch=$(git symbolic-ref -q HEAD | sed 's|^refs/heads/||')
+  if [ -n "$T3B_BASE" ] && [ "$T3B_BASE" != "$branch" ]; then
+    branch=$T3B_BASE
+    ref=refs/heads/$branch
+    git check-ref-format "$ref" || refuse base
+    start=$(git rev-parse --verify "$ref") || refuse base
+    work=$(git for-each-ref --format='%(refname) %(worktreepath)' "$ref" |
+      awk -v ref="$ref" '$1==ref {print substr($0,length(ref)+2)}')
+    if [ -d "$work" ]; then cd "$work"; else files=0; fi
+  else
+    start=$(git rev-parse --verify -q HEAD || :)
+    [ -n "$start" ] || [ "$files" = 1 ] || refuse no-commit
+  fi
+else
+  kind=folder
+  [ -z "$T3B_BASE" ] || refuse base
+  files=1
+  export GIT_DIR="$g" GIT_WORK_TREE="$(pwd -W 2>/dev/null || pwd)"
+  git config core.bare false
+  printf '%s/\n' node_modules .ssh .aws .gnupg .kube >"$g/info/exclude"
+fi
+root=$(pwd -P)
+case "$(pwd -W 2>/dev/null || pwd -P)" in /|[a-zA-Z]:/) refuse root ;; esac
+[ "$(cd .. && pwd -P)" != "$root" ] || refuse root
+[ "$root" != "$(cd "$HOME" && pwd -P)" ] || refuse home
+case "$(cd "$tmp" && pwd -P)/" in "$root/"*) refuse root ;; esac
+head=$start
+: >"$tmp/stayed"
+if [ "$files" = 1 ]; then
+  source_git() {
+    git -c core.fsmonitor=false -c core.longpaths=true -c core.splitIndex=false -c core.looseCompression=0 \
+      -c lfs.storage="$tmp/lfs" -c core.safecrlf=false -c core.quotePath=false -c core.hooksPath=/dev/null "$@"
+  }
+  inspect() {
+    source_git "$@" 2>"$tmp/err" || refuse unreadable
+    if grep -q '^warning: could not open directory' "$tmp/err"; then refuse unreadable; fi
+  }
+  [ ! -f "$(git rev-parse --git-path MERGE_HEAD)" ] && [ -z "$(source_git ls-files -u)" ] || refuse conflicts
+  inspect status --porcelain=v2 --no-renames -uall --ignored=matching --ignore-submodules=none >"$tmp/changes"
+  sed -E 's/^1 [^ ]+ S[^ ]+ ([^ ]+ ){5}/S /; s/^1 ([^ ]+ ){7}/1 /' "$tmp/changes" >"$tmp/status"
+  if grep -q '^.."' "$tmp/status"; then refuse invalid-name; fi
+  if [ "$(git config --type=bool core.ignorecase || :)" = true ]; then
+    source_git ls-files >"$tmp/index-files"
+    awk '{k=tolower($0); n[k]++; p[k]=p[k] "case=" $0 "\n"}
+      END {for(k in n) if(n[k]>1) printf "%s",p[k]}' "$tmp/index-files" >"$tmp/stayed"
+  fi
+  awk -v kind="$kind" -v report="$tmp/stayed" '
+    {file=substr($0,3); p=tolower(file)}
+    /^! / {print "ignored=" file >>report; next}
+    /^S / || /\/$/ {print "nested=" file >>report; next}
+    p ~ /(^|\/)\.env(\.[^/]*)?(\/|$)/ ||
+    kind=="folder" && p ~ /(^|\/)(node_modules|\.ssh|\.aws|\.gnupg|\.kube|\.docker\/config\.json|\.npmrc|\.netrc|_netrc|\.git-credentials|[^/]*\.(pem|key|p12|pfx)|id_(rsa|dsa|ecdsa|ed25519|ed448|xmss)[^/]*)(\/|$)/ {print "secret=" file >>report; next}
+    {print file}
+  ' "$tmp/status" >"$tmp/paths"
+  source_git check-attr --stdin filter <"$tmp/paths" | sed -n 's/^\(.*\): filter: lfs$/lfs=\1/p' >>"$tmp/stayed"
+  # Deleted paths cost no space. Git checks readability when adding the files.
+  sed 's|^|./|' "$tmp/paths" | tr '\n' '\0' | xargs -0 ls -ldn >"$tmp/stat" 2>/dev/null || :
+  need=$(awk '{n+=$5+4096} END {printf "%.0f",n}' "$tmp/stat")
+  [ "$need" -lt "$(space "$tmp")" ] || refuse no-space
+  own=$(git rev-parse --git-path index)
+  export GIT_INDEX_FILE="$tmp/index" GIT_OBJECT_DIRECTORY="$g/objects"
+  if [ -f "$own" ]; then
+    cp "$own" "$tmp/index"
+    # Keep Git from trusting timestamps that were still ambiguous in the original index.
+    touch -r "$own" -d '-1 second' "$tmp/index" 2>/dev/null ||
+      touch -t "$(date -r "$own" -v-1S +%Y%m%d%H%M.%S)" "$tmp/index"
+  fi
+  if [ "$kind" = folder ]; then
+    inspect update-index --add --stdin <"$tmp/paths"
+  else
+    {
+      printf ':(top,glob,icase)**/%s\n' '.env' '.env.*' '.env/**' '.env.*/**'
+      sed -n 's/^S /:(top,literal)/p' "$tmp/status"
+    } >"$tmp/restore"
+    {
+      echo :/
+      sed -n 's/^:(top,glob/:(top,exclude,glob/p' "$tmp/restore"
+      sed -nE 's/^(nested|case)=/:(top,exclude,literal)/p' "$tmp/stayed"
+    } >"$tmp/spec"
+    sparse=
+    if git add -h 2>&1 | grep -q sparse; then sparse=--sparse; fi
+    inspect add --all $sparse --pathspec-from-file="$tmp/spec"
+    base=$start
+    [ -n "$base" ] || base=$(source_git mktree </dev/null)
+    source_git reset -q "$base" --pathspec-from-file="$tmp/restore"
+  fi
+  tree=$(source_git write-tree)
+  if [ -z "$start" ]; then
+    start=$(source_git commit-tree "$tree" -m 'Project files')
+    head=$start
+  elif [ "$tree" != "$(git rev-parse "$start^{tree}")" ]; then
+    head=$(source_git commit-tree "$tree" -p "$start" -m 'Uncommitted changes')
+  fi
+fi
+bytes=$(GIT_OBJECT_DIRECTORY="$g/objects" git rev-list --disk-usage --objects "$head" --not --remotes) || refuse missing-object
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY
+if [ "$T3B_MODE" = count ]; then
+  vm ls-tree -rl "$head" >"$tmp/tree"
+  awk '$2=="blob" {n++; bytes+=$4} END {printf "\nT3B:count:%d:%.0f!\n",n,bytes}' "$tmp/tree"
+  exit 0
+fi
+vm update-ref refs/t3b/start "$start"
+vm update-ref refs/t3b/head "$head"
+{
+  printf 'kind=%s\nbranch=%s\nstart=%s\nhead=%s\nprefix=%s\n' "$kind" "$branch" "$start" "$head" "$prefix"
+  cat "$tmp/stayed"
+} >"$tmp/report"
+vm update-ref refs/t3b/report "$(vm hash-object -w "$tmp/report")"
+vm update-ref refs/t3b/answer "$(echo done | vm hash-object -w --stdin)"
+limit() {
+  vm ls-remote --exit-code "$T3B_URL/limit" 'refs/t3b-limit/*' >"$tmp/limit"
+}
+again limit
+max=$(sed -n 's/^[0-9a-f]*[[:space:]]refs\/t3b-limit\/\([0-9][0-9]*\)$/\1/p' "$tmp/limit")
+case "$max" in ''|*[!0-9]*|?????????????????*) refuse invalid-limit ;; esac
+[ "$bytes" -le "$max" ] || refuse too-large "bytes=$bytes" "maxBytes=$max"
+push "$T3B_URL" refs/t3b/start
+push "$T3B_URL" refs/t3b/head
+if [ -f "$g/shallow" ]; then
+  push "$T3B_URL" refs/t3b/answer
+  push "$T3B_URL" refs/t3b/report
+else
+  push --atomic "$T3B_URL" refs/t3b/answer refs/t3b/report
+fi
+`;
+
+export const takeScript = String.raw`
+refuse() { echo "T3B:refused:$1!"; exit 1; }
+if [ "$T3B_MODE" = branch ]; then
+  borrow
+  ref="refs/heads/$T3B_NAME"
+  git check-ref-format "$ref" || refuse invalid-name
+  git for-each-ref --format='create refs/have/%(objectname) %(objectname)' refs/heads refs/remotes |
+    sort -u | vm update-ref --stdin
+fi
+again vm fetch -q --no-tags --no-recurse-submodules --no-auto-gc "$T3B_URL" +refs/t3b/result:refs/t3b/result
+[ "$(vm cat-file -t refs/t3b/result)" = commit ] || refuse invalid-result
+# Stop the producer at the ceiling. EOF before the final marker also fails the check.
+within() {
+  awk -v field="$1" '
+    $0=="complete" {ok=1; next}
+    NR>200000 {exit 1}
+    {bytes+=$field}
+    bytes>1073741824 {exit 1}
+    END {if(!ok) exit 1}'
+}
+# Count everything received, even unreachable objects, without counting the local checkout.
+alternates=$g/objects/info/alternates
+if [ -f "$alternates" ]; then mv "$alternates" "$tmp/local"; fi
+{ vm cat-file --batch-all-objects --batch-check='%(objectsize)' && echo complete; } | within 1 || refuse too-large
+if [ -f "$tmp/local" ]; then mv "$tmp/local" "$alternates"; fi
+# A tree may repeat the same blob or subtree under many names.
+{ vm ls-tree -rtl refs/t3b/result && echo complete; } | within 4 || refuse too-large
+if [ "$T3B_MODE" = branch ]; then
+  if git show-ref --verify --quiet "$ref"; then
+    [ "$(git rev-parse "$ref")" = "$(vm rev-parse refs/t3b/result)" ] || refuse branch-exists
+  else
+    git worktree list --porcelain >"$tmp/branches"
+    if grep -Fxiq "branch $ref" "$tmp/branches"; then refuse branch-exists; fi
+    git -c core.hooksPath=/dev/null -c fetch.fsckObjects=true fetch -q --no-tags --no-recurse-submodules --no-write-fetch-head --no-auto-gc "$g" refs/t3b/result
+    printf 'create %s %s\n' "$ref" "$(vm rev-parse refs/t3b/result)" |
+      git -c core.hooksPath=/dev/null update-ref --create-reflog -m 'cloud thread' --stdin || refuse branch-exists
+  fi
+else
+  parent=$(cd .. && { pwd -W 2>/dev/null || pwd -P; })
+  folder=$parent/$T3B_NAME
+  mkdir "$folder" || refuse folder-exists
+  partial=$folder
+  if [ "$(vm config --type=bool core.ignorecase || :)" = true ]; then
+    vm ls-tree -r --name-only refs/t3b/result >"$tmp/names"
+    awk '{if (seen[tolower($0)]++) exit 1}' "$tmp/names" || refuse same-name
+  fi
+  vm --work-tree="$folder" read-tree refs/t3b/result
+  vm --work-tree="$folder" checkout-index --all || refuse invalid-name
+  partial=
+fi
+echo 'T3B:taken!'
+`;
