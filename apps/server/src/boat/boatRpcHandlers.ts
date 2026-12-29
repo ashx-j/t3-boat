@@ -1,6 +1,7 @@
 import {
   AuthFilesystemReadScope,
   AuthSettingsWriteScope,
+  AuthSourceControlWriteScope,
   type AuthEnvironmentScope,
 } from "@t3tools/contracts/auth";
 import type { AuthSessionId } from "@t3tools/contracts/baseSchemas";
@@ -17,6 +18,7 @@ import * as BoatTemplateVm from "./BoatTemplateVm.ts";
 import * as BoatThreadBranches from "./BoatThreadBranches.ts";
 import * as BoatThreadCopies from "./BoatThreadCopies.ts";
 import * as BoatThreadDeletes from "./BoatThreadDeletes.ts";
+import * as BoatThreadResults from "./BoatThreadResults.ts";
 import * as BoatThreadSends from "./BoatThreadSends.ts";
 import * as BoatThreadVms from "./BoatThreadVms.ts";
 import * as LocalWork from "./LocalWork.ts";
@@ -34,6 +36,7 @@ export const makeBoatRpcLayer = Effect.gen(function* () {
   const vms = yield* BoatThreadVms.BoatThreadVms;
   const sends = yield* BoatThreadSends.BoatThreadSends;
   const copies = yield* BoatThreadCopies.BoatThreadCopies;
+  const results = yield* BoatThreadResults.BoatThreadResults;
   const branches = yield* BoatThreadBranches.BoatThreadBranches;
   const deletes = yield* BoatThreadDeletes.BoatThreadDeletes;
   const moves = yield* ThreadVmImport.ThreadVmImport;
@@ -108,6 +111,9 @@ export const makeBoatRpcLayer = Effect.gen(function* () {
               }),
           ),
         ),
+      [BOAT_WS_METHODS.getThreadWork]: (input) =>
+        results.get(input, scopes.includes(AuthSourceControlWriteScope)),
+      [BOAT_WS_METHODS.serveThreadWork]: (input) => results.serve(input),
       [BOAT_WS_METHODS.createThreadBranch]: (input) => branches.create(input),
     });
 });

@@ -279,10 +279,16 @@ export const checkTransfer = Effect.fn("checkBoat.transfer")(function* ({
   const pushes = receiver.pushes();
   const branchResult = yield* perform(repo, { ...remote, mode: "branch", name: branch });
   yield* check(
-    branchResult.status === "taken" &&
+    branchResult.status === "branch" &&
+      branchResult.created &&
       (yield* git(repo, "rev-parse", branch)) === (yield* git(vm, "rev-parse", "refs/t3b/head")) &&
       receiver.pushes() === pushes,
     "Branch did not arrive or sent data back",
+  );
+  const again = yield* perform(repo, { ...remote, mode: "branch", name: branch });
+  yield* check(
+    again.status === "branch" && again.index === 1 && !again.created,
+    "The same work made a second branch",
   );
   const linked = path.join(root, "other checkout");
   yield* git(repo, "worktree", "add", "-qb", fixture.linked.branch, linked, "HEAD");

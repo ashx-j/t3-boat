@@ -11,6 +11,7 @@ import * as BoatThreadBranches from "./BoatThreadBranches.ts";
 import * as BoatThreadCopies from "./BoatThreadCopies.ts";
 import * as BoatThreadCopyRelay from "./BoatThreadCopyRelay.ts";
 import * as BoatThreadDeletes from "./BoatThreadDeletes.ts";
+import * as BoatThreadResults from "./BoatThreadResults.ts";
 import * as BoatThreadSends from "./BoatThreadSends.ts";
 import * as BoatThreadVmLinks from "./BoatThreadVmLinks.ts";
 import * as BoatThreadVms from "./BoatThreadVms.ts";
@@ -44,6 +45,7 @@ export const layer = Layer.mergeAll(
   BoatThreadCopyRelay.layer,
   BoatThreadVmLinks.layer,
   BoatThreadBranches.layer,
+  BoatThreadResults.layer,
   ThreadVmImport.layer.pipe(Layer.provide(RuntimeLayer.layerEventSink)),
   ThreadVmLosses.layer.pipe(Layer.provide(ProjectionStore.layer)),
 ).pipe(

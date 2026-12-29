@@ -2,8 +2,10 @@ import { type EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   BoatCreateThreadBranchResult,
   BoatThreadBranchError,
+  type BoatThreadSource,
 } from "@t3tools/contracts/boat/threadBranch";
 import type { BoatThreadCopy, BoatThreadWork } from "@t3tools/contracts/boat/threadCopy";
+import { BoatThreadVmError } from "@t3tools/contracts/boat/threadVm";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import * as Schema from "effect/Schema";
 import * as Atom from "effect/reactivity/Atom";
@@ -12,13 +14,16 @@ import { mSource, msg, part, plural, type M } from "gt-i18n";
 import { parseScopedThreadKey, scopedThreadKey } from "../environment/scoped.ts";
 import { thrownErrorMessage } from "../errors/index.ts";
 import type { EnvironmentProject } from "../state/shell.ts";
+import type { MachineSleep } from "../connection/model.ts";
 import { isCheckoutOf } from "./cloudDraft.ts";
 import type { CloudThreadCopy, OpenThreadCopy } from "./threadCopies.ts";
+import { threadVmErrorText } from "./threadSends.ts";
 
 type LeftOut = BoatThreadWork["leftOut"][number];
 type NamedLeftOut = LeftOut & { readonly reason: Exclude<LeftOut["reason"], "ignored"> };
 
 const isBranchError = Schema.is(BoatThreadBranchError);
+const isVmError = Schema.is(BoatThreadVmError);
 
 /** What stays on the VM apart from ignored files, which almost every VM has. */
 export const namedLeftOut = ({ leftOut }: BoatThreadWork): ReadonlyArray<NamedLeftOut> =>
@@ -30,18 +35,77 @@ export function ignoredFilesText({ leftOut }: BoatThreadWork, resolve: M = mSour
   return paths.length === 0 ? null : resolve(msg`Ignored by Git: ${{ paths: paths.join(", ") }}`);
 }
 
+/** A cloud thread, the project it came from, and the machine that can fetch from its VM. */
+export interface ThreadWorkSource extends BoatThreadSource {
+  readonly starterId: EnvironmentId;
+  readonly repository: string;
+}
+
+/** What to tell of a thread's work while no copy tells it. */
+export interface LiveThreadWork extends ScopedThreadRef {
+  readonly repository: string;
+  readonly source: BoatThreadSource["source"];
+  readonly disk: "kept";
+  readonly savedAt: null;
+  readonly endedAt: string | null;
+  /** Null when only the VM can tell, and it sleeps. */
+  readonly work: BoatThreadWork | null;
+}
+
+export type ShownThreadWork = BoatThreadCopy | LiveThreadWork;
+
 /**
  * What the user can do about work that GitHub lacks: get it as a branch, wake the only machine that
  * has it, or nothing, because it is lost.
  */
 export type ThreadWorkAction = "branch" | "wake" | "lost";
 
-export function threadWorkAction({ disk, work }: BoatThreadCopy): ThreadWorkAction | null {
+export function threadWorkAction(
+  { disk, work }: Pick<ShownThreadWork, "disk" | "work">,
+  canFetch = false,
+): ThreadWorkAction | null {
+  if (work === null) return canFetch ? "branch" : null;
   if (work.state === "none" && namedLeftOut(work).length === 0) return null;
   if (work.savedAt !== null) return "branch";
   if (work.state === "none") return disk === "kept" ? "wake" : "lost";
   if (disk !== "kept") return "lost";
-  return work.state === "saved" || work.state === "coming" ? "branch" : "wake";
+  return canFetch || work.state === "saved" || work.state === "coming" ? "branch" : "wake";
+}
+
+/** Whether the VM can hand over a branch. Waking a failed one can lose its work. */
+export const canFetchWork = (
+  { disk, work }: ShownThreadWork,
+  power: MachineSleep["power"] | null,
+) => disk === "kept" && power !== "failed" && power !== "gone" && work?.state !== "none";
+
+/** What the VM says of the thread's work, or that it may have some. Null when there is none. */
+export function liveThreadWork(input: {
+  readonly source: ThreadWorkSource;
+  readonly copy: BoatThreadCopy | null;
+  /** Whether this client saw the thread after the copy was made. */
+  readonly isOutdated: boolean;
+  readonly isConnected: boolean;
+  readonly isAsleep: boolean;
+  /** What the running VM answered. */
+  readonly answer: Pick<LiveThreadWork, "endedAt" | "work"> | null;
+}): LiveThreadWork | null {
+  const { answer, copy, isAsleep, isConnected, isOutdated } = input;
+  const { environmentId, threadId, repository, source } = input.source;
+  const live = {
+    environmentId,
+    threadId,
+    repository,
+    source,
+    disk: "kept",
+    savedAt: null,
+  } as const;
+  if (isConnected) {
+    return answer !== null && threadWorkAction({ ...live, ...answer }) !== null
+      ? { ...live, ...answer }
+      : null;
+  }
+  // A copy that is up to date says so itself when there is nothing.
+  return isAsleep && (copy === null || isOutdated) ? { ...live, endedAt: null, work: null } : null;
 }
 
 /**
@@ -113,13 +177,14 @@ export const workKey = (endedAt: string | null, work: BoatThreadWork) =>
 /** Whether the branch has all the work that a copy tells of. */
 export function hasAllWork(
   branch: ThreadBranch,
-  { endedAt, savedAt, work }: BoatThreadCopy,
+  { endedAt, savedAt, work }: ShownThreadWork,
 ): boolean {
+  if (work === null) return false;
   const isSaved = work.state === "saved";
   // Otherwise `work.savedAt` is the time of an earlier version.
   const workFrom = (isSaved ? work.savedAt : null) ?? savedAt;
   return (
-    Date.parse(branch.savedAt) >= Date.parse(workFrom) ||
+    (workFrom !== null && Date.parse(branch.savedAt) >= Date.parse(workFrom)) ||
     (isSaved && endedAt !== null && branch.workKey === workKey(endedAt, work))
   );
 }
@@ -184,6 +249,29 @@ export function threadWorkTargets(
     )
     .sort((a, b) => newest(b) - newest(a) || rank(a) - rank(b))
     .map(({ hostId, project }) => ({ hostId, project }));
+}
+
+/** Every connected checkout of the repository, first the project that the thread was sent from. */
+export function resultTargets(
+  source: ThreadWorkSource,
+  projects: ReadonlyArray<EnvironmentProject>,
+  connected: ReadonlySet<EnvironmentId>,
+): ReadonlyArray<ThreadWorkTarget> {
+  const rank = ({ hostId, project }: ThreadWorkTarget) =>
+    hostId === (source.projectEnvironmentId ?? source.starterId) && project.id === source.projectId
+      ? 0
+      : 1;
+  return projects
+    .filter(
+      (project) =>
+        !project.threadMachine &&
+        project.environmentId !== source.environmentId &&
+        project.archivedAt == null &&
+        connected.has(project.environmentId) &&
+        isCheckoutOf(project.repositoryIdentity, source.repository),
+    )
+    .map((project) => ({ hostId: project.environmentId, project }))
+    .sort((a, b) => rank(a) - rank(b));
 }
 
 function commitsText(count: number, resolve: M) {
@@ -337,8 +425,13 @@ export function threadWorkAmount(work: BoatThreadWork, resolve: M = mSource): st
     : leftOut.map((entry) => leftOutText(entry, resolve)).join(", ");
 }
 
+/** Whether the VM is the reason that there is no branch, so that an older copy can help. */
+export const isVmUnreachable = (error: unknown) =>
+  isVmError(error) || (isBranchError(error) && error.failure.reason === "network");
+
 /** Why there is no branch, and what helps. */
 export function threadBranchErrorText(error: unknown, resolve: M = mSource): string {
+  if (isVmError(error)) return threadVmErrorText(error, resolve);
   if (!isBranchError(error)) {
     return (
       thrownErrorMessage(error, resolve) ?? resolve(msg("The branch could not be made. Try again."))
@@ -346,6 +439,36 @@ export function threadBranchErrorText(error: unknown, resolve: M = mSource): str
   }
   const { failure } = error;
   switch (failure.reason) {
+    case "network":
+      return resolve(msg("The connection to the cloud machine broke. Try again."));
+    case "too-large":
+      return resolve(msg("This work is too large. Ask the agent to push its branch to GitHub."));
+    case "unreadable":
+      return resolve(
+        msg("The cloud machine cannot read its files. Ask the agent to push its branch to GitHub."),
+      );
+    case "no-space":
+      return resolve(msg("The project's machine has too little free disk space."));
+    case "branch-exists":
+      return resolve(msg("The name of the branch is taken. Rename the thread, then try again."));
+    case "terminal-denied":
+      return resolve(
+        msg(
+          "You may not use terminals on this machine, and T3 Code needs one there. Pair it again with that permission.",
+        ),
+      );
+    case "terminal-unavailable":
+      return resolve(msg("This machine opened no terminal. Update T3 Code on it."));
+    case "git-outdated":
+      return resolve(msg("Install Git 2.31 or newer on this machine."));
+    case "path-too-long":
+      return resolve(msg("The path of the project's folder is too long for Windows."));
+    case "route-missing":
+      return resolve(
+        msg("This cloud machine has an older T3 Code. Ask the agent to push its branch to GitHub."),
+      );
+    case "write-denied":
+      return resolve(msg("You need permission to create branches on this machine."));
     case "no-work":
       return resolve(msg("There is nothing left to put on a branch."));
     case "only-on-vm":

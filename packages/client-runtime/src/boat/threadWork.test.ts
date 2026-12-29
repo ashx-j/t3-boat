@@ -5,8 +5,11 @@ import { describe, expect, it } from "vite-plus/test";
 import type { EnvironmentProject } from "../state/shell.ts";
 import { projectOfCopy } from "./threadCopies.ts";
 import {
+  canFetchWork,
   hasAllWork,
+  liveThreadWork,
   shownWorkCopy,
+  resultTargets,
   threadWorkAction,
   threadWorkTargets,
   workKey,
@@ -145,6 +148,41 @@ describe("the work of a cloud thread that GitHub lacks", () => {
     expect(hasAllWork(branch, later)).toBe(has);
   });
 
+  it("comes from the VM when it runs, or when it sleeps without a copy that tells", () => {
+    const source = { ...copy, source: "github", starterId: server } as const;
+    const running = { source, copy, isOutdated: false, isConnected: true, isAsleep: false };
+    const answer = { endedAt: copy.endedAt, work: { ...work, savedAt: null } };
+    const live = liveThreadWork({ ...running, answer });
+    expect(live).toMatchObject({ savedAt: null, work: { commits: 3 } });
+    const nothing = { ...answer, work: { ...answer.work, state: "none" } } as const;
+    expect(liveThreadWork({ ...running, answer: nothing })).toBeNull();
+    expect(liveThreadWork({ ...running, answer: null })).toBeNull();
+
+    const branch = {
+      threadId: copy.threadId,
+      place: "App",
+      branch: "t3code/cloud/fix",
+      created: true,
+      savedAt: copy.savedAt,
+    };
+    const has = (key: string) => live && hasAllWork({ ...branch, workKey: key }, live);
+    expect(has(workKey(copy.endedAt, work))).toBe(true);
+    expect(has(workKey(copy.endedAt, { ...work, commits: 2 }))).toBe(false);
+
+    const asleep = { ...running, isConnected: false, isAsleep: true, answer: null };
+    expect(liveThreadWork(asleep)).toBeNull();
+    expect(liveThreadWork({ ...asleep, isAsleep: false, copy: null })).toBeNull();
+    for (const change of [{ copy: null }, { isOutdated: true }]) {
+      const unknown = liveThreadWork({ ...asleep, ...change });
+      expect(unknown?.work).toBeNull();
+      expect(unknown && canFetchWork(unknown, "asleep")).toBe(true);
+      // Waking it can lose the work.
+      expect(unknown && canFetchWork(unknown, "failed")).toBe(false);
+    }
+    const onlyThere = { ...copy, work: { ...work, state: "too-large", savedAt: null } } as const;
+    expect(threadWorkAction(onlyThere, true)).toBe("branch");
+  });
+
   it("goes to a checkout of its repository, first to the project it was sent from", () => {
     const projectOn = (
       environmentId: EnvironmentId,
@@ -154,6 +192,26 @@ describe("the work of a cloud thread that GitHub lacks", () => {
       ...projectOfCopy({ ...copy, projectId: ProjectId.make(id), repository }),
       environmentId,
     });
+    const source = {
+      ...copy,
+      source: "github" as const,
+      starterId: server,
+      projectEnvironmentId: laptop,
+    };
+    const projects = [
+      projectOn(server, "elsewhere"),
+      projectOn(laptop, "project"),
+      projectOn(laptop, "fork", "you/app"),
+      projectOn(copy.environmentId, "project"),
+    ];
+    expect(
+      resultTargets(source, projects, new Set([server, laptop, copy.environmentId])).map(
+        ({ hostId }) => hostId,
+      ),
+    ).toEqual([laptop, server]);
+    expect(resultTargets(source, projects, new Set([server])).map(({ hostId }) => hostId)).toEqual([
+      server,
+    ]);
     const older = {
       ...copy,
       copyId: "copy-1",

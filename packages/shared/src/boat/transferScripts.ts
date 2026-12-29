@@ -16,6 +16,9 @@ partial=
 cleanup() {
   code=$?
   trap - EXIT
+  if [ "$T3B_MODE" = branch ] || [ "$T3B_MODE" = folder ]; then
+    GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 git -c http.followRedirects=false -c http.lowSpeedTime=5 -c http.lowSpeedLimit=1 ls-remote "$T3B_URL/done" >/dev/null 2>&1 || :
+  fi
   if [ -n "$partial" ]; then rm -rf "$partial"; fi
   if [ -n "$tmp" ]; then rm -rf "$tmp"; fi
   printf '\nT3B:end:%s!\n' "$code"
@@ -75,6 +78,9 @@ deadline=0
 again() {
   if [ "$deadline" = 0 ]; then deadline=$(($(date +%s) + 600)); fi
   until "$@" 2>"$tmp/network"; do
+    if [ "$T3B_MODE" = branch ] || [ "$T3B_MODE" = folder ]; then
+      if grep -Eiq 'not found|error: 404' "$tmp/network"; then refuse route-missing; fi
+    fi
     if grep -Eq "$missing" "$tmp/network"; then return 1; fi
     if grep -Eiq 'remote rejected|unpacker error|exceeds maximum|HTTP 413|error: 413' "$tmp/network"; then return 1; fi
     grep -Eiq 'not found|HTTP (408|429|5..)|error: (408|429|5..)|curl [0-9]|connect|resolve host|timed out|unexpected disconnect|hung up|early EOF' "$tmp/network" || return 1
@@ -296,15 +302,28 @@ if [ -f "$tmp/local" ]; then mv "$tmp/local" "$alternates"; fi
 # A tree may repeat the same blob or subtree under many names.
 { vm ls-tree -rtl refs/t3b/result && echo complete; } | within 4 || refuse too-large
 if [ "$T3B_MODE" = branch ]; then
-  if git show-ref --verify --quiet "$ref"; then
-    [ "$(git rev-parse "$ref")" = "$(vm rev-parse refs/t3b/result)" ] || refuse branch-exists
-  else
-    git worktree list --porcelain >"$tmp/branches"
-    if grep -Fxiq "branch $ref" "$tmp/branches"; then refuse branch-exists; fi
-    git -c core.hooksPath=/dev/null -c fetch.fsckObjects=true fetch -q --no-tags --no-recurse-submodules --no-write-fetch-head --no-auto-gc "$g" refs/t3b/result
-    printf 'create %s %s\n' "$ref" "$(vm rev-parse refs/t3b/result)" |
-      git -c core.hooksPath=/dev/null update-ref --create-reflog -m 'cloud thread' --stdin || refuse branch-exists
-  fi
+  head=$(vm rev-parse refs/t3b/result)
+  git worktree list --porcelain >"$tmp/branches"
+  git for-each-ref --format='branch %(refname)' refs/heads >>"$tmp/branches"
+  n=1
+  created=0
+  while :; do
+    [ "$n" -le 100 ] || refuse branch-exists
+    ref="refs/heads/$T3B_NAME"
+    if [ "$n" != 1 ]; then ref="$ref-$n"; fi
+    if ! grep -Fxiq "branch $ref" "$tmp/branches"; then
+      git -c core.hooksPath=/dev/null -c fetch.fsckObjects=true fetch -q --no-tags --no-recurse-submodules --no-write-fetch-head --no-auto-gc "$g" refs/t3b/result
+      printf 'create %s %s\n' "$ref" "$head" |
+        git -c core.hooksPath=/dev/null update-ref --create-reflog -m 'cloud thread' --stdin || refuse branch-exists
+      created=1
+      break
+    fi
+    if [ "$(git rev-parse --verify -q "$ref" || :)" = "$head" ]; then break; fi
+    if [ "$(git rev-list --walk-reflogs "$ref" -- 2>/dev/null | tail -1)" = "$head" ] &&
+      git merge-base --is-ancestor "$head" "$ref"; then break; fi
+    n=$((n+1))
+  done
+  echo "T3B:branch:$n:$created!"
 else
   parent=$(cd .. && { pwd -W 2>/dev/null || pwd -P; })
   folder=$parent/$T3B_NAME

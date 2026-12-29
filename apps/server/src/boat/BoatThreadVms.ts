@@ -58,7 +58,11 @@ import * as AgentFiles from "./AgentFiles.ts";
 import * as BoatApi from "./BoatApi.ts";
 import { BOAT_LABEL, boatServerVersion, extraLabels } from "./boatLabels.ts";
 import * as BoatTemplateVm from "./BoatTemplateVm.ts";
-import { decodeThreadVmRecord, THREAD_VM_RECORD_FILE } from "./ThreadVmRecord.ts";
+import {
+  decodeThreadVmRecord,
+  type GitHubCheckout,
+  THREAD_VM_RECORD_FILE,
+} from "./ThreadVmRecord.ts";
 import {
   encodeThreadVmRequest,
   THREAD_VM_REQUEST_VARIABLE,
@@ -118,6 +122,7 @@ export const quote = (value: string) => `'${value.replaceAll("'", `'\\''`)}'`;
 /** A short sign-in of this server on a VM, as an ordinary client. */
 export interface BoatVmSession {
   readonly sessionId: string;
+  readonly checkout?: GitHubCheckout;
   readonly sandboxId: string;
   readonly address: string;
   readonly token: Redacted.Redacted;
@@ -1029,6 +1034,7 @@ const make = Effect.gen(function* () {
     return {
       sandboxId,
       sessionId,
+      ...(earlier.checkout && { checkout: earlier.checkout }),
       address,
       branch: stdout.slice(0, lineEnd).trim() || null,
       token: Redacted.make(token),

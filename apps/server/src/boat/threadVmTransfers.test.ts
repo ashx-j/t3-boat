@@ -13,6 +13,12 @@ import * as HttpClient from "effect/http/HttpClient";
 import * as HttpRouter from "effect/http/HttpRouter";
 import * as HttpServer from "effect/http/HttpServer";
 
+import { ThreadId } from "@t3tools/contracts/baseSchemas";
+import { makeMcpTestBaseLayer } from "../../testkit/McpToolkitSupport.ts";
+import { makeCheckouts } from "./checkouts.testkit.ts";
+import { takeBranch } from "./BoatThreadResults.ts";
+import { startRef, uncommittedRef } from "./ThreadVmLocalWork.ts";
+import * as ThreadWorkPack from "./ThreadWorkPack.ts";
 import * as ServerConfig from "../config.ts";
 import * as ProcessRunner from "../processRunner.ts";
 import * as Transfers from "./threadVmTransfers.ts";
@@ -129,8 +135,11 @@ it.live("accepts only the registered direction, cleans an aborted push and close
     assert.deepEqual(yield* info(url + "/limit", authorization, "git-upload-pack"), missing);
     yield* fs.rename(folder + "/one.git", folder + "/two.git");
     yield* Transfers.cleanOnStart;
+    yield* git("--git-dir=two.git", "update-ref", "refs/t3b/result", oid);
+    const advertised = yield* git("ls-remote", origin + "/two");
+    assert.notInclude(advertised, "refs/t3b/report");
     yield* git("init", "--bare", "--template=", "fetch.git");
-    yield* git("--git-dir=fetch.git", "fetch", origin + "/two", "refs/t3b/report");
+    yield* git("--git-dir=fetch.git", "fetch", origin + "/two", "refs/t3b/result");
     assert.equal((yield* git("--git-dir=fetch.git", "rev-parse", "FETCH_HEAD")).trim(), oid);
   }).pipe(Effect.scoped, Effect.provide(testServer)),
 );
@@ -222,4 +231,69 @@ it.live(
         yield* git("--git-dir=" + id + ".git", "cat-file", "-e", "refs/t3b/start:history");
       }
     }).pipe(Effect.scoped, Effect.provide(testServer)),
+);
+
+it.live(
+  "serves only the result for one fetch, counts cloud changes and never moves an existing branch",
+  () =>
+    Effect.gen(function* () {
+      const { fs, origin, info, folder } = yield* openRoute;
+      const { git, gitHub, home, mine, vm, commit, write } = yield* makeCheckouts;
+      yield* git(home, "clone", "--quiet", gitHub, vm);
+      const threadId = ThreadId.make("cloud");
+      yield* commit(vm, { base: "unpushed" });
+      yield* git(vm, "update-ref", startRef(threadId), "HEAD");
+      yield* commit(vm, { edited: "mine" });
+      yield* git(vm, "update-ref", uncommittedRef(threadId), "HEAD");
+      yield* git(vm, "reset", "--mixed", "HEAD^");
+      yield* write(vm, { cloud: "new" });
+      yield* git(vm, "add", "cloud");
+      yield* git(vm, "commit", "-qm", "cloud");
+      yield* write(vm, { another: "file", ".env": "secret" });
+      const pack = yield* ThreadWorkPack.make;
+      const register = yield* Transfers.registerResult;
+      const runner = yield* ProcessRunner.ProcessRunner;
+      const fetch = Effect.gen(function* () {
+        const { tryId, token } = yield* register((root, result) =>
+          Effect.gen(function* () {
+            const { work } = yield* pack({
+              cwd: vm,
+              threadId,
+              folder: root,
+              previous: null,
+              result,
+            });
+            assert.deepInclude(work, { commits: 1, uncommittedFiles: 1, changedFiles: 2 });
+          }),
+        );
+        const url = origin + "/" + tryId;
+        const auth = "Bearer " + token;
+        assert.deepEqual(yield* info(url, auth), [404, "Not Found"]);
+        assert.include(String((yield* info(url, auth, "git-upload-pack"))[1]), "refs/t3b/result");
+        const branch = yield* takeBranch(runner, mine, {
+          url,
+          tryId,
+          token,
+          name: "t3code/cloud/fix",
+        });
+        assert.deepEqual(yield* info(url, auth, "git-upload-pack"), [404, "Not Found"]);
+        assert.isFalse(yield* fs.exists(folder + "/" + tryId + ".git"));
+        return branch;
+      });
+      const first = yield* fetch;
+      assert.deepInclude(first, { branch: "t3code/cloud/fix", created: true });
+      assert.equal(yield* git(mine, "show", first.branch + ":edited"), "mine");
+      assert.equal(yield* git(mine, "show", first.branch + ":another"), "file");
+      const names = yield* git(mine, "ls-tree", "--name-only", first.branch);
+      assert.notInclude(names.split("\n"), ".env");
+      assert.deepInclude(yield* fetch, { branch: first.branch, created: false });
+      yield* write(vm, { another: "changed" });
+      assert.deepInclude(yield* fetch, { branch: first.branch + "-2", created: true });
+      assert.equal(yield* git(mine, "show", first.branch + ":another"), "file");
+      assert.equal(yield* git(mine, "status", "--short"), "");
+      assert.equal(yield* git(mine, "branch", "--show-current"), "main");
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(ProcessRunner.layer.pipe(Layer.provideMerge(makeMcpTestBaseLayer()))),
+    ),
 );

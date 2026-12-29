@@ -75,6 +75,7 @@ export const makeThreadVmThreads = Effect.fn("ThreadVmThreads.make")(function* (
       { id, projectId, worktreePath }: OrchestrationV2ThreadShell,
       folder: string | null,
       previous: ThreadWorkPack.PackedWork | null,
+      result?: string,
     ) {
       const plain = request.project.source === "empty" && projectId === request.project.id;
       if (plain && (worktreePath === null || path.dirname(path.resolve(worktreePath)) !== root)) {
@@ -83,7 +84,7 @@ export const makeThreadVmThreads = Effect.fn("ThreadVmThreads.make")(function* (
       const cwd =
         worktreePath ?? Option.getOrUndefined(yield* projects.getById(projectId))?.workspaceRoot;
       if (cwd === undefined) return ThreadWorkPack.unreadableWork("no-checkout");
-      return yield* pack({ cwd, plain, threadId: id, folder, previous });
+      return yield* pack({ cwd, plain, threadId: id, folder, previous, ...(result && { result }) });
     }),
   };
 });

@@ -63,6 +63,8 @@ interface PackInput {
   readonly folder: string | null;
   /** What the last call returned. Its file stays when nothing changed. */
   readonly previous: PackedWork | null;
+  /** Where to put a bare repository with the work at `refs/t3b/result`, in place of a bundle. */
+  readonly result?: string;
 }
 
 /** Packs what a thread's checkout on the VM has and GitHub lacks. The checkout is only read. */
@@ -152,7 +154,11 @@ export const make = Effect.gen(function* () {
     const sum = (field: number) =>
       // A binary file has `-` in place of a number.
       entries.reduce((total, entry) => total + (Number(entry.split("\t")[field]) || 0), 0);
-    return { files: entries.length, additions: sum(0), deletions: sum(1) };
+    return {
+      paths: entries.map((entry) => entry.split("\t").slice(2).join("\t")),
+      additions: sum(0),
+      deletions: sum(1),
+    };
   });
 
   /** The other checkouts of the repository on this VM that have changes, or may have some. */
@@ -227,6 +233,7 @@ export const make = Effect.gen(function* () {
             base: head,
             config,
             identity: hasIdentity ? {} : CheckoutWork.T3_IDENTITY,
+            stableDate: true,
             leaveOut: status.nestedRepositories,
             unchanged,
           });
@@ -343,26 +350,35 @@ export const make = Effect.gen(function* () {
         isAfterStart && base === start && sentChanges !== null ? sentChanges : base,
         last,
       ),
-      hasChanges ? measure(store, before, last) : Effect.succeed({ files: 0 }),
+      hasChanges ? measure(store, before, last) : Effect.succeed({ paths: [] }),
     ]);
     const fingerprint = NodeCrypto.hash(
       "sha256",
       [head, hasChanges ? yield* treeOf(last) : "", String(count)].join("\n"),
       "hex",
     );
+    // Until the agent commits them, the changes that came along are uncommitted here as well.
+    const changed = new Set(all.paths);
     const found = {
       ...summary,
       commits,
-      uncommittedFiles: own.files,
-      changedFiles: all.files,
+      uncommittedFiles:
+        isAfterStart && sentChanges !== null
+          ? own.paths.filter((file) => changed.has(file)).length
+          : own.paths.length,
+      changedFiles: all.paths.length,
       additions: all.additions,
       deletions: all.deletions,
       fingerprint,
     };
+    if (input.result) {
+      yield* git.execute(store, [`--git-dir=${store}`, "update-ref", "refs/t3b/result", last]);
+      yield* fs.rename(store, input.result);
+      return { work: { ...found, state: "saved" as const }, file: null };
+    }
     if (folder === null) return { work: { ...found, state: "saved" as const }, file: null };
     if (previous?.work.fingerprint === fingerprint) {
       const { file, work } = previous;
-      // Git gives another commit each time, so the user would get a second branch of the same work.
       if (work.state === "too-large") return { work: { ...found, state: work.state }, file: null };
       const size =
         file &&

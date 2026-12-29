@@ -268,6 +268,8 @@ export const make = Effect.gen(function* () {
       readonly identity: Partial<typeof T3_IDENTITY>;
       readonly leaveOut: ReadonlyArray<string>;
       readonly excludeEnv?: boolean;
+      /** Dates the commit like `base`, so that the same files make the same commit. */
+      readonly stableDate?: boolean;
       readonly unchanged?: ReadonlyArray<string>;
     }) {
       const { base, checkout, config, identity, leaveOut, store, unchanged = [] } = input;
@@ -331,7 +333,12 @@ export const make = Effect.gen(function* () {
       const tree = (yield* read(checkout, [...config, "write-tree"], { env })).trim();
       if (tree === (yield* read(checkout, ["rev-parse", `${base}^{tree}`])).trim()) return null;
       const args = ["commit-tree", tree, "-p", base, "-m", "Uncommitted changes"];
-      return (yield* read(checkout, args, { env })).trim();
+      const date = input.stableDate
+        ? (yield* read(checkout, ["show", "-s", "--format=%cI", base])).trim()
+        : undefined;
+      return (yield* read(checkout, args, {
+        env: date ? { ...env, GIT_AUTHOR_DATE: date, GIT_COMMITTER_DATE: date } : env,
+      })).trim();
     },
     Effect.catchTags({ PlatformError: ({ message }) => Effect.fail(unreadable(message)) }),
   );

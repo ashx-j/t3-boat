@@ -1023,7 +1023,7 @@ it.effect("publishes the original after the send expires until the cloud thread 
     const fs = yield* FileSystem.FileSystem;
     yield* Effect.gen(function* () {
       const sends = yield* BoatThreadSends.BoatThreadSends;
-      yield* sends.send(move);
+      yield* sends.send({ ...move, project: fromAnotherMachine.project });
       yield* Queue.take(calls);
     }).pipe(Effect.provide(server(Effect.never)));
     const file = (yield* folder) + "/send.json";
@@ -1043,11 +1043,26 @@ it.effect("publishes the original after the send expires until the cloud thread 
       const target = { environmentId: ENVIRONMENT, threadId: record.threadId };
       const state = yield* read;
       assert.deepStrictEqual(state.sends, []);
+      assert.deepStrictEqual(state.sources, [
+        {
+          ...target,
+          projectId: record.projectId,
+          projectEnvironmentId: source,
+          source: "github",
+          repository: "owner/repo",
+        },
+      ]);
+      assert.deepStrictEqual(yield* sends.sourceOf(ENVIRONMENT, record.threadId), {
+        environmentId: ENVIRONMENT,
+        projectId: record.projectId,
+        project: { ...fromAnotherMachine.project, subdirectory: null },
+      });
       assert.deepStrictEqual(state.moves, [
         { ...target, original: { ...conversation.source, lastPosition: 17 } },
       ]);
       yield* sends.end(target, Effect.void);
       assert.deepStrictEqual((yield* read).moves, []);
+      assert.deepStrictEqual((yield* read).sources, []);
     }).pipe(Effect.provide(server(Effect.never)));
   }).pipe(Effect.provide(layerServerDisk)),
 );

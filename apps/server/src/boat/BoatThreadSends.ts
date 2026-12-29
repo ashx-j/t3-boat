@@ -147,7 +147,7 @@ export class BoatThreadSends extends Context.Service<
   {
     /** The VMs and the sends together, so that one change on a VM reaches clients once. */
     readonly changes: Stream.Stream<
-      Pick<BoatCloudState, "threadVms" | "sends" | "packing" | "moves">
+      Pick<BoatCloudState, "threadVms" | "sends" | "packing" | "moves" | "sources">
     >;
     /**
      * Returns once everything is on disk. The rest goes on without the caller, also after a
@@ -174,6 +174,11 @@ export class BoatThreadSends extends Context.Service<
     ) => Effect.Effect<BoatThreadSendFailure | null, BoatThreadSendError>;
     /** What an accepted send took along, or null when it did not ask for that. */
     readonly localWorkOf: (threadId: ThreadId) => Effect.Effect<BoatLocalWork | null>;
+    /** What the VM of a sent thread was started with, until the user deletes the thread. */
+    readonly sourceOf: (
+      environmentId: EnvironmentId,
+      threadId: ThreadId,
+    ) => Effect.Effect<BoatStartThreadVmInput | null>;
     /** The thread that this server started the VM for. Null when it does not know of one. */
     readonly threadOf: (environmentId: EnvironmentId) => Effect.Effect<ThreadId | null>;
     /**
@@ -270,6 +275,7 @@ function listed(
     fingerprint: _fingerprint,
     replacedVms: _replacedVms,
     leftBranches: _leftBranches,
+    checkout: _checkout,
     payload: _payload,
     state,
     ...send
@@ -695,6 +701,7 @@ const make = Effect.gen(function* () {
       beforeLaunch: (conversation) =>
         save({
           ...record,
+          ...(session.checkout && !record.checkout && { checkout: session.checkout }),
           payload: { ...payload, ...(conversation && { conversation }), launched: true },
         }).pipe(
           Effect.tapError((cause) => Effect.logError("Could not save a send", { cause })),
@@ -861,7 +868,7 @@ const make = Effect.gen(function* () {
       record.state.mayHaveArrived ||
       record.leftBranches !== undefined;
     if (age > (isNeeded ? REMEMBERED_FOR_MS : TAKE_BACK_FOR_MS)) {
-      if (!record.original || isDiscarded) return yield* remove(threadId);
+      if (isDiscarded) return yield* remove(threadId);
       if (!(yield* SubscriptionRef.get(sends)).get(threadId)?.expired) {
         yield* put(threadId, (send) => ({ ...send, expired: true }));
       }
@@ -1030,6 +1037,12 @@ const make = Effect.gen(function* () {
       fingerprint,
       environmentId,
       projectId,
+      ...(input.project?.source === "github" && {
+        checkout: {
+          repositoryUrl: input.project.repositoryUrl,
+          subdirectory: input.project.subdirectory ?? null,
+        },
+      }),
       ...(input.project?.environmentId && { projectEnvironmentId: input.project.environmentId }),
       ...(input.project && { projectTitle: input.project.title, source: input.project.source }),
       ...(workspaceStrategy.type === "root" && { source: "empty" }),
@@ -1551,6 +1564,31 @@ const make = Effect.gen(function* () {
             Stream.zipLatestWith(SubscriptionRef.changes(sends), ([threadVms, onBoat], all) => ({
               threadVms,
               sends: shown(all, onBoat).flatMap((send) => listed(send, threadVms) ?? []),
+              sources: [...all.values()].flatMap(({ record }) => {
+                if (record.state.phase !== "sent") return [];
+                const {
+                  environmentId,
+                  threadId,
+                  projectId,
+                  projectEnvironmentId,
+                  source,
+                  checkout,
+                } = record;
+                return [
+                  {
+                    environmentId,
+                    threadId,
+                    projectId,
+                    source: source ?? "github",
+                    ...(projectEnvironmentId && { projectEnvironmentId }),
+                    ...(checkout && {
+                      repository: checkout.repositoryUrl
+                        .slice("https://github.com/".length)
+                        .replace(/\.git$/, ""),
+                    }),
+                  },
+                ];
+              }),
               moves: [...all.values()].flatMap(
                 ({ record: { original, threadId, environmentId, state } }) =>
                   original && state.phase === "sent" ? [{ original, threadId, environmentId }] : [],
@@ -1652,6 +1690,24 @@ const make = Effect.gen(function* () {
     deliver,
     localWorkOf: Effect.fn("BoatThreadSends.localWorkOf")(function* (threadId) {
       return (yield* current(threadId))?.localWork ?? null;
+    }),
+    sourceOf: Effect.fn("BoatThreadSends.sourceOf")(function* (environmentId, threadId) {
+      yield* Deferred.await(loaded);
+      const record = yield* current(threadId);
+      if (record?.state.phase !== "sent" || record.environmentId !== environmentId) return null;
+      const { projectId, projectEnvironmentId, projectTitle, checkout } = record;
+      if (!projectTitle) return { environmentId, projectId };
+      if (!checkout) return null;
+      return {
+        environmentId,
+        projectId,
+        project: {
+          ...checkout,
+          source: "github" as const,
+          title: projectTitle,
+          ...(projectEnvironmentId && { environmentId: projectEnvironmentId }),
+        },
+      };
     }),
     threadOf: Effect.fn("BoatThreadSends.threadOf")(function* (environmentId) {
       yield* Deferred.await(loaded);

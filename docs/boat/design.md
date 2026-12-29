@@ -1326,6 +1326,7 @@ Proposed:
   - The message and its attachments end at delivery, a day after the user took the message back, or with
     the thread. So does the conversation of a move. What is left recognises a repeated call for 30 days.
   - The note about which original a cloud thread continues ends when the user deletes the cloud thread.
+    The note about the machine and project that its work belongs to is in the same record.
   - A send that failed waits for the user. One that this version cannot read goes after 30 days, because
     no client can show it.
 
@@ -1375,17 +1376,20 @@ Proposed:
   commit, and GitHub also gives commits of anybody's fork, so it goes the same way as the bundle. A
   checkout that is too far behind GitHub's own branches for that must fetch first, and the answer says
   so.
-- One line under the last message names the work that GitHub lacks. While the VM is connected the line
-  leaves out the numbers from its last stop and still offers to fetch the work.
+- One line under the last message names the work that GitHub lacks. While the VM is connected and no turn
+  runs, the app asks the VM for the numbers, because those of its last stop can be old.
+- The numbers count the work of the cloud thread. Uncommitted files that the user sent along are in the
+  branch and not in the count, unless the agent changed them.
 - The button makes the branch in the project that the thread was sent from, or in another checkout of the
-  same repository on a connected machine. A machine with the official server gets the branch from the VM,
-  see [Results](#results). The panel names the project, its machine and the repository, because the VM
+  same repository on a connected machine. It gets the work from the VM, see [Results](#results), or from the
+  copy at home if that has everything. The panel names the project, its machine and the repository, because the VM
   names that one, and says that nobody checked the work.
 - After that the line names the branch, on the client that made it, until newer work arrives. T3 does not
   look whether the user pushed or deleted it, so the panel can always make it again. The panel also
   offers work of an earlier branch that is at home when the VM's own branch has nothing new.
-- When only the VM has the work, the line offers to wake it. For a failed VM, which can lose work on a
-  wake, the notice above the message box offers the restart instead.
+- When only the VM has the work, making the branch wakes it, and the panel says so first. For a failed
+  VM, which can lose work on a wake, the notice above the message box offers the restart instead.
+- If the VM does not answer, the panel gives the reason and offers the copy at home with its time.
 
 ### Results
 
@@ -1395,9 +1399,19 @@ Decided:
 
 Proposed:
 
-- The app remembers which machine and project the work belongs to until the user deletes the thread,
+- The starter remembers which machine and project the work belongs to until the user deletes the thread,
   even after the 30 days of a send. Fetching works with the VM connected and without a copy at home,
   also with a key that lacks `snapshot.read`.
+- `boat.getThreadWork` asks the starter for the work, and the starter asks the VM with
+  `boat.serveThreadWork`. The VM packs it by the rules of the stop, without the limit of 50 MB for a
+  bundle. The answer is a ticket for the script on another machine, or the branch if the project is on the
+  starter. Both calls need the permission to operate threads. The `mode` says what to make of the work,
+  and `branch` is the only one so far.
+- A ticket counts for one try and gives access to `refs/t3b/result` only. The script closes it at the end,
+  and 10 minutes without traffic close it as well. Until then the VM counts as working and stays awake.
+- The starter runs the same script as other machines, so the limits and the names are the same.
+- The VM dates the commit of uncommitted files like the commit below it. So the same files give the same
+  commit, and the script finds the branch that already has them.
 - A repository gets a new branch, named as above, and T3 never moves a branch. That also holds for a project
   on GitHub that only a machine with the official server has.
 - The files of a plain folder come back into a new folder next to the original. Those of a "No project"
