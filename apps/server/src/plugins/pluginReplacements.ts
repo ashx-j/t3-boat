@@ -17,7 +17,7 @@ const decodeReplaced = Schema.decodeUnknownEffect(ReplacedRecord);
 const encodeReplaced = Schema.encodeEffect(ReplacedRecord);
 
 export const makePluginReplacements = Effect.fn("PluginReplacements.make")(function* (
-  writePlugin: Effect.Success<typeof makePluginsConfig>["writePlugin"],
+  config: Pick<Effect.Success<typeof makePluginsConfig>, "restorePlugin" | "finishRollback">,
 ) {
   const { stateDir } = yield* ServerConfig.ServerConfig;
   const fs = yield* FileSystem.FileSystem;
@@ -25,6 +25,7 @@ export const makePluginReplacements = Effect.fn("PluginReplacements.make")(funct
   const random = yield* SecureRandom.SecureRandom;
   const pluginsDir = path.resolve(stateDir, "plugins");
   const stagingRoot = path.join(stateDir, "plugin-staging");
+  const starting = path.join(stateDir, "plugin-starting");
   const unfinished = new Map<string, string>();
   // An unidentified journal could undo a later installation on the next restart.
   let inspectionError: PluginInstallError | undefined;
@@ -61,9 +62,11 @@ export const makePluginReplacements = Effect.fn("PluginReplacements.make")(funct
     readJournalFile(dir, "replaced.json").pipe(
       Effect.flatMap((raw) => Effect.transposeOption(Option.map(raw, decodeReplaced))),
     );
+  const removeJournal = (dir: string) =>
+    remove(dir).pipe(Effect.andThen(config.finishRollback(path.basename(dir)).pipe(Effect.ignore)));
 
   const rollBack = Effect.fn("PluginReplacements.rollBack")(
-    function* (dir: string, target: string) {
+    function* (dir: string, target: string, restored?: Set<PluginId>) {
       const previous = path.join(dir, "previous");
       if (yield* entryExists(previous)) {
         const failed = path.join(dir, "failed");
@@ -78,12 +81,26 @@ export const makePluginReplacements = Effect.fn("PluginReplacements.make")(funct
       const replaced = yield* readReplaced(dir);
       if (Option.isSome(replaced)) {
         const { pluginId, record } = replaced.value;
-        yield* writePlugin(pluginId, () => record);
+        const directory = yield* fs
+          .lstat(starting)
+          .pipe(Effect.catchReason("PlatformError", "NotFound", () => Effect.undefined));
+        const file = path.join(starting, pluginId);
+        const marker =
+          directory?.type === "Directory"
+            ? yield* fs
+                .readFileString(file)
+                .pipe(Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed(null)))
+            : null;
+        // A leftover journal may outlive the restored plugin's next start.
+        if (yield* config.restorePlugin(path.basename(dir), pluginId, record, marker)) {
+          restored?.add(pluginId);
+          if (marker !== null) yield* fs.remove(file, { force: true });
+        }
       }
-      yield* remove(dir);
+      yield* removeJournal(dir);
       return Option.getOrUndefined(replaced)?.pluginId;
     },
-    (effect, dir, target) =>
+    (effect, dir, target, _restored?: Set<PluginId>) =>
       effect.pipe(
         Effect.onExit((exit) =>
           Effect.sync(() => {
@@ -115,7 +132,7 @@ export const makePluginReplacements = Effect.fn("PluginReplacements.make")(funct
       return Option.some({
         target,
         rollBack: rollBack(dir, target),
-        discard: remove(dir).pipe(
+        discard: removeJournal(dir).pipe(
           Effect.mapError(
             (cause) =>
               new PluginInstallError({ reason: "Could not delete an unfinished install.", cause }),
@@ -127,10 +144,13 @@ export const makePluginReplacements = Effect.fn("PluginReplacements.make")(funct
     return Option.none();
   });
 
-  const recoverStaging = Effect.forEach(leftovers, (entry) => {
+  const recoverEntry = (entry: string, restored: Set<PluginId>) => {
     const dir = path.join(stagingRoot, entry);
     return Effect.gen(function* () {
-      if ((yield* fs.lstat(dir)).type !== "Directory") return;
+      const info = yield* fs
+        .lstat(dir)
+        .pipe(Effect.catchReason("PlatformError", "NotFound", () => Effect.undefined));
+      if (info?.type !== "Directory") return;
       const target = yield* readJournalFile(dir, "target");
       if (Option.isNone(target)) {
         yield* remove(dir).pipe(Effect.ignore);
@@ -142,16 +162,22 @@ export const makePluginReplacements = Effect.fn("PluginReplacements.make")(funct
         });
         return;
       }
-      return yield* rollBack(dir, target.value);
+      yield* rollBack(dir, target.value, restored);
     }).pipe(
-      Effect.catch((cause) => {
-        if (cause._tag === "PlatformError") inspectionError = cannotInspect(cause);
-        return Effect.logWarning("could not recover an interrupted plugin install", {
-          path: dir,
-        }).pipe(Effect.as(undefined));
+      Effect.mapError((cause) => {
+        if (cause._tag === "PluginInstallError") return cause;
+        inspectionError = cannotInspect(cause);
+        return inspectionError;
       }),
     );
-  }).pipe(Effect.map((ids) => new Set(ids.filter((id) => id !== undefined))));
+  };
+
+  const recoverStaging = Effect.gen(function* () {
+    if (inspectionError) return yield* inspectionError;
+    const restored = new Set<PluginId>();
+    for (const entry of leftovers) yield* recoverEntry(entry, restored);
+    return restored;
+  });
 
   const stage = Effect.fn("PluginReplacements.stage")(function* () {
     const dir = path.join(stagingRoot, yield* random.uuidV4().pipe(Effect.orDie));
