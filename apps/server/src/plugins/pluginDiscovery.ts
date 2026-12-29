@@ -10,7 +10,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 
-const PLUGIN_MANIFEST_FILE = "t3-plugin.json";
+export const PLUGIN_MANIFEST_FILE = "t3-plugin.json";
 
 // Startup and reload both scan folders that users populate by hand.
 export const MAX_PLUGIN_DIRECTORIES = 64;
@@ -47,12 +47,10 @@ const failed = (location: PluginLocation, failure: PluginFailure): DiscoveredPlu
   failure: { ...failure, message: failure.message.slice(0, MAX_FAILURE_MESSAGE_CHARS) },
 });
 
-export const readPluginManifestFile = Effect.fn("PluginDiscovery.readManifestFile")(function* (
-  rootDir: string,
+export const readPluginManifestAt = Effect.fn("PluginDiscovery.readManifestFile")(function* (
+  manifestPath: string,
 ) {
   const fs = yield* FileSystem.FileSystem;
-  const path = yield* Path.Path;
-  const manifestPath = path.join(rootDir, PLUGIN_MANIFEST_FILE);
   const info = yield* fs.stat(manifestPath).pipe(Effect.option);
   if (info._tag === "None" || info.value.type !== "File") {
     return { _tag: "Missing" } as const;
@@ -65,6 +63,9 @@ export const readPluginManifestFile = Effect.fn("PluginDiscovery.readManifestFil
     ? ({ _tag: "Missing" } as const)
     : ({ _tag: "Read", raw: raw.value } as const);
 });
+
+export const readPluginManifestFile = (rootDir: string) =>
+  Path.Path.use((path) => readPluginManifestAt(path.join(rootDir, PLUGIN_MANIFEST_FILE)));
 
 export const discoverPlugins = Effect.fn("PluginDiscovery.discover")(function* (input: {
   readonly pluginsDir: string;
