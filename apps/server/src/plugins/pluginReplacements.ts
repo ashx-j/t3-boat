@@ -81,8 +81,6 @@ export const makePluginReplacements = Effect.fn("PluginReplacements.make")(funct
       const replaced = yield* readReplaced(dir);
       if (Option.isSome(replaced)) {
         const { pluginId, record } = replaced.value;
-        // The folder is back even if saving its settings has to wait for the next recovery.
-        restored?.add(pluginId);
         const directory = yield* fs
           .lstat(starting)
           .pipe(Effect.catchReason("PlatformError", "NotFound", () => Effect.undefined));
@@ -95,9 +93,8 @@ export const makePluginReplacements = Effect.fn("PluginReplacements.make")(funct
             : null;
         // A leftover journal may outlive the restored plugin's next start.
         if (yield* config.restorePlugin(path.basename(dir), pluginId, record, marker)) {
+          restored?.add(pluginId);
           if (marker !== null) yield* fs.remove(file, { force: true });
-        } else {
-          restored?.delete(pluginId);
         }
       }
       yield* removeJournal(dir);
@@ -150,7 +147,10 @@ export const makePluginReplacements = Effect.fn("PluginReplacements.make")(funct
   const recoverEntry = (entry: string, restored: Set<PluginId>) => {
     const dir = path.join(stagingRoot, entry);
     return Effect.gen(function* () {
-      if ((yield* fs.lstat(dir)).type !== "Directory") return;
+      const info = yield* fs
+        .lstat(dir)
+        .pipe(Effect.catchReason("PlatformError", "NotFound", () => Effect.undefined));
+      if (info?.type !== "Directory") return;
       const target = yield* readJournalFile(dir, "target");
       if (Option.isNone(target)) {
         yield* remove(dir).pipe(Effect.ignore);
@@ -164,16 +164,16 @@ export const makePluginReplacements = Effect.fn("PluginReplacements.make")(funct
       }
       yield* rollBack(dir, target.value, restored);
     }).pipe(
-      Effect.catch((cause) => {
-        if (cause._tag === "PlatformError") inspectionError = cannotInspect(cause);
-        return Effect.logWarning("could not recover an interrupted plugin install", {
-          path: dir,
-        }).pipe(Effect.as(undefined));
+      Effect.mapError((cause) => {
+        if (cause._tag === "PluginInstallError") return cause;
+        inspectionError = cannotInspect(cause);
+        return inspectionError;
       }),
     );
   };
 
   const recoverStaging = Effect.gen(function* () {
+    if (inspectionError) return yield* inspectionError;
     const restored = new Set<PluginId>();
     for (const entry of leftovers) yield* recoverEntry(entry, restored);
     return restored;

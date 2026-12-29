@@ -66,26 +66,22 @@ export const makePluginStartup = Effect.fn("PluginStartup.make")(function* (
       (marked) => (marked ? unmark(id) : Effect.void),
     );
 
-  const recoverStarting = Effect.fn("PluginStartup.recoverStarting")(
-    function* (rolledBack: ReadonlySet<PluginId>) {
-      if ((yield* fs.lstat(directory)).type !== "Directory") return;
-      const crashed: Array<PluginId> = [];
-      for (const id of yield* fs.readDirectory(directory)) {
-        if (!isPluginId(id) || (yield* fs.lstat(marker(id))).type !== "File") continue;
-        if (!rolledBack.has(id)) crashed.push(id);
-      }
-      if (crashed.length === 0) return;
-      yield* config.writeCrashes(crashed, STOPPED_WHILE_STARTING);
-      yield* Effect.forEach(crashed, unmark, { discard: true });
-    },
-    Effect.catchReason("PlatformError", "NotFound", () => Effect.void),
-    Effect.catchTags({
-      PluginConfigError: (error) =>
-        Effect.logWarning("could not update plugins.json", { path: error.path }),
-      PlatformError: (error) =>
-        Effect.logWarning("could not read plugin startup markers", { reason: error.reason._tag }),
-    }),
-  );
+  const recoverStarting = Effect.fn("PluginStartup.recoverStarting")(function* (
+    rolledBack: ReadonlySet<PluginId>,
+  ) {
+    const info = yield* fs
+      .lstat(directory)
+      .pipe(Effect.catchReason("PlatformError", "NotFound", () => Effect.undefined));
+    if (info?.type !== "Directory") return;
+    const crashed: Array<PluginId> = [];
+    for (const id of yield* fs.readDirectory(directory)) {
+      if (!isPluginId(id) || (yield* fs.lstat(marker(id))).type !== "File") continue;
+      if (!rolledBack.has(id)) crashed.push(id);
+    }
+    if (crashed.length === 0) return;
+    yield* config.writeCrashes(crashed, STOPPED_WHILE_STARTING);
+    yield* Effect.forEach(crashed, unmark, { discard: true });
+  });
 
   const recordCrash = (pluginId: PluginId, message: string) => {
     config.recordCrash(pluginId, message);

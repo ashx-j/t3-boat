@@ -95,7 +95,7 @@ it.layer(Layer.merge(NodeServices.layer, NodeCrypto.layerSecureRandom))(
                 ),
             }),
           );
-          yield* journal.recoverStaging;
+          assert.instanceOf(yield* Effect.flip(journal.recoverStaging), PluginInstallError);
           const { staged, replace } = yield* journal.stage();
           yield* release(staged, "3");
           assert.instanceOf(yield* Effect.flip(replace(id, target, undefined)), PluginInstallError);

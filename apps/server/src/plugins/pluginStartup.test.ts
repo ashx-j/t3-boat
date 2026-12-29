@@ -108,20 +108,17 @@ it.layer(Layer.merge(NodeServices.layer, NodeCrypto.layerSecureRandom))("plugin 
       yield* config.writeEnabled(id, true);
       const valid = yield* fs.readFileString(file);
       yield* fs.writeFileString(file, "{");
-      const interrupted = yield* (yield* makePluginReplacements(config)).recoverStaging;
+      const interrupted = yield* makePluginReplacements(config);
+      yield* Effect.flip(interrupted.recoverStaging);
       yield* fs.writeFileString(file, valid);
-      yield* startup.recoverStarting(interrupted);
-      assert.isTrue((yield* config.reread(false)).plugins?.[id]?.enabled);
-      assert.sameMembers(yield* fs.readDirectory(directory), [id]);
-      yield* fs.writeFileString(path.join(directory, id), "next-start");
-      yield* leaveMarks("exited");
+      assert.sameMembers(yield* fs.readDirectory(directory), [id, "exited"]);
       const replacements = yield* makePluginReplacements(config);
       const restored = yield* replacements.recoverStaging;
       const repaired = yield* fs.readFileString(file);
       yield* fs.writeFileString(file, "{");
-      yield* startup.recoverStarting(restored);
+      yield* Effect.flip(startup.recoverStarting(restored));
       assert.strictEqual(yield* fs.readFileString(file), "{");
-      assert.sameMembers(yield* fs.readDirectory(directory), [id, "exited"]);
+      assert.deepStrictEqual(yield* fs.readDirectory(directory), ["exited"]);
 
       yield* fs.writeFileString(file, repaired);
       const restarted = yield* makePluginsConfig;
@@ -129,8 +126,7 @@ it.layer(Layer.merge(NodeServices.layer, NodeCrypto.layerSecureRandom))("plugin 
       const nextReplacements = yield* makePluginReplacements(restarted);
       yield* next.recoverStarting(yield* nextReplacements.recoverStaging);
       const plugins = (yield* restarted.reread(false)).plugins;
-      assert.strictEqual(plugins?.[id]?.installed, "old");
-      assert.isFalse(plugins?.[id]?.enabled);
+      assert.deepStrictEqual(plugins?.[id], record);
       assert.isFalse(plugins?.exited?.enabled);
       assert.deepStrictEqual(yield* fs.readDirectory(directory), []);
     }).pipe(Effect.provide(testConfig)),
@@ -154,6 +150,7 @@ it.layer(Layer.merge(NodeServices.layer, NodeCrypto.layerSecureRandom))("plugin 
         yield* startup.recoverStarting(yield* replacements.recoverStaging);
       });
       yield* recover.pipe(
+        Effect.flip,
         Effect.provideService(FileSystem.FileSystem, {
           ...fs,
           remove: (file, options) =>
@@ -207,11 +204,16 @@ it.layer(Layer.merge(NodeServices.layer, NodeCrypto.layerSecureRandom))("plugin 
               : fs.remove(file, options),
         }),
       );
-      yield* startup.recoverStarting(yield* replacements.recoverStaging);
+      yield* Effect.flip(replacements.recoverStaging);
       assert.isTrue(yield* fs.exists(journal));
       assert.deepStrictEqual(yield* fs.readDirectory(directory), []);
       yield* fs.writeFileString(path.join(directory, id), "next-start");
       const next = yield* makePluginReplacements(config);
+      const file = path.join(stateDir, "plugins.json");
+      const valid = yield* fs.readFileString(file);
+      yield* fs.writeFileString(file, "{");
+      yield* Effect.flip(next.recoverStaging);
+      yield* fs.writeFileString(file, valid);
       yield* startup.recoverStarting(yield* next.recoverStaging);
       assert.isFalse((yield* config.reread(false)).plugins?.[id]?.enabled);
     }).pipe(Effect.provide(testConfig)),
@@ -248,7 +250,7 @@ it.layer(Layer.merge(NodeServices.layer, NodeCrypto.layerSecureRandom))("plugin 
       const valid = yield* fs.readFileString(file);
       yield* fs.writeFileString(file, "{");
       yield* leaveMarks("earlier");
-      yield* startup.recoverStarting(new Set());
+      yield* Effect.flip(startup.recoverStarting(new Set()));
       yield* fs.writeFileString(file, valid);
 
       yield* startup.withStarting(

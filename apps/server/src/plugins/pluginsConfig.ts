@@ -93,14 +93,26 @@ export const makePluginsConfig = Effect.gen(function* () {
     Effect.mapError((cause) => new PluginConfigError({ path: configPath, cause })),
   );
 
-  type Change = (config: PluginsConfigFile) => PluginsConfigFile;
-  // A restored folder cannot start or accept a toggle until its rollback is durable.
-  const pending = new Map<string, Change>();
-  const save = Effect.fnUntraced(function* (update: Change) {
+  const reread = Effect.fn("PluginsConfig.reread")(function* (lenient: boolean) {
+    const next = yield* lenient
+      ? read.pipe(
+          Effect.catchTags({
+            PluginConfigError: (error) =>
+              Effect.logWarning("ignoring unreadable plugins.json", { path: error.path }).pipe(
+                Effect.as(empty),
+              ),
+          }),
+        )
+      : read;
+    yield* Ref.set(current, next);
+    return next;
+  }, lock.withPermits(1));
+
+  const write = Effect.fn("PluginsConfig.write")(function* (
+    update: (current: PluginsConfigFile) => PluginsConfigFile,
+  ) {
     const latest = yield* read;
-    let next = latest;
-    for (const restore of pending.values()) next = restore(next);
-    next = update(next);
+    const next = update(latest);
     if (next !== latest) {
       const contents = yield* encodeConfig(next).pipe(
         Effect.mapError((cause) => new PluginConfigError({ path: configPath, cause })),
@@ -111,30 +123,7 @@ export const makePluginsConfig = Effect.gen(function* () {
         Effect.mapError((cause) => new PluginConfigError({ path: configPath, cause })),
       );
     }
-    pending.clear();
     yield* Ref.set(current, next);
-    return next;
-  });
-
-  const write = Effect.fn("PluginsConfig.write")(
-    (update: Change) => save(update).pipe(Effect.asVoid),
-    lock.withPermits(1),
-  );
-
-  const reread = Effect.fn("PluginsConfig.reread")(function* (lenient: boolean) {
-    const load = pending.size === 0 ? read : save((config) => config);
-    const next = yield* lenient
-      ? load.pipe(
-          Effect.catchTags({
-            PluginConfigError: (error) =>
-              Effect.logWarning("ignoring unreadable plugins.json", { path: error.path }).pipe(
-                Effect.as(empty),
-              ),
-          }),
-        )
-      : load;
-    yield* Ref.set(current, next);
-    return next;
   }, lock.withPermits(1));
 
   const writePlugin = (
@@ -149,30 +138,30 @@ export const makePluginsConfig = Effect.gen(function* () {
     record: PluginConfigRecord | undefined,
     marker: string | null,
   ) {
-    if (!pending.has(journal)) {
-      pending.set(journal, (config) => {
-        const restored = config.restoredRollbacks ?? [];
-        if (restored.some((entry) => entry.journal === journal)) return config;
-        return {
-          ...withPlugin(config, pluginId, record),
-          restoredRollbacks: [...restored, { journal, marker }],
-        };
-      });
-    }
-    const saved = yield* save((config) => config);
-    return saved.restoredRollbacks?.find((entry) => entry.journal === journal)?.marker === marker;
-  }, lock.withPermits(1));
+    let sameStart = true;
+    yield* write((config) => {
+      const restored = config.restoredRollbacks ?? [];
+      const previous = restored.find((entry) => entry.journal === journal);
+      if (previous) {
+        sameStart = previous.marker === marker;
+        return config;
+      }
+      return {
+        ...withPlugin(config, pluginId, record),
+        restoredRollbacks: [...restored, { journal, marker }],
+      };
+    });
+    return sameStart;
+  });
 
-  const finishRollback = Effect.fn("PluginsConfig.finishRollback")(function* (journal: string) {
-    pending.delete(journal);
-    yield* save((config) => {
+  const finishRollback = (journal: string) =>
+    write((config) => {
       const { restoredRollbacks, ...rest } = config;
       if (!restoredRollbacks) return config;
       const remaining = restoredRollbacks.filter((entry) => entry.journal !== journal);
       if (remaining.length === restoredRollbacks.length) return config;
       return remaining.length === 0 ? rest : { ...rest, restoredRollbacks: remaining };
     });
-  }, lock.withPermits(1));
 
   const recordCrash = (pluginId: PluginId, message: string) => {
     const file = NodeFS.lstatSync(configPath, { throwIfNoEntry: false });
