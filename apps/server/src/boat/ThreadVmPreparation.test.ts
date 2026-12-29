@@ -10,6 +10,8 @@ import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 
 import * as ServerConfig from "../config.ts";
+import * as GitWorkflow from "../git/GitWorkflowService.ts";
+import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
 import * as RuntimeLayer from "../orchestration-v2/runtimeLayer.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ProcessRunner from "../processRunner.ts";
@@ -34,7 +36,7 @@ import * as ThreadVmPreparation from "./ThreadVmPreparation.ts";
 import type { ThreadVmRequest } from "./ThreadVmRequest.ts";
 
 const projectId = ProjectId.make("cloud-project");
-const request: ThreadVmRequest = {
+const request = {
   version: 1,
   environmentId: EnvironmentId.make("thread-vm"),
   project: {
@@ -45,7 +47,7 @@ const request: ThreadVmRequest = {
     scripts: [],
   },
   author: { name: "Someone", email: "someone@example.test" },
-};
+} satisfies ThreadVmRequest;
 
 const layerNode = Layer.mergeAll(NodeServices.layer, NodeCrypto.layer);
 
@@ -74,7 +76,7 @@ const layerGit = Layer.effect(
 ).pipe(Layer.provide(GitVcsDriver.layer.pipe(Layer.provide(VcsProcess.layer))));
 
 const layerTest = Layer.mergeAll(
-  RuntimeLayer.layerProjectService,
+  ManagedProjectFolders.layer,
   SourceControlRepositoryService.layer.pipe(
     Layer.provide(
       Layer.effect(
@@ -86,6 +88,12 @@ const layerTest = Layer.mergeAll(
     Layer.provide(TestSourceControlHost.layer()),
   ),
 ).pipe(
+  Layer.provideMerge(RuntimeLayer.layerProjectService),
+  Layer.provideMerge(
+    GitWorkflow.layerGitOnly.pipe(
+      Layer.provide(VcsDriverRegistry.layer.pipe(Layer.provide(VcsProcess.layer))),
+    ),
+  ),
   Layer.provideMerge(layerGit),
   Layer.provideMerge(ProjectEnrichmentService.layer),
   Layer.provideMerge(RepositoryIdentityResolver.layer),

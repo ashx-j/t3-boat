@@ -16,6 +16,7 @@ import * as SynchronizedRef from "effect/SynchronizedRef";
 
 import * as ServerConfig from "../config.ts";
 import * as ProcessRunner from "../processRunner.ts";
+import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
 import * as ProjectEnrichmentService from "../project/ProjectEnrichmentService.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import { forkParked } from "../serverActivation.ts";
@@ -78,6 +79,7 @@ const nameWithOwner = (repositoryUrl: string) =>
 
 function failureReason(request: ThreadVmRequest, error: unknown): string {
   if (isOwnFailure(error)) return error.message;
+  if (request.project.source === "empty") return "The VM could not prepare No project.";
   const repository = nameWithOwner(request.project.repositoryUrl);
   if (!isSourceControlRepositoryError(error)) return `${repository} could not be set up on the VM.`;
   if (!isGitCommandError(error.cause)) return `${repository} could not be cloned in time.`;
@@ -116,6 +118,7 @@ export const prepare = Effect.fn("ThreadVmPreparation.prepare")(function* (
     phase: "hosting",
     reason: null,
     projectId: project.id,
+    ...(project.source && { source: project.source }),
     workspacePath: null,
     ...Option.getOrUndefined(Option.filter(previous, () => prepared)),
     hosted: false,
@@ -154,12 +157,15 @@ export const prepare = Effect.fn("ThreadVmPreparation.prepare")(function* (
 
   // On the projects' disk, because a rename moves the finished checkout over.
   const clonesPath = path.join(config.stateDir, "boat-clones");
-  const cloneInto = Effect.fn("ThreadVmPreparation.clone")(function* (workspaceRoot: string) {
+  const cloneInto = Effect.fn("ThreadVmPreparation.clone")(function* (
+    workspaceRoot: string,
+    remoteUrl: string,
+  ) {
     // In a folder of its own, so a Git process that outlived its server cannot write into this one.
     const staging = yield* fileSystem.makeTempDirectoryScoped({ directory: clonesPath });
     const checkout = path.join(staging, path.basename(workspaceRoot));
     yield* repositories.cloneRepository(
-      { remoteUrl: project.repositoryUrl, destinationPath: checkout, protocol: "https" },
+      { remoteUrl, destinationPath: checkout, protocol: "https" },
       { timeoutMs: CLONE_TIMEOUT_MS },
     );
     yield* fileSystem.rename(checkout, workspaceRoot);
@@ -188,6 +194,28 @@ export const prepare = Effect.fn("ThreadVmPreparation.prepare")(function* (
   ).pipe(Effect.catch(() => Effect.logWarning("Could not set the user's name for Git on this VM")));
 
   const setUpProject = Effect.gen(function* () {
+    if (project.source === "empty") {
+      const folders = yield* ManagedProjectFolders.ManagedProjectFolders;
+      const { projectId } = yield* folders.ensureScratchProject;
+      if (projectId !== project.id) {
+        return yield* new ManagedProjectFolders.ScratchProjectError({
+          workspaceRoot: config.baseDir,
+          cause: "No project already has another id.",
+        });
+      }
+      if (project.scripts.length > 0) {
+        yield* projects.update({
+          projectId,
+          commandId: CommandId.make(`scratch-project-scripts:${projectId}`),
+          scripts: project.scripts,
+        });
+      }
+      yield* save({
+        phase: "ready",
+        workspacePath: ManagedProjectFolders.scratchFolderRoot(config.baseDir, path),
+      });
+      return;
+    }
     yield* save({ phase: "cloning" });
     const workspaceRoot = path.join(
       config.baseDir,
@@ -201,7 +229,7 @@ export const prepare = Effect.fn("ThreadVmPreparation.prepare")(function* (
     yield* fileSystem.makeDirectory(clonesPath, { recursive: true });
     // Only the rename at the end of a clone creates this folder, so a checkout in it is finished.
     if (!(yield* fileSystem.exists(workspaceRoot))) {
-      yield* cloneInto(workspaceRoot).pipe(
+      yield* cloneInto(workspaceRoot, project.repositoryUrl).pipe(
         Effect.retry({
           ...CLONE_RETRY,
           while: (error) => isSourceControlRepositoryError(error) && isGitCommandError(error.cause),

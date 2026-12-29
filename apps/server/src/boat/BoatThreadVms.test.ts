@@ -94,7 +94,9 @@ interface FakeVm {
   readonly commands: Array<string>;
   handOvers: number;
   /** For each hand-over of settings, whether it was for the project that the VM was forked for. */
-  readonly settings: Array<boolean>;
+  readonly settings: Array<
+    Parameters<AgentFiles.AgentFiles["Service"]["handOverSettings"]>[0]["projectScope"]
+  >;
 }
 
 /**
@@ -269,8 +271,8 @@ const fakeBoat = (options: {
               sandboxes.get(sandboxId)!.handOvers++;
             }),
           needsSettings: () => Effect.succeed(false),
-          handOverSettings: ({ sandboxId, isProjectConfirmed }) =>
-            Effect.sync(() => void sandboxes.get(sandboxId)!.settings.push(isProjectConfirmed)),
+          handOverSettings: ({ sandboxId, projectScope }) =>
+            Effect.sync(() => void sandboxes.get(sandboxId)!.settings.push(projectScope)),
           problems: Stream.empty,
           forget: () => Effect.void,
         }),
@@ -378,6 +380,8 @@ it.layer(layerProject)("BoatThreadVms", (it) => {
           project: {
             id: PROJECT,
             title: "Web app",
+            environmentId: vm("env-local"),
+            source: "github",
             repositoryUrl: "https://github.com/Me/App",
             subdirectory: "packages/web",
             scripts: [],
@@ -387,6 +391,57 @@ it.layer(layerProject)("BoatThreadVms", (it) => {
       }).pipe(Effect.provide(layer));
     },
   );
+
+  it.effect("keeps a foreign project separate at fork, delivery and wake", () => {
+    const projectId = ProjectId.make("foreign");
+    const { sandboxes, layer } = fakeBoat({
+      onServerStart: (sandbox) => {
+        becomesReady(sandbox);
+        sandbox.record = { ...sandbox.record, projectId };
+      },
+    });
+    const project = {
+      source: "github" as const,
+      environmentId: vm("elsewhere"),
+      title: "Other",
+      repositoryUrl: "https://github.com/owner/other",
+      subdirectory: "packages/web",
+      scripts: [
+        {
+          id: "run",
+          name: "Run",
+          command: "echo hello",
+          icon: "play" as const,
+          runOnWorktreeCreate: true,
+        },
+      ],
+    };
+    const external = { ...input("vm-1"), project, projectId };
+    return Effect.gen(function* () {
+      const { ready, start, signIn, wake } = yield* BoatThreadVms.BoatThreadVms;
+      const collision = yield* Effect.flip(ready({ ...input("vm-1"), project }));
+      assert.strictEqual(collision.failure.reason, "project-failed");
+      assert.strictEqual(sandboxes.size, 0);
+      yield* start(external);
+      yield* awaitProjectRead("vm-1");
+      yield* within(1, ready(external));
+      const sandbox = sandboxes.get("box-1")!;
+      const request = yield* decodeThreadVmRequest(sandbox.fork.env!.T3_BOAT_VM!);
+      assert.deepStrictEqual(request.project, { id: projectId, ...project });
+      assert.notDeepEqual(request.author, AUTHOR);
+      const refused = yield* signIn({
+        ...external,
+        project: { ...project, subdirectory: "elsewhere" },
+        repairs: false,
+        branch: null,
+        ttlMinutes: 5,
+      }).pipe(Effect.scoped, Effect.flip);
+      assert.strictEqual(refused.failure.reason, "project-failed");
+      sandbox.state = "archived";
+      yield* within(1, wake({ environmentId: external.environmentId, repairs: true }));
+      assert.deepStrictEqual(sandbox.settings, ["external"]);
+    }).pipe(Effect.provide(layer));
+  });
 
   it.effect("tries again on the same VM after a failure, while another VM hangs", () => {
     const { sandboxes, layer } = fakeBoat({
@@ -677,7 +732,7 @@ it.layer(layerProject)("BoatThreadVms", (it) => {
       sandbox.stopsAfterList = true;
       yield* within(1, wake({ environmentId: vm("vm-1"), repairs: true }));
       assert.strictEqual(sandbox.handOvers, 3);
-      assert.deepStrictEqual(sandbox.settings, [true, false]);
+      assert.deepStrictEqual(sandbox.settings, ["local", "unconfirmed"]);
 
       // The look at the list finds it while another machine already wakes it.
       sandbox.state = "provisioning";

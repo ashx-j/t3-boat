@@ -27,6 +27,7 @@ import * as TestClock from "effect/testing/TestClock";
 
 import { resolveAttachmentPath } from "../attachmentStore.ts";
 import * as ServerConfig from "../config.ts";
+import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as AgentFiles from "./AgentFiles.ts";
 import * as BoatThreadSends from "./BoatThreadSends.ts";
@@ -134,6 +135,18 @@ const fakeVms = Effect.gen(function* () {
           forget: () => Effect.void,
         }),
       ),
+      Layer.provide(
+        Layer.succeed(ManagedProjectFolders.ManagedProjectFolders, {
+          scratchRoot: Effect.never,
+          settledScratchRoot: Effect.never,
+          relocateScratchProject: Effect.never,
+          ensureScratchProject: Effect.never,
+          isScratchProject: (id) => Effect.succeed(id === "scratch"),
+          folderForThread: () => Effect.never,
+          namedProjectsRoot: "/projects",
+          createNamedProject: () => Effect.never,
+        }),
+      ),
       Layer.provide(layerLocalWork(beforePack)),
     );
   return { calls, removals, server };
@@ -179,6 +192,44 @@ const layerServerDisk = Layer.fresh(
     FetchHttpClient.layer,
     NodeCrypto.layer,
   ).pipe(Layer.provideMerge(NodeServices.layer)),
+);
+
+it.effect(
+  "refuses a mismatched workspace before starting and keeps scratch sends for a compatible client",
+  () =>
+    Effect.gen(function* () {
+      yield* saveNotes;
+      const { calls, server } = yield* fakeVms;
+      const local = input();
+      const root = { ...local.launch, workspaceStrategy: { type: "root" as const } };
+      const projectId = ProjectId.make("scratch");
+      yield* Effect.gen(function* () {
+        const sends = yield* BoatThreadSends.BoatThreadSends;
+        const github = {
+          source: "github" as const,
+          title: "Repo",
+          repositoryUrl: "https://github.com/owner/repo",
+        };
+        const empty = { source: "empty" as const, title: "No project" };
+        for (const invalid of [
+          { ...local, project: empty },
+          { ...local, project: github, launch: root },
+          { ...local, projectId },
+          { ...local, launch: root },
+        ]) {
+          assert.equal(yield* reasonOf(sends.send(invalid)), "invalid-workspace");
+        }
+        assert.deepStrictEqual(yield* Queue.clear(calls), []);
+        yield* sends.send({ ...local, projectId, launch: root });
+        yield* awaitSend("failed");
+        const take = { environmentId: ENVIRONMENT };
+        assert.equal(yield* reasonOf(sends.discard(take)), "not-saved");
+        assert.equal((yield* awaitSend("failed"))?.threadId, THREAD);
+        const taken = yield* sends.discard({ ...take, acceptsThreadProjects: true });
+        assert.deepStrictEqual(taken.launch.workspaceStrategy, { type: "root" });
+        assert.equal(taken.launch.initialMessage.text, "Read the notes");
+      }).pipe(Effect.provide(server(templateMissing)));
+    }).pipe(Effect.provide(layerServerDisk)),
 );
 
 it.effect("keeps an accepted message through a restart, a failure, a repeat and a discard", () =>
@@ -238,7 +289,10 @@ it.effect("keeps an accepted message through a restart, a failure, a repeat and 
       const taken = yield* discard;
       assert.isFalse(taken.mayHaveArrived);
       assert.strictEqual(taken.launch.initialMessage.text, "Read the notes");
-      assert.strictEqual(taken.launch.workspaceStrategy.baseRef, "feature");
+      assert.deepStrictEqual(taken.launch.workspaceStrategy, {
+        type: "worktree",
+        baseRef: "feature",
+      });
       const [attachment] = taken.launch.initialMessage.attachments;
       const file = resolveAttachmentPath({ attachmentsDir, attachment: attachment! })!;
       assert.strictEqual(yield* fs.readFileString(file), "notes");
@@ -254,7 +308,10 @@ it.effect("keeps an accepted message through a restart, a failure, a repeat and 
       const heldBack = { includeUncommitted: false, wantsUncommitted: true };
       yield* sends.send({ ...input("Edited"), localWork: heldBack });
       const edited = yield* discard;
-      assert.strictEqual(edited.launch.workspaceStrategy.baseRef, "main");
+      assert.deepStrictEqual(edited.launch.workspaceStrategy, {
+        type: "worktree",
+        baseRef: "main",
+      });
       assert.deepStrictEqual(edited.localWork, heldBack);
     }).pipe(Effect.provide(server(templateMissing)));
   }).pipe(Effect.provide(layerServerDisk)),
@@ -401,20 +458,31 @@ it.effect("deletes a VM that a new one replaced, but not while the message has n
     yield* saveNotes;
     const { removals, server } = yield* fakeVms;
     const second = EnvironmentId.make("cloud-2");
+    const project = {
+      source: "github" as const,
+      title: "Remote",
+      repositoryUrl: "https://github.com/owner/repo",
+      environmentId: EnvironmentId.make("remote"),
+    };
     const away = new BoatDeleteThreadError({
       failure: { reason: "boat", problem: { reason: "unreachable" } },
     });
     yield* Effect.gen(function* () {
       const sends = yield* BoatThreadSends.BoatThreadSends;
-      yield* sends.send(input());
-      yield* awaitSend("failed");
+      yield* sends.send({ ...input(), project });
+      const first = yield* awaitSend("failed");
+      assert.equal(first?.projectEnvironmentId, project.environmentId);
+      assert.equal(yield* reasonOf(sends.send(input())), "other-send");
       yield* sends.retry({ environmentId: ENVIRONMENT, newEnvironmentId: second });
       yield* awaitSend("failed");
       assert.deepStrictEqual(yield* Queue.clear(removals), []);
       const back = { environmentId: second, newEnvironmentId: ENVIRONMENT };
       assert.strictEqual(yield* reasonOf(sends.retry(back)), "other-send");
 
-      yield* sends.discard({ environmentId: second });
+      assert.equal(yield* reasonOf(sends.discard({ environmentId: second })), "not-saved");
+      assert.deepStrictEqual(yield* Queue.clear(removals), []);
+      const taken = yield* sends.discard({ environmentId: second, acceptsThreadProjects: true });
+      assert.deepStrictEqual(taken.project, project);
       assert.strictEqual(yield* Queue.take(removals), ENVIRONMENT);
       assert.strictEqual(yield* reasonOf(sends.send(input("Edited"))), "may-be-sent");
     }).pipe(Effect.provide(server(templateMissing, { removed: Effect.fail(away) })));

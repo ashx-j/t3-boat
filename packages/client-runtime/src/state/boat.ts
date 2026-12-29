@@ -219,6 +219,8 @@ export function boatProblemText(problem: BoatProblem, resolve: M = mSource): str
 /** The error's own sentence, marked for translation. */
 function threadSendErrorText({ failure }: BoatThreadSendError): Marked {
   switch (failure.reason) {
+    case "invalid-workspace":
+      return msg("The workspace does not match this project.");
     case "other-send":
       return msg("Cloud already has another message for this thread.");
     case "not-saved":

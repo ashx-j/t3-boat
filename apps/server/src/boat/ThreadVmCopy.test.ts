@@ -18,6 +18,7 @@ import {
   THREAD_COPY_FOLDER,
   THREAD_COPY_MANIFEST,
 } from "./ThreadCopyFormat.ts";
+import { scratchFolderRoot } from "../project/ManagedProjectFolders.ts";
 import * as ThreadVmCopy from "./ThreadVmCopy.ts";
 import { readThreadPresence } from "./ThreadVmThreads.ts";
 
@@ -203,4 +204,43 @@ it.layer(makeMcpTestBaseLayer({ prefix: "thread-vm-copy-" }))(
       }),
     );
   },
+);
+
+it.effect("counts only this thread's files at a No project stop, without a Git bundle", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const root = scratchFolderRoot((yield* ServerConfig.ServerConfig).baseDir, path);
+    const worktreePath = path.join(root, "first");
+    yield* fs.makeDirectory(path.join(worktreePath, "notes"), { recursive: true });
+    yield* fs.writeFileString(path.join(worktreePath, "notes", "result.txt"), "hello");
+    yield* fs.writeFileString(path.join(root, "another.txt"), "other");
+    const sink = yield* EventSink.EventSinkV2;
+    yield* sink.write({
+      events: [threadCreatedEvent("event:scratch", { ...thread, worktreePath })],
+    });
+    const environmentId = EnvironmentId.make("other-machine");
+    const copy = yield* ThreadVmCopy.make({
+      ...REQUEST,
+      project: {
+        id: thread.projectId,
+        source: "empty",
+        title: "No project",
+        scripts: [],
+        environmentId,
+      },
+    });
+    yield* copy.write;
+    const { manifest } = yield* readDisk;
+    assert.equal(manifest?.projectEnvironmentId, environmentId);
+    assert.equal(manifest?.repository, "");
+    assert.equal(manifest?.work.state, "none");
+    assert.deepStrictEqual(manifest?.work.leftOut, [
+      { reason: "files", count: 1, paths: [path.join("notes", "result.txt")] },
+    ]);
+    assert.deepStrictEqual(
+      manifest?.files.map(({ kind }) => kind),
+      ["conversation"],
+    );
+  }).pipe(Effect.scoped, Effect.provide(makeMcpTestBaseLayer({ prefix: "thread-vm-scratch-" }))),
 );

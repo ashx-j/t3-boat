@@ -53,6 +53,8 @@ export const BoatThreadWork = Schema.Struct({
     Schema.Struct({
       reason: readUnknownAs(
         Schema.Literals([
+          /** Files in a plain folder. */
+          "files",
           "too-large",
           /** Files with a merge conflict that is not resolved. */
           "conflict",
@@ -106,7 +108,9 @@ export const BoatThreadCopy = Schema.Struct({
   title: Schema.String,
   projectId: ProjectId,
   projectTitle: Schema.String,
-  /** `<owner>/<repository>` on GitHub. */
+  projectEnvironmentId: Schema.optionalKey(EnvironmentId),
+  source: Schema.optionalKey(Schema.Literals(["github", "empty", "files"])),
+  /** `<owner>/<repository>` on GitHub, empty for a folder. */
   repository: Schema.String,
   /** How the last run ended. `unfinished` waits for the user, a timer or a usage limit. */
   outcome: readUnknownAs(

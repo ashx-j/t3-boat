@@ -279,7 +279,7 @@ export const deliver = Effect.fn("ThreadDelivery.deliver")(
     if (yield* clientHasThread(client, launch.threadId)) return yield* link;
     const { workspaceStrategy } = launch;
     const baseRef = localWork.start ? (localWork.branch ?? localWork.start.commit) : session.branch;
-    if (baseRef === null) {
+    if (baseRef === null && workspaceStrategy.type === "worktree") {
       const asked = workspaceStrategy.baseRef ?? localWork.branch;
       return yield* asked === null
         ? refused("The project on the cloud VM has no branch checked out.")
@@ -318,7 +318,7 @@ export const deliver = Effect.fn("ThreadDelivery.deliver")(
         }),
       );
     const attachments = yield* Effect.forEach(input.files, send);
-    if (localWork.start !== null || localWork.formerBranches !== null) {
+    if (baseRef !== null && (localWork.start !== null || localWork.formerBranches !== null)) {
       const bundle = localWork.bundle && (yield* send(localWork.bundle));
       yield* takeOnVm(session, {
         ...localWork,
@@ -335,14 +335,17 @@ export const deliver = Effect.fn("ThreadDelivery.deliver")(
       ...launch,
       ...choice,
       projectId,
-      workspaceStrategy: {
-        ...workspaceStrategy,
-        baseRef,
-        // The local base has commits that GitHub's branch of the same name lacks.
-        startFromOrigin:
-          localWork.start === null &&
-          (workspaceStrategy.startFromOrigin ?? config.settings.newWorktreesStartFromOrigin),
-      },
+      workspaceStrategy:
+        workspaceStrategy.type === "root" || baseRef === null
+          ? { type: "root" }
+          : {
+              ...workspaceStrategy,
+              baseRef,
+              // The local base has commits that GitHub's branch of the same name lacks.
+              startFromOrigin:
+                localWork.start === null &&
+                (workspaceStrategy.startFromOrigin ?? config.settings.newWorktreesStartFromOrigin),
+            },
       initialMessage: { ...message, attachments, ...(onVm && { context: onVm }) },
     }).pipe(
       Effect.timeout(LAUNCH_TIMEOUT),

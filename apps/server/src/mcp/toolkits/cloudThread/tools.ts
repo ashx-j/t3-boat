@@ -5,6 +5,7 @@ import {
   TrimmedNonEmptyString,
 } from "@t3tools/contracts/baseSchemas";
 import { BoatLocalWork } from "@t3tools/contracts/boat/localWork";
+import { BoatGitHubRepositoryUrl } from "@t3tools/contracts/boat/threadVm";
 import { BoatTemplate } from "@t3tools/contracts/boat/template";
 import {
   OrchestratorMcpClientRequestId,
@@ -24,6 +25,7 @@ import * as Toolkit from "effect/ai/Toolkit";
 import * as BoatTemplateVm from "../../../boat/BoatTemplateVm.ts";
 import * as BoatThreadSends from "../../../boat/BoatThreadSends.ts";
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
+import * as ManagedProjectFolders from "../../../project/ManagedProjectFolders.ts";
 import * as ProviderRegistry from "../../../provider/ProviderRegistry.ts";
 import * as ServerSettings from "../../../serverSettings.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
@@ -51,9 +53,11 @@ const whileKeyIsSaved = (): boolean => {
 
 const CloudThreadStartTool = Tool.make("t3_cloud_thread_start", {
   description:
-    "Top-level thread on a new cloud VM, only when the user asks for a cloud thread. Task in `message`. The VM clones the project from GitHub; local work stays here unless `localWork` names it, ignored files always.",
+    "Top-level thread on a new cloud VM, only when the user asks for a cloud thread. Task in `message`. Default: your project. Choose one of `projectId` here, `repositoryUrl` (https://github.com/owner/repo), or `noProject: true` for an empty folder. Only a project here can send `localWork`. Ignored files stay here.",
   parameters: Schema.Struct({
     projectId: Schema.optional(ProjectId),
+    repositoryUrl: Schema.optional(BoatGitHubRepositoryUrl),
+    noProject: Schema.optional(Schema.Boolean),
     message: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(120_000)),
     title: Schema.optional(TrimmedNonEmptyString),
     // Agents do not get the description of a trimmed string.
@@ -90,6 +94,7 @@ const CloudThreadStartTool = Tool.make("t3_cloud_thread_start", {
     McpInvocationContext.McpInvocationContext,
     ThreadManagementService.ThreadManagementService,
     BoatThreadSends.BoatThreadSends,
+    ManagedProjectFolders.ManagedProjectFolders,
     ProviderRegistry.ProviderRegistry,
     ServerSettings.ServerSettingsService,
     Digest.Digest,

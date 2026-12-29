@@ -52,6 +52,9 @@ export const BoatThreadSend = Schema.Struct({
   /** The VM's environment. */
   environmentId: EnvironmentId,
   projectId: ProjectId,
+  projectEnvironmentId: Schema.optionalKey(EnvironmentId),
+  source: Schema.optionalKey(Schema.Literals(["github", "empty", "files"])),
+  projectTitle: Schema.optionalKey(Schema.String),
   /** The id that the thread has on the VM. */
   threadId: ThreadId,
   title: Schema.String,
@@ -95,24 +98,27 @@ const {
 } = OrchestrationV2ThreadLaunchInput.fields;
 
 /**
- * What the app would give `orchestration.launchThread` on the VM. The VM's project has the id of
- * this server's project. The attachments are uploads on this server.
+ * What the app would give `orchestration.launchThread` on the VM. The VM keeps the draft's
+ * project id. The attachments are uploads on this server.
  */
 export const BoatThreadLaunch = Schema.Struct({
   ...ThreadLaunchFields,
   /** The draft's id. The thread keeps it on the VM. */
   threadId: ThreadId,
-  workspaceStrategy: Schema.Struct({
-    type: Schema.Literal("worktree"),
-    /**
-     * A branch on GitHub, with or without `origin/`, or the branch that the VM checked out. With
-     * `localWork` a local branch, or what the project's folder has checked out.
-     */
-    baseRef: Schema.optional(GitRefName),
-    branch: Schema.optional(GitRefName),
-    /** Without it, the VM's own setting. */
-    startFromOrigin: Schema.optional(Schema.Boolean),
-  }),
+  workspaceStrategy: Schema.Union([
+    Schema.Struct({ type: Schema.Literal("root") }),
+    Schema.Struct({
+      type: Schema.Literal("worktree"),
+      /**
+       * A branch on GitHub, with or without `origin/`, or the branch that the VM checked out. With
+       * `localWork` a local branch, or what the project's folder has checked out.
+       */
+      baseRef: Schema.optional(GitRefName),
+      branch: Schema.optional(GitRefName),
+      /** Without it, the VM's own setting. */
+      startFromOrigin: Schema.optional(Schema.Boolean),
+    }),
+  ]),
   initialMessage: ThreadLaunchFields.initialMessage.schema.members[0].mapFields((fields) => ({
     ...fields,
     messageId: MessageId,
@@ -166,6 +172,8 @@ export const BoatDiscardSendInput = Schema.Struct({
    * has taken by now. For a client that has the message itself.
    */
   onlyPacking: Schema.optionalKey(Schema.Boolean),
+  /** The client can restore a project description and a launch without a worktree. */
+  acceptsThreadProjects: Schema.optionalKey(Schema.Boolean),
 });
 export type BoatDiscardSendInput = typeof BoatDiscardSendInput.Type;
 
@@ -181,6 +189,7 @@ export type BoatKeptLaunch = typeof BoatKeptLaunch.Type;
 export const BoatDiscardSendResult = Schema.Struct({
   /** Its attachments are new uploads on this server, which last a day as any upload does. */
   launch: BoatKeptLaunch,
+  project: BoatStartThreadVmInput.fields.project,
   /**
    * The VM could not be asked, so the thread may still turn up there. `sendThread` then refuses the
    * thread's and the VM's ids, and the message needs new ones.
@@ -201,6 +210,7 @@ export class BoatThreadSendError extends Schema.TaggedError<BoatThreadSendError>
         reason: Schema.Literals([
           /** This thread or this VM already has a send with another content. */
           "other-send",
+          "invalid-workspace",
           /** This server could not write it to its disk. */
           "not-saved",
           "not-found",
@@ -255,6 +265,8 @@ export class BoatThreadSendError extends Schema.TaggedError<BoatThreadSendError>
     const { failure } = this;
     const megabytes = (bytes: number) => Math.ceil(bytes / 1024 / 1024);
     switch (failure.reason) {
+      case "invalid-workspace":
+        return "The workspace does not match this project.";
       case "other-send":
         return "Cloud already has another message for this thread.";
       case "not-saved":

@@ -16,6 +16,7 @@ export const ThreadVmRecord = Schema.Struct({
   /** One sentence for the user while the phase is `failed`, without paths or command output. */
   reason: Schema.NullOr(Schema.String),
   projectId: ProjectId,
+  source: Schema.optionalKey(Schema.Literals(["github", "empty"])),
   /** The project's folder once the phase is `ready`. */
   workspacePath: Schema.NullOr(Schema.String),
   /** Whether Boat has hosted T3's port since the server started. Independent of the phase. */

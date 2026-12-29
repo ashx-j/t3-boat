@@ -5,6 +5,7 @@ import {
   BoatThreadSend,
   BoatThreadSendFailure,
 } from "@t3tools/contracts/boat/threadSend";
+import { BoatStartThreadVmInput, BoatThreadProject } from "@t3tools/contracts/boat/threadVm";
 import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { ChatAttachment } from "@t3tools/contracts/chatAttachment";
 import * as Schema from "effect/Schema";
@@ -48,6 +49,7 @@ export const ThreadSendRecord = Schema.Struct({
   payload: Schema.NullOr(
     Schema.Struct({
       launch: BoatKeptLaunch,
+      project: BoatStartThreadVmInput.fields.project,
       /** The kind of agent behind the launch's model on this server, or null when it is unknown. */
       driver: Schema.NullOr(Schema.String),
       /** Whether the launch has left for the VM, which may have it since. */
@@ -76,6 +78,7 @@ export type ThreadSendRecord = typeof ThreadSendRecord.Type;
 const RecordJson = Schema.fromJsonString(ThreadSendRecord);
 export const decodeThreadSendRecord = Schema.decodeUnknownEffect(RecordJson);
 export const encodeThreadSendRecord = Schema.encodeEffect(RecordJson);
+export const encodeProject = Schema.encodeEffect(Schema.fromJsonString(BoatThreadProject));
 export const encodeKeptLaunch = Schema.encodeEffect(Schema.fromJsonString(BoatKeptLaunch));
 
 const decodeUpload = Schema.decodeUnknownOption(AttachmentCreateUploadUrlInput);

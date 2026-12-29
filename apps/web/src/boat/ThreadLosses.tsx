@@ -1,5 +1,6 @@
 import { useAtomValue } from "@effect/atom-react";
 import {
+  fileLossPaths,
   lossesOfCopy,
   lossesOfVm,
   neverArrived,
@@ -143,6 +144,7 @@ export function ThreadLosses({ threadRef }: { readonly threadRef: ScopedThreadRe
   const { isUncertain, work } = losses;
   const amount = workLossText(losses, m);
   const others = otherLossTexts(losses, m);
+  const paths = fileLossPaths(losses);
   const ignored = work && ignoredFilesText(work, m);
   const branchCopy =
     amount !== null && !isOnVm && copy !== null && threadWorkAction(copy) === "branch"
@@ -152,7 +154,9 @@ export function ThreadLosses({ threadRef }: { readonly threadRef: ScopedThreadRe
   if (amount === null && others.length === 0 && !isUncertain && ignored === null) return null;
   const heading = (
     <h3 className="font-medium text-muted-foreground text-xs">
-      {isGone && amount !== null ? (
+      {paths !== null || copy?.source === "empty" ? (
+        gt`Only on the cloud machine`
+      ) : isGone && amount !== null ? (
         <T>Not on GitHub</T>
       ) : (
         <T>Only on the cloud machine, as of its last Git fetch</T>
@@ -180,6 +184,11 @@ export function ThreadLosses({ threadRef }: { readonly threadRef: ScopedThreadRe
               <li key={text}>{text}</li>
             ))}
           </ul>
+          {paths && paths.length > 0 ? (
+            <p className="wrap-anywhere text-muted-foreground text-xs">
+              <bdi dir="ltr">{paths.join(", ")}</bdi>
+            </p>
+          ) : null}
         </>
       ) : null}
       {amount !== null && isOnVm ? (

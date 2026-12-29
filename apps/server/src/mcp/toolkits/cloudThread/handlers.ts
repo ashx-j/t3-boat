@@ -1,4 +1,4 @@
-import { EnvironmentId, MessageId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { EnvironmentId, MessageId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { BoatThreadSendFailure } from "@t3tools/contracts/boat/threadSend";
 import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import { truncate } from "@t3tools/shared/String";
@@ -10,6 +10,8 @@ import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as BoatTemplateVm from "../../../boat/BoatTemplateVm.ts";
 import * as BoatThreadSends from "../../../boat/BoatThreadSends.ts";
 import * as ThreadDelivery from "../../../boat/ThreadDelivery.ts";
+import { normalizeGitHubUrl } from "../../../boat/ThreadVmRequest.ts";
+import * as ManagedProjectFolders from "../../../project/ManagedProjectFolders.ts";
 import * as ProviderRegistry from "../../../provider/ProviderRegistry.ts";
 import * as ServerSettings from "../../../serverSettings.ts";
 import { firstLineTitle } from "../../firstLineTitle.ts";
@@ -25,7 +27,7 @@ import {
 import { CloudThreadToolkit } from "./tools.ts";
 
 const RUNS_ON =
-  "A new VM in the user's Boat account, not this machine. It has its own checkout and its own T3 Code server.";
+  "A new VM in the user's Boat account, not this machine. It has its own files and T3 Code server.";
 
 function failureText(failure: BoatThreadSendFailure): string {
   switch (failure.reason) {
@@ -74,14 +76,55 @@ const handlers = {
         caller,
         "Only a caller with full-access/default access can start a cloud thread, because the VM has no limits from here.",
       );
-      const projectId = yield* resolveProjectId(caller, input.projectId);
+      const invalid = (message: string) =>
+        new OrchestratorMcpFailure({ code: "invalid_request", message });
+      if (
+        (input.noProject && input.repositoryUrl) ||
+        (input.projectId && (input.noProject || input.repositoryUrl))
+      ) {
+        return yield* invalid("Choose only one of projectId, repositoryUrl and noProject.");
+      }
+      const clientRequestId =
+        input.clientRequestId ?? (yield* (yield* SecureRandom.SecureRandom).uuidV4());
+      const repositoryUrl = input.repositoryUrl && normalizeGitHubUrl(input.repositoryUrl);
+      const project = repositoryUrl
+        ? {
+            source: "github" as const,
+            repositoryUrl,
+            title: repositoryUrl.split("/").at(-1)!,
+          }
+        : input.noProject
+          ? { source: "empty" as const, title: "No project" }
+          : undefined;
+      const projectId = project
+        ? ProjectId.make(
+            yield* launchCommandId(
+              caller.scope.requestNamespace,
+              ["cloud-project", clientRequestId, repositoryUrl ?? "empty"].join("\n"),
+            ),
+          )
+        : yield* resolveProjectId(caller, input.projectId);
+      const empty = project
+        ? project.source === "empty"
+        : yield* (yield* ManagedProjectFolders.ManagedProjectFolders).isScratchProject(projectId);
+      if (empty && (input.branch || input.localWork)) {
+        return yield* invalid("No project starts in an empty folder. Omit branch and localWork.");
+      }
+      if (project && input.localWork) {
+        return yield* invalid("To send localWork, use a projectId on this machine.");
+      }
       const settings = yield* ServerSettings.ServerSettingsService;
       const registry = yield* ProviderRegistry.ProviderRegistry;
       const model =
         input.modelSelection ??
         (yield* ThreadDelivery.defaultSelection(
           {
-            settings: yield* settings.getSettings.pipe(Effect.mapError(unavailable)),
+            settings: yield* settings.getSettings.pipe(
+              Effect.map((current) =>
+                project ? { ...current, projectSettingsOverrides: {} } : current,
+              ),
+              Effect.mapError(unavailable),
+            ),
             providers: yield* registry.getProviders,
           },
           projectId,
@@ -94,8 +137,6 @@ const handlers = {
             "Pass modelSelection: the project has no default model. orchestrator_capabilities lists providers and models.",
         });
       }
-      const clientRequestId =
-        input.clientRequestId ?? (yield* (yield* SecureRandom.SecureRandom).uuidV4());
       // Without a worktree of its own, the caller works in the project's folder, the default.
       const inWorktree =
         caller.caller?.projectId === projectId && caller.caller.worktreePath !== null;
@@ -128,6 +169,7 @@ const handlers = {
         .deliver({
           environmentId,
           projectId,
+          ...(project && { project }),
           defaultModel: model,
           ...(input.localWork && {
             localWork: { includeUncommitted: input.localWork === "all" },
@@ -141,10 +183,12 @@ const handlers = {
             modelSelection: input.modelSelection ?? null,
             runtimeMode: null,
             interactionMode: "default",
-            workspaceStrategy: {
-              type: "worktree",
-              ...(input.branch !== undefined && { baseRef: input.branch }),
-            },
+            workspaceStrategy: empty
+              ? { type: "root" }
+              : {
+                  type: "worktree",
+                  ...(input.branch !== undefined && { baseRef: input.branch }),
+                },
             initialMessage: {
               messageId: MessageId.make(`${launch}:message`),
               text: input.message,

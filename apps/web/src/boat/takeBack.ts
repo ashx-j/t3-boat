@@ -179,7 +179,10 @@ async function putInDraft(
   const isResumed = store.getDraftSession(draftId) !== null;
   if (!isResumed) {
     const host = { environmentId: hostId, projectId };
-    const baseRef = launch.workspaceStrategy.baseRef ?? null;
+    const baseRef =
+      launch.workspaceStrategy.type === "worktree"
+        ? (launch.workspaceStrategy.baseRef ?? null)
+        : null;
     createDraft(host, draftId, {
       threadId,
       branch: baseRef,
@@ -280,7 +283,7 @@ async function finishTakeBack(entry: TakeBack, router: AppRouter) {
   const result = await runAtomCommand(
     appAtomRegistry,
     boatEnvironment.discardSend,
-    { environmentId: hostId, input: { environmentId, threadId } },
+    { environmentId: hostId, input: { environmentId, threadId, acceptsThreadProjects: true } },
     QUIET,
   );
   // Without an answer the message may be back already, and only the machine still has its text.
