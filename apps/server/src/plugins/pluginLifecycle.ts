@@ -23,7 +23,8 @@ const isPluginDefinition = (value: unknown): value is PluginDefinition =>
   "activate" in value &&
   typeof value.activate === "function";
 
-export const loadDefinition = Effect.fn("PluginLifecycle.loadDefinition")(function* (
+// Module errors may contain private plugin data. Keep them out of failed span records.
+export const loadDefinition = Effect.fnUntraced(function* (
   plugin: DiscoveredPlugin,
   entry: string,
 ) {
@@ -74,7 +75,7 @@ export const teardown = Effect.fn("PluginLifecycle.teardown")(function* (
     (cleanup) =>
       runPluginCode({ pluginId, activation }, () => cleanup(), { afterStop: true }).pipe(
         Effect.catch((error) =>
-          Effect.logWarning("plugin cleanup failed", { pluginId, reason: error.message }),
+          Effect.logWarning("plugin cleanup failed", { pluginId, reason: error._tag }),
         ),
       ),
     { discard: true },
