@@ -23,7 +23,7 @@ export class PluginConfigError extends Schema.TaggedError<PluginConfigError>()(
 }
 
 // A toggle in an older build must preserve fields written by a newer one.
-const PluginConfigRecord = Schema.StructWithRest(
+export const PluginConfigRecord = Schema.StructWithRest(
   Schema.Struct({
     enabled: Schema.optionalKey(Schema.Boolean),
     source: Schema.optionalKey(PluginInstallSource),
@@ -33,7 +33,7 @@ const PluginConfigRecord = Schema.StructWithRest(
   }),
   [Schema.Record(Schema.String, Schema.Json)],
 );
-type PluginConfigRecord = typeof PluginConfigRecord.Type;
+export type PluginConfigRecord = typeof PluginConfigRecord.Type;
 
 const PluginsConfigFile = Schema.StructWithRest(
   Schema.Struct({
@@ -53,11 +53,11 @@ const encodeConfigSync = Schema.encodeSync(fromJsonStringPretty(PluginsConfigFil
 const withPlugin = (
   config: PluginsConfigFile,
   pluginId: PluginId,
-  record: PluginConfigRecord,
-): PluginsConfigFile => ({
-  ...config,
-  plugins: { ...config.plugins, [pluginId]: record },
-});
+  record: PluginConfigRecord | undefined,
+): PluginsConfigFile => {
+  const { [pluginId]: _replaced, ...others } = config.plugins ?? {};
+  return { ...config, plugins: record === undefined ? others : { ...others, [pluginId]: record } };
+};
 
 const withoutCrash = ({ crashed: _cleared, ...record }: PluginConfigRecord) => record;
 
@@ -112,7 +112,7 @@ export const makePluginsConfig = Effect.gen(function* () {
 
   const writePlugin = (
     pluginId: PluginId,
-    update: (record: PluginConfigRecord) => PluginConfigRecord,
+    update: (record: PluginConfigRecord) => PluginConfigRecord | undefined,
   ) => write((config) => withPlugin(config, pluginId, update(config.plugins?.[pluginId] ?? {})));
 
   const recordCrash = (pluginId: PluginId, message: string) => {
