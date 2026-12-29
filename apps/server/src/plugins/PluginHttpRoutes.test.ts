@@ -146,6 +146,23 @@ it.layer(layerAuth)("plugin HTTP routes", (it) => {
     }),
   );
 
+  it.effect("leaves response framing to the server", () =>
+    Effect.gen(function* () {
+      const { activation, http, httpRoutes } = yield* setup;
+      http.route("GET", "/data", () => ({
+        headers: { "Transfer-Encoding": "chunked", "Content-Length": "1" },
+        body: "hello",
+      }));
+      markStarted(activation);
+      const response = yield* httpRoutes.handle({
+        pluginId,
+        request: { method: "GET", path: "/data", headers: {}, query: {}, body: "" },
+      });
+      assert.isUndefined(response.headers["transfer-encoding"]);
+      assert.strictEqual(response.headers["content-length"], "5");
+    }),
+  );
+
   it.effect("returns a generic failure for thrown errors and invalid responses", () =>
     Effect.gen(function* () {
       const { activation, http, send } = yield* setup;

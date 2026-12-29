@@ -33,7 +33,7 @@ export class PluginApiCallError extends Error {
   }
 }
 
-export const errorText = (cause: unknown) => {
+const errorText = (cause: unknown) => {
   try {
     const message = cause instanceof Error ? cause.message : cause;
     return String(message).slice(0, 500);

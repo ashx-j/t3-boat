@@ -18,12 +18,7 @@ import * as HttpServerResponse from "effect/http/HttpServerResponse";
 
 import { API_MAX_BODY_BYTES, authenticateRawRouteWithScope } from "../http.ts";
 import { requestUrl } from "../requestUrl.ts";
-import {
-  errorText,
-  type PluginCodeError,
-  type PluginCodeTimeoutError,
-  type PluginStoppedError,
-} from "./api/facade.ts";
+import type { PluginCodeError, PluginCodeTimeoutError, PluginStoppedError } from "./api/facade.ts";
 
 const ROUTE_PREFIX = "/api/plugins";
 const MAX_PATH_CHARS = 1024;
@@ -144,7 +139,8 @@ const make = () => {
     ),
     hasRoute: (pluginId, method, path) =>
       findRoute(routes.get(pluginId), method, path) !== undefined,
-    handle: Effect.fn("PluginHttpRoutes.handle")(function* ({ pluginId, request }) {
+    // The HTTP span already covers this handler. A failed inner span would record private plugin errors.
+    handle: Effect.fnUntraced(function* ({ pluginId, request }) {
       const handler = findRoute(routes.get(pluginId), request.method, request.path);
       if (handler === undefined) {
         return yield* new PluginHttpRouteNotFoundError({ pluginId });
@@ -153,7 +149,7 @@ const make = () => {
         Effect.mapError((error) =>
           error._tag === "PluginStoppedError"
             ? new PluginHttpRouteNotFoundError({ pluginId })
-            : new PluginHttpHandlerError({ pluginId, reason: errorText(error), cause: error }),
+            : new PluginHttpHandlerError({ pluginId, reason: error._tag, cause: error }),
         ),
       );
       const {
@@ -163,11 +159,15 @@ const make = () => {
       } = yield* Effect.try({
         try: () => {
           const decoded = decodePluginResponse(response);
-          for (const [name, value] of Object.entries(decoded.headers ?? {})) {
+          const headers = Object.entries(decoded.headers ?? {}).filter(([name]) => {
+            const key = name.toLowerCase();
+            return key !== "content-length" && key !== "transfer-encoding";
+          });
+          for (const [name, value] of headers) {
             NodeHttp.validateHeaderName(name);
             NodeHttp.validateHeaderValue(name, value);
           }
-          return decoded;
+          return { ...decoded, headers: Object.fromEntries(headers) };
         },
         catch: (cause) =>
           new PluginHttpHandlerError({
