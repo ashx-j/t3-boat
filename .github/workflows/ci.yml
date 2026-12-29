@@ -877,7 +877,7 @@ jobs:
     name: Mobile Native Static Analysis
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.mobile_native != 'false' }}
-    runs-on: macos-latest
+    runs-on: ${{ github.base_ref == 'ports' && 'macos-26-intel' || 'macos-latest' }}
     timeout-minutes: 10
     steps:
       # The excluded paths hold no Swift or Kotlin that lint:mobile checks. Manifests and
