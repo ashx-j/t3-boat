@@ -68,14 +68,8 @@ it.effect(
               threadId: "thread",
               terminalId: "count",
             } as const,
-            {
-              type: "exited",
-              exitCode: 0,
-              exitSignal: null,
-              threadId: "thread",
-              terminalId: "count",
-            } as const,
-          ),
+            // As on Windows, where the shell can miss the `exit` that waits as input.
+          ).pipe(Stream.concat(Stream.never)),
         close: ({ threadId, deleteHistory }: TerminalCloseInput) =>
           Effect.sync(() => {
             if (deleteHistory) calls.push(threadId);

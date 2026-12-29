@@ -122,6 +122,8 @@ export const runTransferTerminal = Effect.fn("Boat.runTransferTerminal")(
             started = true;
             if (terminal.onStarted) yield* terminal.onStarted;
           }
+          // On Windows a download can swallow the `exit` that waits as input.
+          if (/T3B:end:\d+!/.test(terminalText(history))) return false;
           if (event.type === "snapshot") {
             return event.snapshot.status === "running" || event.snapshot.status === "starting";
           }
