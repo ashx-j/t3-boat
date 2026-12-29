@@ -39,6 +39,7 @@ export const makeCoreApi = (
 ): CoreApi => {
   const { pluginId: id, activation, call } = facade;
   const { settings, storage } = services;
+  const runSync = Effect.runSyncWith(facade.context);
   const log =
     (level: "Debug" | "Info" | "Warn" | "Error") => (message: string, fields?: Schema.JsonObject) =>
       facade.fork(
@@ -95,7 +96,10 @@ export const makeCoreApi = (
           throw new TypeError(`"${channel}" is not a valid channel name.`);
         }
         if (!isJson(value)) throw new TypeError("Published values must be JSON.");
-        PubSub.publishUnsafe(activation.publications, { channel, value });
+        const snapshot =
+          value !== null && typeof value === "object" ? structuredClone(value) : value;
+        // publishUnsafe skips the sliding queue's overflow policy and drops the newest update.
+        runSync(PubSub.publish(activation.publications, { channel, value: snapshot }));
       },
     },
     onDeactivate: (cleanup) => {

@@ -111,6 +111,23 @@ it.layer(layer)("plugin core API", (it) => {
     }),
   );
 
+  it.effect("retains the newest publication and snapshots reused payloads", () =>
+    Effect.gen(function* () {
+      const { api, activation } = yield* setup;
+      const subscription = yield* PubSub.subscribe(activation.publications);
+      const value = { counts: [0] };
+      for (let count = 1; count <= 5; count++) {
+        value.counts[0] = count;
+        api.rpc.publish("counted", value);
+      }
+      value.counts[0] = 6;
+      assert.deepStrictEqual(
+        yield* PubSub.takeUpTo(subscription, 5),
+        [2, 3, 4, 5].map((count) => ({ channel: "counted", value: { counts: [count] } })),
+      );
+    }),
+  );
+
   it.effect("stops RPCs before cleanup and runs late cleanups immediately", () =>
     Effect.gen(function* () {
       const { api, activation } = yield* setup;
