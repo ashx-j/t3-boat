@@ -43,7 +43,7 @@ const errorText = (cause: unknown) => {
   }
 };
 
-class PluginCodeError extends Schema.TaggedError<PluginCodeError>()("PluginCodeError", {
+export class PluginCodeError extends Schema.TaggedError<PluginCodeError>()("PluginCodeError", {
   cause: Schema.Defect(),
 }) {
   override get message(): string {
@@ -51,7 +51,7 @@ class PluginCodeError extends Schema.TaggedError<PluginCodeError>()("PluginCodeE
   }
 }
 
-class PluginCodeTimeoutError extends Schema.TaggedError<PluginCodeTimeoutError>()(
+export class PluginCodeTimeoutError extends Schema.TaggedError<PluginCodeTimeoutError>()(
   "PluginCodeTimeoutError",
   { seconds: Schema.Number },
 ) {
@@ -60,7 +60,7 @@ class PluginCodeTimeoutError extends Schema.TaggedError<PluginCodeTimeoutError>(
   }
 }
 
-class PluginStoppedError extends Schema.TaggedError<PluginStoppedError>()(
+export class PluginStoppedError extends Schema.TaggedError<PluginStoppedError>()(
   "PluginStoppedError",
   {},
 ) {}
@@ -138,6 +138,8 @@ export const runPluginCode = Effect.fnUntraced(function* <A>(
   if (stopped.aborted) return yield* new PluginStoppedError();
   return answer;
 });
+
+export type FacadeContext = ReturnType<typeof makeFacadeContext>;
 
 export const makeFacadeContext = (input: {
   readonly pluginId: PluginId;
