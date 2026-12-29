@@ -98,7 +98,8 @@ export const runPluginCode = Effect.fnUntraced(function* <A>(
   const called = Effect.tryPromise({
     try: (signal) =>
       pluginCodeScope.run({ pluginId, activation }, () =>
-        Promise.resolve(run(afterStop ? signal : AbortSignal.any([signal, stopped]))),
+        // Start the timeout before plugin code does any synchronous work.
+        Promise.resolve().then(() => run(afterStop ? signal : AbortSignal.any([signal, stopped]))),
       ),
     catch: (cause) => new PluginCodeError({ cause }),
   });
@@ -188,6 +189,49 @@ export const makeFacadeContext = (input: {
     );
   };
 
+  const iterate = <A, E>(stream: Stream.Stream<A, E>, signal?: AbortSignal): AsyncIterable<A> => {
+    const cancel = signal ? AbortSignal.any([stopped, signal]) : stopped;
+    const source = Stream.toAsyncIterableWith(stream, context);
+    return {
+      [Symbol.asyncIterator]() {
+        const iterator = source[Symbol.asyncIterator]();
+        const done = { done: true, value: undefined } as const;
+
+        // A plugin can stop pulling between events. Closing the iterator releases its scope now.
+        const close = () => {
+          cancel.removeEventListener("abort", onAbort);
+          return pluginCodeScope.exit(() => iterator.return?.() ?? Promise.resolve(done));
+        };
+        const onAbort = () => {
+          void forPlugin(close());
+        };
+        if (!cancel.aborted) cancel.addEventListener("abort", onAbort, { once: true });
+
+        return {
+          async next() {
+            if (cancel.aborted) return done;
+            try {
+              const result = await pluginCodeScope.exit(() => iterator.next());
+              if (result.done) cancel.removeEventListener("abort", onAbort);
+              return cancel.aborted ? done : result;
+            } catch (error) {
+              cancel.removeEventListener("abort", onAbort);
+              throw error;
+            }
+          },
+          return: close,
+          async throw(error: unknown) {
+            cancel.removeEventListener("abort", onAbort);
+            const result = pluginCodeScope.exit(() => iterator.throw?.(error));
+            if (result) return result;
+            await close();
+            throw error;
+          },
+        };
+      },
+    };
+  };
+
   return {
     pluginId,
     activation,
@@ -220,12 +264,6 @@ export const makeFacadeContext = (input: {
           ),
     call,
     fork,
-    iterate: <A, E>(stream: Stream.Stream<A, E>, signal?: AbortSignal) =>
-      Stream.toAsyncIterableWith(
-        stream.pipe(
-          Stream.interruptWhen(abortEffect(signal ? AbortSignal.any([stopped, signal]) : stopped)),
-        ),
-        context,
-      ),
+    iterate,
   };
 };

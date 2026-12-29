@@ -1,9 +1,11 @@
 import { assert, expect, it } from "@effect/vitest";
 import { PluginError, PluginId } from "@t3tools/contracts/plugins";
+import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as PubSub from "effect/PubSub";
+import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 
 import {
@@ -65,12 +67,33 @@ it.effect("keeps plugin callbacks in their activation and server work outside it
           return yield* PluginHooks.PluginSendOrigin;
         }),
       );
+      const stream = Stream.fromEffect(Effect.sync(() => pluginCodeScope.getStore()));
+      for await (const owner of facade.iterate(stream)) assert.isUndefined(owner);
       assert.strictEqual(pluginCodeScope.getStore()?.activation, activation);
       return sender;
     });
     assert.strictEqual(origin, pluginId);
     assert.isUndefined(pluginCodeScope.getStore());
   }),
+);
+
+it.effect.each(["stop", "cancel"] as const)(
+  "closes idle subscriptions and drops buffered values on %s",
+  (reason) => {
+    const cancel = new AbortController();
+    return Effect.gen(function* () {
+      const { activation, facade } = yield* setup;
+      const closed = yield* Deferred.make<void>();
+      const stream = Stream.make(1, 2).pipe(Stream.ensuring(Deferred.succeed(closed, undefined)));
+      const iterator = facade.iterate(stream, cancel.signal)[Symbol.asyncIterator]();
+      const first = yield* Effect.promise(() => iterator.next());
+      assert.strictEqual(first.value, 1);
+      if (reason === "stop") activation.controller.abort();
+      else cancel.abort();
+      yield* Deferred.await(closed);
+      assert.isTrue((yield* Effect.promise(() => iterator.next())).done);
+    });
+  },
 );
 
 it.effect.each(["stop", "deadline"] as const)(
