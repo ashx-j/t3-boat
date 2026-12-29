@@ -25,6 +25,7 @@ import { T, useGT, useMessages, plural, part } from "gt-react";
 import { CalendarClockIcon, CircleCheckIcon, ClockIcon, TriangleAlertIcon } from "lucide-react";
 import { memo, useId } from "react";
 
+import { offersCloud } from "../../boat/cloudMove";
 import { useLocalStorage } from "../../hooks/useLocalStorage";
 import { useNowMinute } from "../../hooks/useNowMinute";
 import { formatBytes } from "../../lib/formatBytes";
@@ -249,11 +250,12 @@ function HostPressureAgentRow(props: {
   const thread = useQuietThreadShell(threadRef);
   const forceStop = useForceStopThread(props.environmentId);
   const reportsBlockers = hostReportsMoveBlockers(useServerConfigs().get(props.environmentId));
+  const canUseLinks = useAtomValue(canMoveThreadsAtom(props.environmentId));
   const canMove =
-    useAtomValue(canMoveThreadsAtom(props.environmentId)) &&
     reportsBlockers &&
     thread !== null &&
-    threadCanMoveNow(thread);
+    threadCanMoveNow(thread) &&
+    (canUseLinks || offersCloud(thread));
   const name =
     thread?.title ??
     (threadId === null ? gt`${{ agent: props.agent.agent }} (shared)` : props.agent.agent);

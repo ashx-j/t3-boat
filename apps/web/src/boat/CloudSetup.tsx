@@ -1,5 +1,9 @@
 import { useAtomValue } from "@effect/atom-react";
-import { cloudSetupStep, type CloudDraft } from "@t3tools/client-runtime/boat/cloud-draft";
+import {
+  type CloudDraft,
+  type CloudHost,
+  cloudSetupStep,
+} from "@t3tools/client-runtime/boat/cloud-draft";
 import {
   boatProblemText,
   boatTemplateFailureText,
@@ -49,64 +53,31 @@ function MoveToScratch({ draftId, cloud }: { draftId: DraftId; cloud: CloudDraft
   return <Button size="xs" variant="outline" onClick={() => void move()}>{gt`No project`}</Button>;
 }
 
-export function useCloudSetup(
-  draftId: DraftId | null,
-  cloud: CloudDraft | null,
-  instanceId: ProviderInstanceId | null,
-) {
+const notice = (title: string, actions?: ReactNode, children?: ReactNode, busy = false) => ({
+  reason: title,
+  item: {
+    id: "cloud-setup",
+    variant: "info",
+    icon: busy ? <Spinner size="xs" aria-hidden /> : <CloudIcon />,
+    title: <span className="whitespace-normal">{title}</span>,
+    actions,
+    children,
+  } satisfies ComposerBannerStackItem,
+});
+
+/** What the machine that starts VMs still lacks, with a way to solve it. Null once it is ready. */
+export function useHostSetup(host: CloudHost | null, step: ReturnType<typeof cloudSetupStep>) {
   const gt = useGT();
   const m = useMessages();
-  const host = useAtomValue(cloudHostsAtom, (hostsFor) => {
-    if (!cloud) return null;
-    const hosts = hostsFor(cloud.source);
-    return cloud.starterId
-      ? hosts.find((h) => h.environmentId === cloud.starterId)
-      : hosts.find((h) => !h.supportsProjects);
-  });
   const machine = useEnvironment(host?.environmentId ?? null);
-  const source = useEnvironmentLabel(cloud?.source.environmentId ?? null);
-  const baseRef = useComposerDraftStore((store) =>
-    draftId ? (store.getDraftSession(draftId)?.branch ?? null) : null,
-  );
-  const onlyCommits = useProjectWork(cloud, baseRef).work?.onlyCommits;
   const { refresh, error, isPending } = useEnvironmentQuery(
     host?.loadFailed || host?.template?.status === "unavailable"
       ? boatEnvironment.cloud({ environmentId: host.environmentId, input: {} })
       : null,
   );
-  if (!draftId || !cloud) return null;
-  const notice = (title: string, actions?: ReactNode, children?: ReactNode, busy = false) => ({
-    reason: title,
-    item: {
-      id: "cloud-setup",
-      variant: "info",
-      icon: busy ? <Spinner size="xs" aria-hidden /> : <CloudIcon />,
-      title: <span className="whitespace-normal">{title}</span>,
-      actions,
-      children,
-    } satisfies ComposerBannerStackItem,
-  });
-  if (cloud.project?.source === "files") {
-    return notice(
-      gt`Sending this project’s files to Cloud needs a later version.`,
-      <MoveToScratch draftId={draftId} cloud={cloud} />,
-    );
-  }
   if (!host || !machine) return notice(gt`Connect a machine running T3 Code with Boat support.`);
   const { environmentId, template } = host;
   const { label, serverConfig } = machine;
-  const settings = (
-    <Button
-      size="xs"
-      variant="outline"
-      render={<Link to="/settings/providers" search={{ machine: environmentId }} />}
-    >{gt`Open provider settings`}</Button>
-  );
-  const remote = cloud.project?.source === "github" && environmentId !== cloud.source.environmentId;
-  const step =
-    remote && !serverConfig?.environment.capabilities.boatMachineTransfers
-      ? "update-server"
-      : cloudSetupStep(host);
   switch (step) {
     case "update-server":
       return notice(
@@ -179,33 +150,72 @@ export function useCloudSetup(
         template?.status === "unavailable" ? boatProblemText(template.problem, m) : error,
       );
     case "agent":
+      return notice(
+        gt`Choose Claude Code or Codex for Cloud.`,
+        <Button
+          size="xs"
+          variant="outline"
+          render={<Link to="/settings/providers" search={{ machine: environmentId }} />}
+        >{gt`Open provider settings`}</Button>,
+      );
     case "ready":
-      if (step === "agent" || !host.agents.some((agent) => agent.instanceId === instanceId)) {
-        return notice(
-          gt`Choose Claude Code or Codex for Cloud.`,
-          step !== "agent" ? (
-            <Button
-              size="xs"
-              variant="outline"
-              onClick={() => pickCloudModel(draftId, cloud)}
-            >{gt`Switch model`}</Button>
-          ) : (
-            settings
-          ),
-        );
-      }
-      if (remote) {
-        return {
-          ...notice(
-            onlyCommits
-              ? gt`Cloud sends unpushed commits from ${{ machine: source ?? cloud.project.title }}. Changes on other branches stay there.`
-              : gt`Cloud sends local work from ${{ machine: source ?? cloud.project.title }}. Ignored files and changes to .env files stay there.`,
-          ),
-          reason: null,
-        };
-      }
       return null;
     default:
       return notice(gt`Checking…`, undefined, undefined, true);
   }
+}
+
+export function useCloudSetup(
+  draftId: DraftId | null,
+  cloud: CloudDraft | null,
+  instanceId: ProviderInstanceId | null,
+) {
+  const gt = useGT();
+  const host = useAtomValue(cloudHostsAtom, (hostsFor) => {
+    if (!cloud) return null;
+    const hosts = hostsFor(cloud.source);
+    return (
+      (cloud.starterId
+        ? hosts.find((h) => h.environmentId === cloud.starterId)
+        : hosts.find((h) => !h.supportsProjects)) ?? null
+    );
+  });
+  const remote =
+    cloud?.project?.source === "github" && host?.environmentId !== cloud.source.environmentId;
+  const setup = useHostSetup(
+    host,
+    remote && host?.supportsTransfers === false ? "update-server" : cloudSetupStep(host),
+  );
+  const source = useEnvironmentLabel(cloud?.source.environmentId ?? null);
+  const baseRef = useComposerDraftStore((store) =>
+    draftId ? (store.getDraftSession(draftId)?.branch ?? null) : null,
+  );
+  const onlyCommits = useProjectWork(cloud, baseRef).work?.onlyCommits;
+  if (!draftId || !cloud) return null;
+  if (cloud.project?.source === "files") {
+    return notice(
+      gt`Sending this project’s files to Cloud needs a later version.`,
+      <MoveToScratch draftId={draftId} cloud={cloud} />,
+    );
+  }
+  if (setup || !host) return setup;
+  if (!host.agents.some((agent) => agent.instanceId === instanceId)) {
+    return notice(
+      gt`Choose Claude Code or Codex for Cloud.`,
+      <Button
+        size="xs"
+        variant="outline"
+        onClick={() => pickCloudModel(draftId, cloud)}
+      >{gt`Switch model`}</Button>,
+    );
+  }
+  if (!remote || !cloud.project) return null;
+  return {
+    ...notice(
+      onlyCommits
+        ? gt`Cloud sends unpushed commits from ${{ machine: source ?? cloud.project.title }}. Changes on other branches stay there.`
+        : gt`Cloud sends local work from ${{ machine: source ?? cloud.project.title }}. Ignored files and changes to .env files stay there.`,
+    ),
+    reason: null,
+  };
 }

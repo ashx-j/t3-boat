@@ -224,8 +224,8 @@ const priority = [
 ];
 
 /** A starter may already hold the only copy of a file after a reload. */
-export function selectCloudHost(
-  hosts: ReadonlyArray<CloudHost>,
+export function selectCloudHost<Host extends CloudHost>(
+  hosts: ReadonlyArray<Host>,
   sourceId: EnvironmentId,
   cloud?: CloudDraft,
   files: ReadonlyArray<{
@@ -233,7 +233,7 @@ export function selectCloudHost(
     readonly uploadedAttachmentId?: string;
     readonly uploadEnvironmentId?: EnvironmentId;
   }> = [],
-): CloudHost | null {
+): Host | null {
   const capable = hosts.filter((host) => host.supportsProjects);
   const onlyOnStarter =
     cloud?.starterId &&

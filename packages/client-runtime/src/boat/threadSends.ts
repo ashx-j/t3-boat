@@ -681,15 +681,43 @@ export function threadVmErrorText(error: unknown, resolve: M = mSource): string 
     : (thrownErrorMessage(error, resolve) ?? resolve(msg("Boat did not answer. Try again.")));
 }
 
-export const threadSendFailureTitle = ({ reason }: BoatThreadSendFailure, resolve: M = mSource) =>
+export const threadSendFailureTitle = (
+  { reason }: BoatThreadSendFailure,
+  resolve: M = mSource,
+  isMove = false,
+) =>
   reason === "no-answer"
     ? resolve(msg("Cloud stopped answering"))
-    : resolve(msg("Message not sent"));
+    : isMove
+      ? resolve(msg("Thread not moved"))
+      : resolve(msg("Message not sent"));
+
+/** Whether only a new move can help, because the project's machine lost the files of this one. */
+export const lostSnapshot = (failure: BoatThreadSendFailure) =>
+  failure.reason === "refused" && failure.transferProblem === "snapshot-lost";
+
+/** What happens to a send until its VM has the thread. `machine` is where its files come from. */
+export function threadSendProgressText(
+  { transfer, state }: BoatThreadSend,
+  machine: string,
+  resolve: M = mSource,
+): string {
+  if (state.phase === "sent") return resolve(msg("Connecting to Cloud"));
+  if (transfer?.from && transfer.phase !== "arrived") {
+    return transfer.bytes === 0
+      ? resolve(msg`Preparing files on ${{ machine }}`)
+      : resolve(
+          msg`Sending files from ${{ machine }} · ${{ bytes: transfer.bytes.toLocaleString() }} bytes`,
+        );
+  }
+  return state.phase === "waiting" ? resolve(msg("Starting Cloud")) : resolve(msg("Sending"));
+}
 
 /** Short, because it shares one line with the title and the buttons. */
 export function threadSendFailureText(
   failure: BoatThreadSendFailure,
   resolve: M = mSource,
+  isMove = false,
 ): string {
   switch (failure.reason) {
     case "boat":
@@ -720,7 +748,9 @@ export function threadSendFailureText(
         msg`${{ agent: failure.agent }} cannot run in Cloud. Check its sign-in in Boat.`,
       );
     case "no-answer":
-      return resolve(msg("It may have the message. Another try does not send it twice."));
+      return isMove
+        ? resolve(msg("It may have the thread. Another try does not move it twice."))
+        : resolve(msg("It may have the message. Another try does not send it twice."));
     case "unknown":
       return resolve(msg("Update T3 Code to see why."));
     case "project-failed":
@@ -729,6 +759,12 @@ export function threadSendFailureText(
       switch (failure.transferProblem) {
         case undefined:
           return failure.message;
+        case "snapshot-lost":
+          return resolve(
+            msg(
+              "The files for this move are gone from the project machine. Cancel it and move again.",
+            ),
+          );
         case "disconnected":
           return resolve(msg("Reconnect the project machine."));
         case "permission":
@@ -787,7 +823,7 @@ export async function retryCloudSend(input: {
   readonly startFiles: () => void;
 }) {
   const {
-    send: { environmentId, threadId, transfer },
+    send: { environmentId, threadId, transfer, original },
     github,
     newVm,
   } = input;
@@ -804,7 +840,9 @@ export async function retryCloudSend(input: {
     const error = squashAtomCommandFailure(result);
     const reason = isSendError(error) ? error.failure.reason : null;
     if (reason === "sent") return null;
-    if (reason === "may-be-sent" && newVm) {
+    // A move whose files were on their way has to stay on its VM.
+    const staysOnVm = reason === "may-be-sent" || (reason === "invalid-workspace" && original);
+    if (staysOnVm && newVm) {
       const again = await retry();
       if (again._tag === "Failure") return again;
     } else if (reason !== "not-found" || !newVm || !(await input.moved(newVm))) {

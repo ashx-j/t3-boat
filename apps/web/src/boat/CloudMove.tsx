@@ -1,0 +1,290 @@
+import { useAtomValue } from "@effect/atom-react";
+import { describeCloudProject } from "@t3tools/client-runtime/boat/cloud-draft";
+import {
+  githubRemote,
+  keepsChangesHere,
+  projectLocalWork,
+  uncommittedFiles,
+} from "@t3tools/client-runtime/boat/local-work";
+import {
+  cloudMoveModel,
+  isDelivered,
+  selectMoveHost,
+} from "@t3tools/client-runtime/boat/thread-move";
+import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
+import { threadCanMoveNow } from "@t3tools/client-runtime/state/peerLinks";
+import type {
+  EnvironmentProject,
+  EnvironmentThreadShell,
+} from "@t3tools/client-runtime/state/shell";
+import { AuthFilesystemReadScope } from "@t3tools/contracts/auth";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import { useNavigate } from "@tanstack/react-router";
+import { msg, useGT, useMessages } from "gt-react";
+import { ArrowUpRightIcon, CloudIcon } from "lucide-react";
+import { useState } from "react";
+
+import {
+  ComposerBannerStack,
+  type ComposerBannerStackItem,
+} from "../components/chat/ComposerBannerStack";
+import { ProviderModelPicker } from "../components/chat/ProviderModelPicker";
+import { Button } from "../components/ui/button";
+import { Spinner } from "../components/ui/spinner";
+import { Switch } from "../components/ui/switch";
+import { stackedThreadToast, toastManager } from "../components/ui/toast";
+import { deriveProviderInstanceEntries } from "../providerInstances";
+import { boatEnvironment, servesBoat } from "../state/boat";
+import { useProject, useThreadShell } from "../state/entities";
+import { useEnvironmentConnectedWithConfig } from "../state/environments";
+import { environmentPresentations } from "../state/presentation";
+import { useEnvironmentQuery } from "../state/query";
+import { serverEnvironment } from "../state/server";
+import { useEnvironmentScopeDenied } from "../state/session";
+import { vcsEnvironment } from "../state/vcs";
+import { buildThreadRouteParams } from "../threadRoutes";
+import {
+  ChangedFiles,
+  ChangesTitle,
+  CommitsTitle,
+  LeftBehind,
+  Section,
+  UnfinishedMerge,
+} from "./CloudLocalWork";
+import {
+  isStartingMoveAtom,
+  mayHaveMoved,
+  offersCloud,
+  remindWhenReady,
+  startCloudMove,
+  threadMoves,
+} from "./cloudMove";
+import { useHostSetup } from "./CloudSetup";
+import { projectStatus } from "./localWork";
+import { cloudHostsAtom } from "./pickCloud";
+import { useSendProgress } from "./useCloudSend";
+
+/** What the thread's own folder has that GitHub lacks. */
+function useThreadWork(thread: EnvironmentThreadShell | null, project: EnvironmentProject | null) {
+  const environmentId = thread?.environmentId ?? null;
+  const isConnected = useEnvironmentConnectedWithConfig(environmentId);
+  const isDenied = useEnvironmentScopeDenied(environmentId, AuthFilesystemReadScope);
+  const canCount = useAtomValue(serverEnvironment.configValueAtom(environmentId), servesBoat);
+  const cwd = thread?.worktreePath ?? project?.workspaceRoot;
+  const folder =
+    environmentId !== null && cwd !== undefined && isConnected && !isDenied
+      ? { environmentId, cwd }
+      : null;
+  const status = useEnvironmentQuery(folder && projectStatus(folder.environmentId, folder.cwd));
+  const branch = status.data?.refName ?? null;
+  const refs = useEnvironmentQuery(
+    folder && branch
+      ? vcsEnvironment.listRefs({
+          environmentId: folder.environmentId,
+          input: { cwd: folder.cwd, includeMatchingRemoteRefs: true, query: branch },
+        })
+      : null,
+  );
+  const counted = useEnvironmentQuery(
+    folder && branch && project && canCount
+      ? boatEnvironment.localWork({
+          environmentId: folder.environmentId,
+          input: { projectId: project.id, baseRef: branch },
+        })
+      : null,
+  );
+  const remote = githubRemote(project?.repositoryIdentity);
+  const listed = projectLocalWork(status.data, null, cwd ?? "", refs.data, remote);
+  const work = counted.data ?? listed;
+  return {
+    branch,
+    work,
+    /** Null when only the starter or the script finds out. */
+    commits: counted.data || listed?.githubBranch ? (work?.commits ?? null) : null,
+  };
+}
+
+/** Cloud as a place that a started thread can move to. Null for a thread that cannot go there. */
+export function useCloudMove(threadRef: ScopedThreadRef) {
+  const gt = useGT();
+  const m = useMessages();
+  const thread = useThreadShell(threadRef);
+  const { environmentId } = threadRef;
+  const project = useProject(thread && { environmentId, projectId: thread.projectId });
+  const { host, step } = useAtomValue(cloudHostsAtom, (hostsFor) =>
+    selectMoveHost(thread ? hostsFor(thread) : [], environmentId),
+  );
+  const setup = useHostSetup(host, step);
+  const { branch, commits, work } = useThreadWork(thread, project);
+  const driver = useAtomValue(
+    environmentPresentations.providersByEnvironmentAtom,
+    (providers) =>
+      providers
+        .get(environmentId)
+        ?.find(({ instanceId }) => instanceId === thread?.modelSelection.instanceId)?.driver ??
+      null,
+  );
+  const [takesChanges, setTakesChanges] = useState(true);
+  const [picked, setPicked] = useState<ModelSelection | null>(null);
+  const [hasOtherMove] = useState(() => mayHaveMoved(threadRef));
+  if (thread === null || project === null || !offersCloud(thread)) return null;
+
+  const isOnGitHub = describeCloudProject(project).source === "github";
+  const isIdle = threadCanMoveNow(thread);
+  const own = host && cloudMoveModel(host.agents, thread.modelSelection, driver);
+  const selection = own ?? picked ?? host?.model ?? null;
+  const staysHere = work !== null && keepsChangesHere(work);
+  const includeUncommitted = takesChanges && !staysHere;
+
+  const move = async () => {
+    if (!host || !selection) return;
+    const starterId = host.environmentId;
+    const error = await startCloudMove({
+      thread,
+      starterId,
+      branch,
+      includeUncommitted,
+      modelSelection: selection,
+    });
+    if (error === null) return;
+    toastManager.add(
+      stackedThreadToast({
+        type: "error",
+        title: m(msg("Could not move the thread to Cloud")),
+        description: thrownErrorMessage(error, m) ?? undefined,
+      }),
+    );
+  };
+
+  const panel = !isOnGitHub ? (
+    <p className="text-muted-foreground text-sm">
+      {gt`Sending this project’s files to Cloud needs a later version.`}
+    </p>
+  ) : setup ? (
+    <ComposerBannerStack items={[setup.item]} detached />
+  ) : (
+    <div className="flex flex-col gap-4 text-sm">
+      {isIdle ? null : (
+        <p className="text-warning-foreground">
+          {gt`This thread is working. Stop it or wait until it is done.`}
+        </p>
+      )}
+      {hasOtherMove ? (
+        <p className="text-warning-foreground">
+          {gt`The move you cancelled may still start this thread in Cloud. Then there would be 2.`}
+        </p>
+      ) : null}
+      {own === null && host && selection ? (
+        <Section title={gt`Model`}>
+          <p>{gt`${{ model: thread.modelSelection.model }} is not available in Cloud`}</p>
+          <ProviderModelPicker
+            environmentId={host.environmentId}
+            activeInstanceId={selection.instanceId}
+            model={selection.model}
+            lockedProvider={null}
+            instanceEntries={deriveProviderInstanceEntries(host.agents)}
+            modelOptionsByInstance={
+              new Map(host.agents.map(({ instanceId, models }) => [instanceId, models]))
+            }
+            onInstanceModelChange={(instanceId, model) => setPicked({ instanceId, model })}
+          />
+        </Section>
+      ) : null}
+      <Section title={gt`Goes to Cloud`}>
+        <p>{gt`The conversation`}</p>
+        {commits === null || work === null ? (
+          <p>{gt`Unpushed commits`}</p>
+        ) : commits > 0 ? (
+          <CommitsTitle work={work} />
+        ) : null}
+        {work === null || uncommittedFiles(work) > 0 ? (
+          <div className="flex flex-col gap-1">
+            <label className="flex items-center justify-between gap-3">
+              {work === null ? gt`Uncommitted changes` : <ChangesTitle work={work} />}
+              <Switch
+                size="sm"
+                checked={includeUncommitted}
+                disabled={staysHere}
+                onCheckedChange={setTakesChanges}
+              />
+            </label>
+            {work === null ? null : staysHere ? (
+              <UnfinishedMerge work={work} />
+            ) : includeUncommitted ? (
+              <ChangedFiles work={work} />
+            ) : (
+              <p className="text-muted-foreground text-xs">{gt`Stays on your machine.`}</p>
+            )}
+          </div>
+        ) : null}
+      </Section>
+      <LeftBehind work={work} title={gt`Stays on your machine`}>
+        <p>{gt`Attachments, tool outputs and subagent reports`}</p>
+        {work?.leftBehind.ignoredFiles ? null : <p>{gt`Ignored files and .env files`}</p>}
+      </LeftBehind>
+    </div>
+  );
+  return {
+    label: gt`Cloud`,
+    description: gt`The thread continues in Cloud. This one settles once Cloud has everything, and a new message brings it back.`,
+    moveLabel: gt`Move to Cloud`,
+    panel,
+    /** Null while something is missing. */
+    move: isOnGitHub && setup === null && isIdle && selection !== null ? move : null,
+    onClose: () => {
+      if (step === "building") remindWhenReady(thread);
+    },
+  };
+}
+
+/** Where the thread went or is going, for the page of the original. */
+export function useCloudMoveBanner(threadRef: ScopedThreadRef): ComposerBannerStackItem | null {
+  const gt = useGT();
+  const navigate = useNavigate();
+  const threadKey = scopedThreadKey(threadRef);
+  const move = useAtomValue(threadMoves.moveAtom(threadKey));
+  const wentOn = useAtomValue(
+    threadMoves.wentOnAtom,
+    (moves) => move !== null && moves.has(move.original.handoffId),
+  );
+  const isStarting = useAtomValue(isStartingMoveAtom(threadKey));
+  const isUnderWay = move !== null && !isDelivered(move);
+  const progress = useSendProgress(
+    isUnderWay && move.send ? { hostId: move.hostId, send: move.send } : null,
+  );
+  if (isStarting && !isUnderWay) {
+    return {
+      id: "cloud-move",
+      variant: "info",
+      icon: <Spinner size="xs" aria-hidden />,
+      title: gt`Moving to Cloud`,
+    };
+  }
+  if (move === null) return null;
+  const open = (
+    <Button
+      size="xs"
+      variant="ghost"
+      onClick={() =>
+        void navigate({
+          to: "/$environmentId/$threadId",
+          params: buildThreadRouteParams(scopeThreadRef(move.environmentId, move.threadId)),
+        })
+      }
+    >
+      {gt`Open in Cloud`}
+      <ArrowUpRightIcon />
+    </Button>
+  );
+  if (progress) return { ...progress.item, id: "cloud-move" };
+  return {
+    id: "cloud-move",
+    variant: "info",
+    icon: <CloudIcon />,
+    title: gt`This thread continues in Cloud`,
+    description: wentOn ? gt`It also went on here, so both threads stay open.` : undefined,
+    actions: open,
+  };
+}

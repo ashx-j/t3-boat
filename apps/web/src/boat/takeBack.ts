@@ -42,7 +42,7 @@ import { boatEnvironment } from "../state/boat";
 import { readProject } from "../state/entities";
 import { environmentPresentations } from "../state/presentation";
 import { waitForAtomValue } from "../state/waitForAtomValue";
-import { isThreadRoutePathname } from "../threadRoutes";
+import { buildThreadRouteParams, isThreadRoutePathname } from "../threadRoutes";
 import { endVm } from "./draftVms";
 import { isDeletedThread, leaveThread, listsSends, threadSends } from "./threadSends";
 
@@ -83,7 +83,7 @@ function readSaved(): ReadonlyArray<TakeBack> {
 const takeBacksAtom = Atom.make(readSaved()).pipe(Atom.keepAlive);
 
 /** Whether the message of this VM is on its way back into a draft. */
-export const isTakingBackAtom = Atom.family((environmentId: EnvironmentId) =>
+export const isTakingBackAtom = Atom.family((environmentId: EnvironmentId | null) =>
   Atom.make((get) => get(takeBacksAtom).some((entry) => entry.environmentId === environmentId)),
 );
 
@@ -355,14 +355,30 @@ export function startTakeBacks(router: AppRouter): () => void {
   );
 }
 
-/** Another client took the message back, so what the user typed here needs a draft of its own. */
+/**
+ * Somebody cancelled the move, or another client took the message back. What the user typed here
+ * goes to the original, or without one to a draft of its own.
+ */
 async function leaveTakenBackThread(
-  { hostId, send: { environmentId, projectId, projectEnvironmentId, threadId } }: CloudThreadSend,
+  {
+    hostId,
+    send: { environmentId, original, projectId, projectEnvironmentId, threadId },
+  }: CloudThreadSend,
   router: AppRouter,
 ) {
   const threadRef = { environmentId, threadId };
   const isOpen = isThreadRoutePathname(router.state.location.pathname, threadRef);
   const store = useComposerDraftStore.getState();
+  if (original) {
+    if (composerDraftHasUserContent(store.getComposerDraft(threadRef)))
+      store.moveComposerContent(threadRef, original);
+    if (!isOpen) return;
+    const params = buildThreadRouteParams(original);
+    await leaveThread(threadRef, () =>
+      router.navigate({ to: "/$environmentId/$threadId", params, replace: true }),
+    );
+    return;
+  }
   if (!isOpen && !composerDraftHasUserContent(store.getComposerDraft(threadRef))) return;
   const draftId = newDraftId();
   createDraft({ environmentId: projectEnvironmentId ?? hostId, projectId }, draftId, {
