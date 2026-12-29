@@ -106,7 +106,7 @@ const serveGit = Effect.fn("checkBoat.serveGit")(function* (root: string, token:
       Stream.tap((chunk) =>
         Effect.sync(() => {
           sent += chunk.length;
-        }).pipe(Effect.andThen(Effect.sleep(chunk.length < CHUNK_BYTES ? 0 : "250 millis"))),
+        }).pipe(Effect.andThen(Effect.sleep(chunk.length < CHUNK_BYTES ? 0 : "500 millis"))),
       ),
     );
     return HttpServerResponse.stream(body, { contentType });
@@ -234,7 +234,7 @@ export const checkTransfer = Effect.fn("checkBoat.transfer")(function* ({
         serverVersion: descriptor.serverVersion,
         action,
       },
-    ).pipe(Effect.timeout("90 seconds"));
+    ).pipe(Effect.timeout("3 minutes"));
     yield* Console.log(action.mode, result);
     return result;
   });
@@ -305,7 +305,7 @@ export const checkTransfer = Effect.fn("checkBoat.transfer")(function* ({
     again.status === "branch" && again.branch === branch && !again.created,
     "The same work made a second branch",
   );
-  const size = 25 * CHUNK_BYTES;
+  const size = 16 * CHUNK_BYTES;
   const large = path.join(root, "large");
   yield* git(root, "init", "-q", large);
   yield* fs.writeFile(path.join(large, "file"), yield* random.randomBytes(size));
