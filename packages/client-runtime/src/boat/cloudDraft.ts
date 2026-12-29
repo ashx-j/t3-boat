@@ -154,7 +154,7 @@ export function cloudDraftAfterChange(
   return moves ? undefined : existing?.cloud;
 }
 
-export function isOnGitHub(identity: RepositoryIdentity | null | undefined): boolean {
+function isOnGitHub(identity: RepositoryIdentity | null | undefined): boolean {
   // GitHub also serves SSH at ssh.github.com, for networks that block port 22.
   return identity != null && /^(ssh\.)?github\.com\//.test(repositoryGroupingKeyOf(identity));
 }
@@ -175,6 +175,7 @@ export interface CloudHost {
   readonly isPrimary: boolean;
   readonly supportsProjects: boolean;
   readonly hasAgent: boolean;
+  readonly loadFailed: boolean;
   readonly canSend: boolean;
   readonly canSetUp: boolean;
   readonly canSaveKey: boolean;
@@ -185,6 +186,7 @@ export function cloudSetupStep(host: CloudHost | null) {
   if (!host) return "connect";
   if (!host.supportsProjects) return "update-server";
   if (!host.canSend) return "permission";
+  if (host.loadFailed) return "unavailable";
   const { template } = host;
   if (!template || template.status === "checking") return "checking";
   if (
@@ -220,14 +222,27 @@ const priority = [
   "permission",
 ];
 
-/** Once a fork or a send could have left, only its starter can recover it. */
+/** A starter may already hold the only copy of a file after a reload. */
 export function selectCloudHost(
   hosts: ReadonlyArray<CloudHost>,
   sourceId: EnvironmentId,
   cloud?: CloudDraft,
+  files: ReadonlyArray<{
+    readonly file: unknown;
+    readonly uploadedAttachmentId?: string;
+    readonly uploadEnvironmentId?: EnvironmentId;
+  }> = [],
 ): CloudHost | null {
   const capable = hosts.filter((host) => host.supportsProjects);
-  if (cloud?.isStarted || cloud?.handedOver || (cloud && !cloud.project)) {
+  const onlyOnStarter =
+    cloud?.starterId &&
+    files.some(
+      (file) =>
+        file.file === null &&
+        file.uploadedAttachmentId !== undefined &&
+        file.uploadEnvironmentId === cloud.starterId,
+    );
+  if (cloud && (cloud.isStarted || cloud.handedOver || !cloud.project || onlyOnStarter)) {
     return capable.find((host) => host.environmentId === cloud.starterId) ?? null;
   }
   const rank = (host: CloudHost) =>

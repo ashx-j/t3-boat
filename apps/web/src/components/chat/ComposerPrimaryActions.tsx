@@ -355,7 +355,8 @@ export const ComposerPrimaryActions = memo(function ComposerPrimaryActions({
     }) === "queue";
   const alternateAction = alternateComposerDispatchAction(followUpBehavior);
   const isSendDisabled = !canOperateThread || sendDisabledReason !== null;
-  const stageBackdropVariant = useSidebarStageBackdropVariant(environmentIdentificationMode);
+  const backdrop = useSidebarStageBackdropVariant(environmentIdentificationMode);
+  const stageBackdropVariant = isSendDisabled ? null : backdrop;
 
   const renderStopGenerationButton = (insidePendingAction: boolean) => (
     <StopGenerationButton
@@ -476,7 +477,7 @@ export const ComposerPrimaryActions = memo(function ComposerPrimaryActions({
             ? gt`Steer message`
             : gt`Submit message`;
   const submitStatus = isEnvironmentUnavailable
-    ? gt`Environment disconnected`
+    ? (sendDisabledReason ?? gt`Environment disconnected`)
     : isSendHeld
       ? gt`Sending when ready`
       : (sendDisabledReason ??

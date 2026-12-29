@@ -2,11 +2,14 @@ import { useAtomValue } from "@effect/atom-react";
 import { agentFilesProblemText } from "@t3tools/client-runtime/boat/agent-files";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { BoatAgentFilesProblem } from "@t3tools/contracts/boat/agentFiles";
+import * as Schema from "effect/Schema";
 import * as Atom from "effect/reactivity/Atom";
 import { msg, useMessages } from "gt-react";
 import { CloudIcon } from "lucide-react";
+import { useEffect } from "react";
 
 import type { ComposerBannerStackItem } from "../components/chat/ComposerBannerStack";
+import { useLocalStorage } from "../hooks/useLocalStorage";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { environmentPresentations } from "../state/presentation";
 import { threadSends } from "./threadSends";
@@ -15,12 +18,15 @@ import { cloudStateAtom } from "./cloudState";
 const dismissedAtom = Atom.make<ReadonlySet<string>>(new Set<string>()).pipe(Atom.keepAlive);
 const keyOf = ({ environmentId, since }: BoatAgentFilesProblem) => `${environmentId} ${since}`;
 
-const missingFilesAtom = Atom.family((vmId: EnvironmentId) =>
+const DismissedSource = Schema.NullOr(Schema.String);
+const agentSourceAtom = Atom.family((vmId: EnvironmentId) =>
   Atom.make((get) => {
     const hostId = get(threadSends.hostAtom(vmId));
-    if (!hostId || get(dismissedAtom).has(vmId)) return false;
+    if (!hostId) return null;
     const template = get(cloudStateAtom(hostId))?.template;
-    return template?.status === "ready" && template.agentSource !== hostId;
+    return template?.status === "ready"
+      ? { source: template.agentSource ?? "", missing: template.agentSource !== hostId }
+      : null;
   }),
 );
 
@@ -49,9 +55,19 @@ export function useAgentFilesNotice(
 ): ReadonlyArray<ComposerBannerStackItem> {
   const m = useMessages();
   const found = useAtomValue(problemAtom(environmentId));
-  const missing = useAtomValue(missingFilesAtom(environmentId));
+  const agentFiles = useAtomValue(agentSourceAtom(environmentId));
+  const [dismissedSource, dismissSource] = useLocalStorage(
+    "t3code:cloud-agent-files-dismissed:v1",
+    null,
+    DismissedSource,
+  );
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- forget the stored dismissal when the starter reports a different source
+  useEffect(() => {
+    if (agentFiles && dismissedSource !== null && agentFiles.source !== dismissedSource)
+      dismissSource(null);
+  }, [agentFiles, dismissedSource, dismissSource]);
   if (found === null)
-    return missing
+    return agentFiles?.missing && agentFiles.source !== dismissedSource
       ? [
           {
             id: "cloud-agent-files",
@@ -60,8 +76,7 @@ export function useAgentFilesNotice(
             icon: <CloudIcon />,
             title: m(msg("This VM has none of your agent files or Claude permission rules.")),
             dismissLabel: m(msg("Dismiss")),
-            onDismiss: () =>
-              appAtomRegistry.update(dismissedAtom, (keys) => new Set(keys).add(environmentId)),
+            onDismiss: () => dismissSource(agentFiles.source),
           },
         ]
       : [];

@@ -50,6 +50,7 @@ describe("the VM of a cloud draft", () => {
       isPrimary: false,
       supportsProjects: true,
       hasAgent: true,
+      loadFailed: false,
       canSend: true,
       canSaveKey: true,
       canSetUp: true,
@@ -70,6 +71,17 @@ describe("the VM of a cloud draft", () => {
       selectCloudHost([ready], host.environmentId, { ...draft, handedOver: ["text"] }),
     ).toBeNull();
     expect(selectCloudHost([{ ...ready, supportsProjects: false }], host.environmentId)).toBeNull();
+    const upload = {
+      file: null,
+      uploadedAttachmentId: "file",
+      uploadEnvironmentId: host.environmentId,
+    };
+    expect(selectCloudHost([local, ready], host.environmentId, draft, [upload])).toBe(local);
+    expect(selectCloudHost([ready], host.environmentId, draft, [upload])).toBeNull();
+    expect(
+      selectCloudHost([local, ready], host.environmentId, draft, [{ ...upload, file: {} }]),
+    ).toBe(ready);
+    expect(cloudSetupStep({ ...ready, template: null, loadFailed: true })).toBe("unavailable");
     expect(cloudSetupStep({ ...ready, hasAgent: false })).toBe("agent");
     expect(cloudSetupStep({ ...ready, supportsProjects: false })).toBe("update-server");
     expect(cloudSetupStep({ ...ready, canSend: false })).toBe("permission");

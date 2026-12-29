@@ -5,6 +5,7 @@ import {
   boatTemplateFailureText,
   boatTemplatePhaseText,
 } from "@t3tools/client-runtime/state/boat";
+import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { Link } from "@tanstack/react-router";
 import { useGT, useMessages } from "gt-react";
@@ -22,9 +23,9 @@ import { useScratchProject } from "../hooks/useScratchProject";
 import { moveDraftToProject } from "../lib/moveDraftToProject";
 import { boatEnvironment } from "../state/boat";
 import { useEnvironment } from "../state/environments";
-import { useEnvironmentQueryRefresh } from "../state/query";
+import { useEnvironmentQuery } from "../state/query";
 import { resolveServerSelfUpdateCapability, supportsDesktopAppUpdate } from "../versionSkew";
-import { canRunInCloud, cloudHostsAtom, pickCloudModel } from "./pickCloud";
+import { cloudHostsAtom, pickCloudModel } from "./pickCloud";
 
 function SetupButton({ environmentId, label }: { environmentId: EnvironmentId; label: string }) {
   const { button, setUp, requestProblem } = useTemplateSetup(environmentId);
@@ -47,19 +48,25 @@ function MoveToScratch({ draftId, cloud }: { draftId: DraftId; cloud: CloudDraft
   return <Button size="xs" variant="outline" onClick={() => void move()}>{gt`No project`}</Button>;
 }
 
-export function useCloudSetup(draftId: DraftId | null, cloud: CloudDraft | null, driver: string) {
+export function useCloudSetup(
+  draftId: DraftId | null,
+  cloud: CloudDraft | null,
+  instanceId: ProviderInstanceId | null,
+) {
   const gt = useGT();
   const m = useMessages();
-  const host = useAtomValue(cloudHostsAtom, (hosts) =>
-    cloud
-      ? (hosts.find((h) => h.environmentId === cloud.starterId) ??
-        (!cloud.starterId ? hosts.find((h) => !h.supportsProjects) : null) ??
-        null)
-      : null,
-  );
+  const host = useAtomValue(cloudHostsAtom, (hostsFor) => {
+    if (!cloud) return null;
+    const hosts = hostsFor(cloud.source);
+    return cloud.starterId
+      ? hosts.find((h) => h.environmentId === cloud.starterId)
+      : hosts.find((h) => !h.supportsProjects);
+  });
   const machine = useEnvironment(host?.environmentId ?? null);
-  const { refresh } = useEnvironmentQueryRefresh(
-    host ? boatEnvironment.cloud({ environmentId: host.environmentId, input: {} }) : null,
+  const { refresh, error, isPending } = useEnvironmentQuery(
+    host?.loadFailed || host?.template?.status === "unavailable"
+      ? boatEnvironment.cloud({ environmentId: host.environmentId, input: {} })
+      : null,
   );
   if (!draftId || !cloud) return null;
   const notice = (title: string, actions?: ReactNode, children?: ReactNode, busy = false) => ({
@@ -110,7 +117,7 @@ export function useCloudSetup(draftId: DraftId | null, cloud: CloudDraft | null,
       return notice(
         gt`Save a Boat API key on ${{ machine: label }}`,
         undefined,
-        <>
+        <div className="grid gap-1.5 ms-(--composer-banner-icon-column) pt-1 pe-2 pb-2 ps-1">
           {template?.status === "unavailable" ? (
             <div role="alert">{boatProblemText(template.problem, m)}</div>
           ) : null}
@@ -123,11 +130,13 @@ export function useCloudSetup(draftId: DraftId | null, cloud: CloudDraft | null,
             environment={machine}
             saved={serverConfig?.settings.boat.apiKey ?? ""}
           />
-        </>,
+        </div>,
       );
     case "building":
       return notice(
-        template?.status === "building" ? boatTemplatePhaseText(template.phase, m) : gt`Setting up`,
+        template?.status === "building"
+          ? gt`Setting up Cloud. ${{ step: boatTemplatePhaseText(template.phase, m) }}`
+          : gt`Setting up`,
         undefined,
         undefined,
         true,
@@ -151,12 +160,17 @@ export function useCloudSetup(draftId: DraftId | null, cloud: CloudDraft | null,
     case "unavailable":
       return notice(
         gt`Status not loaded`,
-        <Button size="xs" variant="outline" onClick={refresh}>{gt`Retry`}</Button>,
-        template?.status === "unavailable" ? boatProblemText(template.problem, m) : undefined,
+        <Button
+          size="xs"
+          variant="outline"
+          disabled={isPending}
+          onClick={refresh}
+        >{gt`Retry`}</Button>,
+        template?.status === "unavailable" ? boatProblemText(template.problem, m) : error,
       );
     case "agent":
     case "ready":
-      if (step === "agent" || !canRunInCloud(driver)) {
+      if (step === "agent" || !host.agents.some((agent) => agent.instanceId === instanceId)) {
         return notice(
           gt`Choose Claude Code or Codex for Cloud.`,
           step !== "agent" ? (

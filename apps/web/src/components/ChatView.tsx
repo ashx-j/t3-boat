@@ -2276,6 +2276,7 @@ export default function ChatView(props: ChatViewProps) {
     autoEnvironmentLabel,
     isEnvironmentChanging,
     readPendingEnvironmentChange,
+    cancelPendingEnvironmentChange,
     onEnvironmentChangeStable: onMachineChangeStable,
   } = useDraftEnvironmentRouting({
     draftId,
@@ -2299,7 +2300,8 @@ export default function ChatView(props: ChatViewProps) {
   const cloudDraft = useCloudDraft({
     draftId,
     draft: draftThread,
-    selectedProvider,
+    activeProviderInstanceId,
+    cancelPendingEnvironmentChange,
     machines,
     hasSecuredKey: hasSecuredKeys,
     providers: providerStatuses,

@@ -207,6 +207,7 @@
   "24d13366631f62da": ["Uppdatera T3 Code på ", ["machine"], " för att starta trådar i Cloud."],
   "326e37a97ecdcb0f": ["Anslut till ", ["machine"], " med behörighet att använda Cloud."],
   "68ead9d42f501c0c": ["Spara en API-nyckel för Boat på ", ["machine"]],
+  "e67a00d535f6dbbb": ["Konfigurerar Cloud. ", ["step"]],
   "cbfa19e3ff2869d0": "Välj Claude Code eller Codex för Cloud.",
   "4dd0ee6dfdf759be": "Byt modell",
   "af3961cbbe515758": "Cloud använder grenen på GitHub. Lokala ändringar stannar på projektets maskin tills vidare. Instruktioner och färdigheter kan skilja sig åt.",

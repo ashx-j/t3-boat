@@ -207,6 +207,7 @@
   "24d13366631f62da": ["请更新 ", ["machine"], " 上的 T3 Code，以便在 Cloud 中启动会话。"],
   "326e37a97ecdcb0f": ["请使用有权访问 Cloud 的账户连接到 ", ["machine"], "。"],
   "68ead9d42f501c0c": ["在 ", ["machine"], " 上保存 Boat API 密钥"],
+  "e67a00d535f6dbbb": ["正在设置 Cloud。", ["step"]],
   "cbfa19e3ff2869d0": "请为 Cloud 选择 Claude Code 或 Codex。",
   "4dd0ee6dfdf759be": "切换模型",
   "af3961cbbe515758": "Cloud 使用 GitHub 上的分支。本地更改暂时保留在项目所在的机器上。指令和技能可能有所不同。",

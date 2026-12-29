@@ -582,7 +582,7 @@ export function BoatKeyRow({
   );
   if (inline)
     return (
-      <div className="grid gap-1.5 px-1 pb-1">
+      <div className="grid gap-1.5">
         <label className="sr-only" htmlFor={inputId}>{gt`API key`}</label>
         {form}
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1">

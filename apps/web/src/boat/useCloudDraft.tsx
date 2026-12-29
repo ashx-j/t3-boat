@@ -93,7 +93,8 @@ const isKnown = (error: unknown) =>
 export function useCloudDraft(input: {
   readonly draftId: DraftId | null;
   readonly draft: DraftSessionState | null;
-  readonly selectedProvider: string;
+  readonly activeProviderInstanceId: ProviderInstanceId | null;
+  readonly cancelPendingEnvironmentChange: () => void;
   readonly machines: ReadonlyArray<EnvironmentOption>;
   readonly hasSecuredKey: boolean;
   readonly providers: ReadonlyArray<ServerProvider>;
@@ -113,7 +114,7 @@ export function useCloudDraft(input: {
   });
   const hasContent = usePreparingComposerImages(draftId ?? "").length > 0 || hasSavedContent;
   const starterId = cloud?.starterId;
-  const setup = useCloudSetup(draftId, cloud, input.selectedProvider);
+  const setup = useCloudSetup(draftId, cloud, input.activeProviderInstanceId);
   const blockReason =
     cloud && input.hasSecuredKey
       ? m(msg("A saved key in this message cannot leave your machine. Remove it first."))
@@ -164,6 +165,7 @@ export function useCloudDraft(input: {
     if (
       input.machines.some((machine) => machine.cloud && machine.environmentId === environmentId)
     ) {
+      input.cancelPendingEnvironmentChange();
       pickCloud();
       return;
     }

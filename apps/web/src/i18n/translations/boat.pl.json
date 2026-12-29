@@ -217,6 +217,7 @@
   "24d13366631f62da": ["Zaktualizuj T3 Code na maszynie ", ["machine"], ", aby rozpoczynać wątki w Cloud."],
   "326e37a97ecdcb0f": ["Połącz się z maszyną ", ["machine"], " z uprawnieniami do korzystania z Cloud."],
   "68ead9d42f501c0c": ["Zapisz klucz API Boat na maszynie ", ["machine"]],
+  "e67a00d535f6dbbb": ["Trwa konfiguracja Cloud. ", ["step"]],
   "cbfa19e3ff2869d0": "Wybierz Claude Code lub Codex do pracy w Cloud.",
   "4dd0ee6dfdf759be": "Zmień model",
   "af3961cbbe515758": "Cloud używa gałęzi z GitHuba. Lokalne zmiany na razie pozostają na maszynie projektu. Instrukcje i umiejętności mogą się różnić.",

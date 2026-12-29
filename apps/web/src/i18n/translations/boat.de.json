@@ -207,6 +207,7 @@
   "24d13366631f62da": ["Aktualisiere T3 Code auf ", ["machine"], ", um Cloud-Threads zu starten."],
   "326e37a97ecdcb0f": ["Verbinde dich mit ", ["machine"], " mit der Berechtigung, Cloud zu nutzen."],
   "68ead9d42f501c0c": ["Boat-API-Schlüssel auf ", ["machine"], " speichern"],
+  "e67a00d535f6dbbb": ["Cloud wird eingerichtet. ", ["step"]],
   "cbfa19e3ff2869d0": "Wähle Claude Code oder Codex für Cloud.",
   "4dd0ee6dfdf759be": "Modell wechseln",
   "af3961cbbe515758": "Cloud verwendet den Branch auf GitHub. Lokale Änderungen bleiben vorerst auf dem Projektrechner. Anweisungen und Skills können abweichen.",

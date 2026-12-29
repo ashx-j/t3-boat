@@ -1,6 +1,5 @@
 import {
   type CloudDraft,
-  type CloudHost,
   cloudDraftEnvironmentId,
   cloudSetupStep,
   cloudVmRequest,
@@ -8,24 +7,29 @@ import {
   runsInCloud,
   selectCloudHost,
 } from "@t3tools/client-runtime/boat/cloud-draft";
+import { isToolCheck } from "@t3tools/client-runtime/boat/tool-check";
 import { isThreadMachine } from "@t3tools/client-runtime/boat/thread-machines";
 import { pastedSecretReferenceFiles } from "@t3tools/client-runtime/secret-request";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import { AuthProvidersManageScope } from "@t3tools/contracts/auth";
-import type { ServerProvider } from "@t3tools/contracts/server";
+import type { ScopedProjectRef } from "@t3tools/contracts/environment";
 import { isManagedSettingPath } from "@t3tools/contracts/managedPolicy";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
 import { resolveProjectScripts } from "@t3tools/shared/projectScripts";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
 import { getMessages, msg } from "gt-react";
 
 import { startableVmId } from "./draftVms";
 import { DraftId, useComposerDraftStore } from "../composerDraftStore";
 import { toastManager } from "../components/ui/toast";
-import { resolveProjectDefaultProviderModelSelection } from "../providerInstances";
+import {
+  providerInstanceEntriesFor,
+  resolveProjectDefaultProviderModelSelection,
+} from "../providerInstances";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { boatEnvironment } from "../state/boat";
-import { readEnvironment, readEnvironmentProviders } from "../state/environments";
+import { readEnvironment } from "../state/environments";
 import { environmentPresentations } from "../state/presentation";
 import { primaryEnvironmentIdAtom } from "../state/primaryEnvironment";
 import { environmentSession, sessionHasScope } from "../state/session";
@@ -34,13 +38,10 @@ import { cloudStateAtom } from "./cloudState";
 export const canRunInCloud = (driver: string) =>
   runsInCloud(driver) || (import.meta.env.DEV && driver === "acpRegistry");
 
-const isCloudAgent = (provider: ServerProvider) =>
-  provider.enabled && provider.availability !== "unavailable" && canRunInCloud(provider.driver);
-
-export const cloudHostsAtom = Atom.make((get): CloudHost[] => {
+export const cloudHostsAtom = Atom.make((get) => {
   const primary = get(primaryEnvironmentIdAtom);
   const providers = get(environmentPresentations.providersByEnvironmentAtom);
-  return [...get(environmentPresentations.presentationsAtom)].flatMap(
+  const machines = [...get(environmentPresentations.presentationsAtom)].flatMap(
     ([environmentId, machine]) => {
       const config = machine.serverConfig;
       if (
@@ -50,16 +51,22 @@ export const cloudHostsAtom = Atom.make((get): CloudHost[] => {
       )
         return [];
       const canSetUp = get(boatEnvironment.setUpTemplate.permissionAtom(environmentId));
+      const canSend =
+        get(boatEnvironment.sendThread.permissionAtom(environmentId)) &&
+        get(boatEnvironment.startThreadVm.permissionAtom(environmentId)) &&
+        get(boatEnvironment.pairThreadVm.permissionAtom(environmentId));
+      const template = get(cloudStateAtom(environmentId))?.template ?? null;
       return [
         {
           environmentId,
           isPrimary: environmentId === primary,
           supportsProjects: config.environment.capabilities.boatThreadProjects === true,
-          hasAgent: providers.get(environmentId)?.some(isCloudAgent) ?? false,
-          canSend:
-            get(boatEnvironment.sendThread.permissionAtom(environmentId)) &&
-            get(boatEnvironment.startThreadVm.permissionAtom(environmentId)) &&
-            get(boatEnvironment.pairThreadVm.permissionAtom(environmentId)),
+          settings: config.settings,
+          canSend,
+          loadFailed:
+            canSend &&
+            template === null &&
+            AsyncResult.isFailure(get(boatEnvironment.cloud({ environmentId, input: {} }))),
           canSetUp,
           canSaveKey:
             canSetUp &&
@@ -68,38 +75,45 @@ export const cloudHostsAtom = Atom.make((get): CloudHost[] => {
               AuthProvidersManageScope,
             ) &&
             !isManagedSettingPath(config.managedPolicy, "boat.apiKey"),
-          template: get(cloudStateAtom(environmentId))?.template ?? null,
+          template,
         },
       ];
     },
   );
+  return (source: ScopedProjectRef) =>
+    machines.map(({ settings, ...host }) => {
+      const projectId = source.environmentId === host.environmentId ? source.projectId : null;
+      const agents = providerInstanceEntriesFor(
+        providers.get(host.environmentId) ?? [],
+        settings,
+        projectId,
+      )
+        .filter(
+          (entry) =>
+            entry.enabled &&
+            entry.isAvailable &&
+            entry.status !== "error" &&
+            canRunInCloud(entry.driverKind),
+        )
+        .map((entry) => entry.snapshot);
+      const model = resolveProjectDefaultProviderModelSelection(agents, settings, projectId);
+      return { ...host, agents, model, hasAgent: model !== null };
+    });
 });
 
-function cloudModel(draftId: DraftId, cloud: CloudDraft) {
-  const { starterId, source } = cloud;
-  if (!starterId) return null;
-  const settings = readEnvironment(starterId)?.serverConfig?.settings;
-  const providers = (readEnvironmentProviders(starterId) ?? []).filter(isCloudAgent);
+export function pickCloudModel(draftId: DraftId, cloud: CloudDraft) {
+  const host = appAtomRegistry
+    .get(cloudHostsAtom)(cloud.source)
+    .find((h) => h.environmentId === cloud.starterId);
+  if (!host) return false;
   const saved = useComposerDraftStore.getState().getComposerDraft(draftId);
   const picked = saved?.activeProvider;
-  if (picked) {
-    const selection = saved.modelSelectionByProvider[picked];
-    const provider = providers.find((candidate) => candidate.instanceId === picked);
-    if (selection && provider?.models.some((model) => model.slug === selection.model))
-      return selection;
-  }
-  return (
-    settings &&
-    resolveProjectDefaultProviderModelSelection(
-      providers,
-      settings,
-      source.environmentId === starterId ? source.projectId : null,
-    )
-  );
-}
-
-export function pickCloudModel(draftId: DraftId, cloud: CloudDraft) {
-  const selection = cloudModel(draftId, cloud);
+  const previous = picked ? saved.modelSelectionByProvider[picked] : null;
+  const provider = host.agents.find((candidate) => candidate.instanceId === picked);
+  const selection =
+    previous && provider?.models.some((model) => model.slug === previous.model)
+      ? previous
+      : host.model;
   if (!selection) return false;
   useComposerDraftStore
     .getState()
@@ -117,7 +131,7 @@ export function putDraftInCloud(
   if (!draft || draft.environmentId !== project.environmentId || draft.projectId !== project.id)
     return;
   const source = { environmentId: project.environmentId, projectId: project.id };
-  const host = selectCloudHost(appAtomRegistry.get(cloudHostsAtom), source.environmentId);
+  const host = selectCloudHost(appAtomRegistry.get(cloudHostsAtom)(source), source.environmentId);
   const settings = readEnvironment(source.environmentId)?.serverConfig?.settings;
   const cloud: CloudDraft = {
     environmentId: startableVmId(cloudDraftEnvironmentId(draft.threadId, source.projectId)),
@@ -172,7 +186,13 @@ export function followCloudSetup() {
       )
         continue;
       const draftId = DraftId.make(key);
-      const host = selectCloudHost(appAtomRegistry.get(cloudHostsAtom), draft.environmentId, cloud);
+      const saved = store.getComposerDraft(draftId);
+      const host = selectCloudHost(
+        appAtomRegistry.get(cloudHostsAtom)(cloud.source),
+        draft.environmentId,
+        cloud,
+        saved?.files,
+      );
       if (!host) continue;
       const ready = cloudSetupStep(host) === "ready";
       const changed = host.environmentId !== cloud.starterId;
@@ -182,8 +202,8 @@ export function followCloudSetup() {
         : cloud;
       if (changed) store.setDraftThreadContext(draftId, { cloud: next });
       if (!ready || !pickCloudModel(draftId, next) || !next.waitingForSetup) continue;
-      const prompt = store.getComposerDraft(draftId)?.prompt ?? "";
-      if (pastedSecretReferenceFiles(prompt).length > 0) continue;
+      const prompt = saved?.prompt ?? "";
+      if (isToolCheck(prompt) || pastedSecretReferenceFiles(prompt).length > 0) continue;
       startVm(draftId, next);
     }
   };

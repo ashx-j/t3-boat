@@ -207,6 +207,7 @@
   "24d13366631f62da": ["Cloud でスレッドを開始するには、", ["machine"], " の T3 Code を更新してください。"],
   "326e37a97ecdcb0f": ["Cloud を使用できる権限で ", ["machine"], " に接続してください。"],
   "68ead9d42f501c0c": [["machine"], " に Boat API キーを保存"],
+  "e67a00d535f6dbbb": ["Cloud をセットアップしています。", ["step"]],
   "cbfa19e3ff2869d0": "Cloud には Claude Code または Codex を選択してください。",
   "4dd0ee6dfdf759be": "モデルを切り替える",
   "af3961cbbe515758": "Cloud は GitHub のブランチを使用します。ローカルの変更は当面プロジェクトのマシンに残ります。指示やスキルが異なる場合があります。",

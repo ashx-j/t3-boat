@@ -207,6 +207,7 @@
   "24d13366631f62da": ["Update T3 Code on ", ["machine"], " to start cloud threads."],
   "326e37a97ecdcb0f": ["Connect to ", ["machine"], " with permission to use Cloud."],
   "68ead9d42f501c0c": ["Save a Boat API key on ", ["machine"]],
+  "e67a00d535f6dbbb": ["Setting up Cloud. ", ["step"]],
   "cbfa19e3ff2869d0": "Choose Claude Code or Codex for Cloud.",
   "4dd0ee6dfdf759be": "Switch model",
   "af3961cbbe515758": "Cloud uses the GitHub branch. Local changes stay on the project machine for now. Instructions and skills may differ.",

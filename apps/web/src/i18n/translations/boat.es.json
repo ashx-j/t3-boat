@@ -207,6 +207,7 @@
   "24d13366631f62da": ["Actualiza T3 Code en ", ["machine"], " para iniciar hilos en Cloud."],
   "326e37a97ecdcb0f": ["Conéctate a ", ["machine"], " con permiso para usar Cloud."],
   "68ead9d42f501c0c": ["Guarda una clave de API de Boat en ", ["machine"]],
+  "e67a00d535f6dbbb": ["Configurando Cloud. ", ["step"]],
   "cbfa19e3ff2869d0": "Elige Claude Code o Codex para Cloud.",
   "4dd0ee6dfdf759be": "Cambiar de modelo",
   "af3961cbbe515758": "Cloud usa la rama de GitHub. Por ahora, los cambios locales se quedan en la máquina del proyecto. Las instrucciones y habilidades pueden variar.",
