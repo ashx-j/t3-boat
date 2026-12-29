@@ -65,7 +65,7 @@ import * as LocalWork from "./LocalWork.ts";
 import * as ThreadTransfer from "./ThreadTransfer.ts";
 import { TRANSFER_PATH } from "./transfer.ts";
 import * as ThreadDelivery from "./ThreadDelivery.ts";
-import { ThreadDeliveryError } from "./VmClient.ts";
+import { isPassing, ThreadDeliveryError } from "./VmClient.ts";
 import {
   decodeThreadSendRecord,
   encodeKeptLaunch,
@@ -165,13 +165,6 @@ type PlainReason =
   | "other-send"
   | "sent";
 const failed = (reason: PlainReason) => new BoatThreadSendError({ failure: { reason } });
-
-/** Whether the same call can work a little later, without the user doing something. */
-const isPassing = (failure: BoatThreadSendFailure) =>
-  failure.reason === "no-answer" ||
-  failure.reason === "timed-out" ||
-  (failure.reason === "boat" &&
-    ["unreachable", "unexpected-answer", "limit-reached"].includes(failure.problem.reason));
 
 /** For a client that may read threads but not see files. */
 export const withoutFileNames = (sends: ReadonlyArray<BoatThreadSend>) =>
@@ -469,6 +462,7 @@ const make = Effect.gen(function* () {
     };
     if (!saved.previous) yield* put(threadId, (send) => ({ ...send, ticket }));
     const { previous, ...rest } = saved;
+    const pinned = payload.localWork.start?.transfer;
     const folder = yield* folderOf(threadId);
     const persist = (next: ThreadSendRecord) =>
       save(next).pipe(
@@ -482,7 +476,10 @@ const make = Effect.gen(function* () {
       ticket,
       hash: yield* hash(ticket.token),
       bytes: transfer.bytes,
-      ...(previous && { previous }),
+      ...(previous && {
+        previous,
+        pinnedHead: previous === pinned?.tryId ? pinned.head : undefined,
+      }),
       ...(saved.lastActivity !== undefined && { lastActivity: saved.lastActivity }),
       ...(saved.local && {
         local: { ...saved.local, repository: path.join(folder, ATTACHMENTS, PUSH_FOLDER) },
@@ -902,7 +899,7 @@ const make = Effect.gen(function* () {
     const from = input.localWork?.transferFrom;
     const pending = from || packed?.push ? yield* newTransfer(from) : undefined;
     const record: ThreadSendRecord = {
-      version: 1,
+      version: pending ? 2 : 1,
       fingerprint,
       environmentId,
       projectId,
@@ -1024,9 +1021,7 @@ const make = Effect.gen(function* () {
         }
         const currentTry = record.transfer;
         const next =
-          currentTry && (isMoved || currentTry.phase !== "arrived")
-            ? yield* newTransfer(currentTry.from)
-            : undefined;
+          currentTry && !payload.launched ? yield* newTransfer(currentTry.from) : undefined;
         yield* put(record.threadId, (send) => ({
           ...send,
           ticket: null,

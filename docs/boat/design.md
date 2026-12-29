@@ -408,8 +408,10 @@ Proposed:
   The report names the branch, start and head. A refusal sends only the answer, with `refused=<reason>`
   and, when the files do not fit, `bytes` and `maxBytes`. An exit code alone proves nothing.
 - Registration reads the disk size and free space in the same command. Keep 10% of the disk free and
-  allow twice the size of the files for the pack and checkout. Each push also has Git's own limit on
-  the pack. The starter wakes and registers again when Boat refuses a command during a stop.
+  divide the rest by 3 for the transfer repository, the project's objects and the checkout. Before
+  fetching, the VM checks again using the actual size of the objects and the uncompressed files in
+  each checkout. Each push also has Git's own limit on the pack. The starter wakes and registers again
+  when Boat refuses a command during a stop.
 - A push may have to start over. The sender disables redirects, sets `pack.window=0` and retries after
   network failures. Git gives up below 1 byte a second for 120 seconds on a push or 60 on a fetch.
   The VM removes Git's unfinished object folders when a push ends, before another and at startup.
@@ -681,6 +683,8 @@ Proposed:
 - The same send again joins the first. Another message for the same thread or the same VM is
   refused. A delivered send leaves its manifest without the message for 30 days, so a client that
   repeats a call late does not start a second VM.
+- Sends with a transfer use a newer manifest version so an older starter cannot deliver them without
+  the files. Other sends keep the original version.
 - The manifest records that the launch is about to leave. From then on the machine only wakes that VM
   and never starts another, and "Try again" cannot move the send to a new one. Before that it can,
   for a VM that is broken or deleted.
@@ -688,9 +692,9 @@ Proposed:
   waits for "Try again" or for the user to take the message back. The 10 minutes start at the first
   failure, because a start alone can take longer. Every other failure shows at once.
 - A send that waits for files from another machine is in a state of its own, and the VM says how much has
-  arrived. It has no time limit while bytes arrive. If nothing starts or arrives for some minutes, the send
-  fails and keeps the message. If the files are still missing, "Try again" for a new thread needs that
-  machine and says that it takes a new snapshot. A move keeps its first one.
+  arrived. A lost reply from Boat leaves the push running. The send fails after 10 minutes without
+  progress and keeps the message. Before launch, "Try again" checks for the pinned commit on the VM.
+  If the files are gone, a new thread needs another snapshot from that machine. A move keeps its first one.
 - A VM that sleeps cannot take a push, and Boat does not wake it for one. So the user's machine wakes it
   before it registers the token.
 - A delivery does not repair a VM that Boat reports as broken when the VM may have the thread. A repair
@@ -769,9 +773,9 @@ Proposed:
   only the commits go, because the changes in the project's folder belong to another branch.
 - The thread then starts from the local branch, also when T3 is set to start new worktrees from
   GitHub's version of it. Without anything local, that setting counts as before.
-- For its own projects the starter checks the free disk space in place of the fixed 500 MiB limit.
-  Before accepting a send that needs a push, it saves the repository in the send's folder with every
-  object it needs, so it can push after a restart without the checkout.
+- For its own projects the starter checks space for changed files and unpushed commits. Before a push
+  it also checks the size of the history that it must copy from the checkout. Before accepting the send
+  it saves the repository with every object it needs, so it can push after a restart without the checkout.
 - The user's checkout gets no ref, no object and no changed index, also when the machine dies in the
   middle. T3's thread move does not fit, because it always takes the uncommitted changes, packs only the
   branch that is checked out, writes temporary refs into the checkout and refuses changed files in Git

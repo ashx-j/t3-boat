@@ -8,10 +8,10 @@ import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import type { TransferVm } from "./BoatThreadVms.ts";
 import { TRANSFER_IDLE_MS, TRANSFERS_FOLDER, TransferIdPattern } from "./transfer.ts";
-import { ThreadDeliveryError } from "./VmClient.ts";
+import { isPassing, ThreadDeliveryError } from "./VmClient.ts";
 
 type Ticket = NonNullable<BoatReadTransferResult>;
-const failure = (transferProblem: string, bytes?: number, maxBytes?: number) =>
+export const failure = (transferProblem: string, bytes?: number, maxBytes?: number) =>
   new ThreadDeliveryError({
     failure: {
       reason: "refused",
@@ -50,15 +50,15 @@ if test -f "$GIT_DIR/refs/t3b/answer"; then
 fi
 ${
   retire
-    ? 'rm -rf "$GIT_DIR" "$base.bytes"'
+    ? 'rm -rf "$GIT_DIR" "$base.bytes"; echo retired'
     : hash
       ? `set -- $(stat -f -c '%S %b %a' .)
-limit=$(( ($3 - $2 / 10) * $1 / 2 ))
+limit=$(( ($3 - $2 / 10) * $1 / 3 ))
 if test "$limit" -lt 0; then limit=0; fi
 printf '{"hash":"${hash}","direction":"receive","maxBytes":%s}' "$limit" > "$base.new"
 mv "$base.new" "$base.json"
 echo "limit=$limit"`
-      : 'test -f "$base.json" || echo closed'
+      : 'if test -f "$base.json"; then echo waiting; else echo closed; fi'
 }`;
 }
 
@@ -153,6 +153,7 @@ export const receive = Effect.fn("ThreadTransfer.receive")(function* (input: {
   readonly ticket: Ticket;
   readonly hash: string;
   readonly previous?: string;
+  readonly pinnedHead?: string | undefined;
   readonly lastActivity?: number;
   readonly bytes: number;
   readonly local?: { readonly repository: string; readonly bytes: number; readonly head: string };
@@ -172,22 +173,28 @@ export const receive = Effect.fn("ThreadTransfer.receive")(function* (input: {
   let waking = false;
   for (;;) {
     const tryId = previous ?? ticket.tryId;
-    const result = yield* vm.run(check(tryId, open ? undefined : hash, previous !== undefined));
-    if (result === null) {
-      const now = yield* Clock.currentTimeMillis;
-      lastActivity ??= now;
+    const result = yield* vm
+      .run(check(tryId, open ? undefined : hash, previous !== undefined))
+      .pipe(
+        Effect.catchIf(
+          ({ failure }) => isPassing(failure),
+          () => Effect.undefined,
+        ),
+      );
+    const now = yield* Clock.currentTimeMillis;
+    lastActivity ??= now;
+    if (!result || result.timedOut || result.exitCode !== 0 || !result.stdout.trim()) {
       if (now - lastActivity >= TRANSFER_IDLE_MS) return yield* failure("timeout");
-      if (waking) yield* Effect.sleep("5 seconds");
-      waking = true;
-      open = undefined;
+      if (result !== null || waking) yield* Effect.sleep("5 seconds");
+      waking = result === null;
+      if (waking) open = undefined;
       continue;
     }
     waking = false;
-    if (result.exitCode !== 0)
-      return yield* new ThreadDeliveryError({ failure: { reason: "no-answer" } });
     const status = parse(result.stdout);
     if (status.arrived) {
-      if (local && status.arrived.head !== local.head) return yield* failure("invalid-report");
+      const expected = local?.head ?? (previous && input.pinnedHead);
+      if (expected && status.arrived.head !== expected) return yield* failure("invalid-report");
       return { ...status.arrived, tryId, bytes: status.bytes };
     }
     if (previous) {
@@ -195,8 +202,7 @@ export const receive = Effect.fn("ThreadTransfer.receive")(function* (input: {
       continue;
     }
     if (status.problem) return yield* failure(status.problem, status.needed, status.maxBytes);
-    const now = yield* Clock.currentTimeMillis;
-    if (lastActivity === undefined || status.bytes !== bytes) lastActivity = now;
+    if (status.bytes !== bytes) lastActivity = now;
     if (now - lastActivity >= TRANSFER_IDLE_MS) return yield* failure("timeout");
     if (status.closed) {
       open = undefined;

@@ -517,11 +517,14 @@ const fromAnotherMachine = {
   localWork: { transferFrom: source, includeUncommitted: true },
 };
 const reply = (stdout: string) => ({ stdout, stderr: "", exitCode: 0, timedOut: false });
-const transferProgress = (phase: "waiting" | "receiving" | "arrived") =>
+const transferProgress = (phase: "waiting" | "receiving" | "arrived", bytes?: number) =>
   BoatThreadSends.BoatThreadSends.use(({ changes }) =>
     changes.pipe(
       Stream.map(({ sends }) => sends[0]),
-      Stream.filter((send) => send?.transfer?.phase === phase),
+      Stream.filter(
+        (send) =>
+          send?.transfer?.phase === phase && (bytes === undefined || send.transfer.bytes === bytes),
+      ),
       Stream.runHead,
       Effect.map(Option.getOrThrow),
     ),
@@ -670,4 +673,109 @@ it.effect(
         assert.isNull(yield* sends.readTransfer(THREAD));
       }).pipe(Effect.provide(vm));
     }).pipe(Effect.provide(layerServerDisk)),
+);
+
+it.effect("only transfer manifests need a starter that understands version 2", () =>
+  Effect.gen(function* () {
+    yield* saveNotes;
+    const { server } = yield* fakeVms;
+    const fs = yield* FileSystem.FileSystem;
+    yield* Effect.gen(function* () {
+      const sends = yield* BoatThreadSends.BoatThreadSends;
+      yield* sends.send({ ...input(), localWork: { includeUncommitted: true } });
+      assert.include(yield* fs.readFileString((yield* folder) + "/send.json"), '"version":1');
+      yield* sends.send({
+        ...fromAnotherMachine,
+        environmentId: EnvironmentId.make("cloud-2"),
+        launch: { ...fromAnotherMachine.launch, threadId: ThreadId.make("thread-2") },
+      });
+      const root = (yield* ServerConfig.ServerConfig).stateDir + "/boat-sends";
+      const records = yield* Effect.forEach(yield* fs.readDirectory(root), (name) =>
+        fs.readFileString(root + "/" + name + "/send.json"),
+      );
+      assert.include(
+        records.find((record) => record.includes('"transferFrom"')),
+        '"version":2',
+      );
+    }).pipe(Effect.provide(server(Effect.never)));
+  }).pipe(Effect.provide(layerServerDisk)),
+);
+
+it.effect("keeps polling the same upload through lost replies and transient Boat failures", () =>
+  Effect.gen(function* () {
+    yield* saveNotes;
+    const { server } = yield* fakeVms;
+    let sessions = 0;
+    let polls = 0;
+    const vm = server(Effect.never, {
+      transferVm: () =>
+        Effect.sync(() => {
+          sessions++;
+          return {
+            address: "https://vm.example",
+            ready: Effect.void,
+            run: () => {
+              switch (++polls) {
+                case 1:
+                  return Effect.succeed(reply("limit=500\nbytesReceived=5"));
+                case 2:
+                  return Effect.fail(
+                    new BoatThreadVmError({
+                      failure: { reason: "boat", problem: { reason: "unreachable" } },
+                    }),
+                  );
+                case 3:
+                  return Effect.succeed({ ...reply(""), timedOut: true, exitCode: 1 });
+                case 4:
+                  return Effect.succeed(reply(""));
+                default:
+                  return Effect.succeed(reply("bytesReceived=100\nwaiting"));
+              }
+            },
+          };
+        }),
+    });
+    yield* Effect.gen(function* () {
+      const sends = yield* BoatThreadSends.BoatThreadSends;
+      yield* sends.send(fromAnotherMachine);
+      yield* transferProgress("receiving");
+      yield* TestClock.adjust("25 seconds");
+      assert.isAtLeast(polls, 5);
+      yield* transferProgress("receiving", 100);
+      assert.equal(sessions, 1);
+    }).pipe(Effect.provide(vm));
+  }).pipe(Effect.provide(layerServerDisk)),
+);
+
+it.effect("asks for another push when a retry finds that the pinned repository is gone", () =>
+  Effect.gen(function* () {
+    yield* saveNotes;
+    const { server } = yield* fakeVms;
+    const replies = yield* Queue.unbounded<string>();
+    const vm = server(templateMissing, {
+      transferVm: () =>
+        Effect.succeed({
+          address: "https://vm.example",
+          ready: Effect.void,
+          run: () => Queue.take(replies).pipe(Effect.map(reply)),
+        }),
+    });
+    yield* Effect.gen(function* () {
+      const sends = yield* BoatThreadSends.BoatThreadSends;
+      yield* sends.send(fromAnotherMachine);
+      const old = yield* sends.readTransfer(THREAD);
+      const head = "b".repeat(40);
+      yield* Queue.offer(
+        replies,
+        `complete\n${head}\n${head}\nnone\nbranch=main\nstart=${head}\nhead=${head}\ndone`,
+      );
+      assert.equal((yield* awaitSend("failed"))?.transfer?.phase, "arrived");
+      yield* Queue.offerAll(replies, ["retired", "limit=500"]);
+      yield* sends.retry({ environmentId: ENVIRONMENT });
+      const next = yield* sends.readTransfer(THREAD);
+      assert.isTrue(next?.ready);
+      assert.notEqual(next?.tryId, old?.tryId);
+      assert.notEqual(next?.token, old?.token);
+    }).pipe(Effect.provide(vm));
+  }).pipe(Effect.provide(layerServerDisk)),
 );

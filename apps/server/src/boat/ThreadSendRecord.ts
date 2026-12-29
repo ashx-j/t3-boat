@@ -25,7 +25,8 @@ export const UNFINISHED_PREFIX = "new-";
  * attachment `n`, and `attachments/local-work.bundle` the local work if `start` has a bundle.
  */
 export const ThreadSendRecord = Schema.Struct({
-  version: Schema.Literal(1),
+  // Older starters must leave a transfer alone instead of launching without its files.
+  version: Schema.Literals([1, 2]),
   ...ListedFields,
   /** A hash of the first call, which tells a repeated one from another message. */
   fingerprint: Schema.String,

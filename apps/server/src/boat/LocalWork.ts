@@ -68,10 +68,11 @@ const asSendError = <A, R>(
     }),
   );
 
-/** `takeLocalWork`'s exit codes when GitHub lacks a commit, does not answer, or lacks the base. */
+/** Refusals that the starter can explain without quoting Git's output. */
 export const COMMIT_MISSING = 3;
 export const GITHUB_SILENT = 4;
 export const BASE_MISSING = 5;
+export const TRANSFER_TOO_LARGE = 6;
 
 /** T3 Code on the VM can hold a lock of the same checkout for a moment. */
 const SHELL_FUNCTIONS = `again() {
@@ -145,6 +146,30 @@ export function takeLocalWork(input: {
     const { tryId, head } = start.transfer;
     lines.push(
       `repository="$HOME/.t3/userdata/${TRANSFERS_FOLDER}/${tryId}.git"`,
+      // Free space already excludes the transfer. Allow for a second object store and the larger checkout.
+      `bash -eo pipefail -s "$repository" <<'T3_CHECK_SPACE'
+repository=$1
+checkout_size() {
+  git --git-dir="$repository" ls-tree -rl "$1" | awk '$2 == "blob" {size += $4} END {printf "%.0f", size}'
+}
+objects=$(git --git-dir="$repository" rev-list --disk-usage --objects ${head})
+start=$(checkout_size ${start.commit})
+head=${head === start.commit ? "$start" : `$(checkout_size ${head})`}
+needed=$((objects + (start > head ? start : head)))
+${
+  branch === null
+    ? ""
+    : `if test "$(git symbolic-ref --quiet --short HEAD)" = ${quote(branch)} && test "$(git rev-parse HEAD)" != "${start.commit}"; then
+  needed=$((needed + start))
+fi`
+}
+room=$(df -Pk . | awk 'END {printf "%.0f", ($4 - $2 / 10) * 1024}')
+if test "$room" -lt 0; then room=0; fi
+if test "$needed" -gt "$room"; then
+  echo "transfer-too-large $needed $room"
+  exit ${TRANSFER_TOO_LARGE}
+fi
+T3_CHECK_SPACE`,
       `git fetch --quiet --no-tags "$repository" ${head}`,
       ...(start.hasUncommitted ? [`again git update-ref ${ref} ${head}`] : []),
     );
@@ -338,6 +363,36 @@ const make = Effect.gen(function* () {
     };
   };
 
+  const availableBytes = (folder: string) =>
+    Effect.tryPromise({
+      try: () => NodeFSP.statfs(folder),
+      catch: () => unreadable("Cannot check free disk space."),
+    }).pipe(Effect.map((disk) => disk.bavail * disk.bsize));
+
+  const tooLarge = (bytes: number, maxBytes: number, hasUncommitted: boolean) =>
+    failed({ reason: "local-work-too-large", bytes, maxBytes, hasUncommitted, githubBranch: null });
+
+  const requireObjects = Effect.fn("BoatLocalWork.requireObjects")(function* (
+    store: string,
+    head: string,
+    hasUncommitted: boolean,
+    exclude: ReadonlyArray<string> = [],
+  ) {
+    const bytes = Number(
+      yield* read(store, [
+        `--git-dir=${store}`,
+        "rev-list",
+        "--disk-usage",
+        "--objects",
+        head,
+        "--not",
+        ...exclude,
+      ]),
+    );
+    const maxBytes = yield* availableBytes(store);
+    if (bytes > maxBytes) return yield* tooLarge(bytes, maxBytes, hasUncommitted);
+  });
+
   /** Fails before Git copies files that cannot fit. Of a file in Git LFS only the pointer goes along. */
   const requireSize = Effect.fn("BoatLocalWork.requireSize")(function* (
     folder: string,
@@ -354,22 +409,12 @@ const make = Effect.gen(function* () {
       { concurrency: 16 },
     );
     const total = (entries: typeof sizes) => entries.reduce((sum, { size }) => sum + size, 0);
-    const disk = yield* Effect.tryPromise({
-      try: () => NodeFSP.statfs(folder),
-      catch: () => unreadable("Cannot check free disk space."),
-    });
-    const maxBytes = Math.floor((disk.bavail * disk.bsize) / 2);
+    const maxBytes = Math.floor((yield* availableBytes(folder)) / 2);
     if (total(sizes) <= maxBytes) return;
     const filters = yield* work.readFilters(checkout, files);
     const bytes = total(sizes.filter(({ file }) => filters.get(file) !== "lfs"));
     if (bytes <= maxBytes) return;
-    return yield* failed({
-      reason: "local-work-too-large",
-      bytes,
-      maxBytes,
-      hasUncommitted: true,
-      githubBranch: null,
-    });
+    return yield* tooLarge(bytes, maxBytes, true);
   });
 
   const packFound = Effect.fn("BoatLocalWork.packFound")(function* (
@@ -409,9 +454,12 @@ const make = Effect.gen(function* () {
     let lfsPaths: ReadonlyArray<string> = [];
     if (hasObjects) {
       const head = uncommitted ?? base.commit;
+      if (commits.count > 0)
+        yield* requireObjects(store, head, uncommitted !== null, commits.parents);
       const bytes = yield* work.writeBundle({ store, cwd, head, remotes, file: bundlePath });
       if (bytes > MAX_BUNDLE_BYTES) {
         yield* fs.remove(bundlePath).pipe(Effect.mapError(({ message }) => unreadable(message)));
+        yield* requireObjects(store, head, uncommitted !== null);
         push = {
           repository: store,
           head,
