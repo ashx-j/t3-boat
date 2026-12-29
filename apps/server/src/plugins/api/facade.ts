@@ -1,9 +1,11 @@
 import * as NodeAsyncHooks from "node:async_hooks";
 
+import { CommandId } from "@t3tools/contracts/baseSchemas";
 import type { PluginId } from "@t3tools/contracts/plugins";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import type * as Context from "effect/Context";
+import type * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -138,6 +140,12 @@ export const runPluginCode = Effect.fnUntraced(function* <A>(
   if (stopped.aborted) return yield* new PluginStoppedError();
   return answer;
 });
+
+export const newCommandId = (pluginId: PluginId, crypto: SecureRandom.SecureRandom["Service"]) =>
+  crypto.uuidV4().pipe(
+    Effect.orDie,
+    Effect.map((id) => CommandId.make(`command:plugin:${pluginId}:${id}`)),
+  );
 
 export type FacadeContext = ReturnType<typeof makeFacadeContext>;
 
