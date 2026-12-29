@@ -2,7 +2,6 @@ import { useAtomValue } from "@effect/atom-react";
 import {
   cloudThreadSend,
   localWorkChoice,
-  type CloudDraft,
   type CloudTurn,
   type LocalWorkChoice,
 } from "@t3tools/client-runtime/boat/cloud-draft";
@@ -19,7 +18,7 @@ import { runAtomCommand, squashAtomCommandFailure } from "@t3tools/client-runtim
 import { CommandId, type EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { BoatLocalWork } from "@t3tools/contracts/boat/localWork";
 import { BoatThreadSendError } from "@t3tools/contracts/boat/threadSend";
-import type { ScopedProjectRef } from "@t3tools/contracts/environment";
+
 import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { ServerProvider } from "@t3tools/contracts/server";
 import * as Schema from "effect/Schema";
@@ -43,25 +42,23 @@ import {
   type DraftSessionState,
   useComposerDraftStore,
 } from "../composerDraftStore";
+import { readProject } from "../state/entities";
 import { useStableCallback } from "../hooks/useStableCallback";
 import { subscribeComposerInput } from "../lib/composerInput";
 import { useOwnerWindow } from "../lib/ownerWindow";
 import { randomUUID } from "../lib/utils";
 import { appAtomRegistry } from "../rpc/atomRegistry";
-import { boatEnvironment, servesBoat } from "../state/boat";
-import { useEnvironmentConnectedWithConfig } from "../state/environments";
-import { serverEnvironment } from "../state/server";
+import { boatEnvironment } from "../state/boat";
+
+import { useCloudSetup } from "./CloudSetup";
 import { forgetHandOver, keepsEarlierHandOver } from "./handOver";
 import { settleLocalWork } from "./localWork";
 import { chooseLocalWork, leaveCloud, ownLocalWork } from "./localWorkChoice";
-import { canRunInCloud, pickCloudModel, putDraftInCloud } from "./pickCloud";
+import { canRunInCloud, putDraftInCloud, startVm } from "./pickCloud";
 import { isRestoringAtom } from "./takeBack";
 import { canHaveSend, packingOfHostAtom } from "./threadSends";
 
 const QUIET = { reportFailure: false, reportDefect: false };
-
-// Kept outside the view, so leaving a draft and coming back does not ask again.
-const startedVms = new Set<EnvironmentId>();
 
 const isSendError = Schema.is(BoatThreadSendError);
 
@@ -92,28 +89,11 @@ const handOverAtom = Atom.family((_draftId: DraftId | null) =>
 const isKnown = (error: unknown) =>
   isSendError(error) && (isLocalWorkRefusal(error.failure) || error.failure.reason === "discarded");
 
-/** Gives the VM a head start on the message. A failure shows once there is a message to keep. */
-function startVm(draftId: DraftId, cloud: CloudDraft) {
-  const { environmentId, host } = cloud;
-  startedVms.add(environmentId);
-  if (!cloud.isStarted) {
-    const store = useComposerDraftStore.getState();
-    store.setDraftThreadContext(draftId, { cloud: { ...cloud, isStarted: true } });
-  }
-  void runAtomCommand(
-    appAtomRegistry,
-    boatEnvironment.startThreadVm,
-    { environmentId: host.environmentId, input: { environmentId, projectId: host.projectId } },
-    QUIET,
-  );
-}
-
 /** Lets a draft run in Cloud: starts its VM while the user types, and gives the message to the user's machine. */
 export function useCloudDraft(input: {
   readonly draftId: DraftId | null;
   readonly draft: DraftSessionState | null;
-  /** The project on the machine that would start the VM. */
-  readonly host: ScopedProjectRef | null;
+  readonly selectedProvider: string;
   readonly machines: ReadonlyArray<EnvironmentOption>;
   readonly hasSecuredKey: boolean;
   readonly providers: ReadonlyArray<ServerProvider>;
@@ -123,7 +103,7 @@ export function useCloudDraft(input: {
   /** Sends what is in the composer. */
   readonly sendRef: RefObject<(() => void) | null>;
 }) {
-  const { composerRef, draft, draftId, host, providers } = input;
+  const { composerRef, draft, draftId, providers } = input;
   const m = useMessages();
   const cloud = (draftId !== null && !draft?.promotedTo && draft?.cloud) || null;
   // The check of the tools comes with its text, so only sending it says that the user wants a VM.
@@ -132,20 +112,12 @@ export function useCloudDraft(input: {
     return composerDraftHasUserContent(saved) && !isToolCheck(saved?.prompt ?? "");
   });
   const hasContent = usePreparingComposerImages(draftId ?? "").length > 0 || hasSavedContent;
-  const hostId = cloud?.host.environmentId ?? null;
-  const hostConnected = useEnvironmentConnectedWithConfig(hostId);
-  const hostServesBoat = useAtomValue(
-    serverEnvironment.configValueAtom(hostId),
-    (config) => config === null || servesBoat(config),
-  );
+  const starterId = cloud?.starterId;
+  const setup = useCloudSetup(draftId, cloud, input.selectedProvider);
   const blockReason =
-    cloud === null
-      ? null
-      : input.hasSecuredKey
-        ? m(msg("A saved key in this message cannot leave your machine. Remove it first."))
-        : hostServesBoat
-          ? null
-          : m(msg("T3 Code on this machine does not support Cloud."));
+    cloud && input.hasSecuredKey
+      ? m(msg("A saved key in this message cannot leave your machine. Remove it first."))
+      : (setup?.reason ?? null);
 
   const isRestoring = useAtomValue(isRestoringAtom(draftId));
   const lastRefusal = useAtomValue(refusalAtom(draftId));
@@ -164,16 +136,17 @@ export function useCloudDraft(input: {
     if (cloudId === null || usedVm === cloudId) return;
     return subscribeComposerInput(ownerWindow.document, () => setUsedVm(cloudId));
   }, [cloudId, ownerWindow, usedVm]);
-  const vmToStart =
-    cloudId === usedVm && hasContent && blockReason === null && hostConnected ? cloudId : null;
+  const vmToStart = cloudId === usedVm && hasContent && blockReason === null ? cloudId : null;
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the text follows the input event, and the draft's host can connect after both
   useEffect(() => {
-    if (vmToStart !== null && !startedVms.has(vmToStart)) start();
+    if (vmToStart !== null) start();
   }, [vmToStart]);
 
   const pickCloud = () => {
-    if (draftId === null || draft === null || host === null || draft.cloud) return;
-    putDraftInCloud(draftId, host, ownLocalWork(draftId, host));
+    if (draftId === null || draft === null || draft.cloud) return;
+    const project = readProject(draft);
+    if (!project) return;
+    putDraftInCloud(draftId, project, ownLocalWork(draftId, draft));
     setUsedVm(
       useComposerDraftStore.getState().getDraftSession(draftId)?.cloud?.environmentId ?? null,
     );
@@ -186,8 +159,6 @@ export function useCloudDraft(input: {
       );
       toastManager.add({ type: "info", title: m(msg("Cloud runs one model for each message")) });
     }
-    if (!selected || canRunInCloud(selected.selectedProvider)) return;
-    pickCloudModel(draftId, draft, providers);
   };
   const onEnvironmentChange = useStableCallback((environmentId: EnvironmentId) => {
     if (
@@ -218,16 +189,16 @@ export function useCloudDraft(input: {
   const packedVm = handOver?.environmentId ?? cloud?.environmentId ?? null;
   // Also after a reload, when only the machine knows that the message is on its way.
   const isPacking = useAtomValue(
-    packingOfHostAtom(draft?.cloud?.host.environmentId ?? null),
+    packingOfHostAtom(draft?.cloud?.starterId ?? null),
     (vms) => packedVm !== null && vms.includes(packedVm),
   );
   const cancelPacking = async () => {
-    if (draftId === null || !draft?.cloud || packedVm === null) return;
+    if (draftId === null || !draft?.cloud?.starterId || packedVm === null) return;
     const result = await runAtomCommand(
       appAtomRegistry,
       boatEnvironment.discardSend,
       {
-        environmentId: draft.cloud.host.environmentId,
+        environmentId: draft.cloud.starterId,
         input: { environmentId: packedVm, onlyPacking: true },
       },
       // Too late for one that the machine has taken. Its thread has a button of its own.
@@ -293,9 +264,10 @@ export function useCloudDraft(input: {
     onEnvironmentChange,
     /** Sends the draft to its VM through the user's machine. Null when it runs elsewhere. */
     send:
-      cloud === null || draftId === null || draft === null
+      cloud === null || draftId === null || draft === null || !starterId
         ? null
         : {
+            starterId,
             /** Where the thread will be. */
             environmentId: cloud.environmentId,
             /** Call it while the composer still has the message. */
@@ -330,7 +302,7 @@ export function useCloudDraft(input: {
               const result = await runAtomCommand(
                 appAtomRegistry,
                 boatEnvironment.sendThread,
-                { environmentId: cloud.host.environmentId, input },
+                { environmentId: starterId, input },
                 QUIET,
               );
               appAtomRegistry.set(
@@ -362,7 +334,7 @@ export function useCloudDraft(input: {
         : isPacking
           ? m(msg("Packing local work"))
           : null),
-    bannerItem: progressItem ?? problemItem,
+    bannerItem: progressItem ?? (input.hasSecuredKey ? problemItem : (setup?.item ?? problemItem)),
     modelDisabledReason: (instanceId: ProviderInstanceId) => {
       const driver = providers.find((provider) => provider.instanceId === instanceId)?.driver;
       return cloud !== null && driver !== undefined && !canRunInCloud(driver)

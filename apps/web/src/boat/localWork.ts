@@ -1,4 +1,4 @@
-import type { CloudDraft } from "@t3tools/client-runtime/boat/cloud-draft";
+import { takesLocalWork, type CloudDraft } from "@t3tools/client-runtime/boat/cloud-draft";
 import { keepsChangesHere } from "@t3tools/client-runtime/boat/local-work";
 import type { BoatLocalWork } from "@t3tools/contracts/boat/localWork";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
@@ -9,7 +9,7 @@ import { boatEnvironment, servesBoat } from "../state/boat";
 import { serverEnvironment } from "../state/server";
 import { waitForAtomValue } from "../state/waitForAtomValue";
 
-export const localWorkQuery = ({ host }: CloudDraft, baseRef: string | null) =>
+export const localWorkQuery = ({ source: host }: CloudDraft, baseRef: string | null) =>
   boatEnvironment.localWork({
     environmentId: host.environmentId,
     input: { projectId: host.projectId, baseRef },
@@ -23,7 +23,8 @@ export async function settleLocalWork(
   cloud: CloudDraft,
   baseRef: string | null,
 ): Promise<BoatLocalWork | null> {
-  const config = appAtomRegistry.get(serverEnvironment.configValueAtom(cloud.host.environmentId));
+  if (!takesLocalWork(cloud)) return null;
+  const config = appAtomRegistry.get(serverEnvironment.configValueAtom(cloud.source.environmentId));
   if (!servesBoat(config)) return null;
   const query = localWorkQuery(cloud, baseRef);
   const read = () => {

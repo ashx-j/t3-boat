@@ -99,9 +99,9 @@ export function endVm(entry: EndingVm) {
 
 /** The VM that a draft has started. */
 function vmOfDraft({ cloud, promotedTo, threadId }: DraftSessionState): EndingVm | null {
-  return !cloud?.isStarted || promotedTo
+  return !cloud?.isStarted || !cloud.starterId || promotedTo
     ? null
-    : { hostId: cloud.host.environmentId, environmentId: cloud.environmentId, threadId };
+    : { hostId: cloud.starterId, environmentId: cloud.environmentId, threadId };
 }
 
 /** Deletes the VM of a discarded draft once the user can no longer undo that. */

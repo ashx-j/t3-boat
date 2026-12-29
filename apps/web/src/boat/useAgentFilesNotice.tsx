@@ -9,10 +9,20 @@ import { CloudIcon } from "lucide-react";
 import type { ComposerBannerStackItem } from "../components/chat/ComposerBannerStack";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { environmentPresentations } from "../state/presentation";
+import { threadSends } from "./threadSends";
 import { cloudStateAtom } from "./cloudState";
 
 const dismissedAtom = Atom.make<ReadonlySet<string>>(new Set<string>()).pipe(Atom.keepAlive);
 const keyOf = ({ environmentId, since }: BoatAgentFilesProblem) => `${environmentId} ${since}`;
+
+const missingFilesAtom = Atom.family((vmId: EnvironmentId) =>
+  Atom.make((get) => {
+    const hostId = get(threadSends.hostAtom(vmId));
+    if (!hostId || get(dismissedAtom).has(vmId)) return false;
+    const template = get(cloudStateAtom(hostId))?.template;
+    return template?.status === "ready" && template.agentSource !== hostId;
+  }),
+);
 
 /** What a machine could not give this VM or take back from it. */
 const problemAtom = Atom.family((vmId: EnvironmentId) =>
@@ -39,7 +49,22 @@ export function useAgentFilesNotice(
 ): ReadonlyArray<ComposerBannerStackItem> {
   const m = useMessages();
   const found = useAtomValue(problemAtom(environmentId));
-  if (found === null) return [];
+  const missing = useAtomValue(missingFilesAtom(environmentId));
+  if (found === null)
+    return missing
+      ? [
+          {
+            id: "cloud-agent-files",
+            variant: "warning",
+            group: "environment",
+            icon: <CloudIcon />,
+            title: m(msg("This VM has none of your agent files or Claude permission rules.")),
+            dismissLabel: m(msg("Dismiss")),
+            onDismiss: () =>
+              appAtomRegistry.update(dismissedAtom, (keys) => new Set(keys).add(environmentId)),
+          },
+        ]
+      : [];
   const { title, description, isWarning } = agentFilesProblemText(found.problem, found.machine, m);
   return [
     {

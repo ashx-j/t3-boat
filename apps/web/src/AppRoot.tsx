@@ -6,6 +6,7 @@ import { useEffect, useState } from "react";
 
 import { startThreadVmConnections } from "./boat/connectThreadVms";
 import { startForgettingDeletedThreads } from "./boat/deleteCloudThread";
+import { followCloudSetup } from "./boat/pickCloud";
 import { startDeletingDraftVms } from "./boat/draftVms";
 import { startFollowingSends, startTakeBacks } from "./boat/takeBack";
 import { startSavingSentThreads } from "./boat/threadSends";
@@ -46,6 +47,7 @@ function AppNotifications({ router }: { readonly router: AppRouter }) {
       startFollowingSends(router),
       startTakeBacks(router),
       startDeletingDraftVms(),
+      followCloudSetup(),
       startLegacyThreadMigrationToast(m),
       startPermissionUpdateNotices(router, m),
       startGuideRunNotifications(appAtomRegistry, router, m),

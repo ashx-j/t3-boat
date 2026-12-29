@@ -252,16 +252,36 @@ export function createThreadSendAtoms<E>(input: {
     }).pipe(Atom.withLabel(`boat-sends-connection:${environmentId}`)),
   );
 
-  /** The project on the machine that keeps the thread. It has the same id on the VM. */
+  const sourceAtom = Atom.family((environmentId: EnvironmentId) =>
+    Atom.make(
+      (get) =>
+        get(sendAtom(environmentId))?.send.projectEnvironmentId ??
+        get(copyAtom(environmentId))?.copy.projectEnvironmentId ??
+        get(hostAtom(environmentId)),
+    ),
+  );
+
+  /** A send or copy can outlive the connection to the machine with the project. */
   const projectAtom = Atom.family((environmentId: EnvironmentId) =>
     Atom.make((get) => {
-      const hostId = get(hostAtom(environmentId));
+      const sourceId = get(sourceAtom(environmentId));
+      const send = get(sendAtom(environmentId))?.send;
       const copy = get(copyAtom(environmentId))?.copy;
-      const projectId = get(sendAtom(environmentId))?.send.projectId ?? copy?.projectId;
-      if (hostId === null || projectId === undefined) return null;
+      const projectId = send?.projectId ?? copy?.projectId;
+      if (sourceId === null || projectId === undefined) return null;
       return (
-        get(input.snapshotAtom(hostId))?.projects.find(({ id }) => id === projectId) ??
-        (copy === undefined || copy.archivedAt ? null : projectOfCopy(copy))
+        get(input.snapshotAtom(sourceId))?.projects.find(({ id }) => id === projectId) ??
+        (copy && !copy.archivedAt
+          ? projectOfCopy(copy)
+          : send?.projectTitle
+            ? projectOfCopy({
+                projectId,
+                projectTitle: send.projectTitle,
+                repository: "",
+                savedAt: send.createdAt,
+                ...(send.source && { source: send.source }),
+              })
+            : null)
       );
     }).pipe(Atom.withEquality(sameData)),
   );
@@ -284,6 +304,7 @@ export function createThreadSendAtoms<E>(input: {
     copiesAtom,
     copyAtom,
     hostAtom,
+    sourceAtom,
     pairingHostAtom,
     vmOfThreadAtom,
     catalogValueAtom,

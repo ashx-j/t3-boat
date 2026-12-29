@@ -169,7 +169,7 @@ async function saveAttachments(
 /** False if the attachments have to wait until the machine answers again. */
 async function putInDraft(
   entry: TakeBack,
-  { launch, localWork, mayHaveArrived }: BoatDiscardSendResult,
+  { launch, localWork, mayHaveArrived, project }: BoatDiscardSendResult,
   router: AppRouter,
 ) {
   const { draftId, environmentId, hostId, newThreadId: threadId, projectId } = entry;
@@ -178,12 +178,22 @@ async function putInDraft(
   const message = launch.initialMessage;
   const isResumed = store.getDraftSession(draftId) !== null;
   if (!isResumed) {
-    const host = { environmentId: hostId, projectId };
+    const source = { environmentId: project?.environmentId ?? hostId, projectId };
+    const description =
+      project ??
+      (launch.workspaceStrategy.type === "root"
+        ? {
+            source: "empty" as const,
+            environmentId: hostId,
+            title: readProject(source)?.title ?? m(msg("No project")),
+          }
+        : undefined);
+    const placement = { source, starterId: hostId, ...(description && { project: description }) };
     const baseRef =
       launch.workspaceStrategy.type === "worktree"
         ? (launch.workspaceStrategy.baseRef ?? null)
         : null;
-    createDraft(host, draftId, {
+    createDraft(source, draftId, {
       threadId,
       branch: baseRef,
       worktreePath: null,
@@ -200,8 +210,8 @@ async function putInDraft(
     const isTaken = next !== undefined && next !== entry.threadId;
     const goesToSameVm = entry.keepsVm && !mayHaveArrived && !isTaken;
     const cloud: CloudDraft = goesToSameVm
-      ? { environmentId, host, isStarted: true }
-      : { environmentId: cloudDraftEnvironmentId(threadId, projectId), host };
+      ? { environmentId, ...placement, isStarted: true }
+      : { environmentId: cloudDraftEnvironmentId(threadId, projectId), ...placement };
     store.setDraftThreadContext(draftId, {
       cloud: withLocalWork(cloud, askedLocalWork(localWork)),
     });
@@ -347,7 +357,7 @@ export function startTakeBacks(router: AppRouter): () => void {
 
 /** Another client took the message back, so what the user typed here needs a draft of its own. */
 async function leaveTakenBackThread(
-  { hostId, send: { environmentId, projectId, threadId } }: CloudThreadSend,
+  { hostId, send: { environmentId, projectId, projectEnvironmentId, threadId } }: CloudThreadSend,
   router: AppRouter,
 ) {
   const threadRef = { environmentId, threadId };
@@ -355,7 +365,9 @@ async function leaveTakenBackThread(
   const store = useComposerDraftStore.getState();
   if (!isOpen && !composerDraftHasUserContent(store.getComposerDraft(threadRef))) return;
   const draftId = newDraftId();
-  createDraft({ environmentId: hostId, projectId }, draftId, { threadId: newThreadId() });
+  createDraft({ environmentId: projectEnvironmentId ?? hostId, projectId }, draftId, {
+    threadId: newThreadId(),
+  });
   store.moveComposerContent(threadRef, draftId);
   if (isOpen) await leaveThread(threadRef, () => openDraft(router, draftId));
 }

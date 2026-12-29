@@ -15,6 +15,7 @@ import { remapComposerContextAttachments } from "@t3tools/shared/composerContext
 import { findProviderModel, replaceHiddenModel } from "@t3tools/shared/listedModels";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import { resolveNewThreadModelSelection } from "@t3tools/shared/usageLimits";
+import { isTriagePrompt, replaceTriagePlaybookLink } from "@t3tools/shared/triagePrompt";
 import * as Clock from "effect/Clock";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -330,6 +331,17 @@ export const deliver = Effect.fn("ThreadDelivery.deliver")(
     }
     const { context, ...message } = launch.initialMessage;
     const onVm = remapComposerContextAttachments(context, message.attachments, attachments);
+    // The playbook link in a triage draft points to a file on the project machine.
+    const text = isTriagePrompt(message.text)
+      ? replaceTriagePlaybookLink(
+          message.text,
+          (yield* client[WS_METHODS.serverPrepareTriage]({ client: {} }).pipe(
+            Effect.timeout(CALL_TIMEOUT),
+            Effect.catch(noAnswer),
+            Effect.catchDefect(noAnswer),
+          )).prompt,
+        )
+      : message.text;
     yield* input.beforeLaunch;
     yield* client[ORCHESTRATION_V2_WS_METHODS.launchThread]({
       ...launch,
@@ -346,7 +358,7 @@ export const deliver = Effect.fn("ThreadDelivery.deliver")(
                 localWork.start === null &&
                 (workspaceStrategy.startFromOrigin ?? config.settings.newWorktreesStartFromOrigin),
             },
-      initialMessage: { ...message, attachments, ...(onVm && { context: onVm }) },
+      initialMessage: { ...message, text, attachments, ...(onVm && { context: onVm }) },
     }).pipe(
       Effect.timeout(LAUNCH_TIMEOUT),
       Effect.catchTags({

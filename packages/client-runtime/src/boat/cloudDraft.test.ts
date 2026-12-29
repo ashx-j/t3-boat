@@ -7,6 +7,7 @@ import {
 } from "@t3tools/contracts/baseSchemas";
 import type { BoatLocalWork } from "@t3tools/contracts/boat/localWork";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { v2Project } from "../state/orchestrationV2TestFixtures.ts";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
@@ -14,6 +15,11 @@ import {
   cloudDraftAfterChange,
   cloudDraftEnvironmentId,
   cloudThreadSend,
+  cloudSetupStep,
+  describeCloudProject,
+  selectCloudHost,
+  restoreCloudDraft,
+  type CloudHost,
   unusedVmId,
   withLocalWork,
   type CloudDraft,
@@ -23,10 +29,61 @@ const projectId = ProjectId.make("project");
 const host = { environmentId: EnvironmentId.make("laptop"), projectId };
 const cloud: CloudDraft = {
   environmentId: cloudDraftEnvironmentId(ThreadId.make("thread"), projectId),
-  host,
+  source: host,
+  starterId: host.environmentId,
 };
 
 describe("the VM of a cloud draft", () => {
+  it("keeps the VM and first message when loading an older draft", () => {
+    const saved = {
+      environmentId: cloud.environmentId,
+      host,
+      isStarted: true,
+      handedOver: ["first"],
+    };
+    expect(restoreCloudDraft(saved)).toEqual({ ...cloud, isStarted: true, handedOver: ["first"] });
+  });
+
+  it("waits for one setup step, lets a ready machine take over and pins the first fork", () => {
+    const ready: CloudHost = {
+      environmentId: EnvironmentId.make("desktop"),
+      isPrimary: false,
+      supportsProjects: true,
+      hasAgent: true,
+      canSend: true,
+      canSaveKey: true,
+      canSetUp: true,
+      template: { status: "ready", outdated: false, version: "1" },
+    };
+    const local: CloudHost = {
+      ...ready,
+      isPrimary: true,
+      environmentId: host.environmentId,
+      template: { status: "building", phase: "starting" },
+    };
+    const draft = { ...cloud, project: { source: "empty" as const, title: "Scratch" } };
+    expect(selectCloudHost([local, ready], host.environmentId, draft)).toBe(ready);
+    expect(selectCloudHost([local, ready], host.environmentId, { ...draft, isStarted: true })).toBe(
+      local,
+    );
+    expect(
+      selectCloudHost([ready], host.environmentId, { ...draft, handedOver: ["text"] }),
+    ).toBeNull();
+    expect(selectCloudHost([{ ...ready, supportsProjects: false }], host.environmentId)).toBeNull();
+    expect(cloudSetupStep({ ...ready, hasAgent: false })).toBe("agent");
+    expect(cloudSetupStep({ ...ready, supportsProjects: false })).toBe("update-server");
+    expect(cloudSetupStep({ ...ready, canSend: false })).toBe("permission");
+    expect(
+      cloudSetupStep({
+        ...ready,
+        template: { status: "unavailable", problem: { reason: "key-refused" } },
+      }),
+    ).toBe("key");
+    expect(
+      cloudSetupStep({ ...ready, template: { status: "ready", version: "0", outdated: true } }),
+    ).toBe("update");
+  });
+
   it("never has the id of one that was deleted", () => {
     const second = unusedVmId(cloud.environmentId, [cloud.environmentId]);
     const third = unusedVmId(cloud.environmentId, [cloud.environmentId, second]);
@@ -57,7 +114,7 @@ describe("the local work of a cloud draft", () => {
     leftBehind: { ignoredFiles: 0, ignoredPaths: [], lfsPaths: [], submodulePaths: [] },
   };
   const send = (input: Partial<Parameters<typeof cloudThreadSend>[0]>) => {
-    const { launch, localWork } = cloudThreadSend({
+    const { launch, localWork, project } = cloudThreadSend({
       cloud,
       draft,
       work: null,
@@ -78,11 +135,44 @@ describe("the local work of a cloud draft", () => {
       ...input,
     });
     return {
+      ...(project && { project }),
+      ...(launch.workspaceStrategy.type === "root" && { root: true }),
       localWork,
       baseRef:
         launch.workspaceStrategy.type === "worktree" ? launch.workspaceStrategy.baseRef : undefined,
     };
   };
+
+  it("sends the origin and subdirectory to another machine without local work or remote credentials", () => {
+    const project = describeCloudProject({
+      ...v2Project,
+      environmentId: host.environmentId,
+      workspaceRoot: "C:\\repo\\app",
+      repositoryIdentity: {
+        rootPath: "C:\\repo",
+        canonicalKey: "github.com/upstream/repo",
+        origin: { canonicalKey: "github.com/fork/repo" },
+        locator: {
+          source: "git-remote",
+          remoteName: "origin",
+          remoteUrl: "git@github.com:fork/repo.git",
+        },
+      },
+    });
+    const remote = { ...cloud, starterId: EnvironmentId.make("desktop"), project };
+    expect(send({ cloud: remote, draft: { ...draft, envMode: "local" } })).toMatchObject({
+      baseRef: "main",
+      localWork: undefined,
+      project: {
+        environmentId: host.environmentId,
+        repositoryUrl: "https://github.com/fork/repo",
+        subdirectory: "app",
+      },
+    });
+    const empty = { source: "empty" as const, title: "Scratch", environmentId: host.environmentId };
+    expect(send({ cloud: { ...remote, project: empty } })).toEqual({ project: empty, root: true });
+    expect(send({ cloud: { ...cloud, project: empty } })).toEqual({ root: true });
+  });
 
   it("is sent with the base as the user sees it, and without what the user leaves here", () => {
     const all = { localWork: { includeUncommitted: true }, baseRef: "origin/main" };

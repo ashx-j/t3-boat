@@ -1,74 +1,191 @@
 import {
   type CloudDraft,
+  type CloudHost,
   cloudDraftEnvironmentId,
-  isOnGitHub,
+  cloudSetupStep,
+  cloudVmRequest,
+  describeCloudProject,
   runsInCloud,
+  selectCloudHost,
 } from "@t3tools/client-runtime/boat/cloud-draft";
-import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
-import type { ScopedProjectRef } from "@t3tools/contracts/environment";
+import { isThreadMachine } from "@t3tools/client-runtime/boat/thread-machines";
+import { pastedSecretReferenceFiles } from "@t3tools/client-runtime/secret-request";
+import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
+import { AuthProvidersManageScope } from "@t3tools/contracts/auth";
 import type { ServerProvider } from "@t3tools/contracts/server";
+import { isManagedSettingPath } from "@t3tools/contracts/managedPolicy";
+import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
+import { resolveProjectScripts } from "@t3tools/shared/projectScripts";
+import * as Atom from "effect/reactivity/Atom";
+import { getMessages, msg } from "gt-react";
 
 import { startableVmId } from "./draftVms";
-import { type DraftId, useComposerDraftStore } from "../composerDraftStore";
+import { DraftId, useComposerDraftStore } from "../composerDraftStore";
+import { toastManager } from "../components/ui/toast";
 import { resolveProjectDefaultProviderModelSelection } from "../providerInstances";
+import { appAtomRegistry } from "../rpc/atomRegistry";
+import { boatEnvironment } from "../state/boat";
 import { readEnvironment, readEnvironmentProviders } from "../state/environments";
+import { environmentPresentations } from "../state/presentation";
+import { primaryEnvironmentIdAtom } from "../state/primaryEnvironment";
+import { environmentSession, sessionHasScope } from "../state/session";
+import { cloudStateAtom } from "./cloudState";
 
-/** In dev also the Replay agent, which stands in for both without a sign-in. */
 export const canRunInCloud = (driver: string) =>
   runsInCloud(driver) || (import.meta.env.DEV && driver === "acpRegistry");
 
-export const isCloudProject = (project: EnvironmentProject) =>
-  project.isScratch !== true &&
-  project.threadMachine !== true &&
-  isOnGitHub(project.repositoryIdentity);
+const isCloudAgent = (provider: ServerProvider) =>
+  provider.enabled && provider.availability !== "unavailable" && canRunInCloud(provider.driver);
 
-/** Makes a draft a cloud draft. `host` is the project on the machine that will start the VM. */
+export const cloudHostsAtom = Atom.make((get): CloudHost[] => {
+  const primary = get(primaryEnvironmentIdAtom);
+  const providers = get(environmentPresentations.providersByEnvironmentAtom);
+  return [...get(environmentPresentations.presentationsAtom)].flatMap(
+    ([environmentId, machine]) => {
+      const config = machine.serverConfig;
+      if (
+        machine.connection.phase !== "connected" ||
+        isThreadMachine(machine.entry) ||
+        !config?.environment.capabilities.boat
+      )
+        return [];
+      const canSetUp = get(boatEnvironment.setUpTemplate.permissionAtom(environmentId));
+      return [
+        {
+          environmentId,
+          isPrimary: environmentId === primary,
+          supportsProjects: config.environment.capabilities.boatThreadProjects === true,
+          hasAgent: providers.get(environmentId)?.some(isCloudAgent) ?? false,
+          canSend:
+            get(boatEnvironment.sendThread.permissionAtom(environmentId)) &&
+            get(boatEnvironment.startThreadVm.permissionAtom(environmentId)) &&
+            get(boatEnvironment.pairThreadVm.permissionAtom(environmentId)),
+          canSetUp,
+          canSaveKey:
+            canSetUp &&
+            sessionHasScope(
+              get(environmentSession.sessionStateAtom(environmentId)),
+              AuthProvidersManageScope,
+            ) &&
+            !isManagedSettingPath(config.managedPolicy, "boat.apiKey"),
+          template: get(cloudStateAtom(environmentId))?.template ?? null,
+        },
+      ];
+    },
+  );
+});
+
+function cloudModel(draftId: DraftId, cloud: CloudDraft) {
+  const { starterId, source } = cloud;
+  if (!starterId) return null;
+  const settings = readEnvironment(starterId)?.serverConfig?.settings;
+  const providers = (readEnvironmentProviders(starterId) ?? []).filter(isCloudAgent);
+  const saved = useComposerDraftStore.getState().getComposerDraft(draftId);
+  const picked = saved?.activeProvider;
+  if (picked) {
+    const selection = saved.modelSelectionByProvider[picked];
+    const provider = providers.find((candidate) => candidate.instanceId === picked);
+    if (selection && provider?.models.some((model) => model.slug === selection.model))
+      return selection;
+  }
+  return (
+    settings &&
+    resolveProjectDefaultProviderModelSelection(
+      providers,
+      settings,
+      source.environmentId === starterId ? source.projectId : null,
+    )
+  );
+}
+
+export function pickCloudModel(draftId: DraftId, cloud: CloudDraft) {
+  const selection = cloudModel(draftId, cloud);
+  if (!selection) return false;
+  useComposerDraftStore
+    .getState()
+    .setModelSelection(draftId, selection, { explicit: true, replaceOptions: true });
+  return true;
+}
+
 export function putDraftInCloud(
   draftId: DraftId,
-  host: ScopedProjectRef,
+  project: EnvironmentProject,
   choice: Pick<CloudDraft, "localWork">,
 ) {
   const store = useComposerDraftStore.getState();
   const draft = store.getDraftSession(draftId);
-  if (!draft) return;
+  if (!draft || draft.environmentId !== project.environmentId || draft.projectId !== project.id)
+    return;
+  const source = { environmentId: project.environmentId, projectId: project.id };
+  const host = selectCloudHost(appAtomRegistry.get(cloudHostsAtom), source.environmentId);
+  const settings = readEnvironment(source.environmentId)?.serverConfig?.settings;
+  const cloud: CloudDraft = {
+    environmentId: startableVmId(cloudDraftEnvironmentId(draft.threadId, source.projectId)),
+    source,
+    project: describeCloudProject(
+      settings ? { ...project, scripts: resolveProjectScripts(settings, project) } : project,
+    ),
+    starterId: host?.environmentId ?? null,
+    ...(cloudSetupStep(host) !== "ready" && { waitingForSetup: true }),
+    ...choice,
+  };
   store.setDraftThreadContext(draftId, {
-    projectRef: host,
-    cloud: {
-      environmentId: startableVmId(cloudDraftEnvironmentId(draft.threadId, host.projectId)),
-      host,
-      ...choice,
-    },
+    cloud,
     environmentSelection: "manual",
     loadBalancedEnvironmentId: null,
   });
+  pickCloudModel(draftId, cloud);
 }
 
-/** Gives the draft the default model among the agents that a VM signs in to. */
-export function pickCloudModel(
-  draftId: DraftId,
-  { environmentId, projectId }: ScopedProjectRef,
-  providers: ReadonlyArray<ServerProvider>,
-) {
-  const settings = readEnvironment(environmentId)?.serverConfig?.settings;
-  const selection =
-    settings &&
-    resolveProjectDefaultProviderModelSelection(
-      providers.filter(({ driver }) => canRunInCloud(driver)),
-      settings,
-      projectId,
-    );
-  if (selection) {
-    useComposerDraftStore
-      .getState()
-      .setModelSelection(draftId, selection, { explicit: true, replaceOptions: true });
-  }
+export function startVm(draftId: DraftId, cloud: CloudDraft) {
+  const { environmentId, starterId, waitingForSetup, ...rest } = cloud;
+  if (!starterId || cloud.isStarted || cloud.handedOver) return;
+  const store = useComposerDraftStore.getState();
+  if (store.getDraftSession(draftId)?.cloud !== cloud) return;
+  store.setDraftThreadContext(draftId, {
+    cloud: { ...rest, environmentId, starterId, isStarted: true },
+  });
+  void runAtomCommand(
+    appAtomRegistry,
+    boatEnvironment.startThreadVm,
+    { environmentId: starterId, input: cloudVmRequest(cloud) },
+    { reportFailure: false, reportDefect: false },
+  );
+  if (waitingForSetup)
+    void getMessages().then((m) => {
+      toastManager.add({ type: "success", title: m(msg("Cloud is ready")) });
+    });
 }
 
-/** The check of the user's tools changes no code, so it needs nothing of their local work. */
-export function putToolCheckInCloud(draftId: DraftId, host: ScopedProjectRef) {
-  putDraftInCloud(draftId, host, { localWork: "none" });
-  const providers = readEnvironmentProviders(host.environmentId) ?? [];
-  const picked = useComposerDraftStore.getState().getComposerDraft(draftId)?.activeProvider;
-  const driver = providers.find(({ instanceId }) => instanceId === picked)?.driver;
-  if (driver === undefined || !canRunInCloud(driver)) pickCloudModel(draftId, host, providers);
+/** Setup can finish after the draft has closed. Only the VM starts, never the message. */
+export function followCloudSetup() {
+  const sync = () => {
+    const store = useComposerDraftStore.getState();
+    for (const [key, draft] of Object.entries(store.draftThreadsByThreadKey)) {
+      const cloud = draft.cloud;
+      if (
+        !cloud ||
+        draft.promotedTo ||
+        cloud.isStarted ||
+        cloud.handedOver ||
+        cloud.project?.source === "files"
+      )
+        continue;
+      const draftId = DraftId.make(key);
+      const host = selectCloudHost(appAtomRegistry.get(cloudHostsAtom), draft.environmentId, cloud);
+      if (!host) continue;
+      const ready = cloudSetupStep(host) === "ready";
+      const changed = host.environmentId !== cloud.starterId;
+      if (!changed && !cloud.waitingForSetup) continue;
+      const next = changed
+        ? { ...cloud, starterId: host.environmentId, ...(!ready && { waitingForSetup: true }) }
+        : cloud;
+      if (changed) store.setDraftThreadContext(draftId, { cloud: next });
+      if (!ready || !pickCloudModel(draftId, next) || !next.waitingForSetup) continue;
+      const prompt = store.getComposerDraft(draftId)?.prompt ?? "";
+      if (pastedSecretReferenceFiles(prompt).length > 0) continue;
+      startVm(draftId, next);
+    }
+  };
+  return appAtomRegistry.subscribe(cloudHostsAtom, sync, { immediate: true });
 }

@@ -7,15 +7,17 @@ import {
 import type { BoatLocalWork, BoatLocalWorkInput } from "@t3tools/contracts/boat/localWork";
 import type { BoatTemplate } from "@t3tools/contracts/boat/template";
 import type { BoatSendThreadInput } from "@t3tools/contracts/boat/threadSend";
+import { BoatThreadProject, type BoatStartThreadVmInput } from "@t3tools/contracts/boat/threadVm";
 import type { ChatAttachment } from "@t3tools/contracts/chatAttachment";
 import {
   repositoryGroupingKeyOf,
   type RepositoryIdentity,
-  type ScopedProjectRef,
+  ScopedProjectRef,
 } from "@t3tools/contracts/environment";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import * as Schema from "effect/Schema";
 
+import type { EnvironmentProject } from "../state/models.ts";
 import type { StartThreadTurnInput } from "../operations/commands.ts";
 import { sourceControlClients } from "../sourceControlClients.ts";
 import { normalizeThreadPullRequestKey } from "../threadPullRequests.ts";
@@ -23,10 +25,12 @@ import { keepsChangesHere } from "./localWork.ts";
 
 /** What an unsent draft remembers about the VM it will run on. */
 export const CloudDraft = Schema.Struct({
-  /** The id the VM answers under. The draft itself stays on the machine that starts the VM. */
   environmentId: EnvironmentId,
-  /** The project on the machine that starts the VM. */
-  host: Schema.Struct({ environmentId: EnvironmentId, projectId: ProjectId }),
+  source: ScopedProjectRef,
+  starterId: Schema.NullOr(EnvironmentId),
+  /** The description to use if another machine starts the VM. Older drafts are local GitHub projects. */
+  project: Schema.optionalKey(BoatThreadProject),
+  waitingForSetup: Schema.optionalKey(Schema.Boolean),
   /** Whether the draft has started its VM, which then has to go with it. */
   isStarted: Schema.optionalKey(Schema.Boolean),
   /** What goes along of the base's local work. Absent for all of it. */
@@ -36,7 +40,51 @@ export const CloudDraft = Schema.Struct({
 });
 export type CloudDraft = typeof CloudDraft.Type;
 
-export const isCloudDraft = Schema.is(CloudDraft);
+const isThreadProject = Schema.is(BoatThreadProject);
+const isCloudDraft = Schema.is(CloudDraft);
+const { source: _source, starterId: _starterId, ...shared } = CloudDraft.fields;
+const isOldDraft = Schema.is(Schema.Struct({ ...shared, host: ScopedProjectRef }));
+
+export function restoreCloudDraft(value: unknown): CloudDraft | undefined {
+  if (isCloudDraft(value)) return value;
+  if (!isOldDraft(value)) return undefined;
+  const { host, ...draft } = value;
+  return { ...draft, source: host, starterId: host.environmentId };
+}
+
+export function describeCloudProject(project: EnvironmentProject): BoatThreadProject {
+  const { environmentId, title, scripts, repositoryIdentity: identity } = project;
+  const details = { environmentId, title, scripts };
+  if (project.isScratch) return { ...details, source: "empty" };
+  const key = identity && repositoryGroupingKeyOf(identity);
+  const repository = key?.replace(/^(ssh\.)?github\.com\//, "");
+  const root = identity?.rootPath?.replaceAll("\\", "/").replace(/\/$/, "");
+  const workspace = project.workspaceRoot.replaceAll("\\", "/").replace(/\/$/, "");
+  const github = {
+    ...details,
+    source: "github" as const,
+    repositoryUrl: `https://github.com/${repository}`,
+    ...(root && root !== workspace ? { subdirectory: workspace.slice(root.length + 1) } : {}),
+  };
+  return isOnGitHub(identity) &&
+    (!root || root === workspace || workspace.startsWith(`${root}/`)) &&
+    isThreadProject(github)
+    ? github
+    : { ...details, source: "files" };
+}
+
+export const takesLocalWork = (cloud: CloudDraft) =>
+  cloud.source.environmentId === cloud.starterId &&
+  (cloud.project?.source ?? "github") === "github";
+
+export function cloudVmRequest(cloud: CloudDraft): BoatStartThreadVmInput {
+  const { environmentId, source, starterId, project } = cloud;
+  return {
+    environmentId,
+    projectId: source.projectId,
+    ...(starterId !== source.environmentId && project ? { project } : {}),
+  };
+}
 
 /** The agents that the template signs in to. */
 const CLOUD_DRIVERS: ReadonlySet<string> = new Set(["claudeAgent", "codex"]);
@@ -68,10 +116,9 @@ export type LocalWorkChoice = "all" | NonNullable<CloudDraft["localWork"]>;
  * What goes along of the base's `work`, null while that is not known. A base that GitHub lacks needs
  * its commits.
  */
-export function localWorkChoice(
-  { localWork }: CloudDraft,
-  work: BoatLocalWork | null,
-): LocalWorkChoice {
+export function localWorkChoice(cloud: CloudDraft, work: BoatLocalWork | null): LocalWorkChoice {
+  if (!takesLocalWork(cloud)) return "none";
+  const { localWork } = cloud;
   return localWork === "none" && work?.githubBranch === null ? "commits" : (localWork ?? "all");
 }
 
@@ -123,27 +170,70 @@ export const isCheckoutOf = (
     .toLowerCase()
     .endsWith(`github.com/${repository.toLowerCase()}`);
 
-export interface CloudHost extends ScopedProjectRef {
+export interface CloudHost {
+  readonly environmentId: EnvironmentId;
   readonly isPrimary: boolean;
-  /** Null when it cannot start VMs, or its answer is still on the way. */
+  readonly supportsProjects: boolean;
+  readonly hasAgent: boolean;
+  readonly canSend: boolean;
+  readonly canSetUp: boolean;
+  readonly canSaveKey: boolean;
   readonly template: BoatTemplate | null;
 }
 
-/** Whether cloud threads are set up, also while a new setup is on its way to replace that one. */
-export const isCloudSetUp = (template: BoatTemplate | null) =>
-  template?.status === "ready" ||
-  (template?.status === "building" && template.replacesUsable === true);
+export function cloudSetupStep(host: CloudHost | null) {
+  if (!host) return "connect";
+  if (!host.supportsProjects) return "update-server";
+  if (!host.canSend) return "permission";
+  const { template } = host;
+  if (!template || template.status === "checking") return "checking";
+  if (
+    (template.status === "building" && template.replacesUsable) ||
+    (template.status === "ready" && !template.outdated)
+  )
+    return host.hasAgent ? "ready" : "agent";
+  if (template.status === "building") return "building";
+  const problem =
+    template.status === "unavailable"
+      ? template.problem
+      : template.status === "failed" && template.failure.reason === "boat"
+        ? template.failure.problem
+        : null;
+  if (template.status === "no-key" || problem?.reason.startsWith("key-")) {
+    return host.canSaveKey ? "key" : "permission";
+  }
+  if (template.status === "unavailable") return "unavailable";
+  if (!host.canSetUp) return "permission";
+  return template.status === "ready" ? "update" : template.status;
+}
 
-/** The machine that starts a draft's VM: one whose template is current, the draft's own first, then the primary. */
+const priority = [
+  "ready",
+  "agent",
+  "building",
+  "checking",
+  "update",
+  "missing",
+  "failed",
+  "unavailable",
+  "key",
+  "permission",
+];
+
+/** Once a fork or a send could have left, only its starter can recover it. */
 export function selectCloudHost(
   hosts: ReadonlyArray<CloudHost>,
-  draftEnvironmentId: EnvironmentId | null,
+  sourceId: EnvironmentId,
+  cloud?: CloudDraft,
 ): CloudHost | null {
-  const able = hosts.filter((host) => isCloudSetUp(host.template));
+  const capable = hosts.filter((host) => host.supportsProjects);
+  if (cloud?.isStarted || cloud?.handedOver || (cloud && !cloud.project)) {
+    return capable.find((host) => host.environmentId === cloud.starterId) ?? null;
+  }
   const rank = (host: CloudHost) =>
-    (host.template?.status === "ready" && host.template.outdated ? 4 : 0) +
-    (host.environmentId === draftEnvironmentId ? 0 : host.isPrimary ? 1 : 2);
-  return [...able].sort((left, right) => rank(left) - rank(right))[0] ?? null;
+    priority.indexOf(cloudSetupStep(host)) * 4 +
+    (host.environmentId === sourceId ? 0 : host.isPrimary ? 1 : 2);
+  return capable.sort((left, right) => rank(left) - rank(right))[0] ?? null;
 }
 
 interface DraftBase {
@@ -177,7 +267,12 @@ export function cloudThreadSend(input: {
   const { cloud, draft, turn, work } = input;
   const choice = localWorkChoice(cloud, work);
   // With `origin/` the machine finds no local work, and without it the local branch of that name.
-  const baseRef = choice === "none" ? cloudRef(draft) : draft.branch;
+  const baseRef =
+    cloud.starterId !== cloud.source.environmentId
+      ? (draft.branch?.replace(/^origin\//, "") ?? null)
+      : choice === "none"
+        ? cloudRef(draft)
+        : draft.branch;
   const isHeldBack = choice === "all" && work !== null && keepsChangesHere(work);
   const pullRequest =
     input.pullRequestUrl === null
@@ -190,8 +285,7 @@ export function cloudThreadSend(input: {
     (attachment): attachment is ChatAttachment => !("dataUrl" in attachment),
   );
   return {
-    environmentId: cloud.environmentId,
-    projectId: cloud.host.projectId,
+    ...cloudVmRequest(cloud),
     ...(choice === "none"
       ? {}
       : {
@@ -209,7 +303,10 @@ export function cloudThreadSend(input: {
       modelSelection: turn.modelSelection,
       runtimeMode: turn.runtimeMode,
       interactionMode: turn.interactionMode,
-      workspaceStrategy: { type: "worktree", ...(baseRef === null ? {} : { baseRef }) },
+      workspaceStrategy:
+        cloud.project?.source === "empty"
+          ? { type: "root" }
+          : { type: "worktree", ...(baseRef === null ? {} : { baseRef }) },
       ...(group ? { group } : {}),
       ...(pullRequest && input.pullRequestUrl
         ? {

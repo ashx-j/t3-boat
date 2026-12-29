@@ -1307,7 +1307,9 @@ describe("composerDraftStore project draft thread mapping", () => {
     const vmId = EnvironmentId.make("cloud-vm");
     store.setProjectDraftThreadId(projectRef, draftId, { threadId });
     store.setPrompt(draftId, "fix the build");
-    store.setDraftThreadContext(draftId, { cloud: { environmentId: vmId, host: projectRef } });
+    store.setDraftThreadContext(draftId, {
+      cloud: { environmentId: vmId, source: projectRef, starterId: projectRef.environmentId },
+    });
     store.clearComposerContent(draftId, { keepSavedUntil: new Promise(() => {}) });
 
     useComposerDraftStore.setState(
@@ -1333,7 +1335,11 @@ describe("composerDraftStore project draft thread mapping", () => {
 
   it("remembers the VM of a cloud draft across a reload and drops it elsewhere", () => {
     const store = useComposerDraftStore.getState();
-    const cloud = { environmentId: EnvironmentId.make("cloud-vm"), host: projectRef };
+    const cloud = {
+      environmentId: EnvironmentId.make("cloud-vm"),
+      source: projectRef,
+      starterId: OTHER_TEST_ENVIRONMENT_ID,
+    };
     store.setProjectDraftThreadId(projectRef, draftId, { threadId });
     store.setPrompt(draftId, "fix the build");
     store.setDraftThreadContext(draftId, { cloud, environmentSelection: "manual" });
