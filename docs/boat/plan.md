@@ -339,7 +339,7 @@ a started thread" and "Results". It comes in 3 parts, and each one is useful wit
 - [x] **6.5 The agents' tool.** `t3_cloud_thread_start` takes a GitHub address or no project too. Run the evals
       that `evals/README.md` names.
 
-- [ ] **6.6 Check on real VMs.** A "No project" thread that sleeps and wakes, and a GitHub project that only a
+- [x] **6.6 Check on real VMs.** A "No project" thread that sleeps and wakes, and a GitHub project that only a
       machine with the official server has.
 
 ### Part 2: local work from any machine, and moving a thread

@@ -1406,6 +1406,10 @@ yes in a discussion first. That discussion is drafted and not posted.
 
 ### Measured on Boat
 
+- On 2026-12-29, setting up Cloud in a draft took 53 seconds with rc.9. On a new `small` VM for
+  the starter's GitHub project, sending just after picking Cloud took 40 seconds to the first visible
+  output from Claude Haiku 4.5 and 45 seconds to the answer. A "No project" thread kept its file
+  through sleep and answered 14 seconds after the next send. These are single runs.
 - A `small` VM has 3.9 GB of memory. T3 uses about 400 MB of it, and the whole VM 1.2 GB. 2 VMs ran 8
   threads of Claude and Codex at the same time.
 - `freshMachine` on a resume forces a cold wake, so a test does not have to wait 10 minutes.
