@@ -63,6 +63,33 @@ it("records a plugin's uncaught exception and leaves the exit to Node", () => {
   assert.strictEqual(process.emit, originalEmit);
 });
 
+it.each(["outer", "inner"])("attributes a nested crash when %s registers first", (first) => {
+  using _runner = withoutRunnerListeners();
+  const crashed: Array<string> = [];
+  const guard = makePluginFailureGuard({
+    onRejection: () => assert.fail("unexpected rejection"),
+    onCrash: (pluginId) => crashed.push(pluginId),
+  });
+  using _cleanup = { [Symbol.dispose]: guard.uninstall };
+  const roots = [
+    [leakyRoot, leaky],
+    [leakyFile(`inner${NodePath.sep}`), PluginId.make("inner")],
+  ] as const;
+  for (const [root, id] of first === "outer" ? roots : roots.toReversed()) guard.watch(root, id);
+
+  const outer = leakyFile("server.cjs");
+  const inner = leakyFile(NodePath.join("inner", "server.cjs"));
+  for (const [file, caller] of [
+    [inner, outer],
+    [outer, inner],
+  ]) {
+    const error = new Error("crash");
+    error.stack = `Error: crash\n    at ${file}:1:1\n    at ${caller}:2:2`;
+    process.emit("uncaughtExceptionMonitor", error);
+  }
+  assert.deepStrictEqual(crashed, ["inner", "leaky"]);
+});
+
 it("hands T3's own rejections to a listener added after it, and only those", async () => {
   using _runner = withoutRunnerListeners();
   using guard = watchLeaky();

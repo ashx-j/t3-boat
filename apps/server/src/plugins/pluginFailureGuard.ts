@@ -55,7 +55,16 @@ export const makePluginFailureGuard = (handlers: {
     for (const line of stack.split("\n")) {
       const file = frameFile(line);
       if (file === undefined) continue;
-      for (const [root, pluginId] of roots) if (file.startsWith(root)) return pluginId;
+      // Linked plugin folders can be nested. The closest root owns this frame.
+      let owner: PluginId | undefined;
+      let longest = 0;
+      for (const [root, pluginId] of roots) {
+        if (root.length > longest && file.startsWith(root)) {
+          owner = pluginId;
+          longest = root.length;
+        }
+      }
+      if (owner !== undefined) return owner;
     }
     return undefined;
   };
