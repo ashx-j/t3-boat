@@ -6,6 +6,7 @@ import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 
+import { transferEnvironment } from "../../../../packages/client-runtime/src/boat/transferTerminal.ts";
 import {
   checkTransferTree,
   prepareTransferFixture,
@@ -293,6 +294,56 @@ it.effect("packs the same checkout as the official server transfer", () =>
     yield* git(gitHub, "clone", "--quiet", "--bare", gitHub, vm);
     yield* git(vm, "fetch", "--quiet", packed.bundlePath, ThreadVmLocalWork.BUNDLE_REF);
     assert.deepStrictEqual(yield* checkTransferTree(git, vm, "FETCH_HEAD"), []);
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("the script leaves a clean start to GitHub, but only if GitHub's branch has it all", () =>
+  Effect.gen(function* () {
+    const { git, gitHub, mine, home, vm, commit, write } = yield* makeTravel;
+    const runner = yield* ProcessRunner.ProcessRunner;
+    yield* git(home, "init", "--quiet", "--bare", vm);
+    yield* git(vm, "init", "--quiet", "--bare", `${vm}/limit`);
+    yield* git(gitHub, "push", "--quiet", `${vm}/limit`, "HEAD:refs/t3b-limit/1000000");
+    const answer = Effect.fnUntraced(function* (base: string | null, canUseGitHub = true) {
+      const action = { mode: "send", url: "https://vm.example", token: "t", base } as const;
+      const { code, stderr } = yield* runner.run({
+        command: "git",
+        args: ["-C", mine, "t3b"],
+        env: {
+          ...transferEnvironment({ ...action, includeUncommitted: true, canUseGitHub }, false),
+          HOME: home,
+          T3B_URL: vm,
+        },
+      });
+      assert.strictEqual(code, 0, stderr);
+      return yield* git(vm, "cat-file", "-p", "refs/t3b/answer");
+    });
+
+    yield* commit(gitHub, { newer: "1\n" });
+    yield* git(gitHub, "branch", "remote-only");
+    yield* git(mine, "fetch", "--quiet", gitHub, "+refs/heads/*:refs/remotes/origin/*");
+    yield* write(mine, { ".env": "secret" });
+    const nothing = "nothing\nbranch=main\nstayed=1\nignored=.env";
+    assert.strictEqual(yield* answer(null), nothing);
+    assert.strictEqual(yield* answer("main"), nothing);
+    assert.match(yield* answer("remote-only"), /^nothing\nbranch=remote-only\n/);
+    // For a move, and for a project that is not on GitHub.
+    assert.strictEqual(yield* answer("main", false), "done");
+
+    yield* git(mine, "switch", "--quiet", "--create", "unpublished");
+    assert.strictEqual(yield* answer(null), "done");
+    yield* git(mine, "switch", "--quiet", "--detach");
+    assert.strictEqual(yield* answer(null), "done");
+    yield* git(mine, "switch", "--quiet", "main");
+    yield* write(mine, { edited: "2\n" });
+    assert.strictEqual(yield* answer("main"), "done");
+    yield* commit(mine, { edited: "3\n" });
+    yield* git(mine, "update-ref", "refs/remotes/origin/other", "HEAD");
+    assert.strictEqual(yield* answer("main"), "done");
+    assert.strictEqual(
+      yield* git(vm, "rev-parse", "refs/t3b/start"),
+      yield* git(mine, "rev-parse", "HEAD"),
+    );
   }).pipe(Effect.provide(layerTest)),
 );
 

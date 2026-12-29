@@ -261,6 +261,7 @@ export const make = Effect.gen(function* () {
       projectMcpServerEdits: true,
       secretSourceCheck: true,
       boat: true,
+      boatMachineTransfers: true,
       boatThreadProjects: true,
       boatThreadMoves: true,
       boatTransfers: true,

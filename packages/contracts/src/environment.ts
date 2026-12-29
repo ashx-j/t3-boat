@@ -135,6 +135,7 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   /** Can hold a Boat API key and start cloud threads. Serves the `boat.` methods. */
   boat: Schema.optionalKey(Schema.Boolean),
   /** Can start cloud threads for GitHub projects on other machines and for No project. */
+  boatMachineTransfers: Schema.optionalKey(Schema.Boolean),
   boatThreadProjects: Schema.optionalKey(Schema.Boolean),
   boatThreadMoves: Schema.optionalKey(Schema.Boolean),
   boatTransfers: Schema.optionalKey(Schema.Boolean),

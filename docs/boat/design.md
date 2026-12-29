@@ -389,10 +389,23 @@ Proposed:
 - The receiver advertises up to 5,000 recent commit ids from the clone. A sender behind GitHub may know
   an older commit even when it knows none of the branch tips. The token grants no fetch access. If Git
   finds no common commit, it sends the full history available to the sender.
+- For a GitHub project on another machine the app skips the transfer when it knows that GitHub has
+  everything. The files come from the quick local status at the send. The unpushed commits come from the
+  last full status, but only while the same commit is checked out. The draft asks for that one early,
+  because it can wait for a fetch. If no folder has the base checked out, the draft says that only commits
+  can go and names the changes on the other branch. The send waits at most 2.5 seconds for all of it. When in doubt the
+  app asks for a snapshot.
+- The script then decides. It answers `nothing` when no change would travel and GitHub's branch of the same
+  name has every commit, or when the branch exists only on GitHub. The starter goes on as if nobody had
+  asked for local work, so a machine that is behind never sets the version. A branch that GitHub lacks, a
+  detached HEAD, a move and a project outside GitHub always transfer. Counting commits against all of
+  GitHub's branches was rejected here, because the thread starts from one of them.
+- A detached checkout starts at HEAD. The official server cannot list ignored files in advance. The send
+  keeps a bounded sample of excluded names from the report or the answer for display.
 - On a machine with the official server, the app starts the script in a hidden terminal, which any client
   with the permission for terminals may open. The app says once in words that T3 Code sends this folder from
   that machine. The terminal's id names the thread and the try, so a second window finds the same one.
-- Only a click of the user starts the script. Nothing that a VM says becomes part of a command on a machine
+- Only the user starts a send. A second window can finish starting its script. Nothing that a VM says becomes part of a command on a machine
   of the user's, because an agent has root on the VM.
 - The script takes its snapshot first, then asks the VM until that accepts the token, and then pushes. So the
   files are those from the moment of the send, and the app can close as soon as the script runs. It cannot
@@ -407,12 +420,20 @@ Proposed:
   ref arrives, and the starter records both commit ids. A late push then changes nothing.
 - `boat.sendThread` takes `localWork.transferFrom`, the environment of the project. Only a client that
   may operate threads can ask `boat.readTransfer` for the URL, bearer token, try id and limit. The URL
-  can come before the VM boots. The script runs `git ls-remote "$T3B_URL/limit" 'refs/t3b-limit/*'`
+  can come before the VM boots. The sending window claims the try with that call. Other windows follow
+  the saved byte count. If the script has not confirmed its start after a minute, a window showing
+  that thread can claim the same try and resume its terminal. Each claim has its own id. Only the newest
+  one can report a failure through `boat.failTransfer`, or a window that comes back late would end a
+  transfer that works. The starter keeps the claim on its disk, so a restart changes none of this.
+  The user can retry with a fresh snapshot or explicitly switch the failed send to the GitHub branch.
+  The starter refuses that switch for a move and when the app knew that GitHub has no such branch.
+  The script runs `git ls-remote "$T3B_URL/limit" 'refs/t3b-limit/*'`
   until it sees the limit in bytes. This lists a single name without granting access to fetch files.
 - The script pushes `refs/t3b/start` first and `refs/t3b/head` second. The blob at `refs/t3b/answer`
   says `done` and must arrive before or together with `refs/t3b/report`, even for a shallow clone.
   The report names the branch, start and head. A refusal sends only the answer, with `refused=<reason>`
-  and, when the files do not fit, `bytes` and `maxBytes`. An exit code alone proves nothing.
+  and, when the files do not fit, `bytes` and `maxBytes`. `nothing` is also only an answer, with the branch
+  and the names of what stayed. An exit code alone proves nothing.
 - Registration reads the disk size and free space in the same command. Keep 10% of the disk free and
   divide the rest by 3 for the transfer repository, the project's objects and the checkout. Before
   fetching, the VM checks again using the size of the new objects and the uncompressed files in

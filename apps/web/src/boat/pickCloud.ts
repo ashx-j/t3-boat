@@ -60,6 +60,7 @@ export const cloudHostsAtom = Atom.make((get) => {
         {
           environmentId,
           isPrimary: environmentId === primary,
+          supportsTransfers: config.environment.capabilities.boatMachineTransfers === true,
           supportsProjects: config.environment.capabilities.boatThreadProjects === true,
           settings: config.settings,
           canSend,

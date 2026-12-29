@@ -47,6 +47,9 @@ it.effect(
     Effect.gen(function* () {
       const calls: string[] = [];
       const terminal = {
+        onStarted: Effect.sync(() => {
+          calls.push("started");
+        }),
         open: () => Effect.die("unexpected open"),
         write: () => Effect.die("unexpected write"),
         attach: () =>
@@ -82,7 +85,7 @@ it.effect(
       expect(
         yield* runTransferTerminal(terminal, { ...input, follow: true, action: { mode: "count" } }),
       ).toEqual({ status: "count", files: 21, bytes: 123 });
-      expect(calls).toEqual(["cloud-transfer-thread-first"]);
+      expect(calls).toEqual(["started", "cloud-transfer-thread-first"]);
     }),
 );
 

@@ -3,6 +3,7 @@ import { BoatConversation } from "@t3tools/contracts/boat/threadMove";
 import { BoatLocalWorkInput } from "@t3tools/contracts/boat/localWork";
 import {
   BoatKeptLaunch,
+  BoatSendMessageInput,
   BoatThreadSend,
   BoatThreadSendFailure,
 } from "@t3tools/contracts/boat/threadSend";
@@ -53,6 +54,7 @@ export const ThreadSendRecord = Schema.Struct({
     Schema.Struct({
       launch: BoatKeptLaunch,
       conversation: Schema.optionalKey(BoatConversation),
+      localWorkChoice: BoatSendMessageInput.fields.localWorkChoice,
       project: BoatStartThreadVmInput.fields.project,
       /** The kind of agent behind the launch's model on this server, or null when it is unknown. */
       driver: Schema.NullOr(Schema.String),
@@ -99,6 +101,18 @@ export const encodeThreadSendRecord = Schema.encodeEffect(RecordJson);
 export const encodeConversation = Schema.encodeEffect(Schema.fromJsonString(BoatConversation));
 export const encodeProject = Schema.encodeEffect(Schema.fromJsonString(BoatThreadProject));
 export const encodeKeptLaunch = Schema.encodeEffect(Schema.fromJsonString(BoatKeptLaunch));
+
+/** The window that runs the script of a try. */
+const TransferClaim = Schema.Struct({
+  id: Schema.String,
+  tryId: Schema.String,
+  at: Schema.Number,
+  started: Schema.Boolean,
+});
+export type TransferClaim = typeof TransferClaim.Type;
+const ClaimJson = Schema.fromJsonString(TransferClaim);
+export const decodeTransferClaim = Schema.decodeUnknownEffect(ClaimJson);
+export const encodeTransferClaim = Schema.encodeEffect(ClaimJson);
 
 const decodeUpload = Schema.decodeUnknownOption(AttachmentCreateUploadUrlInput);
 /** What a VM needs to know before it takes the file, or none for a file that it does not take. */

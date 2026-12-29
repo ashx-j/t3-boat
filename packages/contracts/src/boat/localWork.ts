@@ -49,6 +49,7 @@ export const BoatLocalWork = Schema.Struct({
   githubBranch: Schema.NullOr(Schema.String),
   /** What the VM does not get. */
   leftBehind: Schema.Struct({
+    more: Schema.optionalKey(Schema.Boolean),
     /** Does not count an ignored folder or what is in it. */
     ignoredFiles: NonNegativeInt,
     ignoredPaths: Schema.Array(Schema.String),
@@ -72,5 +73,7 @@ export const BoatLocalWorkInput = Schema.Struct({
    * that the message takes that part along once the merge is done.
    */
   wantsUncommitted: Schema.optionalKey(Schema.Boolean),
+  /** GitHub has no such branch, so a failed transfer cannot go on from there. */
+  notOnGitHub: Schema.optionalKey(Schema.Boolean),
 });
 export type BoatLocalWorkInput = typeof BoatLocalWorkInput.Type;

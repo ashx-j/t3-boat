@@ -296,6 +296,15 @@ export const checkTransfer = Effect.fn("checkBoat.transfer")(function* ({
       `Wrong checkout for ${base}`,
     );
   }
+  yield* git(repo, "update-ref", "refs/remotes/origin/" + fixture.idle, fixture.idle);
+  yield* git(repo, "update-ref", "refs/remotes/origin/remote-only", fixture.idle);
+  for (const base of [fixture.idle, "remote-only"]) {
+    yield* perform(repo, { ...send, base, canUseGitHub: true });
+    yield* check(
+      (yield* answer()).startsWith(`nothing\nbranch=${base}\nstayed=`),
+      `Sent ${base} although GitHub has it`,
+    );
+  }
   const unborn = path.join(root, "unborn");
   yield* git(root, "init", "-q", "-b", "main", unborn);
   yield* write(unborn, fixture.unborn);

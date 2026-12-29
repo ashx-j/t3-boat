@@ -45,6 +45,7 @@ import {
 import {
   BoatDiscardSendInput,
   BoatDiscardSendResult,
+  BoatFailTransferInput,
   BoatReadTransferResult,
   BoatRetrySendInput,
   BoatSendThreadInput,
@@ -71,6 +72,7 @@ export const BOAT_WS_METHODS = {
   importThread: "boat.importThread",
   discardMove: "boat.discardMove",
   readTransfer: "boat.readTransfer",
+  failTransfer: "boat.failTransfer",
   retrySend: "boat.retrySend",
   discardSend: "boat.discardSend",
   readThreadVms: "boat.readThreadVms",
@@ -137,8 +139,18 @@ const BoatSendThreadRpc = Rpc.make(BOAT_WS_METHODS.sendThread, {
 });
 
 const BoatReadTransferRpc = Rpc.make(BOAT_WS_METHODS.readTransfer, {
-  payload: Schema.Struct({ threadId: ThreadId }),
+  payload: Schema.Struct({
+    threadId: ThreadId,
+    claim: Schema.optionalKey(Schema.Boolean),
+    recoverTryId: Schema.optionalKey(Schema.String),
+    startedTryId: Schema.optionalKey(Schema.String),
+  }),
   success: BoatReadTransferResult,
+  error: EnvironmentAuthorizationError,
+});
+
+const BoatFailTransferRpc = Rpc.make(BOAT_WS_METHODS.failTransfer, {
+  payload: BoatFailTransferInput,
   error: EnvironmentAuthorizationError,
 });
 
@@ -260,6 +272,7 @@ export const BoatRpcGroup = RpcGroup.make(
     error: Schema.Union([BoatThreadSendError, EnvironmentAuthorizationError]),
   }),
   BoatReadTransferRpc,
+  BoatFailTransferRpc,
   BoatRetrySendRpc,
   BoatReadLocalWorkRpc,
   BoatDiscardSendRpc,
@@ -286,6 +299,7 @@ export const BOAT_CLIENT_GUARDED_RPC_SCOPES = {
   [BOAT_WS_METHODS.sendThread]: AuthOrchestrationOperateScope,
   [BOAT_WS_METHODS.importThread]: AuthOrchestrationOperateScope,
   [BOAT_WS_METHODS.discardMove]: AuthOrchestrationOperateScope,
+  [BOAT_WS_METHODS.failTransfer]: AuthOrchestrationOperateScope,
   [BOAT_WS_METHODS.readTransfer]: AuthOrchestrationOperateScope,
   [BOAT_WS_METHODS.retrySend]: AuthOrchestrationOperateScope,
   [BOAT_WS_METHODS.discardSend]: AuthOrchestrationOperateScope,

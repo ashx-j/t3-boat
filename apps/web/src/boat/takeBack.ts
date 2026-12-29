@@ -169,7 +169,7 @@ async function saveAttachments(
 /** False if the attachments have to wait until the machine answers again. */
 async function putInDraft(
   entry: TakeBack,
-  { launch, localWork, mayHaveArrived, project }: BoatDiscardSendResult,
+  { launch, localWork, localWorkChoice, mayHaveArrived, project }: BoatDiscardSendResult,
   router: AppRouter,
 ) {
   const { draftId, environmentId, hostId, newThreadId: threadId, projectId } = entry;
@@ -213,7 +213,7 @@ async function putInDraft(
       ? { environmentId, ...placement, isStarted: true }
       : { environmentId: cloudDraftEnvironmentId(threadId, projectId), ...placement };
     store.setDraftThreadContext(draftId, {
-      cloud: withLocalWork(cloud, askedLocalWork(localWork)),
+      cloud: withLocalWork(cloud, localWorkChoice ?? askedLocalWork(localWork)),
     });
     store.setRuntimeMode(draftId, launch.runtimeMode);
     if (launch.modelSelection !== null) {

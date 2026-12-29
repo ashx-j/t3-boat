@@ -1,6 +1,11 @@
 import { type EnvironmentId, RunId, type ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { BoatThreadPresence } from "@t3tools/contracts/boat/threadDelete";
-import type { BoatThreadSend, BoatThreadSendFailure } from "@t3tools/contracts/boat/threadSend";
+import {
+  BoatThreadSendError,
+  type BoatRetrySendInput,
+  type BoatThreadSend,
+  type BoatThreadSendFailure,
+} from "@t3tools/contracts/boat/threadSend";
 import { BoatThreadVmError } from "@t3tools/contracts/boat/threadVm";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
@@ -31,7 +36,11 @@ import { thrownErrorMessage } from "../errors/index.ts";
 import { request } from "../rpc/client.ts";
 import { boatProblemText } from "../state/boat.ts";
 import { type EnvironmentCatalogState, enabledEnvironmentIds } from "../state/connections.ts";
-import { createEnvironmentQueryAtomFamily } from "../state/runtime.ts";
+import {
+  createEnvironmentQueryAtomFamily,
+  type AtomCommandResult,
+  squashAtomCommandFailure,
+} from "../state/runtime.ts";
 import { sameData } from "../state/sameData.ts";
 import type { EnvironmentShellState } from "../state/shell.ts";
 import { type AwayThread, canQueueTriages } from "../state/threadTriageOutbox.ts";
@@ -715,7 +724,93 @@ export function threadSendFailureText(
     case "unknown":
       return resolve(msg("Update T3 Code to see why."));
     case "project-failed":
-    case "refused":
       return failure.message;
+    case "refused":
+      switch (failure.transferProblem) {
+        case undefined:
+          return failure.message;
+        case "disconnected":
+          return resolve(msg("Reconnect the project machine."));
+        case "permission":
+          return resolve(msg("Connect with permission to use terminals."));
+        case "git-missing":
+        case "git-too-old":
+          return resolve(msg("Install Git 2.31 or newer on the project machine."));
+        case "unavailable":
+          return resolve(msg("Terminal transfer is unavailable. Update T3 Code or use GitHub."));
+        case "path-too-long":
+          return resolve(msg("Shorten the Windows project path to 240 characters or fewer."));
+        case "too-large": {
+          if (failure.bytes === undefined || failure.maxBytes === undefined)
+            return resolve(msg("Send fewer files or push the branch."));
+          return resolve(
+            msg`The files need ${{ bytes: failure.bytes.toLocaleString() }} bytes. The limit is ${{ limit: failure.maxBytes.toLocaleString() }} bytes. Send fewer files or push the branch.`,
+          );
+        }
+        case "conflicts":
+          return resolve(
+            msg(
+              "Your checkout has unresolved conflicts or an unfinished merge. Finish that, then send again.",
+            ),
+          );
+        case "unreadable":
+          return resolve(msg("Git cannot read a file. Check file permissions."));
+        case "invalid-name":
+          return resolve(msg("Git cannot list a file name. Rename it or send only commits."));
+        case "missing-object":
+        case "partial-clone":
+          return resolve(msg("Git needs missing objects. Use a full clone."));
+        case "no-space":
+          return resolve(msg("Free up disk space on the project machine."));
+        case "base":
+        case "no-commit":
+          return resolve(msg("Check out the branch and commit your work."));
+        case "network":
+        case "timeout":
+          return resolve(msg("The transfer stopped. Check the network connection."));
+        default:
+          return resolve(
+            msg("Git could not transfer the files. Check the repository or use GitHub."),
+          );
+      }
   }
+}
+
+const isSendError = Schema.is(BoatThreadSendError);
+
+export async function retryCloudSend(input: {
+  readonly send: BoatThreadSend;
+  readonly github: boolean;
+  readonly newVm: EnvironmentId | undefined;
+  readonly retry: (args: BoatRetrySendInput) => Promise<AtomCommandResult<unknown, unknown>>;
+  readonly moved: (vm: EnvironmentId) => Promise<boolean>;
+  readonly startFiles: () => void;
+}) {
+  const {
+    send: { environmentId, threadId, transfer },
+    github,
+    newVm,
+  } = input;
+  const retry = (newEnvironmentId?: EnvironmentId) =>
+    input.retry({
+      threadId,
+      environmentId,
+      ...(newEnvironmentId && { newEnvironmentId }),
+      ...(transfer && { previousTryId: transfer.tryId }),
+      ...(github && transfer && { githubInsteadOf: transfer.tryId }),
+    });
+  const result = await retry(newVm);
+  if (result._tag === "Failure") {
+    const error = squashAtomCommandFailure(result);
+    const reason = isSendError(error) ? error.failure.reason : null;
+    if (reason === "sent") return null;
+    if (reason === "may-be-sent" && newVm) {
+      const again = await retry();
+      if (again._tag === "Failure") return again;
+    } else if (reason !== "not-found" || !newVm || !(await input.moved(newVm))) {
+      return result;
+    }
+  }
+  if (transfer?.from && !github) input.startFiles();
+  return null;
 }

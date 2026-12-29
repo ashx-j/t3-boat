@@ -23,7 +23,9 @@ export type TransferAction =
   | (TransferRemote & {
       readonly mode: "send";
       readonly base: string | null;
+      readonly remoteName?: string;
       readonly includeUncommitted: boolean;
+      readonly canUseGitHub?: boolean;
     })
   | (TransferRemote & { readonly mode: "branch" | "folder"; readonly name: string });
 
@@ -42,6 +44,7 @@ export type MachineTransfer = {
 );
 
 interface Terminal<R> {
+  readonly onStarted?: Effect.Effect<void>;
   readonly open: (input: TerminalOpenInput) => Effect.Effect<TerminalSessionSnapshot, Error, R>;
   readonly attach: (
     input: TerminalAttachInput,
@@ -59,6 +62,8 @@ export function transferEnvironment(action: TransferAction, windows: boolean) {
     T3B_ACTION: action.mode === "send" || action.mode === "count" ? sendScript : takeScript,
     T3B_MODE: action.mode,
     T3B_FILES: action.mode === "send" && !action.includeUncommitted ? "0" : "1",
+    T3B_GITHUB: action.mode === "send" && action.canUseGitHub ? "1" : "0",
+    T3B_REMOTE: action.mode === "send" ? (action.remoteName ?? "origin") : "origin",
     T3B_BASE: action.mode === "send" ? (action.base ?? "") : "",
     T3B_NAME: "name" in action ? action.name : "",
     GIT_CONFIG_COUNT: "1",
@@ -156,9 +161,10 @@ export const runTransferTerminal = Effect.fn("Boat.runTransferTerminal")(
         yield* close;
         return { status: "unavailable" } as const;
       }
-      yield* terminal
-        .write({ ...session, data: "git --version\rgit t3b\rexit\r" })
-        .pipe(Effect.onError(() => close));
+      if (!terminalText(opened.history).includes("T3B:started!"))
+        yield* terminal
+          .write({ ...session, data: "git --version\rgit t3b\rexit\r" })
+          .pipe(Effect.onError(() => close));
     }
     let history = "";
     let started = false;
@@ -172,10 +178,13 @@ export const runTransferTerminal = Effect.fn("Boat.runTransferTerminal")(
         }),
       ),
       Stream.runForEachWhile((event) =>
-        Effect.sync(() => {
+        Effect.gen(function* () {
           if (event.type === "output") history = (history + event.data).slice(-8192);
           if (event.type === "snapshot") history = event.snapshot.history;
-          started ||= terminalText(history).includes("T3B:started!");
+          if (!started && terminalText(history).includes("T3B:started!")) {
+            started = true;
+            if (terminal.onStarted) yield* terminal.onStarted;
+          }
           if (event.type === "snapshot") {
             return event.snapshot.status === "running" || event.snapshot.status === "starting";
           }

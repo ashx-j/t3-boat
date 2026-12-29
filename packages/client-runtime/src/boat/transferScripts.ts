@@ -96,23 +96,33 @@ push() {
   if grep -Eq "$missing" "$tmp/network"; then refuse missing-object; fi
   refuse rejected
 }
+answer() {
+  unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY
+  max=
+  id=$(vm hash-object -w --stdin)
+  push "$T3B_URL" "$id:refs/t3b/answer"
+}
 refuse() {
   echo "T3B:refused:$1!" >&2
   if [ "$T3B_MODE" = send ]; then
-    unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY
-    max=
-    id=$({
+    {
       echo "refused=$1"
       if [ "$1" = unreadable ] && [ -f "$tmp/err" ]; then
         sed -n "s/^error: open(\"\(.*\)\"): .*/path=\1/p; s/^warning: could not open directory '\(.*\)': .*/path=\1/p" "$tmp/err"
       fi
       shift
       for line in "$@"; do echo "$line"; done
-    } | vm hash-object -w --stdin)
-    push "$T3B_URL" "$id:refs/t3b/answer"
+    } | answer
   fi
   exit 1
 }
+on_github() { [ "$T3B_GITHUB" = 1 ] && git show-ref --verify -q "refs/remotes/$T3B_REMOTE/$branch"; }
+stayed() { echo "stayed=$(wc -l <"$tmp/stayed")"; cat "$tmp/stayed"; }
+nothing() {
+  { printf 'nothing\nbranch=%s\n' "$branch"; stayed; } | answer
+  exit 0
+}
+: >"$tmp/stayed"
 branch= start= prefix=
 files=$T3B_FILES
 if git rev-parse --git-dir >/dev/null 2>&1; then
@@ -126,7 +136,10 @@ if git rev-parse --git-dir >/dev/null 2>&1; then
     branch=$T3B_BASE
     ref=refs/heads/$branch
     git check-ref-format "$ref" || refuse base
-    start=$(git rev-parse --verify "$ref") || refuse base
+    if ! start=$(git rev-parse --verify "$ref"); then
+      if on_github; then nothing; fi
+      refuse base
+    fi
     work=$(git for-each-ref --format='%(refname) %(worktreepath)' "$ref" |
       awk -v ref="$ref" '$1==ref {print substr($0,length(ref)+2)}')
     if [ -d "$work" ]; then cd "$work"; else files=0; fi
@@ -148,7 +161,6 @@ case "$(pwd -W 2>/dev/null || pwd -P)" in /|[a-zA-Z]:/) refuse root ;; esac
 [ "$root" != "$(cd "$HOME" && pwd -P)" ] || refuse home
 case "$(cd "$tmp" && pwd -P)/" in "$root/"*) refuse root ;; esac
 head=$start
-: >"$tmp/stayed"
 if [ "$files" = 1 ]; then
   source_git() {
     git -c core.fsmonitor=false -c core.longpaths=true -c core.splitIndex=false -c core.looseCompression=0 \
@@ -215,7 +227,14 @@ if [ "$files" = 1 ]; then
     head=$(source_git commit-tree "$tree" -p "$start" -m 'Uncommitted changes')
   fi
 fi
-bytes=$(GIT_OBJECT_DIRECTORY="$g/objects" git rev-list --disk-usage --objects "$head" --not --remotes) || refuse missing-object
+# Commits that are only on another branch of GitHub's count as missing.
+if [ "$kind" = repo ] && [ -n "$branch" ] && [ "$head" = "$start" ] && on_github &&
+  git merge-base --is-ancestor "$start" "refs/remotes/$T3B_REMOTE/$branch"; then nothing; fi
+commits=0
+if [ "$kind" = repo ]; then
+  commits=$(GIT_OBJECT_DIRECTORY="$g/objects" git rev-list --count "$start" --not --remotes="$T3B_REMOTE") || refuse missing-object
+fi
+bytes=$(GIT_OBJECT_DIRECTORY="$g/objects" git rev-list --disk-usage --objects "$head" --not --remotes="$T3B_REMOTE") || refuse missing-object
 unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY
 if [ "$T3B_MODE" = count ]; then
   vm ls-tree -rl "$head" >"$tmp/tree"
@@ -226,7 +245,9 @@ vm update-ref refs/t3b/start "$start"
 vm update-ref refs/t3b/head "$head"
 {
   printf 'kind=%s\nbranch=%s\nstart=%s\nhead=%s\nprefix=%s\n' "$kind" "$branch" "$start" "$head" "$prefix"
-  cat "$tmp/stayed"
+  echo "commits=$commits"
+  echo "changes=$(vm diff --name-only --no-renames "$start" "$head" | wc -l)"
+  stayed
 } >"$tmp/report"
 vm update-ref refs/t3b/report "$(vm hash-object -w "$tmp/report")"
 vm update-ref refs/t3b/answer "$(echo done | vm hash-object -w --stdin)"

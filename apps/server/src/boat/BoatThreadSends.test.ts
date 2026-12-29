@@ -14,7 +14,11 @@ import {
   BoatSendConversationInput,
 } from "@t3tools/contracts/boat/threadMove";
 import { BoatDeleteThreadError } from "@t3tools/contracts/boat/threadDelete";
-import type { BoatThreadSend, BoatThreadSendError } from "@t3tools/contracts/boat/threadSend";
+import type {
+  BoatReadTransferResult,
+  BoatThreadSend,
+  BoatThreadSendError,
+} from "@t3tools/contracts/boat/threadSend";
 import { BoatThreadVmError } from "@t3tools/contracts/boat/threadVm";
 import { ChatAttachmentId, type ChatAttachment } from "@t3tools/contracts/chatAttachment";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
@@ -549,14 +553,39 @@ it.effect(
       const { server, calls } = yield* fakeVms;
       const fs = yield* FileSystem.FileSystem;
       const vm = { address: "https://vm.example", ready: Effect.never, run: () => Effect.never };
+      let first: BoatReadTransferResult = null;
       const early = yield* Effect.gen(function* () {
         const sends = yield* BoatThreadSends.BoatThreadSends;
         yield* sends.send(fromAnotherMachine);
         const ticket = yield* sends.readTransfer(THREAD);
+        assert.isTrue(ticket?.canUseGitHub);
+        first = yield* sends.readTransfer(THREAD, { claim: true });
+        assert.deepInclude(first, ticket!);
+        assert.isNull(yield* sends.readTransfer(THREAD, { claim: true }));
         assert.isFalse(ticket?.ready);
         assert.isNull(ticket?.maxBytes);
         assert.notInclude(JSON.stringify(yield* transferProgress("waiting")), ticket!.token);
         return ticket!;
+      }).pipe(Effect.provide(server(Effect.never, { transferVm: () => Effect.succeed(vm) })));
+      const claim = { claim: true, recoverTryId: early.tryId };
+      const late = () => ({ threadId: THREAD, claimId: first!.claimId!, problem: "disconnected" });
+      yield* Effect.gen(function* () {
+        const sends = yield* BoatThreadSends.BoatThreadSends;
+        assert.isNull(yield* sends.readTransfer(THREAD, claim));
+        yield* TestClock.adjust("60 seconds");
+        assert.isNull(yield* sends.readTransfer(THREAD, { ...claim, recoverTryId: "stale" }));
+        const second = yield* sends.readTransfer(THREAD, claim);
+        assert.notEqual(second!.claimId, first!.claimId);
+        yield* sends.failTransfer(late());
+        yield* sends.readTransfer(THREAD, { startedTryId: early.tryId });
+        assert.isTrue((yield* transferProgress("waiting"))?.transfer?.started);
+      }).pipe(Effect.provide(server(Effect.never, { transferVm: () => Effect.succeed(vm) })));
+      yield* Effect.gen(function* () {
+        const sends = yield* BoatThreadSends.BoatThreadSends;
+        yield* TestClock.adjust("60 seconds");
+        assert.isNull(yield* sends.readTransfer(THREAD, claim));
+        yield* sends.failTransfer(late());
+        assert.isTrue((yield* transferProgress("waiting"))?.transfer?.started);
       }).pipe(Effect.provide(server(Effect.never, { transferVm: () => Effect.succeed(vm) })));
       const replies = yield* Queue.unbounded<string | null>();
       const run = (command: string) =>
@@ -583,14 +612,23 @@ it.effect(
       const head = "b".repeat(40);
       yield* Queue.offer(
         replies,
-        `bytesReceived=210\ncomplete\n${start}\n${head}\n${start}\nbranch=main\nstart=${start}\nhead=${head}\ndone`,
+        `bytesReceived=210\ncomplete\n${start}\n${head}\n${start}\nbranch=main\nstart=${start}\nhead=${head}\ncommits=1\nchanges=2\nstayed=350\nignored=build/\nsecret=.env\ncase=.ENV\nnested=sub\nlfs=file\nignored=bad\rname\nignored=${"a".repeat(300)}\ndone`,
       );
       for (let i = 0; i < 2; i++) {
         yield* Effect.gen(function* () {
           assert.equal(yield* Queue.take(calls), "start");
           const sends = yield* BoatThreadSends.BoatThreadSends;
           assert.isNull(yield* sends.readTransfer(THREAD));
-          assert.equal((yield* transferProgress("arrived"))?.transfer?.tryId, early.tryId);
+          const received = yield* transferProgress("arrived");
+          assert.equal(received?.transfer?.tryId, early.tryId);
+          assert.deepEqual(received?.localWork?.leftBehind, {
+            more: true,
+            ignoredFiles: 3,
+            ignoredPaths: ["build/", ".env", ".ENV"],
+            submodulePaths: ["sub"],
+            lfsPaths: ["file"],
+          });
+          assert.equal(received?.localWork?.changedFiles, 2);
           assert.include(yield* fs.readFileString((yield* folder) + "/send.json"), head);
         }).pipe(Effect.provide(restart()));
       }
@@ -619,7 +657,7 @@ it.effect(
       yield* Effect.gen(function* () {
         const sends = yield* BoatThreadSends.BoatThreadSends;
         yield* sends.send(fromAnotherMachine);
-        const first = yield* sends.readTransfer(THREAD);
+        const first = yield* sends.readTransfer(THREAD, { claim: true });
         yield* transferProgress("receiving");
         yield* TestClock.adjust("11 minutes");
         const failed = yield* awaitSend("failed");
@@ -629,10 +667,41 @@ it.effect(
         });
         assert.equal(failed?.textStart, "Read the notes");
         assert.include(cleared, first!.tryId);
-        yield* sends.retry({ environmentId: ENVIRONMENT });
-        const second = yield* sends.readTransfer(THREAD);
+        yield* sends.retry({ threadId: THREAD, environmentId: ENVIRONMENT });
+        const second = yield* sends.readTransfer(THREAD, { claim: true });
         assert.notEqual(first?.token, second?.token);
         assert.notEqual(first?.tryId, second?.tryId);
+        yield* sends.failTransfer({
+          threadId: THREAD,
+          claimId: first!.claimId!,
+          problem: "disconnected",
+        });
+        assert.equal((yield* sends.readTransfer(THREAD))?.tryId, second?.tryId);
+        yield* sends.failTransfer({
+          threadId: THREAD,
+          claimId: second!.claimId!,
+          problem: "permission",
+        });
+        const stopped = yield* awaitSend("failed");
+        assert.deepInclude(stopped?.state.phase === "failed" && stopped.state.failure, {
+          transferProblem: "permission",
+        });
+        assert.equal(
+          yield* reasonOf(
+            sends.retry({
+              threadId: THREAD,
+              environmentId: ENVIRONMENT,
+              previousTryId: first!.tryId,
+            }),
+          ),
+          "other-send",
+        );
+        assert.equal(
+          yield* reasonOf(
+            sends.retry({ threadId: ThreadId.make("other"), environmentId: ENVIRONMENT }),
+          ),
+          "not-found",
+        );
         const kept = yield* sends.discard({
           environmentId: ENVIRONMENT,
           acceptsThreadProjects: true,
@@ -643,6 +712,87 @@ it.effect(
         assert.isNull(yield* sends.readTransfer(THREAD));
       }).pipe(Effect.provide(vm));
     }).pipe(Effect.provide(layerServerDisk)),
+);
+
+it.effect("can drop the failed transfer for GitHub only for the try the user saw", () =>
+  Effect.gen(function* () {
+    yield* saveNotes;
+    const { server, calls } = yield* fakeVms;
+    yield* Effect.gen(function* () {
+      const sends = yield* BoatThreadSends.BoatThreadSends;
+      yield* sends.send(fromAnotherMachine);
+      const ticket = yield* sends.readTransfer(THREAD, { claim: true });
+      yield* sends.failTransfer({
+        threadId: THREAD,
+        claimId: ticket!.claimId!,
+        problem: "disconnected",
+      });
+      assert.isTrue((yield* awaitSend("failed"))?.transfer?.canUseGitHub);
+      assert.equal(
+        yield* reasonOf(
+          sends.retry({ threadId: THREAD, environmentId: ENVIRONMENT, githubInsteadOf: "stale" }),
+        ),
+        "other-send",
+      );
+      yield* sends.retry({
+        threadId: THREAD,
+        environmentId: ENVIRONMENT,
+        githubInsteadOf: ticket!.tryId,
+      });
+      assert.isNull(yield* sends.readTransfer(THREAD));
+      assert.equal(yield* Queue.take(calls), "start");
+      assert.isUndefined((yield* awaitSend("waiting"))?.transfer);
+    }).pipe(
+      Effect.provide(
+        server(Effect.never, {
+          transferVm: () =>
+            Effect.succeed({
+              address: "https://vm.example",
+              ready: Effect.never,
+              run: () => Effect.never,
+            }),
+        }),
+      ),
+    );
+  }).pipe(Effect.provide(layerServerDisk)),
+);
+
+it.effect("starts from GitHub's branch when the script finds nothing that GitHub lacks", () =>
+  Effect.gen(function* () {
+    yield* saveNotes;
+    const { server, calls } = yield* fakeVms;
+    const fs = yield* FileSystem.FileSystem;
+    const cleared: string[] = [];
+    const answers = server(Effect.never, {
+      transferVm: () =>
+        Effect.succeed({
+          address: "https://vm.example",
+          ready: Effect.void,
+          run: () =>
+            Effect.succeed(reply("nothing\nbranch=feature\nstayed=1\nsecret=.env\nlimit=500")),
+        }),
+      clearTransfer: (_, id) => Effect.sync(() => void cleared.push(id)),
+    });
+    yield* Effect.gen(function* () {
+      const sends = yield* BoatThreadSends.BoatThreadSends;
+      yield* sends.send(fromAnotherMachine);
+      assert.equal(yield* Queue.take(calls), "start");
+      const send = yield* awaitSend("waiting");
+      assert.isDefined(send);
+      assert.isUndefined(send?.transfer);
+      assert.deepEqual(send?.localWork?.leftBehind.ignoredPaths, [".env"]);
+      assert.isNull(yield* sends.readTransfer(THREAD));
+      assert.lengthOf(cleared, 1);
+      const { payload } = yield* fs
+        .readFileString((yield* folder) + "/send.json")
+        .pipe(Effect.flatMap(decodeThreadSendRecord));
+      assert.isUndefined(payload?.localWork);
+      assert.deepEqual(payload?.launch.workspaceStrategy, {
+        type: "worktree",
+        baseRef: "feature",
+      });
+    }).pipe(Effect.provide(answers));
+  }).pipe(Effect.provide(layerServerDisk)),
 );
 
 it.effect(
@@ -678,7 +828,7 @@ it.effect(
           replies,
           `complete\n${start}\n${start}\nnone\nbranch=main\nstart=${start}\nhead=${start}\ndone`,
         );
-        yield* sends.retry({ environmentId: ENVIRONMENT });
+        yield* sends.retry({ threadId: THREAD, environmentId: ENVIRONMENT });
         assert.equal(yield* Queue.take(calls), "start");
         assert.equal((yield* transferProgress("arrived"))?.transfer?.tryId, ticket!.tryId);
         assert.isNull(yield* sends.readTransfer(THREAD));
@@ -782,7 +932,7 @@ it.effect("asks for another push when a retry finds that the pinned repository i
       );
       assert.equal((yield* awaitSend("failed"))?.transfer?.phase, "arrived");
       yield* Queue.offerAll(replies, ["retired", "limit=500"]);
-      yield* sends.retry({ environmentId: ENVIRONMENT });
+      yield* sends.retry({ threadId: THREAD, environmentId: ENVIRONMENT });
       const next = yield* sends.readTransfer(THREAD);
       assert.isTrue(next?.ready);
       assert.notEqual(next?.tryId, old?.tryId);
@@ -1005,6 +1155,12 @@ it.effect("issues the first ticket on retry when a move failed before reaching t
       const { project, projectId, localWork } = fromAnotherMachine;
       yield* sends.send({ ...move, project, projectId, localWork });
       const send = (yield* awaitSend("failed"))!;
+      assert.isUndefined(send.transfer?.canUseGitHub);
+      const githubInsteadOf = send.transfer!.tryId;
+      assert.equal(
+        yield* reasonOf(sends.retry({ environmentId: ENVIRONMENT, githubInsteadOf })),
+        "other-send",
+      );
       yield* sends.retry({ environmentId: ENVIRONMENT });
       const ticket = yield* sends.readTransfer(send.threadId);
       assert.isNotNull(ticket);

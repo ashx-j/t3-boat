@@ -56,6 +56,12 @@ export const BoatReadTransferResult = Schema.NullOr(
     url: Schema.String,
     token: Schema.String,
     tryId: Schema.String,
+    baseRef: Schema.optionalKey(Schema.String),
+    includeUncommitted: Schema.optionalKey(Schema.Boolean),
+    /** The sender may answer that GitHub has everything, and the thread then starts from there. */
+    canUseGitHub: Schema.optionalKey(Schema.Boolean),
+    /** Only for the window that claimed the try. Its failure report needs it. */
+    claimId: Schema.optionalKey(Schema.String),
     ready: Schema.Boolean,
     maxBytes: Schema.NullOr(NonNegativeInt),
   }),
@@ -93,6 +99,9 @@ export const BoatThreadSend = Schema.Struct({
     Schema.Struct({
       tryId: Schema.String,
       from: Schema.optionalKey(EnvironmentId),
+      started: Schema.optionalKey(Schema.Boolean),
+      /** Whether a failed one can start from GitHub's branch instead. */
+      canUseGitHub: Schema.optionalKey(Schema.Boolean),
       phase: Schema.Literals(["waiting", "receiving", "arrived"]),
       bytes: NonNegativeInt,
     }),
@@ -156,8 +165,11 @@ export const BoatThreadLaunch = Schema.Struct({
 });
 export type BoatThreadLaunch = typeof BoatThreadLaunch.Type;
 
+const LocalWorkChoice = Schema.optionalKey(Schema.Literals(["all", "commits", "none"]));
+
 export const BoatSendMessageInput = Schema.Struct({
   ...BoatStartThreadVmInput.fields,
+  localWorkChoice: LocalWorkChoice,
   /**
    * Takes along what GitHub lacks of the launch's `baseRef`, or without one of what the project's
    * folder has checked out, as it is before the call returns. If there is any, the thread starts from
@@ -174,17 +186,29 @@ export type BoatSendMessageInput = typeof BoatSendMessageInput.Type;
 export const BoatSendThreadInput = Schema.Union([BoatSendMessageInput, BoatSendConversationInput]);
 export type BoatSendThreadInput = typeof BoatSendThreadInput.Type;
 
+export const BoatFailTransferInput = Schema.Struct({
+  threadId: ThreadId,
+  claimId: Schema.String,
+  problem: Schema.String.check(Schema.isPattern(/^[a-z-]{1,48}$/)),
+});
+export type BoatFailTransferInput = typeof BoatFailTransferInput.Type;
+
 /**
  * Tries a failed send again. This also repairs a VM whose power is `failed`, which can lose what the
  * VM wrote since Boat's last snapshot.
  */
 export const BoatRetrySendInput = Schema.Struct({
+  /** Older apps leave it out. The VM's send that is not taken back is meant then. */
+  threadId: Schema.optionalKey(ThreadId),
+  previousTryId: Schema.optionalKey(Schema.String),
   environmentId: EnvironmentId,
   /**
    * Moves the send to a new VM with this id, for a VM that is broken or was deleted. Refused with
    * `may-be-sent` once the first VM may have the message.
    */
   newEnvironmentId: Schema.optionalKey(EnvironmentId),
+  /** Only drop the files of the failed attempt the user saw. */
+  githubInsteadOf: Schema.optionalKey(Schema.String),
 });
 export type BoatRetrySendInput = typeof BoatRetrySendInput.Type;
 
@@ -215,6 +239,7 @@ export type BoatKeptLaunch = typeof BoatKeptLaunch.Type;
 
 /** Everything to put back into a draft. A repeated call within a day gives the same. */
 export const BoatDiscardSendResult = Schema.Struct({
+  localWorkChoice: LocalWorkChoice,
   /** Its attachments are new uploads on this server, which last a day as any upload does. */
   launch: BoatKeptLaunch,
   project: BoatStartThreadVmInput.fields.project,

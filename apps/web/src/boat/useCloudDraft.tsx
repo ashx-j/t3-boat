@@ -6,7 +6,8 @@ import {
   type LocalWorkChoice,
 } from "@t3tools/client-runtime/boat/cloud-draft";
 import {
-  countTaken,
+  goesAlong,
+  githubRemote,
   isLocalWorkRefusal,
   localWorkText,
   smallerLocalWork,
@@ -52,7 +53,7 @@ import { boatEnvironment } from "../state/boat";
 
 import { useCloudSetup } from "./CloudSetup";
 import { forgetHandOver, keepsEarlierHandOver } from "./handOver";
-import { settleLocalWork } from "./localWork";
+import { sendProjectFiles, settleLocalWork } from "./localWork";
 import { chooseLocalWork, leaveCloud, ownLocalWork } from "./localWorkChoice";
 import { canRunInCloud, putDraftInCloud, startVm } from "./pickCloud";
 import { isRestoringAtom } from "./takeBack";
@@ -289,13 +290,17 @@ export function useCloudDraft(input: {
               appAtomRegistry.set(handOverAtom(draftId), thread);
               const work = await settleLocalWork(latestCloud, latest.branch);
               const choice = localWorkChoice(latestCloud, work);
-              const goesAlong =
-                choice !== "none" && (work === null || countTaken(work, choice) > 0);
-              const handOver = { ...thread, packs: goesAlong ? { work, choice } : null };
+              const handOver = {
+                ...thread,
+                packs: goesAlong(work, choice)
+                  ? { work: work?.onlyCommits ? null : work, choice }
+                  : null,
+              };
               appAtomRegistry.set(handOverAtom(draftId), handOver);
               const input = cloudThreadSend({
                 cloud: latestCloud,
                 draft: latest,
+                remoteName: githubRemote(readProject(latestCloud.source)?.repositoryIdentity),
                 work,
                 pullRequestUrl: checkoutPullRequestUrlToLink(latest),
                 commandId: CommandId.make(randomUUID()),
@@ -307,6 +312,14 @@ export function useCloudDraft(input: {
                 { environmentId: starterId, input },
                 QUIET,
               );
+              if (result._tag === "Success" && input.localWork?.transferFrom) {
+                sendProjectFiles(
+                  starterId,
+                  input.localWork.transferFrom,
+                  input.projectId,
+                  turn.threadId,
+                );
+              }
               appAtomRegistry.set(
                 handOverAtom(draftId),
                 result._tag === "Success" ? { ...handOver, isDone: true } : null,
