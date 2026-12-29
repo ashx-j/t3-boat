@@ -81,13 +81,20 @@ export const makePluginReplacements = Effect.fn("PluginReplacements.make")(funct
       const replaced = yield* readReplaced(dir);
       if (Option.isSome(replaced)) {
         const { pluginId, record } = replaced.value;
-        yield* config.restorePlugin(path.basename(dir), pluginId, record);
-        restored?.add(pluginId);
         const directory = yield* fs
           .lstat(starting)
           .pipe(Effect.catchReason("PlatformError", "NotFound", () => Effect.undefined));
-        if (directory?.type === "Directory") {
-          yield* fs.remove(path.join(starting, pluginId), { force: true });
+        const file = path.join(starting, pluginId);
+        const marker =
+          directory?.type === "Directory"
+            ? yield* fs
+                .readFileString(file)
+                .pipe(Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed(null)))
+            : null;
+        // A leftover journal may outlive the restored plugin's next start.
+        if (yield* config.restorePlugin(path.basename(dir), pluginId, record, marker)) {
+          restored?.add(pluginId);
+          if (marker !== null) yield* fs.remove(file, { force: true });
         }
       }
       yield* removeJournal(dir);

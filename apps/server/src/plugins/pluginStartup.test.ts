@@ -84,7 +84,9 @@ it.layer(Layer.merge(NodeServices.layer, NodeCrypto.layerSecureRandom))("plugin 
         },
       });
       assert.deepStrictEqual(yield* fs.readDirectory(directory), [".DS_Store"]);
+      yield* leaveMarks(id);
       yield* config.writeEnabled(id, true);
+      yield* startup.withStarting(id, Effect.void);
       yield* startup.recoverStarting(new Set());
       assert.deepStrictEqual((yield* config.reread(false)).plugins?.[id], example);
     }).pipe(Effect.provide(testConfig)),
@@ -168,6 +170,42 @@ it.layer(Layer.merge(NodeServices.layer, NodeCrypto.layerSecureRandom))("plugin 
     }).pipe(Effect.provide(testConfig)),
   );
 
+  it.effect("does not mistake a new crash for an old rollback after journal removal failed", () =>
+    Effect.gen(function* () {
+      const { fs, path, stateDir, config, startup, leaveMarks, directory } = yield* fixture;
+      const journal = path.join(stateDir, "plugin-staging", "retry");
+      yield* fs.makeDirectory(journal, { recursive: true });
+      yield* fs.writeFileString(path.join(journal, "target"), path.join(stateDir, "plugins", id));
+      yield* fs.writeFileString(
+        path.join(journal, "replaced.json"),
+        JSON.stringify({ pluginId: id, record: { enabled: true } }),
+      );
+      yield* leaveMarks(id);
+      const replacements = yield* makePluginReplacements(config).pipe(
+        Effect.provideService(FileSystem.FileSystem, {
+          ...fs,
+          remove: (file, options) =>
+            file === journal
+              ? Effect.fail(
+                  PlatformError.systemError({
+                    _tag: "PermissionDenied",
+                    module: "FileSystem",
+                    method: "remove",
+                  }),
+                )
+              : fs.remove(file, options),
+        }),
+      );
+      yield* startup.recoverStarting(yield* replacements.recoverStaging);
+      assert.isTrue(yield* fs.exists(journal));
+      assert.deepStrictEqual(yield* fs.readDirectory(directory), []);
+      yield* fs.writeFileString(path.join(directory, id), "next-start");
+      const next = yield* makePluginReplacements(config);
+      yield* startup.recoverStarting(yield* next.recoverStaging);
+      assert.isFalse((yield* config.reread(false)).plugins?.[id]?.enabled);
+    }).pipe(Effect.provide(testConfig)),
+  );
+
   it.effect("clears a bystander's marker when its earlier cleanup failed", () =>
     Effect.gen(function* () {
       const { fs, directory, config } = yield* fixture;
@@ -212,8 +250,11 @@ it.layer(Layer.merge(NodeServices.layer, NodeCrypto.layerSecureRandom))("plugin 
             assert.throws(() => startup.recordCrash(id, "thrown in a timer"));
             assert.sameMembers(yield* fs.readDirectory(directory), [id, "bystander", "earlier"]);
             yield* fs.remove(blocked);
+            yield* fs.remove(`${directory}/${id}`);
+            yield* fs.makeDirectory(`${directory}/${id}`);
             startup.recordCrash(id, "thrown in a timer");
-            assert.deepStrictEqual(yield* fs.readDirectory(directory), ["earlier"]);
+            assert.sameMembers(yield* fs.readDirectory(directory), ["earlier", id]);
+            yield* fs.remove(`${directory}/${id}`, { recursive: true });
           }),
         ),
       );

@@ -2,6 +2,7 @@
 import * as NodeFS from "node:fs";
 
 import { PluginId } from "@t3tools/contracts/plugins";
+import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
@@ -20,6 +21,7 @@ export const makePluginStartup = Effect.fn("PluginStartup.make")(function* (
   const { stateDir } = yield* ServerConfig.ServerConfig;
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
+  const random = yield* SecureRandom.SecureRandom;
   const directory = path.join(stateDir, "plugin-starting");
   const marker = (id: PluginId) => path.join(directory, id);
 
@@ -27,10 +29,18 @@ export const makePluginStartup = Effect.fn("PluginStartup.make")(function* (
   const mark = (pluginId: PluginId) =>
     fs.makeDirectory(directory, { recursive: true }).pipe(
       // The synchronous crash monitor must see every marker as soon as the file exists.
-      Effect.andThen(
+      Effect.andThen(random.uuidV4().pipe(Effect.orDie)),
+      Effect.flatMap((token) =>
         Effect.try({
           try: () => {
-            NodeFS.writeFileSync(marker(pluginId), "", { flag: "wx" });
+            const temporary = path.join(directory, `.${token}`);
+            NodeFS.writeFileSync(temporary, token, { flag: "wx" });
+            try {
+              NodeFS.renameSync(temporary, marker(pluginId));
+            } catch (cause) {
+              NodeFS.rmSync(temporary, { force: true });
+              throw cause;
+            }
             starting.add(pluginId);
             return true;
           },
@@ -80,7 +90,13 @@ export const makePluginStartup = Effect.fn("PluginStartup.make")(function* (
   const recordCrash = (pluginId: PluginId, message: string) => {
     config.recordCrash(pluginId, message);
     // An earlier startup may still have unsaved crash markers in the same directory.
-    for (const id of starting) NodeFS.rmSync(marker(id), { force: true });
+    for (const id of starting) {
+      try {
+        NodeFS.rmSync(marker(id), { force: true });
+      } catch {
+        // The process is exiting. Keep clearing the other starts.
+      }
+    }
   };
 
   return { withStarting, recoverStarting, recordCrash };

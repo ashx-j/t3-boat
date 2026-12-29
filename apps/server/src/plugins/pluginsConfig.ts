@@ -43,7 +43,9 @@ export type PluginConfigRecord = typeof PluginConfigRecord.Type;
 const PluginsConfigFile = Schema.StructWithRest(
   Schema.Struct({
     plugins: Schema.optionalKey(Schema.Record(Schema.String, PluginConfigRecord)),
-    restoredRollbacks: Schema.optionalKey(Schema.Array(Schema.String)),
+    restoredRollbacks: Schema.optionalKey(
+      Schema.Array(Schema.Struct({ journal: Schema.String, marker: Schema.NullOr(Schema.String) })),
+    ),
     agentTools: Schema.optionalKey(Schema.Boolean),
     devPaths: Schema.optionalKey(Schema.Array(Schema.String)),
     updates: Schema.optionalKey(
@@ -130,22 +132,34 @@ export const makePluginsConfig = Effect.gen(function* () {
   ) => write((config) => withPlugin(config, pluginId, update(config.plugins?.[pluginId] ?? {})));
 
   // Record the rollback in the same atomic write so cleanup retries preserve later user choices.
-  const restorePlugin = (
+  const restorePlugin = Effect.fn("PluginsConfig.restorePlugin")(function* (
     journal: string,
     pluginId: PluginId,
     record: PluginConfigRecord | undefined,
-  ) =>
-    write((config) => {
+    marker: string | null,
+  ) {
+    let sameStart = true;
+    yield* write((config) => {
       const restored = config.restoredRollbacks ?? [];
-      if (restored.includes(journal)) return config;
-      return { ...withPlugin(config, pluginId, record), restoredRollbacks: [...restored, journal] };
+      const previous = restored.find((entry) => entry.journal === journal);
+      if (previous) {
+        sameStart = previous.marker === marker;
+        return config;
+      }
+      return {
+        ...withPlugin(config, pluginId, record),
+        restoredRollbacks: [...restored, { journal, marker }],
+      };
     });
+    return sameStart;
+  });
 
   const finishRollback = (journal: string) =>
     write((config) => {
       const { restoredRollbacks, ...rest } = config;
-      if (!restoredRollbacks?.includes(journal)) return config;
-      const remaining = restoredRollbacks.filter((id) => id !== journal);
+      if (!restoredRollbacks) return config;
+      const remaining = restoredRollbacks.filter((entry) => entry.journal !== journal);
+      if (remaining.length === restoredRollbacks.length) return config;
       return remaining.length === 0 ? rest : { ...rest, restoredRollbacks: remaining };
     });
 
