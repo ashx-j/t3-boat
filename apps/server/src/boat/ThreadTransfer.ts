@@ -1,0 +1,226 @@
+import type { BoatReadTransferResult } from "@t3tools/contracts/boat/threadSend";
+import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as Clock from "effect/Clock";
+import * as Effect from "effect/Effect";
+import * as Schedule from "effect/Schedule";
+import * as ChildProcess from "effect/process/ChildProcess";
+import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
+
+import type { TransferVm } from "./BoatThreadVms.ts";
+import { TRANSFER_IDLE_MS, TRANSFERS_FOLDER, TransferIdPattern } from "./transfer.ts";
+import { ThreadDeliveryError } from "./VmClient.ts";
+
+type Ticket = NonNullable<BoatReadTransferResult>;
+const failure = (transferProblem: string, bytes?: number, maxBytes?: number) =>
+  new ThreadDeliveryError({
+    failure: {
+      reason: "refused",
+      transferProblem,
+      message:
+        bytes !== undefined && maxBytes !== undefined
+          ? `The files need ${bytes} bytes. The cloud VM can take ${maxBytes} bytes.`
+          : "The files did not arrive on the cloud VM.",
+      ...(bytes !== undefined && { bytes }),
+      ...(maxBytes !== undefined && { maxBytes }),
+    },
+  });
+
+function check(id: string, hash?: string, retire = false) {
+  if (!TransferIdPattern.test(id)) throw new Error("Invalid transfer id");
+  return `set -eu
+umask 077
+dir="$HOME/.t3/userdata/${TRANSFERS_FOLDER}"
+mkdir -p "$dir"
+cd "$dir"
+base=${id}
+export GIT_DIR="$base.git" GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+${retire ? 'rm -f "$base.json"' : ""}
+if test -f "$base.bytes"; then echo "bytesReceived=$(cat "$base.bytes")"; fi
+if test -f "$GIT_DIR/refs/t3b/report"; then
+  echo complete
+  git rev-parse --verify "refs/t3b/start^{commit}" 2>/dev/null || echo missing
+  git rev-parse --verify "refs/t3b/head^{commit}" 2>/dev/null || echo missing
+  git rev-parse --verify "refs/t3b/head^" 2>/dev/null || echo none
+  git cat-file blob refs/t3b/report | head -c 8192 | sed -n '/^branch=/p; /^start=/p; /^head=/p'
+  git cat-file blob refs/t3b/answer | head -c 1024 | sed -n '/^done$/p'
+  exit
+fi
+if test -f "$GIT_DIR/refs/t3b/answer"; then
+  git cat-file blob refs/t3b/answer | head -c 1024 | sed -n '/^refused=/p; /^bytes=/p; /^maxBytes=/p'
+fi
+${
+  retire
+    ? 'rm -rf "$GIT_DIR" "$base.bytes"'
+    : hash
+      ? `set -- $(stat -f -c '%S %b %a' .)
+limit=$(( ($3 - $2 / 10) * $1 / 2 ))
+if test "$limit" -lt 0; then limit=0; fi
+printf '{"hash":"${hash}","direction":"receive","maxBytes":%s}' "$limit" > "$base.new"
+mv "$base.new" "$base.json"
+echo "limit=$limit"`
+      : 'test -f "$base.json" || echo closed'
+}`;
+}
+
+function parse(stdout: string) {
+  const lines = stdout.trim().split("\n");
+  const field = (name: string) =>
+    lines.find((line) => line.startsWith(name + "="))?.slice(name.length + 1);
+  const number = (name: string) => {
+    const n = Number(field(name));
+    return Number.isSafeInteger(n) && n >= 0 ? n : undefined;
+  };
+  const at = lines.indexOf("complete");
+  const start = lines[at + 1];
+  const head = lines[at + 2];
+  const branch = field("branch") || null;
+  const valid =
+    at !== -1 &&
+    start &&
+    head &&
+    /^[a-f0-9]{40}$/.test(start) &&
+    /^[a-f0-9]{40}$/.test(head) &&
+    start === field("start") &&
+    head === field("head") &&
+    (start === head || lines[at + 3] === start) &&
+    lines.includes("done") &&
+    (!branch || (branch.length <= 1024 && !branch.startsWith("-") && !/[\x00-\x1f]/.test(branch)));
+  return {
+    bytes: number("bytesReceived") ?? 0,
+    limit: number("limit"),
+    closed: lines.includes("closed"),
+    problem: field("refused") ?? (at !== -1 && !valid ? "invalid-report" : undefined),
+    needed: number("bytes"),
+    maxBytes: number("maxBytes"),
+    arrived: valid ? { start, head, branch } : null,
+  };
+}
+
+const push = Effect.fn("ThreadTransfer.push")(
+  function* (repository: string, ticket: Ticket) {
+    const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+    const { PATH, SystemRoot } = yield* HostProcess.Environment;
+    for (const ref of ["start", "head", "answer", "report"]) {
+      const code = yield* spawner.exitCode(
+        ChildProcess.make(
+          "git",
+          [
+            "-c",
+            "core.hooksPath=/dev/null",
+            "-c",
+            "pack.window=0",
+            "-c",
+            "pack.compression=1",
+            "-c",
+            "http.lowSpeedLimit=1",
+            "-c",
+            "http.lowSpeedTime=120",
+            "-c",
+            "http.followRedirects=false",
+            "push",
+            "--quiet",
+            ticket.url,
+            `refs/t3b/${ref}`,
+          ],
+          {
+            cwd: repository,
+            extendEnv: false,
+            stdin: "ignore",
+            stdout: "ignore",
+            stderr: "ignore",
+            env: {
+              ...(PATH && { PATH }),
+              ...(SystemRoot && { SystemRoot }),
+              GIT_CONFIG_NOSYSTEM: "1",
+              GIT_CONFIG_GLOBAL: "/dev/null",
+              GIT_TERMINAL_PROMPT: "0",
+              GIT_CONFIG_COUNT: "1",
+              GIT_CONFIG_KEY_0: "http.extraHeader",
+              GIT_CONFIG_VALUE_0: `Authorization: Bearer ${ticket.token}`,
+            },
+          },
+        ),
+      );
+      if (code !== 0) return false;
+    }
+    return true;
+  },
+  Effect.orElseSucceed(() => false),
+);
+
+export const receive = Effect.fn("ThreadTransfer.receive")(function* (input: {
+  readonly vm: TransferVm;
+  readonly ticket: Ticket;
+  readonly hash: string;
+  readonly previous?: string;
+  readonly lastActivity?: number;
+  readonly bytes: number;
+  readonly local?: { readonly repository: string; readonly bytes: number; readonly head: string };
+  readonly progress: (
+    ticket: Ticket,
+    bytes: number,
+    lastActivity: number,
+  ) => Effect.Effect<void, ThreadDeliveryError>;
+}) {
+  const { vm, ticket, local, hash } = input;
+  yield* vm.ready;
+  let previous = input.previous;
+  let lastActivity = input.lastActivity;
+  let bytes = input.bytes;
+  let open: Ticket | undefined;
+  let pushing = false;
+  let waking = false;
+  for (;;) {
+    const tryId = previous ?? ticket.tryId;
+    const result = yield* vm.run(check(tryId, open ? undefined : hash, previous !== undefined));
+    if (result === null) {
+      const now = yield* Clock.currentTimeMillis;
+      lastActivity ??= now;
+      if (now - lastActivity >= TRANSFER_IDLE_MS) return yield* failure("timeout");
+      if (waking) yield* Effect.sleep("5 seconds");
+      waking = true;
+      open = undefined;
+      continue;
+    }
+    waking = false;
+    if (result.exitCode !== 0)
+      return yield* new ThreadDeliveryError({ failure: { reason: "no-answer" } });
+    const status = parse(result.stdout);
+    if (status.arrived) {
+      if (local && status.arrived.head !== local.head) return yield* failure("invalid-report");
+      return { ...status.arrived, tryId, bytes: status.bytes };
+    }
+    if (previous) {
+      previous = undefined;
+      continue;
+    }
+    if (status.problem) return yield* failure(status.problem, status.needed, status.maxBytes);
+    const now = yield* Clock.currentTimeMillis;
+    if (lastActivity === undefined || status.bytes !== bytes) lastActivity = now;
+    if (now - lastActivity >= TRANSFER_IDLE_MS) return yield* failure("timeout");
+    if (status.closed) {
+      open = undefined;
+      continue;
+    }
+    if (!open) {
+      if (status.limit === undefined) return yield* failure("invalid-limit");
+      open = { ...ticket, ready: true, maxBytes: status.limit };
+      if (local && local.bytes > status.limit)
+        return yield* failure("too-large", local.bytes, status.limit);
+      yield* input.progress(open, status.bytes, lastActivity);
+      if (local && !pushing) {
+        pushing = true;
+        const sender = open;
+        yield* push(local.repository, sender).pipe(
+          Effect.repeat({
+            while: (sent) => !sent,
+            schedule: Schedule.spaced("5 seconds").pipe(Schedule.upTo({ duration: "30 minutes" })),
+          }),
+          Effect.forkScoped,
+        );
+      }
+    } else if (bytes !== status.bytes) yield* input.progress(open, status.bytes, lastActivity);
+    bytes = status.bytes;
+    yield* Effect.sleep("5 seconds");
+  }
+}, Effect.scoped);

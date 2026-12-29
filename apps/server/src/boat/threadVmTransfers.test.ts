@@ -1,0 +1,133 @@
+// oxlint-disable effecttsgo/node-builtin-import -- abort a real upload as soon as Git opens its quarantine.
+import * as NodeCrypto from "node:crypto";
+import * as NodeFSP from "node:fs/promises";
+import * as NodeHttp from "node:http";
+import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import { assert, it } from "@effect/vitest";
+import * as Context from "effect/Context";
+import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
+import * as Layer from "effect/Layer";
+import * as HttpClient from "effect/http/HttpClient";
+import * as HttpRouter from "effect/http/HttpRouter";
+import * as HttpServer from "effect/http/HttpServer";
+
+import * as ServerConfig from "../config.ts";
+import * as ProcessRunner from "../processRunner.ts";
+import * as Transfers from "./threadVmTransfers.ts";
+
+const testServer = Layer.mergeAll(
+  ServerConfig.layerTest(process.cwd(), { prefix: "t3-transfer-" }),
+  ProcessRunner.layer,
+).pipe(Layer.provideMerge(NodeServices.layer));
+
+it.live("accepts only the registered direction, cleans an aborted push and closes on report", () =>
+  Effect.gen(function* () {
+    const services = yield* Layer.build(
+      HttpRouter.serve(Transfers.layerRoute, { disableLogger: true, disableListenLog: true }).pipe(
+        Layer.provideMerge(NodeHttpServer.layerTest),
+      ),
+    );
+    const address = Context.get(services, HttpServer.HttpServer).address;
+    if (address._tag === "UnixPathAddress") return yield* Effect.die("expected TCP");
+    const fs = yield* FileSystem.FileSystem;
+    const { stateDir } = yield* ServerConfig.ServerConfig;
+    const runner = yield* ProcessRunner.ProcessRunner;
+    const folder = stateDir + "/boat-transfers";
+    yield* fs.makeDirectory(folder, { recursive: true });
+    const origin = `http://127.0.0.1:${address.port}/api/boat/transfers`;
+    const url = origin + "/one";
+    const token = "test-token";
+    const hash = NodeCrypto.createHash("sha256").update(token).digest("hex");
+    const authorization = "Bearer " + token;
+    for (const [id, direction] of [
+      ["one", "receive"],
+      ["two", "serve"],
+    ]) {
+      yield* fs.writeFileString(
+        folder + "/" + id + ".json",
+        JSON.stringify({ hash, direction, maxBytes: 123456 }),
+      );
+    }
+    assert.isTrue(yield* Transfers.isTransferring);
+    const info = (remote: string, bearer: string, service = "git-receive-pack") =>
+      Context.get(services, HttpClient.HttpClient)
+        .get(new URL(remote).pathname + "/info/refs?service=" + service, {
+          headers: { authorization: bearer },
+        })
+        .pipe(
+          Effect.flatMap((response) =>
+            Effect.map(response.text, (text) => [response.status, text]),
+          ),
+        );
+    const missing = yield* info(origin + "/missing", authorization);
+    assert.deepEqual(missing, [404, "Not Found"]);
+    assert.deepEqual(yield* info(url, "Bearer wrong"), missing);
+    assert.deepEqual(yield* info(url, authorization, "git-upload-pack"), missing);
+    assert.deepEqual(yield* info(origin + "/two", authorization), missing);
+    assert.isFalse(yield* fs.exists(folder + "/one.git"));
+    const git = (...args: string[]) =>
+      runner
+        .run({
+          command: "git",
+          cwd: folder,
+          args,
+          env: {
+            GIT_CONFIG_COUNT: "1",
+            GIT_CONFIG_KEY_0: "http.extraHeader",
+            GIT_CONFIG_VALUE_0: "Authorization: " + authorization,
+          },
+        })
+        .pipe(
+          Effect.map(({ code, stdout, stderr }) => {
+            assert.equal(code, 0, stderr);
+            return stdout;
+          }),
+        );
+    assert.include(yield* git("ls-remote", url + "/limit"), "refs/t3b-limit/123456");
+    assert.equal((yield* info(url, authorization))[0], 200);
+    const objects = folder + "/one.git/objects";
+    const leftover = objects + "/tmp_objdir-leftover";
+    yield* fs.makeDirectory(leftover);
+    yield* fs.copyFile(folder + "/one.json", folder + "/expired.json");
+    yield* fs.makeDirectory(folder + "/expired.git");
+    yield* fs.utimes(folder + "/expired.json", 0, 0);
+    yield* Transfers.cleanOnStart;
+    assert.isFalse(yield* fs.exists(leftover));
+    assert.isFalse(yield* fs.exists(folder + "/expired.git"));
+    assert.isFalse(yield* fs.exists(folder + "/expired.json"));
+    yield* Effect.promise(async (signal) => {
+      const changes = NodeFSP.watch(objects, { signal });
+      const line = "0".repeat(40) + " " + "a".repeat(40) + " refs/t3b/head\0report-status\n";
+      const upload = NodeHttp.request(url + "/git-receive-pack", {
+        method: "POST",
+        headers: { authorization, "content-type": "application/x-git-receive-pack-request" },
+        signal,
+      });
+      upload.on("error", () => {});
+      upload.write((line.length + 4).toString(16).padStart(4, "0") + line + "0000PACK");
+      upload.write(Buffer.from([0, 0, 0, 2, 0, 0, 0, 150]));
+      let opened = false;
+      for await (const event of changes) {
+        if (!event.filename?.startsWith("tmp_objdir-")) continue;
+        if (opened) break;
+        opened = true;
+        upload.destroy();
+      }
+    });
+    assert.isFalse(
+      (yield* fs.readDirectory(objects)).some((name) => name.startsWith("tmp_objdir-")),
+    );
+    yield* git("init", "--bare", "--template=", "source.git");
+    const oid = (yield* git("--git-dir=source.git", "hash-object", "-w", "one.json")).trim();
+    yield* git("--git-dir=source.git", "push", url, oid + ":refs/t3b/report");
+    assert.deepEqual(yield* info(url, authorization), missing);
+    assert.deepEqual(yield* info(url + "/limit", authorization, "git-upload-pack"), missing);
+    yield* fs.rename(folder + "/one.git", folder + "/two.git");
+    yield* Transfers.cleanOnStart;
+    yield* git("init", "--bare", "--template=", "fetch.git");
+    yield* git("--git-dir=fetch.git", "fetch", origin + "/two", "refs/t3b/report");
+    assert.equal((yield* git("--git-dir=fetch.git", "rev-parse", "FETCH_HEAD")).trim(), oid);
+  }).pipe(Effect.scoped, Effect.provide(testServer)),
+);

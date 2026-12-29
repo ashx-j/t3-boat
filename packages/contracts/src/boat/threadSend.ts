@@ -30,8 +30,13 @@ export const BoatThreadSendFailure = readUnknownAs(
      * renewed since.
      */
     Schema.Struct({ reason: Schema.Literal("agent-unavailable"), agent: Schema.String }),
-    /** The VM does not have the thread and said why, in English. */
-    Schema.Struct({ reason: Schema.Literal("refused"), message: Schema.String }),
+    Schema.Struct({
+      reason: Schema.Literal("refused"),
+      message: Schema.String,
+      transferProblem: Schema.optionalKey(Schema.String),
+      bytes: Schema.optionalKey(NonNegativeInt),
+      maxBytes: Schema.optionalKey(NonNegativeInt),
+    }),
     Schema.Struct({
       reason: Schema.Literals([
         /** The VM stopped answering, so it may have the message. Another try cannot send it twice. */
@@ -44,6 +49,17 @@ export const BoatThreadSendFailure = readUnknownAs(
   { reason: "unknown" },
 );
 export type BoatThreadSendFailure = typeof BoatThreadSendFailure.Type;
+
+export const BoatReadTransferResult = Schema.NullOr(
+  Schema.Struct({
+    url: Schema.String,
+    token: Schema.String,
+    tryId: Schema.String,
+    ready: Schema.Boolean,
+    maxBytes: Schema.NullOr(NonNegativeInt),
+  }),
+);
+export type BoatReadTransferResult = typeof BoatReadTransferResult.Type;
 
 export const BOAT_SEND_TEXT_START_MAX_CHARS = 300;
 
@@ -71,6 +87,14 @@ export const BoatThreadSend = Schema.Struct({
   group: Schema.NullOr(ThreadGroup),
   /** Null when the send did not ask for it. */
   localWork: Schema.NullOr(BoatLocalWork),
+  transfer: Schema.optionalKey(
+    Schema.Struct({
+      tryId: Schema.String,
+      from: Schema.optionalKey(EnvironmentId),
+      phase: Schema.Literals(["waiting", "receiving", "arrived"]),
+      bytes: NonNegativeInt,
+    }),
+  ),
   state: readUnknownAs(
     Schema.Union([
       Schema.Struct({

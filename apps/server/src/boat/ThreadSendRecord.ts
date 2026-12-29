@@ -10,6 +10,7 @@ import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { ChatAttachment } from "@t3tools/contracts/chatAttachment";
 import * as Schema from "effect/Schema";
 
+import { TransferIdPattern } from "./transfer.ts";
 import { LocalWorkStart } from "./ThreadVmLocalWork.ts";
 
 const { state: _state, ...ListedFields } = BoatThreadSend.fields;
@@ -54,6 +55,14 @@ export const ThreadSendRecord = Schema.Struct({
       driver: Schema.NullOr(Schema.String),
       /** Whether the launch has left for the VM, which may have it since. */
       launched: Schema.Boolean,
+      transfer: Schema.optionalKey(
+        Schema.Struct({
+          token: Schema.String,
+          lastActivity: Schema.optionalKey(Schema.Number),
+          local: Schema.optionalKey(Schema.Struct({ bytes: Schema.Number, head: Schema.String })),
+          previous: Schema.optionalKey(Schema.String.check(Schema.isPattern(TransferIdPattern))),
+        }),
+      ),
       localWork: Schema.optionalKey(
         Schema.Struct({
           ...BoatLocalWorkInput.fields,

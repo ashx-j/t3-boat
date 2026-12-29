@@ -23,6 +23,7 @@ import { forkParked } from "../serverActivation.ts";
 import * as BoatApi from "./BoatApi.ts";
 import { BOAT_LABEL } from "./boatLabels.ts";
 import * as ThreadVm from "./ThreadVm.ts";
+import * as Transfers from "./threadVmTransfers.ts";
 import * as ThreadVmCopy from "./ThreadVmCopy.ts";
 import { ThreadVmNewWork } from "./ThreadVmNewWork.ts";
 import { readThreadVmWork, type ThreadVmWork } from "./threadVmWork.ts";
@@ -169,7 +170,11 @@ export const sleepWhenDone = Effect.fn("ThreadVmSleep.sleepWhenDone")(function* 
   /** In milliseconds. */
   readonly limits: SleepLimits;
   readonly readWork: Effect.Effect<ThreadVmWork, E, R>;
-  readonly isUserActive: Effect.Effect<boolean>;
+  readonly isUserActive: Effect.Effect<
+    boolean,
+    never,
+    FileSystem.FileSystem | Path.Path | ServerConfig.ServerConfig
+  >;
   readonly copy: ThreadVmCopy.ThreadVmCopy;
 }) {
   const { boat, sandboxId, limits } = options;
@@ -457,8 +462,10 @@ export const layer = Layer.effectDiscard(
         ),
       ),
       Effect.zipWith(AttachmentUpload.isUploading, (isActive, isSending) => isActive || isSending),
+      Effect.zipWith(Transfers.isTransferring, (active, transferring) => active || transferring),
     );
     yield* Effect.gen(function* () {
+      yield* Transfers.cleanOnStart;
       yield* writePreStop().pipe(
         Effect.catch((cause) =>
           Effect.logWarning("Could not write Boat's pre-stop file", { cause }),

@@ -1,3 +1,5 @@
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Effect has no free space query.
+import * as NodeFSP from "node:fs/promises";
 import type { ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { BoatLocalWork, BoatReadLocalWorkInput } from "@t3tools/contracts/boat/localWork";
 import { BoatThreadSendError } from "@t3tools/contracts/boat/threadSend";
@@ -16,12 +18,12 @@ import * as ProjectService from "../project/ProjectService.ts";
 import { gitHubRepository, quote } from "./BoatThreadVms.ts";
 import * as CheckoutWork from "./CheckoutWork.ts";
 import { SENDS_FOLDER, UNFINISHED_PREFIX } from "./ThreadSendRecord.ts";
+import { TRANSFERS_FOLDER } from "./transfer.ts";
 import { BUNDLE_REF, startRef, uncommittedRef, type LocalWorkStart } from "./ThreadVmLocalWork.ts";
 
 /** A VM takes no larger upload over Boat's address. */
 const MAX_BUNDLE_BYTES = PROVIDER_SEND_TURN_MAX_FILE_BYTES;
-/** Above this, Git would fill the disk with copies of files that cannot fit in the end. */
-const MAX_FILE_BYTES = 10 * MAX_BUNDLE_BYTES;
+const isEnv = (file: string) => /(^|\/)\.env(?:\.[^/]*)?$/i.test(file);
 
 interface PackedLocalWork {
   readonly sent: BoatLocalWork;
@@ -31,6 +33,7 @@ interface PackedLocalWork {
   readonly start: LocalWorkStart | null;
   /** The bundle, if `start` has one. It goes with the scope. */
   readonly bundlePath: string;
+  readonly push?: { readonly repository: string; readonly bytes: number; readonly head: string };
 }
 
 /**
@@ -138,7 +141,14 @@ export function takeLocalWork(input: {
     `  exit ${COMMIT_MISSING}`,
     "done",
   );
-  if (bundleFile !== null) {
+  if (start.transfer) {
+    const { tryId, head } = start.transfer;
+    lines.push(
+      `repository="$HOME/.t3/userdata/${TRANSFERS_FOLDER}/${tryId}.git"`,
+      `git fetch --quiet --no-tags "$repository" ${head}`,
+      ...(start.hasUncommitted ? [`again git update-ref ${ref} ${head}`] : []),
+    );
+  } else if (bundleFile !== null) {
     lines.push(
       `git fetch --quiet --no-tags "$bundle" ${start.hasUncommitted ? `+${BUNDLE_REF}:${ref}` : BUNDLE_REF}`,
     );
@@ -287,7 +297,19 @@ const make = Effect.gen(function* () {
       githubBranch,
       hasUnfinishedMerge: mergeHead !== null,
       remotes,
-      status,
+      status: {
+        ...status,
+        changed: status.changed.filter((file) => !isEnv(file)),
+        untracked: status.untracked.filter((file) => !isEnv(file)),
+        ignoredFiles: [
+          ...new Set([
+            ...status.changed.filter(isEnv),
+            ...status.untracked.filter(isEnv),
+            ...status.ignoredFiles,
+          ]),
+        ],
+      },
+      unchanged: status.changed.filter(isEnv),
     };
   });
 
@@ -318,6 +340,7 @@ const make = Effect.gen(function* () {
 
   /** Fails before Git copies files that cannot fit. Of a file in Git LFS only the pointer goes along. */
   const requireSize = Effect.fn("BoatLocalWork.requireSize")(function* (
+    folder: string,
     checkout: string,
     files: ReadonlyArray<string>,
   ) {
@@ -331,14 +354,19 @@ const make = Effect.gen(function* () {
       { concurrency: 16 },
     );
     const total = (entries: typeof sizes) => entries.reduce((sum, { size }) => sum + size, 0);
-    if (total(sizes) <= MAX_FILE_BYTES) return;
+    const disk = yield* Effect.tryPromise({
+      try: () => NodeFSP.statfs(folder),
+      catch: () => unreadable("Cannot check free disk space."),
+    });
+    const maxBytes = Math.floor((disk.bavail * disk.bsize) / 2);
+    if (total(sizes) <= maxBytes) return;
     const filters = yield* work.readFilters(checkout, files);
     const bytes = total(sizes.filter(({ file }) => filters.get(file) !== "lfs"));
-    if (bytes <= MAX_FILE_BYTES) return;
+    if (bytes <= maxBytes) return;
     return yield* failed({
       reason: "local-work-too-large",
       bytes,
-      maxBytes: MAX_BUNDLE_BYTES,
+      maxBytes,
       hasUncommitted: true,
       githubBranch: null,
     });
@@ -363,7 +391,7 @@ const make = Effect.gen(function* () {
     const store = yield* makeStore(cwd, folder);
     let uncommitted: string | null = null;
     if (includeUncommitted && base.checkout !== null && files.length > 0) {
-      yield* requireSize(base.checkout, files);
+      yield* requireSize(folder, base.checkout, files);
       uncommitted = yield* work.snapshot({
         store,
         checkout: base.checkout,
@@ -372,21 +400,23 @@ const make = Effect.gen(function* () {
         // Nobody sees this commit. The VM turns it back into uncommitted changes.
         identity: CheckoutWork.T3_IDENTITY,
         leaveOut: status.nestedRepositories,
+        unchanged: found.unchanged,
+        excludeEnv: true,
       });
     }
-    const hasBundle = commits.count > 0 || uncommitted !== null;
+    const hasObjects = commits.count > 0 || uncommitted !== null;
+    let push: PackedLocalWork["push"];
     let lfsPaths: ReadonlyArray<string> = [];
-    if (hasBundle) {
+    if (hasObjects) {
       const head = uncommitted ?? base.commit;
       const bytes = yield* work.writeBundle({ store, cwd, head, remotes, file: bundlePath });
       if (bytes > MAX_BUNDLE_BYTES) {
-        return yield* failed({
-          reason: "local-work-too-large",
-          bytes,
-          maxBytes: MAX_BUNDLE_BYTES,
-          hasUncommitted: uncommitted !== null,
-          githubBranch: null,
-        });
+        yield* fs.remove(bundlePath).pipe(Effect.mapError(({ message }) => unreadable(message)));
+        push = {
+          repository: store,
+          head,
+          bytes: yield* work.preparePush(store, branch, base.commit, head),
+        };
       }
       lfsPaths = yield* work.readLfsPaths(store, commits.parents, head);
     }
@@ -404,10 +434,16 @@ const make = Effect.gen(function* () {
       sent: describe(found, { hasUncommitted, lfsPaths }),
       branch,
       start:
-        hasBundle || !isOnGitHub
-          ? { commit: base.commit, parents: commits.parents, hasBundle, hasUncommitted }
+        hasObjects || !isOnGitHub
+          ? {
+              commit: base.commit,
+              parents: commits.parents,
+              hasBundle: hasObjects && !push,
+              hasUncommitted,
+            }
           : null,
       bundlePath,
+      ...(push && { push }),
     };
   });
 

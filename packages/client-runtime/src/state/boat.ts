@@ -108,6 +108,10 @@ export function createBoatEnvironmentAtoms<R, E>(
       tag: BOAT_WS_METHODS.sendThread,
       execute: sendCloudThread,
     }),
+    readTransfer: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:boat:read-transfer",
+      tag: BOAT_WS_METHODS.readTransfer,
+    }),
     retrySend: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:boat:retry-send",
       tag: BOAT_WS_METHODS.retrySend,

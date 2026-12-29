@@ -346,29 +346,29 @@ a started thread" and "Results". It comes in 3 parts, and each one is useful wit
 
 - [ ] **6.7 Prove the transfer.** Before the main code, because each answer can change the design.
   - [ ] The script against an official server on Windows and on macOS.
-  - [ ] The route in T3's own server on a real VM, with over 1 GB and with a push of over 5 minutes.
-  - [ ] A VM that sleeps or waits 10 minutes, and a push that would fill the disk.
-  - [ ] What Boat's record shows of the command that registers a token.
-  - [ ] Use `scripts/dev-boat.ts` to try `ThreadImportService` with a prepared checkout.
+  - [x] The route in T3's own server on a real VM, with over 1 GB and with a push of over 5 minutes.
+  - [x] A VM that sleeps or waits 10 minutes, and a push that would fill the disk.
+  - [x] What Boat's record shows of the command that registers a token.
+  - [x] Try `ThreadImportService` on a real VM with a prepared checkout.
   - Write the results into design.md and take them out of "Not tested yet".
 
-- [ ] **6.8 The route on the VM.** In `apps/server/src/boat/`, with one line in upstream's `http.ts`. The VM
+- [x] **6.8 The route on the VM.** In `apps/server/src/boat/`, with one line in upstream's `server.ts`. The VM
       counts as working while it waits or receives. Each try has its own id and token. Starting a new try
       ends the old one, so a late push from it cannot change the files.
 
-- [ ] **6.9 A send that waits for files.** The send returns the VM's address as soon as Boat answers the
+- [x] **6.9 A send that waits for files.** The send returns the VM's address as soon as Boat answers the
       fork. The starter makes and registers the token, shows progress and fails the send when nothing arrives.
       `takeLocalWork` reads from the route as it reads from a bundle.
-  - [ ] The starter records the commit. Lose the answer to a finished push and try again. The send uses
+  - [x] The starter records the commit. Lose the answer to a finished push and try again. The send uses
         what arrived without packing again.
-  - [ ] Taking the message back and restarting both clear away unfinished transfers.
+  - [x] Taking the message back and restarting both clear away unfinished transfers.
 
 - [ ] **6.10 The script, and local work of a GitHub project from any machine.** The script and the hidden
       terminal belong in `packages/client-runtime/src/boat/`. The app says when a machine no longer lets it
       run the script. One list and one set of fixtures cover the script and `LocalWork.ts`. For `.env` and
       `.env.*` both leave behind untracked files and uncommitted changes to tracked ones.
 
-- [ ] **6.11 `LocalWork` above 50 MiB.** In `CheckoutWork.ts` and `LocalWork.ts`, check free disk space
+- [x] **6.11 `LocalWork` above 50 MiB.** In `CheckoutWork.ts` and `LocalWork.ts`, check free disk space
       in place of the fixed 500 MiB limit. Before accepting a send the starter saves the repository for
       the push in the send's folder, with all the objects it needs. Restart before the push and finish it
       without the checkout.

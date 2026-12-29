@@ -130,7 +130,7 @@ export const make = Effect.gen(function* () {
     args: ReadonlyArray<string>,
     options: Pick<
       GitVcsDriver.ExecuteGitInput,
-      "env" | "stdin" | "allowNonZeroExit" | "raisesOomScore"
+      "env" | "stdin" | "allowNonZeroExit" | "raisesOomScore" | "timeoutMs"
     > = {},
   ) =>
     driver
@@ -267,6 +267,7 @@ export const make = Effect.gen(function* () {
       readonly config: ReadonlyArray<string>;
       readonly identity: Partial<typeof T3_IDENTITY>;
       readonly leaveOut: ReadonlyArray<string>;
+      readonly excludeEnv?: boolean;
       readonly unchanged?: ReadonlyArray<string>;
     }) {
       const { base, checkout, config, identity, leaveOut, store, unchanged = [] } = input;
@@ -313,6 +314,9 @@ export const make = Effect.gen(function* () {
           ...(sparse ? ["--sparse"] : []),
           "--",
           ":/",
+          ...(input.excludeEnv
+            ? [":(top,glob,exclude,icase)**/.env", ":(top,glob,exclude,icase)**/.env.*"]
+            : []),
           ...[...leaveOut, ...unchanged].map((entry) => `:(top,exclude,literal)${entry}`),
         ],
         { env },
@@ -413,8 +417,38 @@ export const make = Effect.gen(function* () {
     );
   });
 
+  const preparePush = Effect.fn("CheckoutWork.preparePush")(
+    function* (store: string, branch: string | null, start: string, head: string) {
+      const report = `kind=repo\nbranch=${branch ?? ""}\nstart=${start}\nhead=${head}\n`;
+      const blob = (stdin: string) =>
+        read(store, [`--git-dir=${store}`, "hash-object", "-w", "--stdin"], { stdin }).pipe(
+          Effect.map((value) => value.trim()),
+        );
+      const refs = { start, head, report: yield* blob(report), answer: yield* blob("done\n") };
+      yield* execute(store, [`--git-dir=${store}`, "update-ref", "--stdin"], {
+        stdin: Object.entries(refs)
+          .map(([name, id]) => `create refs/t3b/${name} ${id}\n`)
+          .join(""),
+      });
+      // With no --local, repack also copies reachable objects borrowed from the checkout.
+      yield* execute(
+        store,
+        [`--git-dir=${store}`, "-c", "pack.window=0", "-c", "pack.compression=1", "repack", "-ad"],
+        {
+          timeoutMs: 30 * 60_000,
+        },
+      );
+      yield* fs.remove(path.join(store, "objects", "info", "alternates"));
+      yield* fs.remove(path.join(store, "checkout-index"), { force: true });
+      const { stdout } = yield* execute(store, [`--git-dir=${store}`, "count-objects", "-v"]);
+      return Number(/^size-pack: (\d+)$/m.exec(stdout)?.[1]) * 1024;
+    },
+    Effect.catchTags({ PlatformError: ({ message }) => Effect.fail(unreadable(message)) }),
+  );
+
   return {
     execute,
+    preparePush,
     find,
     makeStore,
     read,
