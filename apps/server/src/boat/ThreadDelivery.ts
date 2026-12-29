@@ -14,6 +14,7 @@ import type { ServerConfig, ServerProvider } from "@t3tools/contracts/server";
 import { remapComposerContextAttachments } from "@t3tools/shared/composerContextReferences";
 import { findProviderModel, replaceHiddenModel } from "@t3tools/shared/listedModels";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
+import { scrubFeedbackText } from "@t3tools/shared/telemetryScrub";
 import { resolveNewThreadModelSelection } from "@t3tools/shared/usageLimits";
 import * as Clock from "effect/Clock";
 import * as Duration from "effect/Duration";
@@ -116,8 +117,16 @@ export const resolveOnVm = Effect.fn("ThreadDelivery.resolveOnVm")(function* (
   // One without a sign-in can list no models at all, or those that it always has.
   const agent = provider ?? pick(agents);
   if (agent?.status === "error" || agent?.auth.status === "unauthenticated") {
+    const name = agent.displayName ?? agent.driver;
+    // A signed-out CLI suggests logging in on the VM, but Boat manages that sign-in.
+    const signedOut = agent.auth.status === "unauthenticated";
+    const message = agent.message ?? `${name} reported an error on the cloud VM.`;
     return yield* new ThreadDeliveryError({
-      failure: { reason: "agent-unavailable", agent: agent.displayName ?? agent.driver },
+      failure: {
+        reason: "agent-unavailable",
+        agent: name,
+        ...(!signedOut && { message: scrubFeedbackText(message, [], MAX_MESSAGE_CHARS).text }),
+      },
       instanceId: agent.instanceId,
     });
   }

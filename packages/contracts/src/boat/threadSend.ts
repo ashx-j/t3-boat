@@ -29,7 +29,12 @@ export const BoatThreadSendFailure = readUnknownAs(
      * writes the sign-ins when a VM starts, so only a new VM is sure to have the one that the user
      * renewed since.
      */
-    Schema.Struct({ reason: Schema.Literal("agent-unavailable"), agent: Schema.String }),
+    Schema.Struct({
+      reason: Schema.Literal("agent-unavailable"),
+      agent: Schema.String,
+      /** Absent for a signed-out agent and on older servers. */
+      message: Schema.optionalKey(TrimmedNonEmptyString),
+    }),
     /** The VM does not have the thread and said why, in English. */
     Schema.Struct({ reason: Schema.Literal("refused"), message: Schema.String }),
     Schema.Struct({

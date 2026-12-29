@@ -670,9 +670,10 @@ Proposed:
   accepts any model and swaps a mode that it lacks. A thread never runs with a model that the user did
   not pick. A second account of an agent does not exist on the VM, so the thread uses the VM's instance
   of the same agent.
-- An agent that reports an error or no sign-in on the VM fails the send with that reason and a link to
-  the sign-ins in Boat. A ChatGPT sign-in that Boat can no longer renew shows as Codex with an error and
-  without models. The machine first makes the VM look again for 20 seconds, because Boat writes the
+- A failed provider check alone does not mean the user is signed out. The send keeps the provider's
+  error so the user can see it even after the VM sleeps. When the provider reports no sign-in, the app
+  points to Boat because a login on the VM would not carry over to the next VM.
+  The machine first makes the VM look again for 20 seconds, because Boat writes the
   sign-ins a moment after T3 starts. "Try again" takes a new VM, because Boat promises a new sign-in only
   at the start of a VM. "Edit message" keeps the VM, because it can have another agent that works.
 - The link to a pull request goes to the VM after the launch, as a command with an id of its own. A

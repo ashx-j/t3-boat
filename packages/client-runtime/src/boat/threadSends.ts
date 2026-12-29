@@ -683,8 +683,9 @@ export function threadSendFailureText(
     case "model-unavailable":
       return resolve(msg`${{ model: failure.model }} is not available in Cloud`);
     case "agent-unavailable":
-      return resolve(
-        msg`${{ agent: failure.agent }} cannot run in Cloud. Check its sign-in in Boat.`,
+      return (
+        failure.message ??
+        resolve(msg`${{ agent: failure.agent }} cannot run in Cloud. Check its sign-in in Boat.`)
       );
     case "no-answer":
       return resolve(msg("It may have the message. Another try does not send it twice."));
