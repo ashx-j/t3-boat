@@ -41,7 +41,12 @@ import {
   runTransferTerminal,
   type TransferAction,
 } from "../packages/client-runtime/src/boat/transferTerminal.ts";
-import { transferFixture as fixture } from "../packages/client-runtime/testkit/boatTransfer.ts";
+import {
+  checkTransferTree,
+  prepareTransferFixture,
+  transferFixture as fixture,
+  writeTransferFiles as write,
+} from "../packages/client-runtime/testkit/boatTransfer.ts";
 import { run, ScenarioError } from "./scenarios/shell.ts";
 
 const host = "127.0.0.1";
@@ -193,16 +198,6 @@ export const checkTransfer = Effect.fn("checkBoat.transfer")(function* ({
       ],
       { cwd },
     ).pipe(Effect.map((r) => r.stdout.trim()));
-  const write = Effect.fn("checkBoat.write")(function* (
-    cwd: string,
-    files: Record<string, string>,
-  ) {
-    for (const [file, body] of Object.entries(files)) {
-      const dest = path.join(cwd, file);
-      yield* fs.makeDirectory(path.dirname(dest), { recursive: true });
-      yield* fs.writeFileString(dest, body);
-    }
-  });
   const { client, descriptor } = yield* start(path.resolve(binary), root);
   const random = yield* SecureRandom.SecureRandom;
   const token = yield* random.uuidV4();
@@ -233,15 +228,7 @@ export const checkTransfer = Effect.fn("checkBoat.transfer")(function* ({
   yield* git(vm, "config", "http.receivepack", "true");
   yield* git(root, "init", "-q", "--bare", limit);
   yield* git(root, "init", "-q", "-b", "main", repo);
-  yield* write(repo, fixture.committed);
-  yield* git(repo, "add", ".");
-  yield* git(repo, "commit", "-qm", "start");
-  yield* write(repo, fixture.staged);
-  for (const args of fixture.setup) yield* git(repo, ...args);
-  for (const file of fixture.removed) yield* fs.remove(path.join(repo, file), { recursive: true });
-  yield* write(repo, fixture.changes);
-  yield* git(repo, "add", ".env");
-  yield* git(repo, "update-index", "--chmod=+x", fixture.executable);
+  yield* prepareTransferFixture(git, repo);
   const checkout = () =>
     Effect.all([
       git(repo, "hash-object", ".git/index"),
@@ -270,6 +257,9 @@ export const checkTransfer = Effect.fn("checkBoat.transfer")(function* ({
   yield* check(
     [
       "secret=.env",
+      "secret=sub/.env/f",
+      "secret=sub/.EnV.local.d/kept",
+      ...fixture.submodules.map((name) => "nested=" + name),
       "secret=sub/.env.local",
       "secret=.env.prod",
       "ignored=ignored.log",
@@ -282,20 +272,8 @@ export const checkTransfer = Effect.fn("checkBoat.transfer")(function* ({
   );
   const names = () =>
     git(vm, "-c", "core.quotePath=false", "ls-tree", "-r", "--name-only", "refs/t3b/head");
-  yield* check(
-    (yield* names()) === Object.keys(fixture.expected).sort().join("\n"),
-    "Unexpected file list",
-  );
-  for (const [file, body] of Object.entries(fixture.expected)) {
-    yield* check(
-      (yield* git(vm, "cat-file", "-p", `refs/t3b/head:${file}`)) === body.trim(),
-      `Wrong contents for ${file}`,
-    );
-  }
-  yield* check(
-    (yield* git(vm, "ls-tree", "refs/t3b/head", fixture.executable)).startsWith("100755 "),
-    "Staged executable bit was lost",
-  );
+  const errors = yield* checkTransferTree(git, vm, "refs/t3b/head");
+  yield* check(errors.length === 0, errors.join(", "));
   yield* git(vm, "update-ref", "refs/t3b/result", "refs/t3b/head");
   const branch = "t3code/cloud/check";
   const pushes = receiver.pushes();

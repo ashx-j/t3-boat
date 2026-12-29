@@ -300,6 +300,12 @@ export const make = Effect.gen(function* () {
           yield* fs.utimes(index, seconds, seconds);
         }
       }
+      const restore = [
+        ...(input.excludeEnv
+          ? [".env", ".env.*", ".env/**", ".env.*/**"].map((glob) => `:(top,glob,icase)**/${glob}`)
+          : []),
+        ...unchanged.map((entry) => `:(top,literal)${entry}`),
+      ];
       yield* execute(
         checkout,
         [
@@ -314,29 +320,13 @@ export const make = Effect.gen(function* () {
           ...(sparse ? ["--sparse"] : []),
           "--",
           ":/",
-          ...(input.excludeEnv
-            ? [":(top,glob,exclude,icase)**/.env", ":(top,glob,exclude,icase)**/.env.*"]
-            : []),
-          ...[...leaveOut, ...unchanged].map((entry) => `:(top,exclude,literal)${entry}`),
+          ...restore.map((spec) => spec.replace(":(top,", ":(top,exclude,")),
+          ...leaveOut.map((entry) => `:(top,exclude,literal)${entry}`),
         ],
         { env },
       );
-      if (unchanged.length > 0) {
-        const kept = yield* read(checkout, [
-          "--literal-pathspecs",
-          "ls-tree",
-          "-r",
-          "-z",
-          "--full-tree",
-          base,
-          "--",
-          ...unchanged,
-        ]);
-        const removed = unchanged.map((entry) => `0 ${"0".repeat(base.length)}\t${entry}\0`);
-        yield* execute(checkout, ["update-index", "-z", "--index-info"], {
-          env,
-          stdin: removed.join("") + kept,
-        });
+      if (restore.length > 0) {
+        yield* execute(checkout, [...config, "reset", "--quiet", base, "--", ...restore], { env });
       }
       const tree = (yield* read(checkout, [...config, "write-tree"], { env })).trim();
       if (tree === (yield* read(checkout, ["rev-parse", `${base}^{tree}`])).trim()) return null;

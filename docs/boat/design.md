@@ -428,8 +428,9 @@ Proposed:
   Above that, or without GitHub, it pushes from the send's own repository to the same route.
 - So 2 packers decide what travels. One written list says what they must do, and one set of fixtures tests
   both. Otherwise the same file could travel from one machine and stay on another.
-- Ignored files, `.env` and `.env.*` stay behind. A committed version goes with the history, but even
-  for a tracked file the uncommitted changes stay behind.
+- Git ignores only untracked files. Changes to a tracked file travel even if an ignore rule matches it.
+  Files and folders named `.env` or `.env.*` are an exception at any depth, regardless of case. Only
+  their committed versions travel. Submodule pointers also stay at the base commit's version.
 - The checkout of the chosen branch supplies its index and working files. A branch without a checkout
   sends only its commits. A repository with no commits can send files only with uncommitted work enabled.
 - A plain folder also leaves out `node_modules`, `.ssh`, `.aws`, `.gnupg`, `.kube`, `.docker/config.json`,

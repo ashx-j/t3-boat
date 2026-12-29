@@ -6,6 +6,11 @@ import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 
+import {
+  checkTransferTree,
+  prepareTransferFixture,
+  transferFixture,
+} from "../../../../packages/client-runtime/testkit/boatTransfer.ts";
 import { makeMcpTestBaseLayer } from "../../testkit/McpToolkitSupport.ts";
 import * as ProcessRunner from "../processRunner.ts";
 import { makeCheckouts, PROJECT } from "./checkouts.testkit.ts";
@@ -269,5 +274,20 @@ it.effect("leaves uncommitted env files behind, even staged modifications and de
     assert.equal(yield* fs.readFileString(tree + "/in/.env.local"), "kept");
     assert.isFalse(yield* fs.exists(tree + "/in/.env.dev"));
     assert.isFalse(yield* fs.exists(tree + "/.env.untracked"));
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("packs the same checkout as the official server transfer", () =>
+  Effect.gen(function* () {
+    const { git, mine, pack, gitHub, vm } = yield* makeTravel;
+    yield* git(mine, "rm", "-qr", ".");
+    yield* prepareTransferFixture(git, mine);
+    const packed = yield* pack("main");
+    const { ignoredPaths, submodulePaths } = packed.sent.leftBehind;
+    assert.includeMembers([...ignoredPaths], [".env", "sub/.env/f", "sub/.EnV.local.d/kept"]);
+    assert.includeMembers([...submodulePaths], [...transferFixture.submodules, "child/"]);
+    yield* git(gitHub, "clone", "--quiet", "--bare", gitHub, vm);
+    yield* git(vm, "fetch", "--quiet", packed.bundlePath, ThreadVmLocalWork.BUNDLE_REF);
+    assert.deepStrictEqual(yield* checkTransferTree(git, vm, "FETCH_HEAD"), []);
   }).pipe(Effect.provide(layerTest)),
 );

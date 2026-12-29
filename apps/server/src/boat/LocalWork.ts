@@ -23,7 +23,7 @@ import { BUNDLE_REF, startRef, uncommittedRef, type LocalWorkStart } from "./Thr
 
 /** A VM takes no larger upload over Boat's address. */
 const MAX_BUNDLE_BYTES = PROVIDER_SEND_TURN_MAX_FILE_BYTES;
-const isEnv = (file: string) => /(^|\/)\.env(?:\.[^/]*)?$/i.test(file);
+const isEnv = (file: string) => /(^|\/)\.env(?:\.[^/]*)?(\/|$)/i.test(file);
 
 interface PackedLocalWork {
   readonly sent: BoatLocalWork;
@@ -334,7 +334,6 @@ const make = Effect.gen(function* () {
           ]),
         ],
       },
-      unchanged: status.changed.filter(isEnv),
     };
   });
 
@@ -445,7 +444,7 @@ const make = Effect.gen(function* () {
         // Nobody sees this commit. The VM turns it back into uncommitted changes.
         identity: CheckoutWork.T3_IDENTITY,
         leaveOut: status.nestedRepositories,
-        unchanged: found.unchanged,
+        unchanged: status.submodules,
         excludeEnv: true,
       });
     }

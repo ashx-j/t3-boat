@@ -64,18 +64,18 @@ cat >>"$g/config" <<'CONFIG'
 CONFIG
 borrow() {
   [ "$(git rev-parse --show-object-format)" = sha1 ] || refuse object-format
-  promisor=0
   if git config --get-regexp '^(remote\..*\.promisor|extensions\.partialclone)$' >/dev/null; then
     # Older Git ignores GIT_NO_LAZY_FETCH.
     git --no-lazy-fetch version >/dev/null 2>&1 || refuse partial-clone
-    promisor=1
   fi
   git rev-parse --path-format=absolute --git-path objects >"$g/objects/info/alternates"
 }
+missing='^fatal: (unable to read [0-9a-f]{40}|bad (tree |blob |commit )?object|missing (blob|tree|commit)|did not receive expected object)'
 deadline=0
 again() {
   if [ "$deadline" = 0 ]; then deadline=$(($(date +%s) + 600)); fi
   until "$@" 2>"$tmp/network"; do
+    if grep -Eq "$missing" "$tmp/network"; then return 1; fi
     if grep -Eiq 'remote rejected|unpacker error|exceeds maximum|HTTP 413|error: 413' "$tmp/network"; then return 1; fi
     grep -Eiq 'not found|HTTP (408|429|5..)|error: (408|429|5..)|curl [0-9]|connect|resolve host|timed out|unexpected disconnect|hung up|early EOF' "$tmp/network" || return 1
     [ "$(date +%s)" -lt "$deadline" ] || { echo 'T3B:network!'; exit 1; }
@@ -93,6 +93,7 @@ push() {
     case "$ceiling" in ''|*[!0-9]*) ;; *) max=$ceiling ;; esac
     refuse too-large "bytes=$bytes" "maxBytes=$max"
   fi
+  if grep -Eq "$missing" "$tmp/network"; then refuse missing-object; fi
   refuse rejected
 }
 refuse() {
@@ -133,9 +134,6 @@ if git rev-parse --git-dir >/dev/null 2>&1; then
     start=$(git rev-parse --verify -q HEAD || :)
     [ -n "$start" ] || [ "$files" = 1 ] || refuse no-commit
   fi
-  if [ "$promisor" = 1 ] && [ -n "$start" ]; then
-    vm rev-list --objects --disk-usage "$start" >/dev/null || refuse missing-object
-  fi
 else
   kind=folder
   [ -z "$T3B_BASE" ] || refuse base
@@ -161,18 +159,18 @@ if [ "$files" = 1 ]; then
     if grep -q '^warning: could not open directory' "$tmp/err"; then refuse unreadable; fi
   }
   [ ! -f "$(git rev-parse --git-path MERGE_HEAD)" ] && [ -z "$(source_git ls-files -u)" ] || refuse conflicts
-  inspect status --porcelain=v2 --no-renames -uall --ignored=matching --ignore-submodules=all >"$tmp/changes"
-  sed -E 's/^1 ([^ ]+ ){7}/1 /' "$tmp/changes" >"$tmp/status"
+  inspect status --porcelain=v2 --no-renames -uall --ignored=matching --ignore-submodules=none >"$tmp/changes"
+  sed -E 's/^1 [^ ]+ S[^ ]+ ([^ ]+ ){5}/S /; s/^1 ([^ ]+ ){7}/1 /' "$tmp/changes" >"$tmp/status"
   if grep -q '^.."' "$tmp/status"; then refuse invalid-name; fi
-  source_git ls-files --stage >"$tmp/index-files"
-  awk -F '\t' -v fold="$(git config --type=bool core.ignorecase || :)" '
-    /^160000 / {print "nested=" $2}
-    fold=="true" {k=tolower($2); n[k]++; p[k]=p[k] "case=" $2 "\n"}
-    END {for(k in n) if(n[k]>1) printf "%s",p[k]}' "$tmp/index-files" >"$tmp/stayed"
+  if [ "$(git config --type=bool core.ignorecase || :)" = true ]; then
+    source_git ls-files >"$tmp/index-files"
+    awk '{k=tolower($0); n[k]++; p[k]=p[k] "case=" $0 "\n"}
+      END {for(k in n) if(n[k]>1) printf "%s",p[k]}' "$tmp/index-files" >"$tmp/stayed"
+  fi
   awk -v kind="$kind" -v report="$tmp/stayed" '
     {file=substr($0,3); p=tolower(file)}
     /^! / {print "ignored=" file >>report; next}
-    /\/$/ {print "nested=" file >>report; next}
+    /^S / || /\/$/ {print "nested=" file >>report; next}
     p ~ /(^|\/)\.env(\.[^/]*)?(\/|$)/ ||
     kind=="folder" && p ~ /(^|\/)(node_modules|\.ssh|\.aws|\.gnupg|\.kube|\.docker\/config\.json|\.npmrc|\.netrc|_netrc|\.git-credentials|[^/]*\.(pem|key|p12|pfx)|id_(rsa|dsa|ecdsa|ed25519|ed448|xmss)[^/]*)(\/|$)/ {print "secret=" file >>report; next}
     {print file}
@@ -193,10 +191,13 @@ if [ "$files" = 1 ]; then
   if [ "$kind" = folder ]; then
     inspect update-index --add --stdin <"$tmp/paths"
   else
-    set -- ':(top,glob,icase)**/.env' ':(top,glob,icase)**/.env.*'
+    {
+      printf ':(top,glob,icase)**/%s\n' '.env' '.env.*' '.env/**' '.env.*/**'
+      sed -n 's/^S /:(top,literal)/p' "$tmp/status"
+    } >"$tmp/restore"
     {
       echo :/
-      printf '%s\n' "$@" | sed 's/top/top,exclude/'
+      sed -n 's/^:(top,glob/:(top,exclude,glob/p' "$tmp/restore"
       sed -nE 's/^(nested|case)=/:(top,exclude,literal)/p' "$tmp/stayed"
     } >"$tmp/spec"
     sparse=
@@ -204,7 +205,7 @@ if [ "$files" = 1 ]; then
     inspect add --all $sparse --pathspec-from-file="$tmp/spec"
     base=$start
     [ -n "$base" ] || base=$(source_git mktree </dev/null)
-    source_git reset -q "$base" -- "$@"
+    source_git reset -q "$base" --pathspec-from-file="$tmp/restore"
   fi
   tree=$(source_git write-tree)
   if [ -z "$start" ]; then

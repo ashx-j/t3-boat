@@ -367,9 +367,9 @@ a started thread" and "Results". It comes in 3 parts, and each one is useful wit
       terminal belong in `packages/client-runtime/src/boat/`. The app says when a machine no longer lets it
       run the script. One list and one set of fixtures cover the script and `LocalWork.ts`. For `.env` and
       `.env.*` both leave behind untracked files and uncommitted changes to tracked ones.
-  - [x] Send and take through the hidden terminal. Count a folder and test the rules with
-        `packages/client-runtime/testkit/boatTransfer.ts`.
-  - [ ] Connect the composer and run the same fixtures against `LocalWork.ts`.
+  - [x] Send and take through the hidden terminal. Count a folder and test both the script and
+        `LocalWork.ts` with `packages/client-runtime/testkit/boatTransfer.ts`.
+  - [ ] Connect the composer.
 
 - [x] **6.11 `LocalWork` above 50 MiB.** In `CheckoutWork.ts` and `LocalWork.ts`, check free disk space
       in place of the fixed 500 MiB limit. Before accepting a send the starter saves the repository for
