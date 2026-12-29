@@ -98,49 +98,52 @@ const hidden = ["refs", "!refs/t3b"];
 const locks = Semaphore.makeUnsafe(1);
 
 // A local mirror keeps hard links to the objects even if the project repacks or prunes during a push.
-const borrowClone = Effect.fn("boatTransfer.borrowClone")(function* (staging: string) {
-  const fs = yield* FileSystem.FileSystem;
-  const path = yield* Path.Path;
-  const { stateDir } = yield* ServerConfig.ServerConfig;
-  const record = yield* fs
-    .readFileString(path.join(stateDir, THREAD_VM_RECORD_FILE))
-    .pipe(Effect.flatMap(decodeThreadVmRecord));
-  if (record.phase !== "ready" || record.source === "empty" || !record.workspacePath) return;
-  const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
-  const { PATH } = yield* HostProcess.Environment;
-  const code = yield* spawner.exitCode(
-    ChildProcess.make(
-      "sh",
-      [
-        "-ec",
-        `
+const borrowClone = Effect.fn("boatTransfer.borrowClone")(
+  function* (staging: string) {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const { stateDir } = yield* ServerConfig.ServerConfig;
+    const record = yield* fs
+      .readFileString(path.join(stateDir, THREAD_VM_RECORD_FILE))
+      .pipe(Effect.flatMap(decodeThreadVmRecord));
+    if (record.phase !== "ready" || record.source === "empty" || !record.workspacePath) return;
+    const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+    const { PATH } = yield* HostProcess.Environment;
+    const code = yield* spawner.exitCode(
+      ChildProcess.make(
+        "sh",
+        [
+          "-ec",
+          `
 dir=$(git -C "$1" rev-parse --absolute-git-dir)
 git clone --quiet --mirror --local --template= -- "$dir" borrowed.git
 git --git-dir=borrowed.git fsck --connectivity-only --no-dangling
 mkdir -p objects/info
 echo ../borrowed.git/objects > objects/info/alternates
 `,
-        "borrow-clone",
-        record.workspacePath,
-      ],
-      {
-        cwd: staging,
-        extendEnv: false,
-        env: {
-          ...(PATH && { PATH }),
-          GIT_CONFIG_GLOBAL: "/dev/null",
-          GIT_CONFIG_NOSYSTEM: "1",
-          GIT_ALLOW_PROTOCOL: "file",
+          "borrow-clone",
+          record.workspacePath,
+        ],
+        {
+          cwd: staging,
+          extendEnv: false,
+          env: {
+            ...(PATH && { PATH }),
+            GIT_CONFIG_GLOBAL: "/dev/null",
+            GIT_CONFIG_NOSYSTEM: "1",
+            GIT_ALLOW_PROTOCOL: "file",
+          },
+          stdin: "ignore",
+          stdout: "ignore",
+          stderr: "ignore",
         },
-        stdin: "ignore",
-        stdout: "ignore",
-        stderr: "ignore",
-      },
-    ),
-  );
-  if (code !== 0)
-    yield* fs.remove(path.join(staging, "borrowed.git"), { recursive: true, force: true });
-}, Effect.ignore);
+      ),
+    );
+    if (code !== 0)
+      yield* fs.remove(path.join(staging, "borrowed.git"), { recursive: true, force: true });
+  },
+  Effect.ignore({ log: true }),
+);
 
 const openRepository = Effect.fn("boatTransfer.openRepository")(function* (
   repository: string,
