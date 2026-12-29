@@ -1,7 +1,11 @@
 import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { BoatThreadCopy } from "@t3tools/contracts/boat/threadCopy";
 import type { BoatThreadPresence } from "@t3tools/contracts/boat/threadDelete";
-import { type BoatThreadSend, BoatThreadSendError } from "@t3tools/contracts/boat/threadSend";
+import {
+  BoatRetrySendInput,
+  type BoatThreadSend,
+  BoatThreadSendError,
+} from "@t3tools/contracts/boat/threadSend";
 import type {
   OrchestrationV2ArchivedShellSnapshot,
   OrchestrationV2ShellSnapshot,
@@ -12,6 +16,7 @@ import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
 import * as AtomRegistry from "effect/reactivity/AtomRegistry";
@@ -439,6 +444,13 @@ describe("a finished thread with a copy", () => {
     set(atoms.listAtom, listOf(row, { ...row, id: ThreadId.make("fork") }));
     expect(threads()).toMatchObject([{ id: "fork" }]);
   });
+});
+
+const decodeRetry = Schema.decodeSync(BoatRetrySendInput);
+
+it("lets an older app try again, which names only the VM", () => {
+  const request = { environmentId: vmId };
+  expect(decodeRetry(request)).toEqual(request);
 });
 
 it("starts the script when a repeated retry finds the same thread already moved", async () => {

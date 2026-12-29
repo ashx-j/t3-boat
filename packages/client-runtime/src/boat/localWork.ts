@@ -6,7 +6,7 @@ import {
 import type { RepositoryIdentity } from "@t3tools/contracts/environment";
 import type {
   VcsListRefsResult,
-  VcsRefreshStatusResponse,
+  VcsRefreshStatusResult,
   VcsStatusResult,
 } from "@t3tools/contracts/git";
 import type { BoatThreadSendError } from "@t3tools/contracts/boat/threadSend";
@@ -25,22 +25,10 @@ export const githubRemote = (identity: RepositoryIdentity | null | undefined) =>
 export const projectBase = (base: string | null, remote: string) =>
   base?.startsWith(remote + "/") ? base.slice(remote.length + 1) : base;
 
-export function freshProjectStatus(
-  before: VcsRefreshStatusResponse,
-  after: VcsRefreshStatusResponse,
-) {
-  if (
-    "omitted" in after ||
-    "omitted" in before ||
-    !after.headSha ||
-    after.headSha !== before.headSha ||
-    before.refName !== after.refName ||
-    (before.refsDigest !== undefined &&
-      after.refsDigest !== undefined &&
-      before.refsDigest !== after.refsDigest)
-  )
-    return null;
-  return after;
+/** Names what is checked out. Before 0.1.17 a server only tells whether any ref has moved, or nothing. */
+export function commitOf({ headSha, refName, refsDigest }: VcsRefreshStatusResult) {
+  const commit = headSha ?? refsDigest;
+  return commit && refName ? `${refName} ${commit}` : null;
 }
 
 export function projectLocalWork(

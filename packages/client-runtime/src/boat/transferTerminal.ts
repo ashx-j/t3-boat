@@ -25,6 +25,7 @@ export type TransferAction =
       readonly base: string | null;
       readonly remoteName?: string;
       readonly includeUncommitted: boolean;
+      readonly canUseGitHub?: boolean;
     })
   | (TransferRemote & { readonly mode: "branch" | "folder"; readonly name: string });
 
@@ -61,6 +62,7 @@ export function transferEnvironment(action: TransferAction, windows: boolean) {
     T3B_ACTION: action.mode === "send" || action.mode === "count" ? sendScript : takeScript,
     T3B_MODE: action.mode,
     T3B_FILES: action.mode === "send" && !action.includeUncommitted ? "0" : "1",
+    T3B_GITHUB: action.mode === "send" && action.canUseGitHub ? "1" : "0",
     T3B_REMOTE: action.mode === "send" ? (action.remoteName ?? "origin") : "origin",
     T3B_BASE: action.mode === "send" ? (action.base ?? "") : "",
     T3B_NAME: "name" in action ? action.name : "",

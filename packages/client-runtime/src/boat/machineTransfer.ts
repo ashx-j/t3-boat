@@ -11,11 +11,12 @@ import type {
 import { BOAT_WS_METHODS } from "@t3tools/contracts/boat/rpc";
 import * as Effect from "effect/Effect";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { VcsStatusResult } from "@t3tools/contracts/git";
 import { WS_METHODS } from "@t3tools/contracts/rpc";
 
 import { request, subscribe } from "../rpc/client.ts";
 import { runEnvironmentCommand, runEnvironmentRpcCommand } from "../state/runtime.ts";
-import { freshProjectStatus, githubRemote, projectBase, projectLocalWork } from "./localWork.ts";
+import { commitOf, githubRemote, projectBase, projectLocalWork } from "./localWork.ts";
 import { type MachineTransfer, runTransferTerminal } from "./transferTerminal.ts";
 
 /** @public */
@@ -68,34 +69,64 @@ export function projectMachine(
   };
 }
 
-export const refreshProjectWork = Effect.fn("Boat.refreshProjectWork")(
-  function* (input: {
-    readonly source: EnvironmentId;
-    readonly cwd: string;
-    readonly base: string | null;
-    readonly remote: string;
-  }) {
-    const { source, cwd, base, remote } = input;
-    const query = projectBase(base, remote);
-    const [before, refs] = yield* Effect.all(
-      [
-        runEnvironmentRpcCommand(source, WS_METHODS.vcsRefreshStatus, { cwd, localOnly: true }),
-        runEnvironmentRpcCommand(source, WS_METHODS.vcsListRefs, {
-          cwd,
-          refresh: true,
-          includeMatchingRemoteRefs: true,
-          ...(query && { query }),
-        }),
-      ],
-      { concurrency: "unbounded" },
-    );
-    // Only a full refresh recomputes divergence. The live stream can still have the previous head's counts.
-    const status = yield* runEnvironmentRpcCommand(source, WS_METHODS.vcsRefreshStatus, { cwd });
-    return projectLocalWork(freshProjectStatus(before, status), base, cwd, refs, remote);
-  },
-  Effect.timeout("2500 millis"),
-  Effect.orElseSucceed(() => null),
-);
+/** By checkout, how many commits the last full status counted, and for what. */
+const counts = new Map<
+  string,
+  { readonly of: string; readonly count: Pick<VcsStatusResult, "hasUpstream" | "aheadCount"> }
+>();
+
+const readProjectWork = Effect.fn("Boat.readProjectWork")(function* (input: {
+  readonly source: EnvironmentId;
+  readonly cwd: string;
+  readonly base: string | null;
+  readonly remote: string;
+}) {
+  const { source, cwd, base, remote } = input;
+  const query = projectBase(base, remote);
+  const [local, refs] = yield* Effect.all(
+    [
+      runEnvironmentRpcCommand(source, WS_METHODS.vcsRefreshStatus, { cwd, localOnly: true }),
+      runEnvironmentRpcCommand(source, WS_METHODS.vcsListRefs, {
+        cwd,
+        refresh: true,
+        includeMatchingRemoteRefs: true,
+        ...(query && { query }),
+      }),
+    ],
+    { concurrency: "unbounded" },
+  );
+  if ("omitted" in local) return null;
+  const branch = query ?? local.refName;
+  const upstream = `refs/remotes/${remote}/${branch}`;
+  const isCounted = refs.refs.some(
+    (ref) => ref.name === branch && !ref.isRemote && ref.current && ref.upstreamRef === upstream,
+  );
+  if (!isCounted) return projectLocalWork(local, base, cwd, refs, remote);
+  const commit = commitOf(local);
+  if (!commit) return null;
+  const checkout = `${source} ${cwd}`;
+  const of = `${commit} ${upstream}`;
+  const known = counts.get(checkout);
+  if (known?.of === of)
+    return projectLocalWork({ ...local, ...known.count }, base, cwd, refs, remote);
+  // Only this one counts again. The live and the quick status can have the count of an older commit.
+  const full = yield* runEnvironmentRpcCommand(source, WS_METHODS.vcsRefreshStatus, { cwd });
+  if ("omitted" in full || commitOf(full) !== commit) return null;
+  const count = { hasUpstream: full.hasUpstream, aheadCount: full.aheadCount };
+  counts.set(checkout, { of, count });
+  return projectLocalWork({ ...local, ...count }, base, cwd, refs, remote);
+});
+
+/** For the send. Null when it cannot tell in time what GitHub lacks. */
+export const refreshProjectWork = (input: Parameters<typeof readProjectWork>[0]) =>
+  readProjectWork(input).pipe(
+    Effect.timeout("2500 millis"),
+    Effect.orElseSucceed(() => null),
+  );
+
+/** While the user writes, so that a slow fetch is over by the time of the send. */
+export const prepareProjectWork = (input: Parameters<typeof readProjectWork>[0]) =>
+  readProjectWork(input).pipe(Effect.timeout("1 minute"), Effect.ignore);
 
 export const sendProjectFiles = Effect.fn("Boat.sendProjectFiles")(function* (input: {
   readonly starter: EnvironmentId;
@@ -113,9 +144,10 @@ export const sendProjectFiles = Effect.fn("Boat.sendProjectFiles")(function* (in
     ...(input.recoverTryId && { recoverTryId: input.recoverTryId }),
   });
   if (!ticket) return;
-  const { tryId, url, token, baseRef, includeUncommitted } = ticket;
+  const { tryId, claimId, url, token, baseRef, includeUncommitted, canUseGitHub } = ticket;
+  if (!claimId) return;
   const fail = (problem: string) =>
-    runEnvironmentRpcCommand(starter, BOAT_WS_METHODS.failTransfer, { threadId, tryId, problem });
+    runEnvironmentRpcCommand(starter, BOAT_WS_METHODS.failTransfer, { threadId, claimId, problem });
   if (typeof machine === "string") return yield* fail(machine);
   const started = runEnvironmentRpcCommand(starter, BOAT_WS_METHODS.readTransfer, {
     threadId,
@@ -137,6 +169,7 @@ export const sendProjectFiles = Effect.fn("Boat.sendProjectFiles")(function* (in
         base: baseRef ?? null,
         remoteName: machine.remoteName,
         includeUncommitted: includeUncommitted === true,
+        ...(canUseGitHub && { canUseGitHub }),
       },
     },
     started.pipe(Effect.provideContext(context), Effect.timeout("5 seconds"), Effect.ignore),

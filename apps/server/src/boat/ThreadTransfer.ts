@@ -28,6 +28,9 @@ export const failure = (transferProblem: string, bytes?: number, maxBytes?: numb
     },
   });
 
+const NAMED =
+  "/^stayed=/p; /^branch=/p; /^ignored=/p; /^secret=/p; /^nested=/p; /^case=/p; /^lfs=/p";
+
 function check(id: string, hash?: string, retire = false) {
   if (!TransferIdPattern.test(id)) throw new Error("Invalid transfer id");
   return `set -eu
@@ -44,12 +47,12 @@ if test -f "$GIT_DIR/refs/t3b/report"; then
   git rev-parse --verify "refs/t3b/start^{commit}" 2>/dev/null || echo missing
   git rev-parse --verify "refs/t3b/head^{commit}" 2>/dev/null || echo missing
   git rev-parse --verify "refs/t3b/head^" 2>/dev/null || echo none
-  { git cat-file blob refs/t3b/report | head -c 8192; printf '\\n'; } | sed -n '$d; /^stayed=/p; /^branch=/p; /^start=/p; /^head=/p; /^commits=/p; /^changes=/p; /^ignored=/p; /^secret=/p; /^nested=/p; /^case=/p; /^lfs=/p'
+  { git cat-file blob refs/t3b/report | head -c 8192; printf '\\n'; } | sed -n '$d; /^start=/p; /^head=/p; /^commits=/p; /^changes=/p; ${NAMED}'
   git cat-file blob refs/t3b/answer | head -c 1024 | sed -n '/^done$/p'
   exit
 fi
 if test -f "$GIT_DIR/refs/t3b/answer"; then
-  git cat-file blob refs/t3b/answer | head -c 1024 | sed -n '/^refused=/p; /^bytes=/p; /^maxBytes=/p'
+  { git cat-file blob refs/t3b/answer | head -c 8192; printf '\\n'; } | sed -n '$d; /^nothing$/p; /^refused=/p; /^bytes=/p; /^maxBytes=/p; ${NAMED}'
 fi
 ${
   retire
@@ -112,6 +115,9 @@ function parse(stdout: string) {
   const start = lines[at + 1];
   const head = lines[at + 2];
   const branch = field("branch") || null;
+  const validBranch =
+    !branch || (branch.length <= 1024 && !branch.startsWith("-") && !/[\x00-\x1f]/.test(branch));
+  const nothing = at === -1 && lines.includes("nothing");
   const valid =
     at !== -1 &&
     start &&
@@ -122,14 +128,19 @@ function parse(stdout: string) {
     head === field("head") &&
     (start === head || lines[at + 3] === start) &&
     lines.includes("done") &&
-    (!branch || (branch.length <= 1024 && !branch.startsWith("-") && !/[\x00-\x1f]/.test(branch)));
+    validBranch;
   return {
     bytes: number("bytesReceived") ?? 0,
     limit: number("limit"),
     closed: lines.includes("closed"),
-    problem: field("refused") ?? (at !== -1 && !valid ? "invalid-report" : undefined),
+    problem:
+      field("refused") ??
+      ((at !== -1 && !valid) || (nothing && !(branch && validBranch))
+        ? "invalid-report"
+        : undefined),
     needed: number("bytes"),
     maxBytes: number("maxBytes"),
+    onGitHub: nothing && branch ? { branch, work } : null,
     arrived: valid ? { start, head, branch, work } : null,
   };
 }
@@ -234,7 +245,7 @@ export const receive = Effect.fn("ThreadTransfer.receive")(function* (input: {
     if (status.arrived) {
       const expected = local?.head ?? (previous && input.pinnedHead);
       if (expected && status.arrived.head !== expected) return yield* failure("invalid-report");
-      return { ...status.arrived, tryId, bytes: status.bytes };
+      return { ...status.arrived, onGitHub: false as const, tryId, bytes: status.bytes };
     }
     if (previous) {
       if (input.fixed) return yield* failure("snapshot-lost");
@@ -242,6 +253,10 @@ export const receive = Effect.fn("ThreadTransfer.receive")(function* (input: {
       continue;
     }
     if (status.problem) return yield* failure(status.problem, status.needed, status.maxBytes);
+    if (status.onGitHub) {
+      if (!ticket.canUseGitHub) return yield* failure("invalid-report");
+      return { ...status.onGitHub, onGitHub: true as const };
+    }
     if (status.bytes !== bytes) lastActivity = now;
     if (now - lastActivity >= TRANSFER_IDLE_MS) return yield* failure("timeout");
     if (status.closed) {

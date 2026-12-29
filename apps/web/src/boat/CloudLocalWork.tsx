@@ -19,6 +19,7 @@ import {
   uncommittedFiles,
   withoutChangesText,
 } from "@t3tools/client-runtime/boat/local-work";
+import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import { AuthFilesystemReadScope } from "@t3tools/contracts/auth";
 import { type BoatLocalWork, isLikelySecret } from "@t3tools/contracts/boat/localWork";
 import type { ScopedProjectRef } from "@t3tools/contracts/environment";
@@ -36,7 +37,8 @@ import { Switch } from "../components/ui/switch";
 import { type DraftId, type DraftSessionState, useComposerDraftStore } from "../composerDraftStore";
 import { subscribeDocumentReturn } from "../lib/documentActivity";
 import { cn } from "../lib/utils";
-import { servesBoat } from "../state/boat";
+import { appAtomRegistry } from "../rpc/atomRegistry";
+import { boatEnvironment, servesBoat } from "../state/boat";
 import { useProject } from "../state/entities";
 import { useEnvironmentConnectedWithConfig, useEnvironmentLabel } from "../state/environments";
 import { useEnvironmentQuery, useEnvironmentQueryRefresh } from "../state/query";
@@ -429,6 +431,18 @@ function LocalWorkControl({
   });
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the user changes files in other apps, and no event tells about it
   useEffect(() => subscribeDocumentReturn(readOnReturn), []);
+
+  const headSha = status.data === null ? null : status.data.headSha;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- counting unpushed commits can wait for a fetch on the project's machine, which has to be over before the send
+  useEffect(() => {
+    if (!remote || !isConnected || !cwd || isDenied || headSha === null) return;
+    void runAtomCommand(
+      appAtomRegistry,
+      boatEnvironment.prepareProjectWork,
+      { source: hostId, cwd, base: baseRef, remote: remoteName },
+      { reportFailure: false, reportDefect: false },
+    );
+  }, [remote, isConnected, cwd, isDenied, hostId, baseRef, remoteName, headSha]);
 
   const failure = !isConnected
     ? remote

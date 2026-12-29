@@ -58,6 +58,10 @@ export const BoatReadTransferResult = Schema.NullOr(
     tryId: Schema.String,
     baseRef: Schema.optionalKey(Schema.String),
     includeUncommitted: Schema.optionalKey(Schema.Boolean),
+    /** The sender may answer that GitHub has everything, and the thread then starts from there. */
+    canUseGitHub: Schema.optionalKey(Schema.Boolean),
+    /** Only for the window that claimed the try. Its failure report needs it. */
+    claimId: Schema.optionalKey(Schema.String),
     ready: Schema.Boolean,
     maxBytes: Schema.NullOr(NonNegativeInt),
   }),
@@ -182,7 +186,7 @@ export type BoatSendThreadInput = typeof BoatSendThreadInput.Type;
 
 export const BoatFailTransferInput = Schema.Struct({
   threadId: ThreadId,
-  tryId: Schema.String,
+  claimId: Schema.String,
   problem: Schema.String.check(Schema.isPattern(/^[a-z-]{1,48}$/)),
 });
 export type BoatFailTransferInput = typeof BoatFailTransferInput.Type;
@@ -192,7 +196,8 @@ export type BoatFailTransferInput = typeof BoatFailTransferInput.Type;
  * VM wrote since Boat's last snapshot.
  */
 export const BoatRetrySendInput = Schema.Struct({
-  threadId: ThreadId,
+  /** Older apps leave it out. The VM's send that is not taken back is meant then. */
+  threadId: Schema.optionalKey(ThreadId),
   previousTryId: Schema.optionalKey(Schema.String),
   environmentId: EnvironmentId,
   /**

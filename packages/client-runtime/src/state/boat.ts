@@ -16,7 +16,11 @@ import * as Stream from "effect/Stream";
 import type * as Atom from "effect/reactivity/Atom";
 import { mSource, msg, type M } from "gt-i18n";
 
-import { sendProjectFiles, refreshProjectWork } from "../boat/machineTransfer.ts";
+import {
+  prepareProjectWork,
+  refreshProjectWork,
+  sendProjectFiles,
+} from "../boat/machineTransfer.ts";
 import type { EnvironmentSessions } from "./environmentSessions.ts";
 import type { EnvironmentRegistry } from "../connection/registry.ts";
 import { type Marked, withI18nMessage } from "../errors/translatable.ts";
@@ -117,6 +121,10 @@ export function createBoatEnvironmentAtoms<R, E>(
     refreshProjectWork: createRuntimeCommand(runtime, {
       label: "environment-data:boat:refresh-project-work",
       execute: refreshProjectWork,
+    }),
+    prepareProjectWork: createRuntimeCommand(runtime, {
+      label: "environment-data:boat:prepare-project-work",
+      execute: prepareProjectWork,
     }),
     sendProjectFiles: createRuntimeCommand(runtime, {
       label: "environment-data:boat:send-project-files",

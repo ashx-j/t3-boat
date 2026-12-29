@@ -6,10 +6,21 @@ import {
   ThreadId,
 } from "@t3tools/contracts/baseSchemas";
 import type { BoatLocalWork } from "@t3tools/contracts/boat/localWork";
-import { projectLocalWork, freshProjectStatus, takesLikelySecret } from "./localWork.ts";
+import { WS_METHODS } from "@t3tools/contracts/rpc";
+import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
+import * as Option from "effect/Option";
+import * as SubscriptionRef from "effect/SubscriptionRef";
+import * as TestClock from "effect/testing/TestClock";
+import { describe, expect, it } from "@effect/vitest";
+import { PrimaryConnectionTarget } from "../connection/model.ts";
+import * as EnvironmentRegistry from "../connection/registry.ts";
+import * as EnvironmentSupervisor from "../connection/supervisor.ts";
+import * as EnvironmentSessions from "../state/environmentSessions.ts";
+import { projectLocalWork, takesLikelySecret } from "./localWork.ts";
+import { prepareProjectWork, refreshProjectWork } from "./machineTransfer.ts";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { v2Project } from "../state/orchestrationV2TestFixtures.ts";
-import { describe, expect, it } from "vite-plus/test";
 import { cloudConversationMessages } from "./threadMove.ts";
 
 import {
@@ -213,9 +224,6 @@ describe("the local work of a cloud draft", () => {
       hasWorkingTreeChanges: false,
       workingTree: { ...status.workingTree, files: [] },
     };
-    expect(freshProjectStatus({ ...clean, headSha: "previous" }, clean)).toBeNull();
-    expect(freshProjectStatus(clean, { omitted: true })).toBeNull();
-    expect(freshProjectStatus(clean, clean)).toBe(clean);
     const backup = { ...refs, refs: [{ ...main, upstreamRef: "refs/remotes/backup/main" }] };
     expect(projectLocalWork(clean, null, "/app", backup, "origin")?.githubBranch).toBeNull();
     expect(projectLocalWork(clean, null, "/app", backup, "backup")?.githubBranch).toBe("main");
@@ -250,6 +258,90 @@ describe("the local work of a cloud draft", () => {
     });
     expect(detached && takesLikelySecret(detached, "all")).toBe(true);
   });
+
+  it.effect.each(["headSha", "refsDigest", null] as const)(
+    "counts unpushed commits only for what is checked out, told by %s, and never waits for a fetch",
+    (told) =>
+      Effect.gen(function* () {
+        const source = EnvironmentId.make(`told-by-${told}`);
+        const input = { source, cwd: "/app", base: "main", remote: "origin" };
+        let at = "a";
+        let files: string[] = [];
+        let count: Effect.Effect<number> = Effect.succeed(0);
+        const status = (aheadCount: number) => ({
+          isRepo: true,
+          refName: "main",
+          ...(told && { [told]: at }),
+          hasUpstream: true,
+          aheadCount,
+          hasWorkingTreeChanges: files.length > 0,
+          workingTree: { files: files.map((path) => ({ path, insertions: 1, deletions: 0 })) },
+        });
+        const main = { name: "main", current: true, upstreamRef: "refs/remotes/origin/main" };
+        const client = {
+          [WS_METHODS.vcsListRefs]: () => Effect.succeed({ refs: [main], nextCursor: null }),
+          [WS_METHODS.vcsRefreshStatus]: ({ localOnly }: { localOnly?: boolean }) =>
+            // The quick one repeats the last count, whatever is checked out by now.
+            localOnly ? Effect.sync(() => status(0)) : Effect.map(count, status),
+        };
+        const supervisor = {
+          target: new PrimaryConnectionTarget({
+            environmentId: source,
+            label: "laptop",
+            httpBaseUrl: "https://laptop.test",
+            wsBaseUrl: "wss://laptop.test",
+          }),
+          session: yield* SubscriptionRef.make(Option.some({ client })),
+        } as unknown as EnvironmentSupervisor.EnvironmentSupervisor["Service"];
+        const registry = {
+          run: (_id, effect) =>
+            Effect.provideService(effect, EnvironmentSupervisor.EnvironmentSupervisor, supervisor),
+        } as Partial<EnvironmentRegistry.EnvironmentRegistry["Service"]>;
+        const provide = <A, E>(
+          effect: Effect.Effect<
+            A,
+            E,
+            EnvironmentRegistry.EnvironmentRegistry | EnvironmentSessions.EnvironmentSessions
+          >,
+        ) =>
+          effect.pipe(
+            Effect.provideService(
+              EnvironmentRegistry.EnvironmentRegistry,
+              registry as EnvironmentRegistry.EnvironmentRegistry["Service"],
+            ),
+            Effect.provideService(EnvironmentSessions.EnvironmentSessions, {
+              authorize: () => Effect.void,
+            } as unknown as EnvironmentSessions.EnvironmentSessions["Service"]),
+          );
+        const read = Effect.gen(function* () {
+          const reading = yield* provide(refreshProjectWork(input)).pipe(Effect.forkChild);
+          yield* TestClock.adjust("3 seconds");
+          return yield* Fiber.join(reading);
+        });
+
+        count = Effect.as(Effect.sleep("5 seconds"), 0);
+        expect(yield* read).toBeNull();
+        const preparing = yield* provide(prepareProjectWork(input)).pipe(Effect.forkChild);
+        yield* TestClock.adjust("5 seconds");
+        yield* Fiber.join(preparing);
+        count = Effect.never;
+        files = ["edited"];
+        const known = { commits: 0, changedFiles: 1, githubBranch: "main" };
+        if (told) expect(yield* read).toMatchObject(known);
+        else expect(yield* read).toBeNull();
+
+        at = "b";
+        expect(yield* read).toBeNull();
+        count = Effect.succeed(1);
+        if (told) expect(yield* read).toMatchObject({ ...known, commits: 1 });
+        count = Effect.sync(() => {
+          at = "d";
+          return 0;
+        });
+        at = "c";
+        expect(yield* read).toBeNull();
+      }),
+  );
 
   it("sends local work from the project machine only when GitHub may lack something", () => {
     const project = describeCloudProject({
