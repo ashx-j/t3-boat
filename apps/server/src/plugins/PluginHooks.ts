@@ -98,7 +98,7 @@ type TextGenerator = (input: Schema.JsonObject) => Effect.Effect<unknown>;
 
 type SkillFolder = { readonly plugin: string; readonly skills: string };
 
-interface PluginSkill {
+export interface PluginSkill {
   readonly pluginId: PluginId;
   readonly pluginName: string;
   readonly folder: string;

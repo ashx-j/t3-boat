@@ -113,6 +113,15 @@ function parseSkillFrontmatter(
   };
 }
 
+// Skill discovery already traces the scan, so avoid a span per file.
+export const parseClaudeSkillFrontmatter = Effect.fnUntraced(function* (
+  contents: string,
+): Effect.fn.Return<SkillFrontmatter> {
+  const match = FRONTMATTER_PATTERN.exec(contents);
+  if (!match) return { kind: "missing" };
+  return parseSkillFrontmatter(match[1] ?? "", (yield* Effect.promise(() => import("yaml"))).parse);
+});
+
 // A caller-supplied environment is a plain object, without Windows' case-insensitive keys.
 function windowsEnvironmentValue(environment: NodeJS.ProcessEnv, name: string) {
   const key = name.toLowerCase();
@@ -1167,13 +1176,7 @@ export const discoverClaudeSkills = Effect.fn("discoverClaudeSkills")(function* 
         continue;
       }
 
-      const frontmatterMatch = FRONTMATTER_PATTERN.exec(contents);
-      const frontmatter: SkillFrontmatter = frontmatterMatch
-        ? parseSkillFrontmatter(
-            frontmatterMatch[1] ?? "",
-            (yield* Effect.promise(() => import("yaml"))).parse,
-          )
-        : { kind: "missing" };
+      const frontmatter = yield* parseClaudeSkillFrontmatter(contents);
       if (frontmatter.kind === "malformed") {
         continue;
       }
