@@ -116,6 +116,7 @@ const start = Effect.fn("checkBoat.start")(function* (exe: string, root: string)
   Object.assign(env, {
     HOME: root,
     USERPROFILE: root,
+    GIT_CONFIG_NOSYSTEM: "1",
     T3CODE_TELEMETRY_ENABLED: "false",
     T3CODE_AUTO_BOOTSTRAP_PROJECT_FROM_CWD: "0",
   });
@@ -235,11 +236,12 @@ export const checkTransfer = Effect.fn("checkBoat.transfer")(function* ({
   yield* write(repo, fixture.committed);
   yield* git(repo, "add", ".");
   yield* git(repo, "commit", "-qm", "start");
+  yield* write(repo, fixture.staged);
+  for (const args of fixture.setup) yield* git(repo, ...args);
+  for (const file of fixture.removed) yield* fs.remove(path.join(repo, file), { recursive: true });
   yield* write(repo, fixture.changes);
   yield* git(repo, "add", ".env");
-  yield* fs.remove(path.join(repo, fixture.removed));
-  yield* git(repo, "init", "-q", fixture.nested);
-  yield* write(repo, { [fixture.nested + "/inside"]: "nested" });
+  yield* git(repo, "update-index", "--chmod=+x", fixture.executable);
   const checkout = () =>
     Effect.all([
       git(repo, "hash-object", ".git/index"),
@@ -271,8 +273,10 @@ export const checkTransfer = Effect.fn("checkBoat.transfer")(function* ({
       "secret=sub/.env.local",
       "secret=.env.prod",
       "ignored=ignored.log",
+      "ignored=settings",
       "lfs=data.large",
-      `nested=${fixture.nested}/`,
+      "nested=child/",
+      "branch=main",
     ].every((line) => report.includes(line)),
     "The report did not name the files left behind",
   );
@@ -288,6 +292,10 @@ export const checkTransfer = Effect.fn("checkBoat.transfer")(function* ({
       `Wrong contents for ${file}`,
     );
   }
+  yield* check(
+    (yield* git(vm, "ls-tree", "refs/t3b/head", fixture.executable)).startsWith("100755 "),
+    "Staged executable bit was lost",
+  );
   yield* git(vm, "update-ref", "refs/t3b/result", "refs/t3b/head");
   const branch = "t3code/cloud/check";
   const pushes = receiver.pushes();
@@ -297,6 +305,31 @@ export const checkTransfer = Effect.fn("checkBoat.transfer")(function* ({
       (yield* git(repo, "rev-parse", branch)) === (yield* git(vm, "rev-parse", "refs/t3b/head")) &&
       receiver.pushes() === pushes,
     "Branch did not arrive or sent data back",
+  );
+  const linked = path.join(root, "other checkout");
+  yield* git(repo, "worktree", "add", "-qb", fixture.linked.branch, linked, "HEAD");
+  yield* write(linked, fixture.linked.changes);
+  yield* git(repo, "branch", fixture.idle, "HEAD");
+  for (const base of [fixture.linked.branch, fixture.idle]) {
+    yield* perform(repo, { ...send, base });
+    const files = base === fixture.idle ? fixture.committed : fixture.linked.changes;
+    yield* check(
+      (yield* git(vm, "cat-file", "-p", "refs/t3b/head:work.txt")) === files["work.txt"].trim(),
+      `Wrong checkout for ${base}`,
+    );
+  }
+  const unborn = path.join(root, "unborn");
+  yield* git(root, "init", "-q", "-b", "main", unborn);
+  yield* write(unborn, fixture.unborn);
+  yield* git(unborn, "add", "staged");
+  yield* perform(unborn, { ...send, base: null, includeUncommitted: false });
+  yield* check((yield* answer()) === "refused=no-commit", "Sent files without permission");
+  yield* perform(unborn, { ...send, base: null });
+  yield* check(
+    (yield* answer()) === "done" &&
+      (yield* names()) === "staged" &&
+      (yield* git(vm, "rev-list", "--count", "refs/t3b/head")) === "1",
+    "Wrong snapshot of a repository without a commit",
   );
   yield* write(folder, {
     "mixed.txt": "a\r\nb\n",

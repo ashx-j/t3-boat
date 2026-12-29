@@ -1,7 +1,9 @@
 import { type TerminalCloseInput, TerminalOpenInput } from "@t3tools/contracts/terminal";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
+import * as TestClock from "effect/testing/TestClock";
 import { expect, it } from "@effect/vitest";
 
 import {
@@ -82,4 +84,24 @@ it.effect(
       ).toEqual({ status: "count", files: 21, bytes: 123 });
       expect(calls).toEqual(["cloud-transfer-thread-first"]);
     }),
+);
+
+it.effect("closes a shell that never starts the transfer after 60 seconds", () =>
+  Effect.gen(function* () {
+    const closed: TerminalCloseInput[] = [];
+    const running = yield* runTransferTerminal(
+      {
+        open: () => Effect.die("unexpected open"),
+        write: () => Effect.die("unexpected write"),
+        attach: () => Stream.fromEffect(Effect.never),
+        close: (session) => Effect.sync(() => closed.push(session)),
+      },
+      { ...input, follow: true },
+    ).pipe(Effect.forkChild);
+    yield* TestClock.adjust("60 seconds");
+    expect(yield* Fiber.join(running)).toEqual({ status: "unavailable" });
+    expect(closed).toEqual([
+      { threadId: "cloud-transfer-thread-first", terminalId: "send", deleteHistory: true },
+    ]);
+  }),
 );

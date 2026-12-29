@@ -3,7 +3,7 @@ set -eu
 exec </dev/null
 unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY
 export GIT_TERMINAL_PROMPT=0 GCM_INTERACTIVE=never GIT_LFS_SKIP_SMUDGE=1 GIT_LFS_SKIP_PUSH=1
-export GIT_OPTIONAL_LOCKS=0 GIT_ASK_YESNO=false LC_ALL=C.UTF-8
+export GIT_NO_LAZY_FETCH=1 GIT_OPTIONAL_LOCKS=0 GIT_ASK_YESNO=false LC_ALL=C.UTF-8
 export GIT_AUTHOR_NAME='T3 Code' GIT_AUTHOR_EMAIL=t3code@localhost GIT_COMMITTER_NAME='T3 Code' GIT_COMMITTER_EMAIL=t3code@localhost
 export GIT_AUTHOR_DATE='1000000000 +0000' GIT_COMMITTER_DATE='1000000000 +0000'
 
@@ -11,7 +11,6 @@ if command -v cygpath >/dev/null 2>&1; then
   export MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*'
 fi
 printf '\nT3B:started!\n'
-root=$(pwd -P)
 tmp=
 partial=
 cleanup() {
@@ -38,7 +37,7 @@ done
 tmp=$(mktemp -d "$target/t3b-XXXXXX")
 if command -v cygpath >/dev/null 2>&1; then native=$(cygpath -m "$tmp"); tmp=$native; fi
 g=$tmp/g
-git init -q --bare --template= "$g"
+git init -q --bare --object-format=sha1 --template= "$g"
 mkdir -p "$g/info" "$g/objects/info"
 vm() { GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null git --git-dir="$g" "$@"; }
 cat >>"$g/config" <<'CONFIG'
@@ -63,11 +62,23 @@ cat >>"$g/config" <<'CONFIG'
   window = 0
   compression = 1
 CONFIG
+borrow() {
+  [ "$(git rev-parse --show-object-format)" = sha1 ] || refuse object-format
+  promisor=0
+  if git config --get-regexp '^(remote\..*\.promisor|extensions\.partialclone)$' >/dev/null; then
+    # Older Git ignores GIT_NO_LAZY_FETCH.
+    git --no-lazy-fetch version >/dev/null 2>&1 || refuse partial-clone
+    promisor=1
+  fi
+  git rev-parse --path-format=absolute --git-path objects >"$g/objects/info/alternates"
+}
 deadline=0
 again() {
   if [ "$deadline" = 0 ]; then deadline=$(($(date +%s) + 600)); fi
   until "$@" 2>"$tmp/network"; do
-    [ "$(date +%s)" -lt "$deadline" ] || { echo 'T3B:network!'; return 1; }
+    if grep -Eiq 'remote rejected|unpacker error|exceeds maximum|HTTP 413|error: 413' "$tmp/network"; then return 1; fi
+    grep -Eiq 'not found|HTTP (408|429|5..)|error: (408|429|5..)|curl [0-9]|connect|resolve host|timed out|unexpected disconnect|hung up|early EOF' "$tmp/network" || return 1
+    [ "$(date +%s)" -lt "$deadline" ] || { echo 'T3B:network!'; exit 1; }
     sleep 3
   done
 }
@@ -75,132 +86,141 @@ again() {
 
 export const sendScript = String.raw`
 push() {
-  again vm -c http.lowSpeedTime=120 push --no-recurse-submodules -q --force "$@"
-}
-answer() {
-  id=$(vm hash-object -w --stdin)
-  push "$T3B_URL" "$id:refs/t3b/answer"
+  again vm -c http.lowSpeedTime=120 push --no-recurse-submodules -q --force "$@" && return
+  [ -n "$max" ] || return 1
+  if grep -Eiq 'exceeds maximum|HTTP 413|error: 413' "$tmp/network"; then
+    ceiling=$(sed -nE 's/.*exceeds maximum allowed size \(([0-9]{1,16}) bytes\).*/\1/p' "$tmp/network")
+    case "$ceiling" in ''|*[!0-9]*) ;; *) max=$ceiling ;; esac
+    refuse too-large "bytes=$bytes" "maxBytes=$max"
+  fi
+  refuse rejected
 }
 refuse() {
   echo "T3B:refused:$1!" >&2
   if [ "$T3B_MODE" = send ]; then
-    (unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY
-     {
-       echo "refused=$1"
-       if [ "$1" = unreadable ] && [ -f "$tmp/err" ]; then
-         sed -n "s/^error: open(\"\(.*\)\"): .*/path=\1/p; s/^warning: could not open directory '\(.*\)': .*/path=\1/p" "$tmp/err"
-       fi
-       shift
-       for line in "$@"; do echo "$line"; done
-     } | answer)
+    unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY
+    max=
+    id=$({
+      echo "refused=$1"
+      if [ "$1" = unreadable ] && [ -f "$tmp/err" ]; then
+        sed -n "s/^error: open(\"\(.*\)\"): .*/path=\1/p; s/^warning: could not open directory '\(.*\)': .*/path=\1/p" "$tmp/err"
+      fi
+      shift
+      for line in "$@"; do echo "$line"; done
+    } | vm hash-object -w --stdin)
+    push "$T3B_URL" "$id:refs/t3b/answer"
   fi
   exit 1
 }
-[ "$root" != / ] || refuse root
-if command -v cygpath >/dev/null 2>&1; then
-  case "$(pwd -W)" in [a-zA-Z]:/) refuse root ;; esac
-  case "$root" in //*) [ "$(cd .. && pwd -P)" != "$root" ] || refuse root ;; esac
-fi
-[ "$root" != "$(cd "$HOME" && pwd -P)" ] || refuse home
-case "$(cd "$tmp" && pwd -P)/" in "$root/"*) refuse root ;; esac
-G="git -c core.fsmonitor=false -c core.longpaths=true -c core.splitIndex=false -c core.looseCompression=0 -c core.safecrlf=false -c core.quotePath=false -c core.hooksPath=/dev/null"
 branch= start= prefix=
-if git rev-parse --verify -q HEAD >/dev/null 2>&1; then
+files=$T3B_FILES
+if git rev-parse --git-dir >/dev/null 2>&1; then
   kind=repo
   prefix=$GIT_PREFIX
-  git rev-parse --path-format=absolute --git-path objects >"$g/objects/info/alternates"
+  borrow
   shallow=$(git rev-parse --path-format=absolute --git-path shallow)
   [ ! -f "$shallow" ] || cp "$shallow" "$g/shallow"
-  branch=$T3B_BASE
-  if [ -n "$branch" ]; then
-    git check-ref-format "refs/heads/$branch" || refuse base
-    start=$(git rev-parse --verify "refs/heads/$branch^{commit}") || refuse base
+  branch=$(git symbolic-ref -q HEAD | sed 's|^refs/heads/||')
+  if [ -n "$T3B_BASE" ] && [ "$T3B_BASE" != "$branch" ]; then
+    branch=$T3B_BASE
+    ref=refs/heads/$branch
+    git check-ref-format "$ref" || refuse base
+    start=$(git rev-parse --verify "$ref") || refuse base
+    work=$(git for-each-ref --format='%(refname) %(worktreepath)' "$ref" |
+      awk -v ref="$ref" '$1==ref {print substr($0,length(ref)+2)}')
+    if [ -d "$work" ]; then cd "$work"; else files=0; fi
   else
-    branch=$(git symbolic-ref -q --short HEAD || :)
-    start=$(git rev-parse HEAD)
+    start=$(git rev-parse --verify -q HEAD || :)
+    [ -n "$start" ] || [ "$files" = 1 ] || refuse no-commit
   fi
-  if [ "$T3B_FILES" = 1 ]; then
-    [ "$start" = "$(git rev-parse HEAD)" ] || refuse other-branch
-    [ -z "$branch" ] || [ "$branch" = "$(git symbolic-ref -q --short HEAD || :)" ] || refuse other-branch
-    [ ! -f "$(git rev-parse --git-path MERGE_HEAD)" ] && [ -z "$(git ls-files -u)" ] || refuse conflicts
+  if [ "$promisor" = 1 ] && [ -n "$start" ]; then
+    vm rev-list --objects --disk-usage "$start" >/dev/null || refuse missing-object
   fi
 else
   kind=folder
   [ -z "$T3B_BASE" ] || refuse base
+  files=1
   export GIT_DIR="$g" GIT_WORK_TREE="$(pwd -W 2>/dev/null || pwd)"
   git config core.bare false
+  printf '%s/\n' node_modules .ssh .aws .gnupg .kube >"$g/info/exclude"
 fi
+root=$(pwd -P)
+case "$(pwd -W 2>/dev/null || pwd -P)" in /|[a-zA-Z]:/) refuse root ;; esac
+[ "$(cd .. && pwd -P)" != "$root" ] || refuse root
+[ "$root" != "$(cd "$HOME" && pwd -P)" ] || refuse home
+case "$(cd "$tmp" && pwd -P)/" in "$root/"*) refuse root ;; esac
 head=$start
 : >"$tmp/stayed"
-if [ "$kind" = folder ] || [ "$T3B_FILES" = 1 ]; then
-  list() {
-    "$@" 2>"$tmp/err" || refuse unreadable
+if [ "$files" = 1 ]; then
+  source_git() {
+    git -c core.fsmonitor=false -c core.longpaths=true -c core.splitIndex=false -c core.looseCompression=0 \
+      -c lfs.storage="$tmp/lfs" -c core.safecrlf=false -c core.quotePath=false -c core.hooksPath=/dev/null "$@"
+  }
+  inspect() {
+    source_git "$@" 2>"$tmp/err" || refuse unreadable
     if grep -q '^warning: could not open directory' "$tmp/err"; then refuse unreadable; fi
   }
-  set -- --others --exclude-standard
-  if [ "$kind" = folder ]; then
-    set -- "$@" --exclude=node_modules/ --exclude=.ssh/ --exclude=.aws/ --exclude=.gnupg/ --exclude=.kube/
-  fi
-  list $G ls-files "$@" --ignored --directory >"$tmp/ignored"
-  sed 's/^/ignored=/' "$tmp/ignored" >>"$tmp/stayed"
-  list $G ls-files "$@" >"$tmp/files"
-  : >"$tmp/skip"
-  if [ "$kind" = repo ]; then
-    list $G ls-files -m >>"$tmp/files"
-    $G diff --cached --name-only --no-renames "$start" >>"$tmp/files"
-    $G ls-tree -r "$start" >"$tmp/base"
-    $G ls-files --stage >"$tmp/index-files"
-    awk -F '\t' '/^160000 / && !seen[$2]++ {print $2}' "$tmp/base" "$tmp/index-files" >"$tmp/skip"
-    sed 's/^/nested=/' "$tmp/skip" >>"$tmp/stayed"
-    if [ "$(git config --type=bool core.ignorecase || :)" = true ]; then
-      awk -F '\t' '{k=tolower($2); n[k]++; p[k]=p[k] $2 "\n"} END {for(k in n) if(n[k]>1) printf "%s",p[k]}' "$tmp/base" >"$tmp/case"
-      cat "$tmp/case" >>"$tmp/skip"
-      sed 's/^/case=/' "$tmp/case" >>"$tmp/stayed"
-    fi
-  fi
-  sort -u "$tmp/files" >"$tmp/paths"
-  if grep -q '^"' "$tmp/paths"; then refuse invalid-name; fi
-  $G check-attr --stdin filter <"$tmp/paths" >"$tmp/attributes"
-  sed -n 's/: filter: lfs$//p' "$tmp/attributes" >"$tmp/lfs"
-  cat "$tmp/lfs" >>"$tmp/skip"
-  sed 's/^/lfs=/' "$tmp/lfs" >>"$tmp/stayed"
-  awk -v folder="$kind" -v report="$tmp/stayed" '
-    FILENAME==ARGV[1] {skip[$0]=1; next}
-    $0 in skip {next}
-    /\/$/ {print "nested=" $0 >>report; next}
-    {p=tolower($0)}
-    p ~ /(^|\/)\.env(\.[^/]*)?(\/|$)/ {print "secret=" $0 >>report; next}
-    folder=="folder" && p ~ /(^|\/)(node_modules|\.ssh|\.aws|\.gnupg|\.kube|\.docker\/config\.json|\.npmrc|\.netrc|_netrc|\.git-credentials|[^/]*\.(pem|key|p12|pfx)|id_(rsa|dsa|ecdsa|ed25519|ed448|xmss)[^/]*)(\/|$)/ {print "secret=" $0 >>report; next}
-    {print}
-  ' "$tmp/skip" "$tmp/paths" >"$tmp/include"
-  # Stat in batches. Deleted paths cost no space and ignored folders are never walked.
-  set --
-  while IFS= read -r file; do
-    if [ -f "./$file" ] || [ -L "./$file" ]; then set -- "$@" "./$file"; fi
-    if [ "$#" = 100 ]; then ls -ldn "$@" || refuse unreadable; set --; fi
-  done <"$tmp/include" >"$tmp/stat"
-  if [ "$#" -gt 0 ]; then ls -ldn "$@" >>"$tmp/stat" || refuse unreadable; fi
+  [ ! -f "$(git rev-parse --git-path MERGE_HEAD)" ] && [ -z "$(source_git ls-files -u)" ] || refuse conflicts
+  inspect status --porcelain=v2 --no-renames -uall --ignored=matching --ignore-submodules=all >"$tmp/changes"
+  sed -E 's/^1 ([^ ]+ ){7}/1 /' "$tmp/changes" >"$tmp/status"
+  if grep -q '^.."' "$tmp/status"; then refuse invalid-name; fi
+  source_git ls-files --stage >"$tmp/index-files"
+  awk -F '\t' -v fold="$(git config --type=bool core.ignorecase || :)" '
+    /^160000 / {print "nested=" $2}
+    fold=="true" {k=tolower($2); n[k]++; p[k]=p[k] "case=" $2 "\n"}
+    END {for(k in n) if(n[k]>1) printf "%s",p[k]}' "$tmp/index-files" >"$tmp/stayed"
+  awk -v kind="$kind" -v report="$tmp/stayed" '
+    {file=substr($0,3); p=tolower(file)}
+    /^! / {print "ignored=" file >>report; next}
+    /\/$/ {print "nested=" file >>report; next}
+    p ~ /(^|\/)\.env(\.[^/]*)?(\/|$)/ ||
+    kind=="folder" && p ~ /(^|\/)(node_modules|\.ssh|\.aws|\.gnupg|\.kube|\.docker\/config\.json|\.npmrc|\.netrc|_netrc|\.git-credentials|[^/]*\.(pem|key|p12|pfx)|id_(rsa|dsa|ecdsa|ed25519|ed448|xmss)[^/]*)(\/|$)/ {print "secret=" file >>report; next}
+    {print file}
+  ' "$tmp/status" >"$tmp/paths"
+  source_git check-attr --stdin filter <"$tmp/paths" | sed -n 's/^\(.*\): filter: lfs$/lfs=\1/p' >>"$tmp/stayed"
+  # Deleted paths cost no space. Git checks readability when adding the files.
+  sed 's|^|./|' "$tmp/paths" | tr '\n' '\0' | xargs -0 ls -ldn >"$tmp/stat" 2>/dev/null || :
   need=$(awk '{n+=$5+4096} END {printf "%.0f",n}' "$tmp/stat")
   [ "$need" -lt "$(space "$tmp")" ] || refuse no-space
+  own=$(git rev-parse --git-path index)
   export GIT_INDEX_FILE="$tmp/index" GIT_OBJECT_DIRECTORY="$g/objects"
-  if [ "$kind" = repo ]; then $G read-tree "$start"; fi
-  list $G -c lfs.storage="$tmp/lfs" update-index --add --remove --stdin <"$tmp/include"
-  tree=$($G write-tree)
+  if [ -f "$own" ]; then
+    cp "$own" "$tmp/index"
+    # Keep Git from trusting timestamps that were still ambiguous in the original index.
+    touch -r "$own" -d '-1 second' "$tmp/index" 2>/dev/null ||
+      touch -t "$(date -r "$own" -v-1S +%Y%m%d%H%M.%S)" "$tmp/index"
+  fi
   if [ "$kind" = folder ]; then
-    start=$($G commit-tree "$tree" -m 'Project files')
+    inspect update-index --add --stdin <"$tmp/paths"
+  else
+    set -- ':(top,glob,icase)**/.env' ':(top,glob,icase)**/.env.*'
+    {
+      echo :/
+      printf '%s\n' "$@" | sed 's/top/top,exclude/'
+      sed -nE 's/^(nested|case)=/:(top,exclude,literal)/p' "$tmp/stayed"
+    } >"$tmp/spec"
+    sparse=
+    if git add -h 2>&1 | grep -q sparse; then sparse=--sparse; fi
+    inspect add --all $sparse --pathspec-from-file="$tmp/spec"
+    base=$start
+    [ -n "$base" ] || base=$(source_git mktree </dev/null)
+    source_git reset -q "$base" -- "$@"
+  fi
+  tree=$(source_git write-tree)
+  if [ -z "$start" ]; then
+    start=$(source_git commit-tree "$tree" -m 'Project files')
     head=$start
   elif [ "$tree" != "$(git rev-parse "$start^{tree}")" ]; then
-    head=$($G commit-tree "$tree" -p "$start" -m 'Uncommitted changes')
+    head=$(source_git commit-tree "$tree" -p "$start" -m 'Uncommitted changes')
   fi
-  unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY
 fi
-vm ls-tree -rl "$head" >"$tmp/tree"
-stats=$(awk '$2=="blob" {n++; bytes+=$4} END {printf "%d:%.0f",n,bytes}' "$tmp/tree")
+bytes=$(GIT_OBJECT_DIRECTORY="$g/objects" git rev-list --disk-usage --objects "$head" --not --remotes) || refuse missing-object
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY
 if [ "$T3B_MODE" = count ]; then
-  printf '\nT3B:count:%s!\n' "$stats"
+  vm ls-tree -rl "$head" >"$tmp/tree"
+  awk '$2=="blob" {n++; bytes+=$4} END {printf "\nT3B:count:%d:%.0f!\n",n,bytes}' "$tmp/tree"
   exit 0
 fi
-bytes=$(echo "$stats" | cut -d: -f2)
 vm update-ref refs/t3b/start "$start"
 vm update-ref refs/t3b/head "$head"
 {
@@ -229,9 +249,9 @@ fi
 export const takeScript = String.raw`
 refuse() { echo "T3B:refused:$1!"; exit 1; }
 if [ "$T3B_MODE" = branch ]; then
+  borrow
   ref="refs/heads/$T3B_NAME"
   git check-ref-format "$ref" || refuse invalid-name
-  git rev-parse --path-format=absolute --git-path objects >"$g/objects/info/alternates"
   git for-each-ref --format='create refs/have/%(objectname) %(objectname)' refs/heads refs/remotes |
     sort -u | vm update-ref --stdin
 fi

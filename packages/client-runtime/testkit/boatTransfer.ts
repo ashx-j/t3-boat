@@ -1,3 +1,6 @@
+const pointer =
+  "version https://git-lfs.github.com/spec/v1\noid sha256:6f2b0722bde5f69c734a4db2f448a10b66a945601d92e272800a882f18e44636\nsize 13\n";
+
 export const transferFixture = {
   committed: {
     ".gitignore": "*.log\n",
@@ -5,9 +8,27 @@ export const transferFixture = {
     ".env": "committed\n",
     "sub/.env.local": "original\n",
     "work.txt": "before\n",
+    settings: "ordinary\n",
+    "child/inside": "ordinary\n",
+    "replace/file": "before\n",
+    "outside/file": "before\n",
     "removed.txt": "removed\n",
   },
+  staged: { "outside/file": "staged outside the sparse checkout\n" },
+  setup: [
+    ["config", "core.filemode", "false"],
+    ["config", "filter.lfs.clean", "printf '" + pointer + "'"],
+    ["tag", "main"],
+    ["add", "outside/file"],
+    ["sparse-checkout", "set", "--cone", "sub", "child", "replace"],
+    ["rm", "-qr", "--cached", "settings", "child"],
+    ["init", "-q", "child"],
+  ],
   changes: {
+    ".gitignore": "*.log\nsettings\n",
+    settings: "private\n",
+    "child/inside": "private\n",
+    replace: "now a file\n",
     ".env": "staged secret\n",
     "sub/.env.local": "edited secret\n",
     "work.txt": "after\n",
@@ -17,10 +38,16 @@ export const transferFixture = {
     "ignored.log": "ignored\n",
     "data.large": "LFS contents\n",
   },
-  nested: "child",
-  removed: "removed.txt",
+  removed: ["removed.txt", "replace"],
+  executable: "work.txt",
+  unborn: { staged: "new", ".git/info/exclude": "private\n", private: "excluded" },
+  linked: { branch: "linked", changes: { "work.txt": "linked checkout" } },
+  idle: "idle",
   expected: {
-    ".gitignore": "*.log\n",
+    ".gitignore": "*.log\nsettings\n",
+    "outside/file": "staged outside the sparse checkout\n",
+    replace: "now a file\n",
+    "data.large": pointer,
     ".gitattributes": "*.large filter=lfs\n",
     ".env": "committed\n",
     "sub/.env.local": "original\n",

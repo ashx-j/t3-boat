@@ -87,9 +87,11 @@ export function transferEnvironment(action: TransferAction, windows: boolean) {
     : null;
 }
 
-function terminalResult(history: string, mode: TransferAction["mode"]) {
-  // ConPTY redraws lines with cursor sequences, sometimes inside the marker.
-  const text = history.replaceAll(/\u001b\[[0-?]*[ -/]*[@-~]/g, "").replaceAll(/[\r\n]/g, "");
+// ConPTY redraws lines with cursor sequences, sometimes inside the marker.
+const terminalText = (history: string) =>
+  history.replaceAll(/\u001b\[[0-?]*[ -/]*[@-~]/g, "").replaceAll(/[\r\n]/g, "");
+
+function terminalResult(text: string, mode: TransferAction["mode"]) {
   const version = /git version (\d+)\.(\d+)/.exec(text);
   if (!version && !text.includes("T3B:started!")) return { status: "git-missing" } as const;
   if (version && (Number(version[1]) < 2 || (version[1] === "2" && Number(version[2]) < 31))) {
@@ -159,20 +161,31 @@ export const runTransferTerminal = Effect.fn("Boat.runTransferTerminal")(
         .pipe(Effect.onError(() => close));
     }
     let history = "";
+    let started = false;
+    let timedOut = false;
     yield* events.pipe(
+      Stream.interruptWhen(
+        Effect.gen(function* () {
+          yield* Effect.sleep("60 seconds");
+          if (started) return yield* Effect.never;
+          timedOut = true;
+        }),
+      ),
       Stream.runForEachWhile((event) =>
         Effect.sync(() => {
+          if (event.type === "output") history = (history + event.data).slice(-8192);
+          if (event.type === "snapshot") history = event.snapshot.history;
+          started ||= terminalText(history).includes("T3B:started!");
           if (event.type === "snapshot") {
-            history = event.snapshot.history;
             return event.snapshot.status === "running" || event.snapshot.status === "starting";
           }
-          if (event.type === "output") history = (history + event.data).slice(-8192);
           return event.type !== "closed" && event.type !== "exited" && event.type !== "error";
         }),
       ),
     );
     yield* close;
-    return terminalResult(history, input.action.mode);
+    if (timedOut) return { status: "unavailable" } as const;
+    return terminalResult(terminalText(history), input.action.mode);
   },
   Effect.orElseSucceed(() => ({ status: "unavailable" }) as const),
 );

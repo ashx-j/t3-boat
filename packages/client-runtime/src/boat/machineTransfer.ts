@@ -5,6 +5,7 @@ import { request, subscribe } from "../rpc/client.ts";
 import { runEnvironmentCommand } from "../state/runtime.ts";
 import { type MachineTransfer, runTransferTerminal } from "./transferTerminal.ts";
 
+/** @public */
 export const runMachineTransfer = (environmentId: EnvironmentId, input: MachineTransfer) =>
   runEnvironmentCommand(
     environmentId,

@@ -430,6 +430,8 @@ Proposed:
   both. Otherwise the same file could travel from one machine and stay on another.
 - Ignored files, `.env` and `.env.*` stay behind. A committed version goes with the history, but even
   for a tracked file the uncommitted changes stay behind.
+- The checkout of the chosen branch supplies its index and working files. A branch without a checkout
+  sends only its commits. A repository with no commits can send files only with uncommitted work enabled.
 - A plain folder also leaves out `node_modules`, `.ssh`, `.aws`, `.gnupg`, `.kube`, `.docker/config.json`,
   `.npmrc`, `.netrc`, `_netrc`, `.git-credentials`, and files ending in `.pem`, `.key`, `.p12` or `.pfx`.
   Names starting with `id_rsa`, `id_dsa`, `id_ecdsa`, `id_ed25519`, `id_ed448` or `id_xmss` stay too.
@@ -448,6 +450,8 @@ Proposed:
   for machines without Git was rejected, because it would serve few users. The app says what is missing.
 - An official server before 0.1.11 does not let a client choose the shell of a terminal, so it has to update.
   Git must be at least 2.31 to take the alias and the authorization header from the environment.
+- Transfers use SHA-1 repositories. A partial clone needs Git 2.45 or newer to disable automatic
+  downloads. The send stops if the clone lacks objects needed to push the selected history.
 - A disk root and the home folder itself cannot be sent. On Windows the project path may have at most
   240 characters. At 259, opening the terminal stopped the official server in tests.
 - A file name that Git must quote even with `core.quotePath=false`, such as one with a newline, stops the
