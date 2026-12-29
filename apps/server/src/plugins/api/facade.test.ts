@@ -1,5 +1,6 @@
 import { assert, expect, it } from "@effect/vitest";
 import { PluginError, PluginId } from "@t3tools/contracts/plugins";
+import * as Clock from "effect/Clock";
 import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -120,6 +121,50 @@ it.effect.each(["stop", "deadline"] as const)(
       );
       assert.isTrue(signal.aborted);
     }),
+);
+
+it.effect("skips a callback stopped before its scheduled invocation", () =>
+  Effect.gen(function* () {
+    const { activation, facade } = yield* setup;
+    let called = false;
+    const drained = Promise.withResolvers<void>();
+    queueMicrotask(() => {
+      activation.controller.abort();
+      queueMicrotask(drained.resolve);
+    });
+    const error = yield* runPluginCode(facade, () => {
+      called = true;
+    }).pipe(Effect.flip);
+    assert.strictEqual(error._tag, "PluginStoppedError");
+    yield* Effect.promise(() => drained.promise);
+    assert.isFalse(called);
+  }),
+);
+
+it.effect("discards a synchronous answer that beats an overdue timeout to the event loop", () =>
+  Effect.gen(function* () {
+    const { facade } = yield* setup;
+    const clock = yield* Clock.Clock;
+    let now = 0n;
+    const started = Promise.withResolvers<AbortSignal>();
+    const fiber = yield* runPluginCode(
+      facade,
+      (signal) => {
+        now = 3_000_000_000n;
+        started.resolve(signal);
+        return "too late";
+      },
+      { deadline: Duration.seconds(2) },
+    ).pipe(
+      Effect.provideService(Clock.Clock, { ...clock, monotonicTimeNanosUnsafe: () => now }),
+      Effect.flip,
+      Effect.forkChild,
+    );
+    const signal = yield* Effect.promise(() => started.promise);
+    yield* TestClock.adjust("2 seconds");
+    assert.strictEqual((yield* Fiber.join(fiber))._tag, "PluginCodeTimeoutError");
+    assert.isTrue(signal.aborted);
+  }),
 );
 
 it.effect("reports thrown callbacks but skips stopped ones and still permits cleanup", () =>

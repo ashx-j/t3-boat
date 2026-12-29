@@ -2,6 +2,7 @@ import * as NodeAsyncHooks from "node:async_hooks";
 
 import type { PluginId } from "@t3tools/contracts/plugins";
 import * as Cause from "effect/Cause";
+import * as Clock from "effect/Clock";
 import type * as Context from "effect/Context";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -95,13 +96,28 @@ export const runPluginCode = Effect.fnUntraced(function* <A>(
   const { deadline, afterStop = false } = options;
   const stopped = activation.controller.signal;
   if (!afterStop && stopped.aborted) return yield* new PluginStoppedError();
-  const called = Effect.tryPromise({
-    try: (signal) =>
-      pluginCodeScope.run({ pluginId, activation }, () =>
-        // Start the timeout before plugin code does any synchronous work.
-        Promise.resolve().then(() => run(afterStop ? signal : AbortSignal.any([signal, stopped]))),
-      ),
-    catch: (cause) => new PluginCodeError({ cause }),
+  const clock = yield* Clock.Clock;
+  const expiresAt =
+    deadline !== undefined && Duration.isFinite(deadline)
+      ? clock.monotonicTimeNanosUnsafe() + Duration.toNanosUnsafe(deadline)
+      : undefined;
+  const called = Effect.callback<A, PluginCodeError>((resume, signal) => {
+    const cancel = afterStop ? signal : AbortSignal.any([signal, stopped]);
+    // Microtasks can beat an overdue timer. Leave late answers to the timeout so it also aborts the signal.
+    const active = () =>
+      !cancel.aborted && (expiresAt === undefined || clock.monotonicTimeNanosUnsafe() < expiresAt);
+    const invoke = async () => {
+      if (!active()) return;
+      try {
+        const value = await pluginCodeScope.run({ pluginId, activation }, () =>
+          Promise.resolve(run(cancel)),
+        );
+        if (active()) resume(Effect.succeed(value));
+      } catch (cause) {
+        if (active()) resume(Effect.fail(new PluginCodeError({ cause })));
+      }
+    };
+    queueMicrotask(() => void invoke());
   });
   const bounded =
     deadline === undefined
