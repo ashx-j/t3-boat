@@ -6,8 +6,6 @@ import * as Predicate from "effect/Predicate";
 import { PluginApiCallError, pluginCodeScope } from "./api/facade.ts";
 
 const REJECTION = "unhandledRejection";
-type Listener = (...args: ReadonlyArray<unknown>) => unknown;
-const isListener = (value: unknown): value is Listener => typeof value === "function";
 
 // V8 prints either a bare location or a function name followed by a parenthesized location.
 const FRAME = /^\s+at (?:(?:async |new )?[^(]*\((.+):\d+:\d+\)|(?:async )?(.+):\d+:\d+)$/;
@@ -32,24 +30,28 @@ export const makePluginFailureGuard = (handlers: {
 }) => {
   // Node keeps loaded plugin code and its timers until exit, so a root is never dropped.
   const roots = new Map<string, PluginId>();
-  // Keep the raw listener so uninstall can restore pending once wrappers.
-  const wrapped = new WeakMap<Listener, Listener>();
-  let installed = false;
-  let syncing = false;
+  let restore: (() => void) | undefined;
 
   const pluginOf = (error: unknown): PluginId | undefined => {
     const running = pluginCodeScope.getStore();
     if (running !== undefined) return running.pluginId;
-    if (error instanceof PluginApiCallError) return error.pluginId;
-    let stack: unknown;
+    if (!Predicate.isObject(error)) return undefined;
+    let stack: string;
     try {
-      stack = Predicate.isObject(error) ? error.stack : undefined;
+      if (error instanceof PluginApiCallError) return error.pluginId;
+      const trace = error.stack;
+      if (typeof trace !== "string") return undefined;
+      stack = trace;
+      // A server error can quote another stack in its multiline message.
+      const message = error.message;
+      if (typeof message === "string" && message.includes("\n")) {
+        const start = trace.indexOf(message);
+        if (start >= 0 && start <= trace.indexOf("\n")) stack = trace.slice(start + message.length);
+      }
     } catch {
-      // A plugin can throw an object whose `stack` getter throws.
+      // A thrown value can have getters that throw.
       return undefined;
     }
-    if (typeof stack !== "string") return undefined;
-    // A T3 error can mention a plugin path in its message or a function name.
     for (const line of stack.split("\n")) {
       const file = frameFile(line);
       if (file === undefined) continue;
@@ -75,90 +77,41 @@ export const makePluginFailureGuard = (handlers: {
     handlers.onRejection(pluginId, reason);
   };
 
-  // What Node does with no listener, for rejections that aren't a plugin's.
-  const alone = (reason: unknown) => {
-    const pluginId = pluginOf(reason);
-    if (pluginId !== undefined) return report(pluginId, reason);
-    throw reason;
-  };
-
-  // Node's `off` and `listeners()` read `listener`, as on its own `once` wrappers.
-  const wrap = (raw: Listener) => {
-    const listener: unknown = Reflect.get(raw, "listener");
-    const original = isListener(listener) ? listener : raw;
-    const gated = Object.assign(
-      (reason: unknown, promise: unknown) => {
-        const pluginId = pluginOf(reason);
-        if (pluginId !== undefined) {
-          // Every wrapper sees the rejection; the first records it.
-          const first = process
-            .rawListeners(REJECTION)
-            .find((other) => isListener(other) && wrapped.has(other));
-          if (first === gated) report(pluginId, reason);
-          return;
-        }
-        if (original !== raw) process.off(REJECTION, gated);
-        Reflect.apply(original, process, [reason, promise]);
-      },
-      { listener: original },
-    );
-    wrapped.set(gated, raw);
-    return gated;
-  };
-
-  // The Cursor SDK only exits on unexpected rejections when it is the sole listener.
-  const sync = () => {
-    if (!installed || syncing) return;
-    syncing = true;
-    try {
-      const listeners = process.rawListeners(REJECTION).filter(isListener);
-      const others = listeners.filter((other) => other !== alone);
-      if (
-        others.every((other) => wrapped.has(other)) &&
-        (others.length === 0) === listeners.includes(alone)
-      ) {
-        return;
-      }
-      // Re-adding them all keeps their order.
-      process.removeAllListeners(REJECTION);
-      for (const other of others) {
-        process.on(REJECTION, wrapped.has(other) ? other : wrap(other));
-      }
-      if (others.length === 0) process.on(REJECTION, alone);
-    } finally {
-      syncing = false;
-    }
-  };
-  // Node adds a listener after announcing it, so it is wrapped once it is in.
-  const onNewListener = (event: string | symbol) => {
-    if (!syncing && event === REJECTION) queueMicrotask(sync);
-  };
-  const onRemoveListener = (event: string | symbol) => {
-    if (!syncing && event === REJECTION) sync();
-  };
-
   return {
     // Include the trailing separator so a sibling with the same prefix cannot match.
     watch: (root: string, pluginId: PluginId) => {
       roots.set(root, pluginId);
-      if (installed) return;
-      installed = true;
-      sync();
-      process.on("newListener", onNewListener);
-      process.on("removeListener", onRemoveListener);
+      if (restore) return;
+      const previous = process.emit;
+      const descriptor = Object.getOwnPropertyDescriptor(process, "emit");
+      let active = true;
+      // A rejection listener would override Node's unhandled-rejection policy even if it did nothing.
+      const emit = new Proxy(previous, {
+        apply(target, receiver: unknown, args: ReadonlyArray<unknown>) {
+          if (active && receiver === process && args[0] === REJECTION) {
+            const reason = args[1];
+            const pluginId = pluginOf(reason);
+            if (pluginId !== undefined) {
+              report(pluginId, reason);
+              return true;
+            }
+          }
+          return Reflect.apply(target, receiver, args);
+        },
+      });
+      process.emit = emit;
       process.on("uncaughtExceptionMonitor", onUncaught);
+      restore = () => {
+        active = false;
+        process.off("uncaughtExceptionMonitor", onUncaught);
+        if (process.emit !== emit) return;
+        if (descriptor) Object.defineProperty(process, "emit", descriptor);
+        else Reflect.deleteProperty(process, "emit");
+      };
     },
     uninstall: () => {
-      if (!installed) return;
-      installed = false;
-      process.off("newListener", onNewListener);
-      process.off("removeListener", onRemoveListener);
-      process.off("uncaughtExceptionMonitor", onUncaught);
-      const others = process.rawListeners(REJECTION).filter(isListener);
-      process.removeAllListeners(REJECTION);
-      for (const other of others) {
-        if (other !== alone) process.on(REJECTION, wrapped.get(other) ?? other);
-      }
+      restore?.();
+      restore = undefined;
     },
   };
 };

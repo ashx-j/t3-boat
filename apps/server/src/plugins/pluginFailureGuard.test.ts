@@ -50,6 +50,7 @@ const messageOf = (reason: unknown) => (reason instanceof Error ? reason.message
 
 it("records a plugin's uncaught exception and leaves the exit to Node", () => {
   using _runner = withoutRunnerListeners();
+  const originalEmit = process.emit;
   using guard = watchLeaky();
 
   process.emit("uncaughtExceptionMonitor", pluginError("thrown in a timer"));
@@ -59,6 +60,7 @@ it("records a plugin's uncaught exception and leaves the exit to Node", () => {
   assert.strictEqual(process.listenerCount("uncaughtException"), 0);
   guard.uninstall();
   assert.strictEqual(process.listenerCount("uncaughtExceptionMonitor"), 0);
+  assert.strictEqual(process.emit, originalEmit);
 });
 
 it("hands T3's own rejections to a listener added after it, and only those", async () => {
@@ -103,7 +105,7 @@ it("calls a listener added with once for one rejection", () => {
   using _guard = watchLeaky();
 
   reject(new Error("first"));
-  assert.throws(() => reject(new Error("second")), "second");
+  assert.isFalse(reject(new Error("second")));
   assert.deepStrictEqual(seen, ["first"]);
 });
 
@@ -116,7 +118,7 @@ it("stops calling a listener its owner removes", () => {
 
   process.off("unhandledRejection", listener);
 
-  assert.throws(() => reject(new Error("T3 rejected")), "T3 rejected");
+  assert.isFalse(reject(new Error("T3 rejected")));
   assert.deepStrictEqual(seen, []);
 });
 
@@ -129,7 +131,7 @@ it("stops calling a plugin's own listener once the plugin removes it on disable"
   await Promise.resolve();
   process.off("unhandledRejection", listener);
 
-  assert.throws(() => reject(new Error("T3 rejected")), "T3 rejected");
+  assert.isFalse(reject(new Error("T3 rejected")));
   assert.deepStrictEqual(seen, []);
 });
 
@@ -139,7 +141,9 @@ it("leaves T3's own rejection whose message names a plugin file to T3", () => {
   const error = new Error(`ENOENT: no such file, open '${leakyFile("t3-plugin.json")}'`);
   error.stack = `Error: ${error.message}\n    at readManifest (/server/src/pluginDiscovery.ts:1:1)`;
 
-  assert.throws(() => reject(error), "ENOENT");
+  assert.isFalse(reject(error));
+  const wrapped = new Error(`Failed to load plugin:\n${pluginError("load failed").stack}`);
+  assert.isFalse(reject(wrapped));
   assert.deepStrictEqual(guard.rejected, []);
 });
 
@@ -148,11 +152,11 @@ it("leaves T3's own rejection whose frames name a plugin file only as text to T3
   using guard = watchLeaky();
   const error = new Error("T3 failed");
   error.stack = `Error: T3 failed\n    at load [${leakyFile("server.cjs")}] (${NodePath.resolve("/server/src/PluginHost.ts")}:1:1)`;
-  assert.throws(() => reject(error), "T3 failed");
+  assert.isFalse(reject(error));
 
   const fromPlugin = new Error("plugin failed");
   fromPlugin.stack = `Error: plugin failed\n    at async run (${NodeURL.pathToFileURL(leakyFile("web tools.js")).href}:2:3)`;
-  reject(fromPlugin);
+  assert.isTrue(reject(fromPlugin));
   assert.deepStrictEqual(guard.rejected, ["leaky"]);
 });
 
