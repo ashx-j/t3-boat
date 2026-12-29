@@ -7,6 +7,7 @@ import {
 } from "@t3tools/client-runtime/boat/cloud-draft";
 import {
   countTaken,
+  githubRemote,
   isLocalWorkRefusal,
   localWorkText,
   smallerLocalWork,
@@ -296,6 +297,7 @@ export function useCloudDraft(input: {
               const input = cloudThreadSend({
                 cloud: latestCloud,
                 draft: latest,
+                remoteName: githubRemote(readProject(latestCloud.source)?.repositoryIdentity),
                 work,
                 pullRequestUrl: checkoutPullRequestUrlToLink(latest),
                 commandId: CommandId.make(randomUUID()),

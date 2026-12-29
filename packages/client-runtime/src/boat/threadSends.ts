@@ -1,6 +1,11 @@
 import { type EnvironmentId, RunId, type ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { BoatThreadPresence } from "@t3tools/contracts/boat/threadDelete";
-import type { BoatThreadSend, BoatThreadSendFailure } from "@t3tools/contracts/boat/threadSend";
+import {
+  BoatThreadSendError,
+  type BoatRetrySendInput,
+  type BoatThreadSend,
+  type BoatThreadSendFailure,
+} from "@t3tools/contracts/boat/threadSend";
 import { BoatThreadVmError } from "@t3tools/contracts/boat/threadVm";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
@@ -31,7 +36,11 @@ import { thrownErrorMessage } from "../errors/index.ts";
 import { request } from "../rpc/client.ts";
 import { boatProblemText } from "../state/boat.ts";
 import { type EnvironmentCatalogState, enabledEnvironmentIds } from "../state/connections.ts";
-import { createEnvironmentQueryAtomFamily } from "../state/runtime.ts";
+import {
+  createEnvironmentQueryAtomFamily,
+  type AtomCommandResult,
+  squashAtomCommandFailure,
+} from "../state/runtime.ts";
 import { sameData } from "../state/sameData.ts";
 import type { EnvironmentShellState } from "../state/shell.ts";
 import { type AwayThread, canQueueTriages } from "../state/threadTriageOutbox.ts";
@@ -765,4 +774,43 @@ export function threadSendFailureText(
           );
       }
   }
+}
+
+const isSendError = Schema.is(BoatThreadSendError);
+
+export async function retryCloudSend(input: {
+  readonly send: BoatThreadSend;
+  readonly github: boolean;
+  readonly newVm: EnvironmentId | undefined;
+  readonly retry: (args: BoatRetrySendInput) => Promise<AtomCommandResult<unknown, unknown>>;
+  readonly moved: (vm: EnvironmentId) => Promise<boolean>;
+  readonly startFiles: () => void;
+}) {
+  const {
+    send: { environmentId, threadId, transfer },
+    github,
+    newVm,
+  } = input;
+  const retry = (newEnvironmentId?: EnvironmentId) =>
+    input.retry({
+      threadId,
+      environmentId,
+      ...(newEnvironmentId && { newEnvironmentId }),
+      ...(transfer && { previousTryId: transfer.tryId }),
+      ...(github && transfer && { githubInsteadOf: transfer.tryId }),
+    });
+  const result = await retry(newVm);
+  if (result._tag === "Failure") {
+    const error = squashAtomCommandFailure(result);
+    const reason = isSendError(error) ? error.failure.reason : null;
+    if (reason === "sent") return null;
+    if (reason === "may-be-sent" && newVm) {
+      const again = await retry();
+      if (again._tag === "Failure") return again;
+    } else if (reason !== "not-found" || !newVm || !(await input.moved(newVm))) {
+      return result;
+    }
+  }
+  if (transfer?.from && !github) input.startFiles();
+  return null;
 }

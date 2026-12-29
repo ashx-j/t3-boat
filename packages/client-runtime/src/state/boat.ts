@@ -16,7 +16,7 @@ import * as Stream from "effect/Stream";
 import type * as Atom from "effect/reactivity/Atom";
 import { mSource, msg, type M } from "gt-i18n";
 
-import { sendProjectFiles } from "../boat/machineTransfer.ts";
+import { sendProjectFiles, refreshProjectWork } from "../boat/machineTransfer.ts";
 import type { EnvironmentSessions } from "./environmentSessions.ts";
 import type { EnvironmentRegistry } from "../connection/registry.ts";
 import { type Marked, withI18nMessage } from "../errors/translatable.ts";
@@ -113,6 +113,10 @@ export function createBoatEnvironmentAtoms<R, E>(
       label: "environment-data:boat:send-thread",
       tag: BOAT_WS_METHODS.sendThread,
       execute: sendCloudThread,
+    }),
+    refreshProjectWork: createRuntimeCommand(runtime, {
+      label: "environment-data:boat:refresh-project-work",
+      execute: refreshProjectWork,
     }),
     sendProjectFiles: createRuntimeCommand(runtime, {
       label: "environment-data:boat:send-project-files",

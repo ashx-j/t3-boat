@@ -95,6 +95,7 @@ export const BoatThreadSend = Schema.Struct({
     Schema.Struct({
       tryId: Schema.String,
       from: Schema.optionalKey(EnvironmentId),
+      started: Schema.optionalKey(Schema.Boolean),
       phase: Schema.Literals(["waiting", "receiving", "arrived"]),
       bytes: NonNegativeInt,
     }),
@@ -158,8 +159,11 @@ export const BoatThreadLaunch = Schema.Struct({
 });
 export type BoatThreadLaunch = typeof BoatThreadLaunch.Type;
 
+const LocalWorkChoice = Schema.optionalKey(Schema.Literals(["all", "commits", "none"]));
+
 export const BoatSendMessageInput = Schema.Struct({
   ...BoatStartThreadVmInput.fields,
+  localWorkChoice: LocalWorkChoice,
   /**
    * Takes along what GitHub lacks of the launch's `baseRef`, or without one of what the project's
    * folder has checked out, as it is before the call returns. If there is any, the thread starts from
@@ -188,6 +192,8 @@ export type BoatFailTransferInput = typeof BoatFailTransferInput.Type;
  * VM wrote since Boat's last snapshot.
  */
 export const BoatRetrySendInput = Schema.Struct({
+  threadId: ThreadId,
+  previousTryId: Schema.optionalKey(Schema.String),
   environmentId: EnvironmentId,
   /**
    * Moves the send to a new VM with this id, for a VM that is broken or was deleted. Refused with
@@ -226,6 +232,7 @@ export type BoatKeptLaunch = typeof BoatKeptLaunch.Type;
 
 /** Everything to put back into a draft. A repeated call within a day gives the same. */
 export const BoatDiscardSendResult = Schema.Struct({
+  localWorkChoice: LocalWorkChoice,
   /** Its attachments are new uploads on this server, which last a day as any upload does. */
   launch: BoatKeptLaunch,
   project: BoatStartThreadVmInput.fields.project,

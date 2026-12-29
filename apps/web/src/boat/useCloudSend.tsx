@@ -5,6 +5,7 @@ import {
   needsAgentSignIn,
   needsCloudSettings,
   needsNewVm,
+  retryCloudSend,
   threadSendFailureText,
   threadSendFailureTitle,
 } from "@t3tools/client-runtime/boat/thread-sends";
@@ -18,14 +19,12 @@ import {
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
 import { ChatAttachmentId } from "@t3tools/contracts/chatAttachment";
-import { type EnvironmentId, MessageId } from "@t3tools/contracts/baseSchemas";
-import { BoatThreadSendError } from "@t3tools/contracts/boat/threadSend";
+import { MessageId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
-import * as Schema from "effect/Schema";
 import { Link } from "@tanstack/react-router";
 import { msg, useMessages } from "gt-react";
 import { CloudAlertIcon } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 
 import type { ComposerBannerStackItem } from "../components/chat/ComposerBannerStack";
 import { Button } from "../components/ui/button";
@@ -33,7 +32,7 @@ import { Spinner } from "../components/ui/spinner";
 import { stackedThreadToast, toastManager } from "../components/ui/toast";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { boatEnvironment } from "../state/boat";
-import { useEnvironmentLabel } from "../state/environments";
+import { useEnvironmentConnectedWithConfig, useEnvironmentLabel } from "../state/environments";
 import { sendProjectFiles } from "./localWork";
 import { serverEnvironment } from "../state/server";
 import { sentThreads } from "../state/threads";
@@ -44,8 +43,6 @@ import { isCopyOnlyAtom, threadSends } from "./threadSends";
 import { useAgentFilesNotice } from "./useAgentFilesNotice";
 
 const LIST_TIMEOUT_MS = 5_000;
-
-const isSendError = Schema.is(BoatThreadSendError);
 
 const run = <W, A, E>(command: AtomCommand<W, A, E>, input: W) =>
   runAtomCommand(appAtomRegistry, command, input, { reportFailure: false, reportDefect: false });
@@ -79,6 +76,19 @@ export function useCloudSend(threadRef: ScopedThreadRef) {
   const localWork = entry?.send.localWork ?? null;
   const transfer = entry?.send.transfer;
   const source = transfer?.from;
+  const connected = useEnvironmentConnectedWithConfig(source ?? null);
+  const projectId = entry?.send.projectId;
+  const recoverTryId =
+    transfer?.phase === "waiting" && !transfer.started && !failure ? transfer.tryId : null;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- A window can close after claiming the transfer but before starting its terminal.
+  useEffect(() => {
+    if (!connected || !hostId || !projectId || !source || !recoverTryId) return;
+    const timer = setInterval(
+      () => sendProjectFiles(hostId, source, projectId, threadId, recoverTryId),
+      60_000,
+    );
+    return () => clearInterval(timer);
+  }, [connected, hostId, projectId, source, threadId, recoverTryId]);
   const machine = useEnvironmentLabel(source ?? null) ?? entry?.send.projectTitle ?? "";
   const transferring = source && transfer?.phase !== "arrived";
   const canUseGitHub =
@@ -99,39 +109,24 @@ export function useCloudSend(threadRef: ScopedThreadRef) {
 
   const retry = async (github = false) => {
     if (entry === null || failure === null) return;
-    const retryOn = (newEnvironmentId?: EnvironmentId) =>
-      run(boatEnvironment.retrySend, {
-        environmentId: entry.hostId,
-        input: {
-          environmentId,
-          ...(newEnvironmentId ? { newEnvironmentId } : {}),
-          ...(github && transfer && { githubInsteadOf: transfer.tryId }),
-        },
-      });
     setIsRetrying(true);
-    const newVm = needsNewVm(failure) ? nextVmId(environmentId) : undefined;
-    const result = await retryOn(newVm);
-    if (result._tag === "Success" && source && !github) {
-      sendProjectFiles(entry.hostId, source, entry.send.projectId, threadId);
-    }
-    if (result._tag === "Failure") {
-      const error = squashAtomCommandFailure(result);
-      const reason = isSendError(error) ? error.failure.reason : null;
-      const again = reason === "may-be-sent" && newVm !== undefined ? await retryOn() : result;
-      // Another client, or this call before its answer got lost, has moved it to the new VM.
-      const hasMoved =
-        reason === "not-found" &&
-        newVm !== undefined &&
-        (await waitForAtomValue({
+    const error = await retryCloudSend({
+      send: entry.send,
+      github,
+      newVm: needsNewVm(failure) ? nextVmId(environmentId) : undefined,
+      retry: (input) => run(boatEnvironment.retrySend, { environmentId: entry.hostId, input }),
+      moved: (vm) =>
+        waitForAtomValue({
           registry: appAtomRegistry,
           atom: threadSends.vmOfThreadAtom(threadId),
-          predicate: (vmId) => vmId === newVm,
+          predicate: (vmId) => vmId === vm,
           timeoutMs: LIST_TIMEOUT_MS,
-        }));
-      if (again._tag === "Failure" && reason !== "sent" && !hasMoved) {
-        showError(m(msg("The message could not be sent again")), again);
-      }
-    }
+        }),
+      startFiles: () => {
+        if (source) sendProjectFiles(entry.hostId, source, entry.send.projectId, threadId);
+      },
+    });
+    if (error) showError(m(msg("The message could not be sent again")), error);
     setIsRetrying(false);
   };
 
@@ -158,9 +153,11 @@ export function useCloudSend(threadRef: ScopedThreadRef) {
   const progress = isTakingBack
     ? m(msg("Taking the message back"))
     : transferring && transfer && state?.phase !== "sent"
-      ? m(
-          msg`Sending files from ${{ machine }} · ${{ bytes: transfer.bytes.toLocaleString() }} bytes`,
-        )
+      ? transfer.bytes === 0
+        ? m(msg`Preparing files on ${{ machine }}`)
+        : m(
+            msg`Sending files from ${{ machine }} · ${{ bytes: transfer.bytes.toLocaleString() }} bytes`,
+          )
       : state?.phase === "waiting"
         ? m(msg("Starting Cloud"))
         : state?.phase === "sent"
@@ -176,6 +173,33 @@ export function useCloudSend(threadRef: ScopedThreadRef) {
       {failure === null ? m(msg("Cancel")) : m(msg("Edit message"))}
     </Button>
   );
+  const failureActions = failure ? (
+    <>
+      {needsCloudSettings(failure) ? (
+        <Button size="xs" variant="ghost" render={<Link to="/settings/cloud" />}>
+          {m(msg("Open Cloud settings"))}
+        </Button>
+      ) : null}
+      {needsAgentSignIn(failure) ? (
+        <Button
+          size="xs"
+          variant="ghost"
+          render={<a href={BOAT_AGENTS_URL} target="_blank" rel="noreferrer noopener" />}
+        >
+          {m(msg("Open Boat"))}
+        </Button>
+      ) : null}
+      {takeBackButton}
+      {canUseGitHub ? (
+        <Button size="xs" variant="ghost" disabled={isRetrying} onClick={() => void retry(true)}>
+          {m(msg("Use GitHub branch"))}
+        </Button>
+      ) : null}
+      <Button size="xs" variant="outline" disabled={isRetrying} onClick={() => void retry()}>
+        {m(msg("Try again"))}
+      </Button>
+    </>
+  ) : null;
   const bannerItem: ComposerBannerStackItem | null = !isUnsent
     ? null
     : failure === null || isTakingBack
@@ -194,50 +218,15 @@ export function useCloudSend(threadRef: ScopedThreadRef) {
           title: threadSendFailureTitle(failure, m),
           description: transferring ? null : threadSendFailureText(failure, m),
           children: transferring ? (
-            <p className="px-3 pb-2 text-xs leading-relaxed wrap-anywhere">
-              {threadSendFailureText(failure, m)}{" "}
-              {m(
-                msg`Retry takes a new snapshot from ${{ machine }} if the files have not arrived.`,
-              )}
-            </p>
+            <div className="space-y-2 px-3 pb-2">
+              <p className="text-xs leading-relaxed wrap-anywhere">
+                {threadSendFailureText(failure, m)}{" "}
+                {m(msg("Trying again sends the files as they are then."))}
+              </p>
+              <div className="flex flex-wrap justify-end gap-1">{failureActions}</div>
+            </div>
           ) : null,
-          actions: (
-            <>
-              {needsCloudSettings(failure) ? (
-                <Button size="xs" variant="ghost" render={<Link to="/settings/cloud" />}>
-                  {m(msg("Open Cloud settings"))}
-                </Button>
-              ) : null}
-              {needsAgentSignIn(failure) ? (
-                <Button
-                  size="xs"
-                  variant="ghost"
-                  render={<a href={BOAT_AGENTS_URL} target="_blank" rel="noreferrer noopener" />}
-                >
-                  {m(msg("Open Boat"))}
-                </Button>
-              ) : null}
-              {takeBackButton}
-              {canUseGitHub ? (
-                <Button
-                  size="xs"
-                  variant="ghost"
-                  disabled={isRetrying}
-                  onClick={() => void retry(true)}
-                >
-                  {m(msg("Use GitHub branch"))}
-                </Button>
-              ) : null}
-              <Button
-                size="xs"
-                variant="outline"
-                disabled={isRetrying}
-                onClick={() => void retry()}
-              >
-                {m(msg("Try again"))}
-              </Button>
-            </>
-          ),
+          actions: transferring ? null : failureActions,
         };
 
   return {

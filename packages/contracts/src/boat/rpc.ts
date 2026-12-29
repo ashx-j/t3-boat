@@ -139,7 +139,12 @@ const BoatSendThreadRpc = Rpc.make(BOAT_WS_METHODS.sendThread, {
 });
 
 const BoatReadTransferRpc = Rpc.make(BOAT_WS_METHODS.readTransfer, {
-  payload: Schema.Struct({ threadId: ThreadId, claim: Schema.optionalKey(Schema.Boolean) }),
+  payload: Schema.Struct({
+    threadId: ThreadId,
+    claim: Schema.optionalKey(Schema.Boolean),
+    recoverTryId: Schema.optionalKey(Schema.String),
+    startedTryId: Schema.optionalKey(Schema.String),
+  }),
   success: BoatReadTransferResult,
   error: EnvironmentAuthorizationError,
 });

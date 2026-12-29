@@ -21,7 +21,7 @@ import type { EnvironmentProject } from "../state/models.ts";
 import type { StartThreadTurnInput } from "../operations/commands.ts";
 import { sourceControlClients } from "../sourceControlClients.ts";
 import { normalizeThreadPullRequestKey } from "../threadPullRequests.ts";
-import { countTaken, keepsChangesHere } from "./localWork.ts";
+import { countTaken, keepsChangesHere, projectBase, type ProjectWork } from "./localWork.ts";
 
 /** What an unsent draft remembers about the VM it will run on. */
 export const CloudDraft = Schema.Struct({
@@ -174,6 +174,7 @@ export interface CloudHost {
   readonly environmentId: EnvironmentId;
   readonly isPrimary: boolean;
   readonly supportsProjects: boolean;
+  readonly supportsTransfers?: boolean;
   readonly hasAgent: boolean;
   readonly loadFailed: boolean;
   readonly canSend: boolean;
@@ -247,7 +248,13 @@ export function selectCloudHost(
   }
   const rank = (host: CloudHost) =>
     priority.indexOf(cloudSetupStep(host)) * 4 +
-    (host.environmentId === sourceId ? 0 : host.isPrimary ? 1 : 2);
+    (host.environmentId === sourceId
+      ? 0
+      : host.supportsTransfers || cloud?.project?.source === "empty"
+        ? host.isPrimary
+          ? 1
+          : 2
+        : 3);
   return capable.sort((left, right) => rank(left) - rank(right))[0] ?? null;
 }
 
@@ -273,7 +280,8 @@ export function cloudThreadSend(input: {
   readonly cloud: CloudDraft;
   readonly draft: DraftBase;
   /** What the last read found. Null if there was none. */
-  readonly work: BoatLocalWork | null;
+  readonly work: ProjectWork | null;
+  readonly remoteName?: string;
   /** The pull request that the draft was made for. */
   readonly pullRequestUrl: string | null;
   readonly commandId: CommandId;
@@ -285,7 +293,9 @@ export function cloudThreadSend(input: {
   const needsSnapshot = !remote || !work?.githubBranch || countTaken(work, choice) > 0;
   // With `origin/` the machine finds no local work, and without it the local branch of that name.
   const baseRef = remote
-    ? (draft.branch?.replace(/^origin\//, "") ?? work?.githubBranch ?? null)
+    ? work?.detachedHead
+      ? null
+      : (projectBase(draft.branch, input.remoteName ?? "origin") ?? work?.githubBranch ?? null)
     : choice === "none"
       ? cloudRef(draft)
       : draft.branch;
@@ -302,6 +312,7 @@ export function cloudThreadSend(input: {
   );
   return {
     ...cloudVmRequest(cloud),
+    ...(remote && takesLocalWork(cloud) && { localWorkChoice: cloud.localWork ?? "all" }),
     ...(choice === "none" || !needsSnapshot
       ? {}
       : {

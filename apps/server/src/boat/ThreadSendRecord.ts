@@ -3,6 +3,7 @@ import { BoatConversation } from "@t3tools/contracts/boat/threadMove";
 import { BoatLocalWorkInput } from "@t3tools/contracts/boat/localWork";
 import {
   BoatKeptLaunch,
+  BoatSendThreadInput,
   BoatThreadSend,
   BoatThreadSendFailure,
 } from "@t3tools/contracts/boat/threadSend";
@@ -53,6 +54,7 @@ export const ThreadSendRecord = Schema.Struct({
     Schema.Struct({
       launch: BoatKeptLaunch,
       conversation: Schema.optionalKey(BoatConversation),
+      localWorkChoice: BoatSendMessageInput.fields.localWorkChoice,
       project: BoatStartThreadVmInput.fields.project,
       /** The kind of agent behind the launch's model on this server, or null when it is unknown. */
       driver: Schema.NullOr(Schema.String),

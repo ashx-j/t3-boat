@@ -44,7 +44,7 @@ if test -f "$GIT_DIR/refs/t3b/report"; then
   git rev-parse --verify "refs/t3b/start^{commit}" 2>/dev/null || echo missing
   git rev-parse --verify "refs/t3b/head^{commit}" 2>/dev/null || echo missing
   git rev-parse --verify "refs/t3b/head^" 2>/dev/null || echo none
-  git cat-file blob refs/t3b/report | head -c 8192 | sed -n '/^branch=/p; /^start=/p; /^head=/p; /^commits=/p; /^changes=/p; /^ignored=/p; /^secret=/p; /^nested=/p; /^case=/p; /^lfs=/p'
+  { git cat-file blob refs/t3b/report | head -c 8192; printf '\\n'; } | sed -n '$d; /^stayed=/p; /^branch=/p; /^start=/p; /^head=/p; /^commits=/p; /^changes=/p; /^ignored=/p; /^secret=/p; /^nested=/p; /^case=/p; /^lfs=/p'
   git cat-file blob refs/t3b/answer | head -c 1024 | sed -n '/^done$/p'
   exit
 fi
@@ -88,6 +88,9 @@ function parse(stdout: string) {
       ),
     ).slice(0, BOAT_LOCAL_WORK_MAX_PATHS);
   const ignoredPaths = paths(/^(ignored|secret|case)=/);
+  const lfsPaths = paths(/^lfs=/);
+  const submodulePaths = paths(/^nested=/);
+  const listed = ignoredPaths.length + lfsPaths.length + submodulePaths.length;
   const work: BoatLocalWork = {
     commits: number("commits") ?? 0,
     changedFiles: number("changes") ?? 0,
@@ -100,8 +103,9 @@ function parse(stdout: string) {
     leftBehind: {
       ignoredFiles: ignoredPaths.length,
       ignoredPaths,
-      lfsPaths: paths(/^lfs=/),
-      submodulePaths: paths(/^nested=/),
+      lfsPaths,
+      submodulePaths,
+      ...((number("stayed") ?? 0) > listed && { more: true }),
     },
   };
   const at = lines.indexOf("complete");

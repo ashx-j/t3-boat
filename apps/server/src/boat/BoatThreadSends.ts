@@ -18,6 +18,7 @@ import {
   type BoatFailTransferInput,
   type BoatReadTransferResult,
   type BoatRetrySendInput,
+  type BoatSendThreadInput,
   type BoatThreadSend,
   type BoatThreadSendFailure,
 } from "@t3tools/contracts/boat/threadSend";
@@ -110,6 +111,7 @@ type SendInput = BoatStartThreadVmInput & {
   readonly conversation?: BoatConversation;
   /** For a launch without a model. It can change under a repeated call, which stays the same send. */
   readonly defaultModel?: ModelSelection;
+  readonly localWorkChoice?: BoatSendThreadInput["localWorkChoice"];
   readonly localWork?: BoatLocalWorkInput;
   /**
    * The base of the local work for a launch that names none. A repeated call may have another one,
@@ -124,7 +126,7 @@ interface Send {
   readonly record: ThreadSendRecord;
   /** The VM is ready, or this server only waits for it to wake. */
   readonly delivering: boolean;
-  readonly claimed?: string;
+  readonly claimed?: { readonly tryId: string; readonly at: number; readonly started: boolean };
   readonly ticket?: BoatReadTransferResult;
   readonly expired?: boolean;
 }
@@ -152,7 +154,7 @@ export class BoatThreadSends extends Context.Service<
     readonly failTransfer: (input: BoatFailTransferInput) => Effect.Effect<void>;
     readonly readTransfer: (
       threadId: ThreadId,
-      claim?: boolean,
+      options?: { claim?: boolean; recoverTryId?: string; startedTryId?: string },
     ) => Effect.Effect<BoatReadTransferResult>;
     readonly retry: (input: BoatRetrySendInput) => Effect.Effect<void, BoatThreadSendError>;
     readonly discardMove: (
@@ -207,10 +209,11 @@ export const withoutFileNames = (sends: ReadonlyArray<BoatThreadSend>) =>
     },
   }));
 
-function askedLocalWork({ localWork }: Payload) {
-  if (localWork === undefined) return;
+function askedLocalWork({ localWork, localWorkChoice }: Payload) {
+  const preference = localWorkChoice ? { localWorkChoice } : {};
+  if (localWork === undefined) return preference;
   const { branch: _branch, start: _start, ...asked } = localWork;
-  return { localWork: asked };
+  return { ...preference, localWork: asked };
 }
 
 /** As the server stores an upload, which gives an SVG its suffix. */
@@ -238,7 +241,7 @@ function withNewUploads(launch: BoatKeptLaunch): BoatKeptLaunch {
 }
 
 function listed(
-  { record, delivering }: Send,
+  { record, delivering, claimed }: Send,
   threadVms: ReadonlyArray<BoatThreadVm>,
 ): BoatThreadSend | undefined {
   const {
@@ -261,6 +264,9 @@ function listed(
         state: { phase: "sent", sentAt: DateTime.formatIso(DateTime.makeUnsafe(state.at)) },
       };
     case "pending": {
+      if (send.transfer && claimed?.tryId === send.transfer.tryId && claimed.started) {
+        send.transfer = { ...send.transfer, started: true };
+      }
       if (delivering) return { ...send, state: { phase: "delivering" } };
       const phase = threadVms.find((vm) => vm.environmentId === send.environmentId)?.state.phase;
       const vm = phase === "booting" || phase === "cloning" ? phase : "starting";
@@ -892,6 +898,7 @@ const make = Effect.gen(function* () {
         if (conversation) parts.push(conversation);
         const { localWork } = input;
         if (localWork !== undefined) parts.push(`local-work:${localWork.includeUncommitted}`);
+        if (input.localWorkChoice) parts.push(input.localWorkChoice);
         if (localWork?.transferFrom) parts.push(`transfer:${localWork.transferFrom}`);
         return hash(parts.join("\n"));
       }),
@@ -977,6 +984,7 @@ const make = Effect.gen(function* () {
         ...(input.conversation && { conversation: input.conversation }),
         driver,
         launched: false,
+        ...(input.localWorkChoice && { localWorkChoice: input.localWorkChoice }),
         ...(input.localWork && {
           localWork: {
             ...input.localWork,
@@ -1085,6 +1093,8 @@ const make = Effect.gen(function* () {
         const { payload, state } = record;
         if (state.phase === "discarded") return yield* failed("discarded");
         if (state.phase !== "failed" || payload === null) return;
+        if (input.previousTryId !== undefined && input.previousTryId !== record.transfer?.tryId)
+          return yield* failed("other-send");
         const environmentId = input.newEnvironmentId ?? record.environmentId;
         const isMoved = environmentId !== record.environmentId;
         const replacedVms = [
@@ -1380,7 +1390,7 @@ const make = Effect.gen(function* () {
     const { environmentId, launch } = input;
     yield* send(input);
     // Does nothing for a send that runs, and one that is sent needs none.
-    yield* tryAgain({ environmentId }, false).pipe(Effect.ignore);
+    yield* tryAgain({ environmentId, threadId: launch.threadId }, false).pipe(Effect.ignore);
     const ended = yield* SubscriptionRef.changes(sends).pipe(
       Stream.map((all) => all.get(launch.threadId)?.record.state),
       Stream.filter((state) => state?.phase !== "pending"),
@@ -1489,13 +1499,23 @@ const make = Effect.gen(function* () {
       ),
     ),
     send,
-    readTransfer: Effect.fn("BoatThreadSends.readTransfer")(function* (threadId, claim) {
+    readTransfer: Effect.fn("BoatThreadSends.readTransfer")(function* (threadId, options) {
+      const { claim, recoverTryId, startedTryId } = options ?? {};
       yield* Deferred.await(loaded);
+      if (startedTryId !== undefined) {
+        yield* put(threadId, (send) =>
+          send.claimed?.tryId === startedTryId
+            ? { ...send, claimed: { ...send.claimed, started: true } }
+            : send,
+        );
+        return null;
+      }
       const ticket = yield* SubscriptionRef.changes(sends).pipe(
         Stream.map((all) => {
           const send = all.get(threadId);
           if (
             !send?.record.transfer?.from ||
+            (recoverTryId !== undefined && recoverTryId !== send.record.transfer.tryId) ||
             send.record.state.phase !== "pending" ||
             send.record.transfer.phase === "arrived"
           )
@@ -1507,6 +1527,7 @@ const make = Effect.gen(function* () {
       );
       const found = Option.getOrNull(ticket);
       if (!claim || !found) return found;
+      const at = yield* Clock.currentTimeMillis;
       return yield* SubscriptionRef.modify(sends, (all) => {
         const send = all.get(threadId);
         if (
@@ -1514,10 +1535,17 @@ const make = Effect.gen(function* () {
           send.record.state.phase !== "pending" ||
           send.record.transfer?.phase === "arrived" ||
           send.ticket?.tryId !== found.tryId ||
-          send.claimed === found.tryId
+          (send.claimed?.tryId === found.tryId &&
+            (send.claimed.started || at - send.claimed.at < 55_000))
         )
           return [null, all];
-        return [found, new Map(all).set(threadId, { ...send, claimed: found.tryId })];
+        return [
+          found,
+          new Map(all).set(threadId, {
+            ...send,
+            claimed: { tryId: found.tryId, at, started: false },
+          }),
+        ];
       });
     }),
     failTransfer: Effect.fn("BoatThreadSends.failTransfer")(({ threadId, tryId, problem }) =>

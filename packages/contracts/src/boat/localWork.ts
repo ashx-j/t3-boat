@@ -49,6 +49,7 @@ export const BoatLocalWork = Schema.Struct({
   githubBranch: Schema.NullOr(Schema.String),
   /** What the VM does not get. */
   leftBehind: Schema.Struct({
+    more: Schema.optionalKey(Schema.Boolean),
     /** Does not count an ignored folder or what is in it. */
     ignoredFiles: NonNegativeInt,
     ignoredPaths: Schema.Array(Schema.String),

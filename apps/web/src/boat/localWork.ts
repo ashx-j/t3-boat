@@ -1,9 +1,12 @@
 import { takesLocalWork, type CloudDraft } from "@t3tools/client-runtime/boat/cloud-draft";
-import { AuthTerminalOperateScope, AuthTerminalReadScope } from "@t3tools/contracts/auth";
+import { projectMachine } from "@t3tools/client-runtime/boat/machine-transfer";
 import type { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
-import { keepsChangesHere, projectLocalWork } from "@t3tools/client-runtime/boat/local-work";
-import type { BoatLocalWork } from "@t3tools/contracts/boat/localWork";
+import {
+  keepsChangesHere,
+  githubRemote,
+  type ProjectWork,
+} from "@t3tools/client-runtime/boat/local-work";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 
 import type { DraftSessionState } from "../composerDraftStore";
@@ -12,7 +15,7 @@ import { boatEnvironment, servesBoat } from "../state/boat";
 import { serverEnvironment } from "../state/server";
 import { readProject } from "../state/entities";
 import { readEnvironment } from "../state/environments";
-import { readEnvironmentScope } from "../state/session";
+import { environmentSession } from "../state/session";
 import { vcsEnvironment } from "../state/vcs";
 import { waitForAtomValue } from "../state/waitForAtomValue";
 
@@ -30,26 +33,22 @@ export function sendProjectFiles(
   source: EnvironmentId,
   projectId: ProjectId,
   threadId: ThreadId,
+  recoverTryId?: string,
 ) {
   const project = readProject({ environmentId: source, projectId });
   const host = readEnvironment(source);
-  const config = host?.serverConfig?.environment;
-  const machine =
-    !project || !config || host?.connection.phase !== "connected"
-      ? "disconnected"
-      : !readEnvironmentScope(source, AuthTerminalOperateScope) ||
-          !readEnvironmentScope(source, AuthTerminalReadScope)
-        ? "permission"
-        : {
-            cwd: project.workspaceRoot,
-            os: config.platform.os,
-            serverVersion: config.serverVersion,
-          };
+  const session = appAtomRegistry.get(environmentSession.sessionStateAtom(source));
+  const machine = projectMachine(
+    project,
+    host?.connection.phase === "connected" ? host.serverConfig?.environment : undefined,
+    AsyncResult.isSuccess(session) ? session.value : null,
+  );
   void runAtomCommand(appAtomRegistry, boatEnvironment.sendProjectFiles, {
     starter,
     source,
     threadId,
     machine,
+    ...(recoverTryId && { recoverTryId }),
   });
 }
 
@@ -60,14 +59,20 @@ const SETTLE_MS = 2_000;
 export async function settleLocalWork(
   cloud: CloudDraft,
   baseRef: string | null,
-): Promise<BoatLocalWork | null> {
+): Promise<ProjectWork | null> {
   if (!takesLocalWork(cloud)) return null;
   const source = cloud.source.environmentId;
   if (source !== cloud.starterId) {
-    const cwd = readProject(cloud.source)?.workspaceRoot;
+    const project = readProject(cloud.source);
+    const cwd = project?.workspaceRoot;
     if (!cwd || readEnvironment(source)?.connection.phase !== "connected") return null;
-    const result = appAtomRegistry.get(projectStatus(source, cwd));
-    return AsyncResult.isSuccess(result) ? projectLocalWork(result.value, baseRef, cwd) : null;
+    const result = await runAtomCommand(
+      appAtomRegistry,
+      boatEnvironment.refreshProjectWork,
+      { source, cwd, base: baseRef, remote: githubRemote(project.repositoryIdentity) },
+      { reportFailure: false, reportDefect: false },
+    );
+    return result._tag === "Success" ? result.value : null;
   }
   const config = appAtomRegistry.get(serverEnvironment.configValueAtom(cloud.source.environmentId));
   if (!servesBoat(config)) return null;

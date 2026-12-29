@@ -3,42 +3,94 @@ import {
   type BoatLocalWork,
   isLikelySecret,
 } from "@t3tools/contracts/boat/localWork";
-import type { VcsStatusResult } from "@t3tools/contracts/git";
+import type { RepositoryIdentity } from "@t3tools/contracts/environment";
+import type {
+  VcsListRefsResult,
+  VcsRefreshStatusResponse,
+  VcsStatusResult,
+} from "@t3tools/contracts/git";
 import type { BoatThreadSendError } from "@t3tools/contracts/boat/threadSend";
 import { mSource, msg, part, plural, type M } from "gt-i18n";
 
 import type { LocalWorkChoice } from "./cloudDraft.ts";
 
-/** Official servers only report the checkout's status, without distinguishing new files. */
+export type ProjectWork = BoatLocalWork & {
+  readonly changedPaths?: ReadonlyArray<string>;
+  readonly detachedHead?: string;
+};
+
+export const githubRemote = (identity: RepositoryIdentity | null | undefined) =>
+  identity?.origin ? "origin" : (identity?.locator.remoteName ?? "origin");
+
+export const projectBase = (base: string | null, remote: string) =>
+  base?.startsWith(remote + "/") ? base.slice(remote.length + 1) : base;
+
+export function freshProjectStatus(
+  before: VcsRefreshStatusResponse,
+  after: VcsRefreshStatusResponse,
+) {
+  if (
+    "omitted" in after ||
+    "omitted" in before ||
+    !after.headSha ||
+    after.headSha !== before.headSha ||
+    before.refName !== after.refName ||
+    (before.refsDigest !== undefined &&
+      after.refsDigest !== undefined &&
+      before.refsDigest !== after.refsDigest)
+  )
+    return null;
+  return after;
+}
+
 export function projectLocalWork(
   status: VcsStatusResult | null,
   base: string | null,
   cwd: string,
-): BoatLocalWork | null {
-  if (
-    !status?.isRepo ||
-    !status.refName ||
-    (base && status.refName !== base.replace(/^origin\//, ""))
-  )
-    return null;
+  refs: VcsListRefsResult | null,
+  remote: string,
+): ProjectWork | null {
+  if (!status?.isRepo) return null;
+  const branch = projectBase(base, remote) ?? status.refName;
+  const local = refs?.refs.find((ref) => !ref.isRemote && ref.name === branch);
+  const remoteOnly =
+    branch &&
+    branch !== status.refName &&
+    !local &&
+    refs?.nextCursor === null &&
+    refs.refs.some((ref) => ref.isRemote && ref.name === remote + "/" + branch);
+  if (!remoteOnly && branch !== status.refName) return null;
+  const tracksGitHub =
+    status.hasUpstream &&
+    local?.current &&
+    local.upstreamRef === "refs/remotes/" + remote + "/" + branch;
   const { workingTree, hasWorkingTreeChanges } = status;
-  const count = workingTree.fileCount ?? workingTree.files.length;
-  if (hasWorkingTreeChanges && !count) return null;
-  const excluded = workingTree.files.filter(({ path }) =>
-    /(^|\/)\.env(\.[^/]*)?(\/|$)/i.test(path),
-  );
+  const count = remoteOnly ? 0 : (workingTree.fileCount ?? workingTree.files.length);
+  if (!remoteOnly && hasWorkingTreeChanges && !count) return null;
+  const excluded: string[] = [];
+  const included: string[] = [];
+  for (const { path } of remoteOnly ? [] : workingTree.files) {
+    if (/(^|\/)\.env(\.[^/]*)?(\/|$)/i.test(path)) excluded.push(path);
+    else included.push(path);
+  }
+  // Official servers list paths without saying which files are new.
+  const changedPaths = included
+    .sort((a, b) => Number(isLikelySecret(b)) - Number(isLikelySecret(a)))
+    .slice(0, BOAT_LOCAL_WORK_MAX_PATHS);
   return {
-    checkout: workingTree.rootPath ?? cwd,
-    commits: status.aheadCount,
-    githubBranch: status.hasUpstream ? status.refName : null,
+    ...(branch === null && status.headSha && { detachedHead: status.headSha }),
+    checkout: remoteOnly ? null : (workingTree.rootPath ?? cwd),
+    commits: tracksGitHub ? status.aheadCount : 0,
+    githubBranch: remoteOnly || tracksGitHub ? branch : null,
     changedFiles: Math.max(0, count - excluded.length),
+    changedPaths,
     untrackedFiles: 0,
     untrackedPaths: [],
     conflictedFiles: 0,
     hasUnfinishedMerge: false,
     leftBehind: {
       ignoredFiles: excluded.length,
-      ignoredPaths: excluded.slice(0, BOAT_LOCAL_WORK_MAX_PATHS).map(({ path }) => path),
+      ignoredPaths: excluded.slice(0, BOAT_LOCAL_WORK_MAX_PATHS),
       lfsPaths: [],
       submodulePaths: [],
     },
@@ -71,8 +123,8 @@ export function localWorkCount(work: BoatLocalWork, choice: LocalWorkChoice): st
 }
 
 /** Whether a new file goes along that may hold a secret. */
-export const takesLikelySecret = (work: BoatLocalWork, choice: LocalWorkChoice) =>
-  takesUncommitted(work, choice) && work.untrackedPaths.some(isLikelySecret);
+export const takesLikelySecret = (work: ProjectWork, choice: LocalWorkChoice) =>
+  takesUncommitted(work, choice) && (work.changedPaths ?? work.untrackedPaths).some(isLikelySecret);
 
 export const withoutChangesText = (changes: number, resolve: M = mSource) =>
   resolve(
@@ -147,7 +199,7 @@ export function sentLocalWorkText(work: BoatLocalWork, resolve: M = mSource): st
   if (files === 0)
     return (
       taken ??
-      (work.leftBehind.ignoredFiles || work.leftBehind.submodulePaths.length
+      (work.leftBehind.more || work.leftBehind.ignoredFiles || work.leftBehind.submodulePaths.length
         ? resolve(msg("Stayed on your machine"))
         : null)
     );

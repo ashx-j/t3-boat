@@ -1,7 +1,7 @@
 import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { BoatThreadCopy } from "@t3tools/contracts/boat/threadCopy";
 import type { BoatThreadPresence } from "@t3tools/contracts/boat/threadDelete";
-import type { BoatThreadSend } from "@t3tools/contracts/boat/threadSend";
+import { type BoatThreadSend, BoatThreadSendError } from "@t3tools/contracts/boat/threadSend";
 import type {
   OrchestrationV2ArchivedShellSnapshot,
   OrchestrationV2ShellSnapshot,
@@ -30,7 +30,7 @@ import type { EnvironmentShellState } from "../state/shell.ts";
 import { v2ThreadShell } from "../state/orchestrationV2TestFixtures.ts";
 import { createCloudArchiveAtoms } from "./archivedThreads.ts";
 import type { CloudThreadCopies } from "./threadCopies.ts";
-import { createSentThreadAtoms, createThreadSendAtoms } from "./threadSends.ts";
+import { retryCloudSend, createSentThreadAtoms, createThreadSendAtoms } from "./threadSends.ts";
 import { isThreadMachine } from "./threadMachines.ts";
 
 const hostId = EnvironmentId.make("laptop");
@@ -439,4 +439,29 @@ describe("a finished thread with a copy", () => {
     set(atoms.listAtom, listOf(row, { ...row, id: ThreadId.make("fork") }));
     expect(threads()).toMatchObject([{ id: "fork" }]);
   });
+});
+
+it("starts the script when a repeated retry finds the same thread already moved", async () => {
+  const started: string[] = [];
+  const newVm = EnvironmentId.make("next");
+  const result = await retryCloudSend({
+    send: { ...delivering, transfer: { from: hostId, tryId: "old", phase: "waiting", bytes: 0 } },
+    github: false,
+    newVm,
+    retry: async (input) => {
+      expect(input).toMatchObject({
+        threadId,
+        previousTryId: "old",
+        environmentId: vmId,
+        newEnvironmentId: newVm,
+      });
+      return AsyncResult.failure(
+        Cause.fail(new BoatThreadSendError({ failure: { reason: "not-found" } })),
+      );
+    },
+    moved: async (id) => id === newVm,
+    startFiles: () => started.push("files"),
+  });
+  expect(result).toBeNull();
+  expect(started).toEqual(["files"]);
 });

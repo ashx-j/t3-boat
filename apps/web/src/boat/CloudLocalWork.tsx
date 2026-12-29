@@ -11,6 +11,9 @@ import {
   localWorkCount,
   localWorkText,
   projectLocalWork,
+  projectBase,
+  githubRemote,
+  type ProjectWork,
   takesLikelySecret,
   takesUncommitted,
   uncommittedFiles,
@@ -99,11 +102,11 @@ function ChangesTitle({ work }: { readonly work: BoatLocalWork }) {
 }
 
 /** The files behind the number, with the new ones that may hold a secret first. */
-function ChangedFiles({ work }: { readonly work: BoatLocalWork }) {
+function ChangedFiles({ work }: { readonly work: ProjectWork }) {
   const m = useMessages();
   const { changedFiles, untrackedFiles, untrackedPaths } = work;
-  const shown = untrackedPaths.slice(0, MAX_NAMES);
-  const more = untrackedFiles - shown.length;
+  const shown = (work.changedPaths ?? untrackedPaths).slice(0, MAX_NAMES);
+  const more = (work.changedPaths ? changedFiles : untrackedFiles) - shown.length;
   const changed = m(
     msg`${plural(
       { count: changedFiles },
@@ -192,8 +195,10 @@ function LeftBehind({
   readonly work: BoatLocalWork;
 }) {
   const m = useMessages();
-  const { ignoredFiles, ignoredPaths, lfsPaths, submodulePaths } = work.leftBehind;
-  if (!elsewhere && ignoredFiles + lfsPaths.length + submodulePaths.length === 0) return null;
+  const { ignoredFiles, ignoredPaths, lfsPaths, submodulePaths, more } = work.leftBehind;
+  const shown = (count: number) => (more ? Math.min(MAX_NAMES, count) : count);
+  if (!elsewhere && !more && ignoredFiles + lfsPaths.length + submodulePaths.length === 0)
+    return null;
   return (
     <Section title={title}>
       {elsewhere ? (
@@ -209,17 +214,22 @@ function LeftBehind({
           )}
         </p>
       ) : null}
-      <LeftFiles title={m(msg("Excluded files"))} paths={ignoredPaths} total={ignoredFiles} />
+      <LeftFiles
+        title={m(msg("Excluded files"))}
+        paths={ignoredPaths}
+        total={shown(ignoredFiles)}
+      />
       <LeftFiles
         title={m(msg("Contents of Git LFS files"))}
         paths={lfsPaths}
-        total={lfsPaths.length}
+        total={shown(lfsPaths.length)}
       />
       <LeftFiles
         title={m(msg("Submodules and nested repositories"))}
         paths={submodulePaths}
-        total={submodulePaths.length}
+        total={shown(submodulePaths.length)}
       />
+      {more ? <p>{m(msg("Other files were also excluded."))}</p> : null}
     </Section>
   );
 }
@@ -383,13 +393,26 @@ function LocalWorkControl({
   const isDenied = useEnvironmentScopeDenied(hostId, AuthFilesystemReadScope);
   const machine = useEnvironmentLabel(hostId) ?? "";
   const remote = cloud.starterId !== hostId;
-  const cwd = useProject(cloud.source)?.workspaceRoot;
+  const project = useProject(cloud.source);
+  const cwd = project?.workspaceRoot;
+  const remoteName = githubRemote(project?.repositoryIdentity);
+  const branch = projectBase(baseRef, remoteName);
+  const refs = useEnvironmentQuery(
+    remote && isConnected && cwd && !isDenied
+      ? vcsEnvironment.listRefs({
+          environmentId: hostId,
+          input: { cwd, includeMatchingRemoteRefs: true, ...(branch && { query: branch }) },
+        })
+      : null,
+  );
   const query = !remote && isServed && !isDenied ? localWorkQuery(cloud, baseRef) : null;
   const local = useEnvironmentQuery(query);
   const status = useEnvironmentQuery(
     remote && isConnected && cwd && !isDenied ? projectStatus(hostId, cwd) : null,
   );
-  const work = remote ? projectLocalWork(status.data, baseRef, cwd ?? "") : local.data;
+  const work: ProjectWork | null = remote
+    ? projectLocalWork(status.data, baseRef, cwd ?? "", refs.data, remoteName)
+    : local.data;
   const { dataUpdatedAt, error } = remote ? status : local;
   const elsewhere = useChangesElsewhere(cloud.source, !remote && isServed ? baseRef : null);
   const { isPending, refresh } = useEnvironmentQueryRefresh(query);
@@ -433,6 +456,14 @@ function LocalWorkControl({
                 ? m(msg("With local work, not checked"))
                 : m(msg("With commits, not checked")),
         mayTakeSecret: false,
+      };
+    }
+    if (found.detachedHead) {
+      return {
+        Icon: CloudUploadIcon,
+        count: found.detachedHead.slice(0, 7),
+        label: m(msg`From detached HEAD ${{ commit: found.detachedHead.slice(0, 7) }}`),
+        mayTakeSecret: takesLikelySecret(found, choice),
       };
     }
     if (remote && !hasLocalWork(found)) {
@@ -528,9 +559,11 @@ function LocalWorkControl({
           </div>
         ) : remote && !hasLocalWork(found) && !found.leftBehind.ignoredFiles ? (
           <p className="text-sm">
-            {found.githubBranch
-              ? m(msg("The thread starts from what GitHub has of this branch."))
-              : m(msg("Unpushed commits go along."))}
+            {found.detachedHead
+              ? label
+              : found.githubBranch
+                ? m(msg("The thread starts from what GitHub has of this branch."))
+                : m(msg("Unpushed commits go along."))}
           </p>
         ) : (
           <DraftLocalWork

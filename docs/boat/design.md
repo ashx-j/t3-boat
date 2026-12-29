@@ -390,13 +390,14 @@ Proposed:
   an older commit even when it knows none of the branch tips. The token grants no fetch access. If Git
   finds no common commit, it sends the full history available to the sender.
 - For a GitHub project on another machine the draft reads that checkout's VCS status. It skips the
-  transfer when GitHub has the selected commits and the user takes no changed files. Without a known
-  upstream or a status for the selected branch it requests a snapshot. The official server cannot list
+  transfer for a branch only on GitHub, or if fresh status shows no commits ahead of the matching
+  GitHub upstream and the user takes no changes. The send waits at most 2.5 seconds for that check.
+  If uncertain it requests a snapshot. A detached checkout starts at HEAD. The official server cannot list
   ignored files in advance. The send keeps a bounded sample of excluded names from the report for display.
 - On a machine with the official server, the app starts the script in a hidden terminal, which any client
   with the permission for terminals may open. The app says once in words that T3 Code sends this folder from
   that machine. The terminal's id names the thread and the try, so a second window finds the same one.
-- Only a click of the user starts the script. Nothing that a VM says becomes part of a command on a machine
+- Only the user starts a send. A second window can finish starting its script. Nothing that a VM says becomes part of a command on a machine
   of the user's, because an agent has root on the VM.
 - The script takes its snapshot first, then asks the VM until that accepts the token, and then pushes. So the
   files are those from the moment of the send, and the app can close as soon as the script runs. It cannot
@@ -412,7 +413,8 @@ Proposed:
 - `boat.sendThread` takes `localWork.transferFrom`, the environment of the project. Only a client that
   may operate threads can ask `boat.readTransfer` for the URL, bearer token, try id and limit. The URL
   can come before the VM boots. The sending window claims the try with that call. Other windows follow
-  the saved byte count. A terminal failure goes back through `boat.failTransfer` for that try alone.
+  the saved byte count. If the script has not confirmed its start after a minute, a window showing
+  that thread can claim the same try and resume its terminal. A terminal failure goes back through `boat.failTransfer` for that try alone.
   The user can retry with a fresh snapshot or explicitly switch the failed send to the GitHub branch.
   The script runs `git ls-remote "$T3B_URL/limit" 'refs/t3b-limit/*'`
   until it sees the limit in bytes. This lists a single name without granting access to fetch files.

@@ -75,7 +75,8 @@ export const makeBoatRpcLayer = Effect.gen(function* () {
       [BOAT_WS_METHODS.importThread]: (input) => moves.importThread(input, sessionId),
       [BOAT_WS_METHODS.discardMove]: (input) => sends.discardMove(input),
       [BOAT_WS_METHODS.sendThread]: (input) => sends.send(input),
-      [BOAT_WS_METHODS.readTransfer]: ({ threadId, claim }) => sends.readTransfer(threadId, claim),
+      [BOAT_WS_METHODS.readTransfer]: ({ threadId, ...options }) =>
+        sends.readTransfer(threadId, options),
       [BOAT_WS_METHODS.failTransfer]: (input) => sends.failTransfer(input),
       [BOAT_WS_METHODS.retrySend]: (input) => sends.retry(input),
       [BOAT_WS_METHODS.discardSend]: (input) => sends.discard(input),
