@@ -152,7 +152,7 @@ repository=$1
 checkout_size() {
   git --git-dir="$repository" ls-tree -rl "$1" | awk '$2 == "blob" {size += $4} END {printf "%.0f", size}'
 }
-objects=$(git --git-dir="$repository" rev-list --disk-usage --objects ${head})
+objects=$(git --git-dir="$repository" rev-list --disk-usage --objects ${head} --not --alternate-refs)
 start=$(checkout_size ${start.commit})
 head=${head === start.commit ? "$start" : `$(checkout_size ${head})`}
 needed=$((objects + (start > head ? start : head)))
@@ -460,11 +460,8 @@ const make = Effect.gen(function* () {
       if (bytes > MAX_BUNDLE_BYTES) {
         yield* fs.remove(bundlePath).pipe(Effect.mapError(({ message }) => unreadable(message)));
         yield* requireObjects(store, head, uncommitted !== null);
-        push = {
-          repository: store,
-          head,
-          bytes: yield* work.preparePush(store, branch, base.commit, head),
-        };
+        yield* work.preparePush(store, branch, base.commit, head);
+        push = { repository: store, head, bytes };
       }
       lfsPaths = yield* work.readLfsPaths(store, commits.parents, head);
     }

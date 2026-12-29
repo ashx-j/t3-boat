@@ -22,69 +22,72 @@ const testServer = Layer.mergeAll(
   ProcessRunner.layer,
 ).pipe(Layer.provideMerge(NodeServices.layer));
 
+const openRoute = Effect.gen(function* () {
+  const services = yield* Layer.build(
+    HttpRouter.serve(Transfers.layerRoute, { disableLogger: true, disableListenLog: true }).pipe(
+      Layer.provideMerge(NodeHttpServer.layerTest),
+    ),
+  );
+  const address = Context.get(services, HttpServer.HttpServer).address;
+  if (address._tag === "UnixPathAddress") return yield* Effect.die("expected TCP");
+  const fs = yield* FileSystem.FileSystem;
+  const { stateDir } = yield* ServerConfig.ServerConfig;
+  const runner = yield* ProcessRunner.ProcessRunner;
+  const folder = stateDir + "/boat-transfers";
+  yield* fs.makeDirectory(folder, { recursive: true });
+  const origin = `http://127.0.0.1:${address.port}/api/boat/transfers`;
+  const url = origin + "/one";
+  const token = "test-token";
+  const hash = NodeCrypto.createHash("sha256").update(token).digest("hex");
+  const authorization = "Bearer " + token;
+  for (const [id, direction] of [
+    ["one", "receive"],
+    ["two", "serve"],
+  ]) {
+    yield* fs.writeFileString(
+      folder + "/" + id + ".json",
+      JSON.stringify({ hash, direction, maxBytes: 123456 }),
+    );
+  }
+  assert.isTrue(yield* Transfers.isTransferring);
+  const info = (remote: string, bearer: string, service = "git-receive-pack") =>
+    Context.get(services, HttpClient.HttpClient)
+      .get(new URL(remote).pathname + "/info/refs?service=" + service, {
+        headers: { authorization: bearer },
+      })
+      .pipe(
+        Effect.flatMap((response) => Effect.map(response.text, (text) => [response.status, text])),
+      );
+  const git = (...args: string[]) =>
+    runner
+      .run({
+        command: "git",
+        cwd: folder,
+        args,
+        env: {
+          GIT_CONFIG_COUNT: "1",
+          GIT_CONFIG_KEY_0: "http.extraHeader",
+          GIT_CONFIG_VALUE_0: "Authorization: " + authorization,
+        },
+      })
+      .pipe(
+        Effect.map(({ code, stdout, stderr }) => {
+          assert.equal(code, 0, stderr);
+          return stdout;
+        }),
+      );
+  return { fs, stateDir, folder, origin, authorization, url, hash, info, git };
+});
+
 it.live("accepts only the registered direction, cleans an aborted push and closes on report", () =>
   Effect.gen(function* () {
-    const services = yield* Layer.build(
-      HttpRouter.serve(Transfers.layerRoute, { disableLogger: true, disableListenLog: true }).pipe(
-        Layer.provideMerge(NodeHttpServer.layerTest),
-      ),
-    );
-    const address = Context.get(services, HttpServer.HttpServer).address;
-    if (address._tag === "UnixPathAddress") return yield* Effect.die("expected TCP");
-    const fs = yield* FileSystem.FileSystem;
-    const { stateDir } = yield* ServerConfig.ServerConfig;
-    const runner = yield* ProcessRunner.ProcessRunner;
-    const folder = stateDir + "/boat-transfers";
-    yield* fs.makeDirectory(folder, { recursive: true });
-    const origin = `http://127.0.0.1:${address.port}/api/boat/transfers`;
-    const url = origin + "/one";
-    const token = "test-token";
-    const hash = NodeCrypto.createHash("sha256").update(token).digest("hex");
-    const authorization = "Bearer " + token;
-    for (const [id, direction] of [
-      ["one", "receive"],
-      ["two", "serve"],
-    ]) {
-      yield* fs.writeFileString(
-        folder + "/" + id + ".json",
-        JSON.stringify({ hash, direction, maxBytes: 123456 }),
-      );
-    }
-    assert.isTrue(yield* Transfers.isTransferring);
-    const info = (remote: string, bearer: string, service = "git-receive-pack") =>
-      Context.get(services, HttpClient.HttpClient)
-        .get(new URL(remote).pathname + "/info/refs?service=" + service, {
-          headers: { authorization: bearer },
-        })
-        .pipe(
-          Effect.flatMap((response) =>
-            Effect.map(response.text, (text) => [response.status, text]),
-          ),
-        );
+    const { fs, folder, origin, authorization, url, info, git } = yield* openRoute;
     const missing = yield* info(origin + "/missing", authorization);
     assert.deepEqual(missing, [404, "Not Found"]);
     assert.deepEqual(yield* info(url, "Bearer wrong"), missing);
     assert.deepEqual(yield* info(url, authorization, "git-upload-pack"), missing);
     assert.deepEqual(yield* info(origin + "/two", authorization), missing);
     assert.isFalse(yield* fs.exists(folder + "/one.git"));
-    const git = (...args: string[]) =>
-      runner
-        .run({
-          command: "git",
-          cwd: folder,
-          args,
-          env: {
-            GIT_CONFIG_COUNT: "1",
-            GIT_CONFIG_KEY_0: "http.extraHeader",
-            GIT_CONFIG_VALUE_0: "Authorization: " + authorization,
-          },
-        })
-        .pipe(
-          Effect.map(({ code, stdout, stderr }) => {
-            assert.equal(code, 0, stderr);
-            return stdout;
-          }),
-        );
     assert.include(yield* git("ls-remote", url + "/limit"), "refs/t3b-limit/123456");
     assert.equal((yield* info(url, authorization))[0], 200);
     const objects = folder + "/one.git/objects";
@@ -130,4 +133,93 @@ it.live("accepts only the registered direction, cleans an aborted push and close
     yield* git("--git-dir=fetch.git", "fetch", origin + "/two", "refs/t3b/report");
     assert.equal((yield* git("--git-dir=fetch.git", "rev-parse", "FETCH_HEAD")).trim(), oid);
   }).pipe(Effect.scoped, Effect.provide(testServer)),
+);
+
+it.live(
+  "borrows older GitHub commits for full and shallow pushes without exposing clone refs",
+  () =>
+    Effect.gen(function* () {
+      const { fs, stateDir, folder, origin, hash, git, info, authorization } = yield* openRoute;
+      yield* git("init", "--template=", "-b", "main", "clone");
+      const commit = (cwd: string) =>
+        git(
+          "-C",
+          cwd,
+          "-c",
+          "user.name=Test",
+          "-c",
+          "user.email=t@example.com",
+          "commit",
+          "-m",
+          "change",
+          "--quiet",
+        );
+      yield* fs.writeFile(folder + "/clone/history", NodeCrypto.randomBytes(1024 * 1024));
+      yield* git("-C", "clone", "add", "history");
+      yield* commit("clone");
+      const base = (yield* git("-C", "clone", "rev-parse", "HEAD")).trim();
+      yield* git("clone", "--no-local", "clone", "full");
+      yield* git("clone", "--no-local", "--depth=1", "clone", "shallow");
+      yield* fs.writeFileString(folder + "/clone/new", "newer on GitHub");
+      yield* git("-C", "clone", "add", "new");
+      yield* commit("clone");
+      yield* fs.makeDirectory(folder + "/clone/subdirectory");
+      yield* fs.writeFileString(
+        stateDir + "/boat-thread-vm.json",
+        JSON.stringify({
+          version: 1,
+          environmentId: "test",
+          projectId: "project",
+          phase: "ready",
+          source: "github",
+          workspacePath: folder + "/clone/subdirectory",
+          reason: null,
+          hosted: true,
+          updatedAt: "",
+        }),
+      );
+      for (const id of ["full", "shallow"]) {
+        const remote = origin + "/" + id;
+        yield* fs.writeFileString(
+          folder + "/" + id + ".json",
+          JSON.stringify({ hash, direction: "receive", maxBytes: 2000000 }),
+        );
+        const [, refs] = yield* info(remote, authorization);
+        assert.include(String(refs), base);
+        assert.notInclude(String(refs), "refs/heads/main");
+        assert.deepEqual(yield* info(remote, authorization, "git-upload-pack"), [404, "Not Found"]);
+        yield* fs.writeFileString(folder + "/" + id + "/local", "new at home " + id);
+        yield* git("-C", id, "add", "local");
+        yield* commit(id);
+        yield* git("-C", id, "push", remote, "HEAD:refs/t3b/start");
+        assert.isBelow(Number(yield* fs.readFileString(folder + "/" + id + ".bytes")), 4096);
+        assert.isBelow(
+          Number(
+            yield* git(
+              "--git-dir=" + id + ".git",
+              "rev-list",
+              "--disk-usage",
+              "--objects",
+              "refs/t3b/start",
+              "--not",
+              "--alternate-refs",
+            ),
+          ),
+          4096,
+        );
+      }
+      for (const id of ["full", "shallow"]) {
+        const commitId = (yield* git("-C", id, "rev-parse", "HEAD")).trim();
+        yield* git("-C", "clone", "fetch", "--no-tags", folder + "/" + id + ".git", commitId);
+        assert.equal(yield* git("-C", "clone", "show", "FETCH_HEAD:local"), "new at home " + id);
+      }
+      yield* fs.remove(folder + "/clone/.git/objects", { recursive: true });
+      yield* git("-C", "full", "push", origin + "/one", "HEAD:refs/t3b/start");
+      assert.isAbove(Number(yield* fs.readFileString(folder + "/one.bytes")), 1024 * 1024);
+      yield* fs.remove(folder + "/clone", { recursive: true });
+      for (const id of ["full", "shallow"]) {
+        yield* git("--git-dir=" + id + ".git", "fsck", "--connectivity-only", "refs/t3b/start");
+        yield* git("--git-dir=" + id + ".git", "cat-file", "-e", "refs/t3b/start:history");
+      }
+    }).pipe(Effect.scoped, Effect.provide(testServer)),
 );

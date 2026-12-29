@@ -440,8 +440,6 @@ export const make = Effect.gen(function* () {
       );
       yield* fs.remove(path.join(store, "objects", "info", "alternates"));
       yield* fs.remove(path.join(store, "checkout-index"), { force: true });
-      const { stdout } = yield* execute(store, [`--git-dir=${store}`, "count-objects", "-v"]);
-      return Number(/^size-pack: (\d+)$/m.exec(stdout)?.[1]) * 1024;
     },
     Effect.catchTags({ PlatformError: ({ message }) => Effect.fail(unreadable(message)) }),
   );

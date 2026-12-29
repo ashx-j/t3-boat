@@ -1168,12 +1168,16 @@ const make = Effect.gen(function* () {
     const { environmentId } = input;
     yield* start(input);
     const sourceKey = input.project && (yield* sourceVariable(input.project));
-    const wait = (booting: boolean) =>
+    const needsClone = !input.project || input.project.source === "github";
+    const wait = (addressOnly: boolean) =>
       SubscriptionRef.changes(vms).pipe(
         Stream.map((all) => all.get(environmentId)),
         Stream.filter(
           (vm) =>
-            !vm || (vm.state.phase !== "starting" && (booting || vm.state.phase !== "booting")),
+            !vm ||
+            (vm.state.phase !== "starting" &&
+              (addressOnly ||
+                (vm.state.phase !== "booting" && (!needsClone || vm.state.phase !== "cloning")))),
         ),
         Stream.runHead,
         Effect.map(Option.getOrUndefined),

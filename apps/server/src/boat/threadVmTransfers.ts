@@ -22,6 +22,7 @@ import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as ServerConfig from "../config.ts";
 import { allowLongUpload } from "../httpResponseErrorGuard.ts";
 
+import { decodeThreadVmRecord, THREAD_VM_RECORD_FILE } from "./ThreadVmRecord.ts";
 import {
   TRANSFER_IDLE_MS,
   TRANSFER_PATH,
@@ -52,7 +53,7 @@ const SERVICES = {
 const isService = (name: string | null): name is keyof typeof SERVICES =>
   name !== null && Object.hasOwn(SERVICES, name);
 
-const receiving = new Set<string>();
+const receiving = new Map<string, { lock: Semaphore.Semaphore; users: number }>();
 let requests = 0;
 
 const lastActivity = Effect.fnUntraced(function* (base: string) {
@@ -96,7 +97,55 @@ const hidden = ["refs", "!refs/t3b"];
 
 const locks = Semaphore.makeUnsafe(1);
 
-const openRepository = Effect.fn("boatTransfer.openRepository")(function* (repository: string) {
+// A local mirror keeps hard links to the objects even if the project repacks or prunes during a push.
+const borrowClone = Effect.fn("boatTransfer.borrowClone")(function* (staging: string) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const { stateDir } = yield* ServerConfig.ServerConfig;
+  const record = yield* fs
+    .readFileString(path.join(stateDir, THREAD_VM_RECORD_FILE))
+    .pipe(Effect.flatMap(decodeThreadVmRecord));
+  if (record.phase !== "ready" || record.source === "empty" || !record.workspacePath) return;
+  const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+  const { PATH } = yield* HostProcess.Environment;
+  const code = yield* spawner.exitCode(
+    ChildProcess.make(
+      "sh",
+      [
+        "-ec",
+        `
+dir=$(git -C "$1" rev-parse --absolute-git-dir)
+git clone --quiet --mirror --local --template= -- "$dir" borrowed.git
+git --git-dir=borrowed.git fsck --connectivity-only --no-dangling
+mkdir -p objects/info
+echo ../borrowed.git/objects > objects/info/alternates
+`,
+        "borrow-clone",
+        record.workspacePath,
+      ],
+      {
+        cwd: staging,
+        extendEnv: false,
+        env: {
+          ...(PATH && { PATH }),
+          GIT_CONFIG_GLOBAL: "/dev/null",
+          GIT_CONFIG_NOSYSTEM: "1",
+          GIT_ALLOW_PROTOCOL: "file",
+        },
+        stdin: "ignore",
+        stdout: "ignore",
+        stderr: "ignore",
+      },
+    ),
+  );
+  if (code !== 0)
+    yield* fs.remove(path.join(staging, "borrowed.git"), { recursive: true, force: true });
+}, Effect.ignore);
+
+const openRepository = Effect.fn("boatTransfer.openRepository")(function* (
+  repository: string,
+  receive: boolean,
+) {
   const fs = yield* FileSystem.FileSystem;
   if (yield* fs.exists(repository)) return;
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
@@ -105,6 +154,7 @@ const openRepository = Effect.fn("boatTransfer.openRepository")(function* (repos
   yield* spawner.exitCode(
     ChildProcess.make("git", ["init", "-q", "--bare", "--template=", staging], { stdin: "ignore" }),
   );
+  if (receive) yield* borrowClone(staging);
   yield* fs.rename(staging, repository);
 });
 
@@ -248,7 +298,22 @@ const serve = Effect.gen(function* () {
   if (limit) return limitAdvertisement(registration.maxBytes);
 
   const push = !discovery && service === "git-receive-pack";
-  if (push && receiving.has(base)) return refuse;
+  if (push) {
+    // Git can start the pack while the server is still cleaning up its probe request.
+    const entry = yield* Effect.acquireRelease(
+      Effect.sync(() => {
+        const entry = receiving.get(base) ?? { lock: Semaphore.makeUnsafe(1), users: 0 };
+        entry.users++;
+        receiving.set(base, entry);
+        return entry;
+      }),
+      (entry) =>
+        Effect.sync(() => {
+          if (--entry.users === 0) receiving.delete(base);
+        }),
+    );
+    yield* entry.lock.takeScoped(1);
+  }
   let bytes = 0;
   let written = 0;
   let lastWrite = 0;
@@ -260,14 +325,12 @@ const serve = Effect.gen(function* () {
   yield* Effect.acquireRelease(
     Effect.sync(() => {
       requests++;
-      if (push) receiving.add(base);
     }),
     () =>
       Effect.gen(function* () {
         if (push) {
           yield* progress;
           yield* clean(base);
-          receiving.delete(base);
         }
         requests--;
       }),
@@ -281,11 +344,20 @@ const serve = Effect.gen(function* () {
       Effect.orElseSucceed(() => 0),
     );
   }
-  yield* locks.withPermits(1)(openRepository(repository));
+  yield* locks.withPermits(1)(openRepository(repository, registration.direction === "receive"));
   const disk = yield* Effect.promise(() => NodeFSP.statfs(folder));
   const room = Math.floor((disk.bavail - disk.blocks / 10) * disk.bsize);
   const config = [
     ...Object.entries(settings),
+    // A sender behind GitHub may know none of the clone's current branch tips.
+    ...(registration.direction === "receive"
+      ? [
+          [
+            "core.alternateRefsCommand",
+            `sh -c 'git --git-dir="$1" rev-list --all --max-count=5000' sh`,
+          ] as const,
+        ]
+      : []),
     ...hidden.map((ref) => ["transfer.hideRefs", ref] as const),
     ["receive.maxInputSize", String(Math.max(1, room))] as const,
   ];

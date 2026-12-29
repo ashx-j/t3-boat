@@ -380,9 +380,15 @@ gigabytes that GitHub and the package registry already hold. The download is che
 
 Proposed:
 
-- The files travel with Git over https, as a push to the VM. Git sends only what the VM lacks, and the
-  machine needs no other program. The VM takes them into a temporary bare repository, behind a route that
-  belongs to this fork.
+- The files travel with Git over HTTPS, as a push to a temporary bare repository on the VM. The
+  sender needs only Git. For a GitHub project the starter gives the script its address early, then
+  waits for the clone before it registers the transfer. Other sources need no clone.
+- To avoid uploading history the VM already has, the transfer borrows objects from the clone. A local
+  mirror keeps hard links to those objects until the transfer is removed, even if Git cleans up the
+  clone meanwhile. A missing or broken clone leaves the transfer ready for a full push.
+- The receiver advertises up to 5,000 recent commit ids from the clone. A sender behind GitHub may know
+  an older commit even when it knows none of the branch tips. The token grants no fetch access. If Git
+  finds no common commit, it sends the full history available to the sender.
 - On a machine with the official server, the app starts the script in a hidden terminal, which any client
   with the permission for terminals may open. The app says once in words that T3 Code sends this folder from
   that machine. The terminal's id names the thread and the try, so a second window finds the same one.
@@ -409,9 +415,9 @@ Proposed:
   and, when the files do not fit, `bytes` and `maxBytes`. An exit code alone proves nothing.
 - Registration reads the disk size and free space in the same command. Keep 10% of the disk free and
   divide the rest by 3 for the transfer repository, the project's objects and the checkout. Before
-  fetching, the VM checks again using the actual size of the objects and the uncompressed files in
-  each checkout. Each push also has Git's own limit on the pack. The starter wakes and registers again
-  when Boat refuses a command during a stop.
+  fetching, the VM checks again using the size of the new objects and the uncompressed files in
+  each checkout. Borrowed objects need no second copy. Each push also has Git's own limit on the pack.
+  The starter wakes and registers again when Boat refuses a command during a stop.
 - A push may have to start over. The sender disables redirects, sets `pack.window=0` and retries after
   network failures. Git gives up below 1 byte a second for 120 seconds on a push or 60 on a fetch.
   The VM removes Git's unfinished object folders when a push ends, before another and at startup.
@@ -776,6 +782,7 @@ Proposed:
 - For its own projects the starter checks space for changed files and unpushed commits. Before a push
   it also checks the size of the history that it must copy from the checkout. Before accepting the send
   it saves the repository with every object it needs, so it can push after a restart without the checkout.
+  The estimate for the upload uses the bundle size, which leaves out history available on GitHub.
 - The user's checkout gets no ref, no object and no changed index, also when the machine dies in the
   middle. T3's thread move does not fit, because it always takes the uncommitted changes, packs only the
   branch that is checked out, writes temporary refs into the checkout and refuses changed files in Git
@@ -1441,6 +1448,9 @@ yes in a discussion first. That discussion is drafted and not posted.
 - Files went from an official Linux server to a `small` VM with `git push`. A repository of 330 MB took
   112 seconds, and a second push without changes 1.3. A plain folder of 220 MB took 81 seconds. A result
   of 120 MB came back in 31 seconds. The line at home was probably what limited this.
+- A shallow sender behind GitHub added a one-line file to a repository with 332 MB of objects
+  on a small VM. With the clone's recent commits advertised, the 4 pushes took 15.72 seconds and
+  sent 17,130 bytes. Git counted 15,958 bytes of new objects on both machines.
 - With the route in T3's server, a push of 1.3 GB took 279 seconds and a push at 60 KB/s lasted 413
   seconds. T3 used 473 to 484 MB during the larger push. Without the long upload exception, a local
   transfer ended after 325 seconds. Git used 401 MB for one 400 MB file before the large file threshold
