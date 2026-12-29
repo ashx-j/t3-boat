@@ -384,8 +384,8 @@ const make = Effect.gen(function* () {
 
   /**
    * Labels alone do not make a thread VM, because any sandbox of the account can change its own. The
-   * variable proves that the VM was made for the environment that its label names. Leaves out the VMs
-   * of servers under development, unless this is one.
+   * variable proves that the VM was made for the environment that its label names. Servers under
+   * development and installs do not see each other's VMs.
    */
   const listThreadVms = (wanted: Readonly<Record<string, string>>) =>
     boat.listSandboxes({ ...wanted, [BOAT_LABEL.role]: "thread" }).pipe(

@@ -205,7 +205,7 @@ Proposed:
   none gets the one the template was built with. That also happens when Boat no longer knows the name.
 - A server ignores a template with a label that is neither T3's nor in its own `T3_BOAT_LABELS`, so a dev
   server and an install can share an account.
-- A server neither shows, copies nor wakes a thread VM whose label `t3boat` is not its own. For VMs only
+- A server neither lists, copies nor wakes a thread VM whose label `t3boat` is not its own. For VMs only
   this one label counts, because a user can label a VM by hand in Boat and must not lose its thread.
 - The server asks Boat for the template only when somebody looks at it or needs it, never at its
   start.
