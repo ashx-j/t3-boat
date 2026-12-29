@@ -240,7 +240,13 @@ export const checkTransfer = Effect.fn("checkBoat.transfer")(function* ({
   yield* fs.remove(path.join(repo, fixture.removed));
   yield* git(repo, "init", "-q", fixture.nested);
   yield* write(repo, { [fixture.nested + "/inside"]: "nested" });
-  const before = yield* git(repo, "ls-files", "--stage");
+  const checkout = () =>
+    Effect.all([
+      git(repo, "hash-object", ".git/index"),
+      git(repo, "count-objects", "-v"),
+      git(repo, "show-ref"),
+    ]);
+  const before = yield* checkout();
   const send = { ...remote, mode: "send", base: "main", includeUncommitted: true } as const;
   yield* git(limit, "fetch", "-q", repo, "HEAD:refs/t3b-limit/1");
   yield* perform(repo, send);
@@ -253,7 +259,23 @@ export const checkTransfer = Effect.fn("checkBoat.transfer")(function* ({
   yield* git(limit, "update-ref", "-d", "refs/t3b-limit/1");
   yield* perform(repo, send);
   yield* check((yield* answer()) === "done", "Missing send acknowledgement");
-  yield* check(before === (yield* git(repo, "ls-files", "--stage")), "The checkout changed");
+  const after = yield* checkout();
+  yield* check(
+    before.every((value, i) => value === after[i]),
+    "The checkout changed",
+  );
+  const report = (yield* git(vm, "cat-file", "-p", "refs/t3b/report")).split("\n");
+  yield* check(
+    [
+      "secret=.env",
+      "secret=sub/.env.local",
+      "secret=.env.prod",
+      "ignored=ignored.log",
+      "lfs=data.large",
+      `nested=${fixture.nested}/`,
+    ].every((line) => report.includes(line)),
+    "The report did not name the files left behind",
+  );
   const names = () =>
     git(vm, "-c", "core.quotePath=false", "ls-tree", "-r", "--name-only", "refs/t3b/head");
   yield* check(
@@ -269,9 +291,10 @@ export const checkTransfer = Effect.fn("checkBoat.transfer")(function* ({
   yield* git(vm, "update-ref", "refs/t3b/result", "refs/t3b/head");
   const branch = "t3code/cloud/check";
   const pushes = receiver.pushes();
-  yield* perform(repo, { ...remote, mode: "branch", name: branch });
+  const branchResult = yield* perform(repo, { ...remote, mode: "branch", name: branch });
   yield* check(
-    (yield* git(repo, "rev-parse", branch)) === (yield* git(vm, "rev-parse", "refs/t3b/head")) &&
+    branchResult.status === "taken" &&
+      (yield* git(repo, "rev-parse", branch)) === (yield* git(vm, "rev-parse", "refs/t3b/head")) &&
       receiver.pushes() === pushes,
     "Branch did not arrive or sent data back",
   );
@@ -293,9 +316,10 @@ export const checkTransfer = Effect.fn("checkBoat.transfer")(function* ({
   );
   yield* git(vm, "update-ref", "refs/t3b/result", "refs/t3b/head");
   const sent = receiver.pushes();
-  yield* perform(folder, { ...remote, mode: "folder", name: "result" });
+  const folderResult = yield* perform(folder, { ...remote, mode: "folder", name: "result" });
   yield* check(
-    (yield* fs.readFileString(path.join(root, "result", "mixed.txt"))) === "a\r\nb\n" &&
+    folderResult.status === "taken" &&
+      (yield* fs.readFileString(path.join(root, "result", "mixed.txt"))) === "a\r\nb\n" &&
       sent === receiver.pushes(),
     "Folder failed to round trip",
   );
