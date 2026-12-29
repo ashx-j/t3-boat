@@ -43,7 +43,7 @@ const errorText = (cause: unknown) => {
   }
 };
 
-class PluginCodeError extends Schema.TaggedError<PluginCodeError>()("PluginCodeError", {
+export class PluginCodeError extends Schema.TaggedError<PluginCodeError>()("PluginCodeError", {
   cause: Schema.Defect(),
 }) {
   override get message(): string {
