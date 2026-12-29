@@ -81,6 +81,8 @@ export const makePluginReplacements = Effect.fn("PluginReplacements.make")(funct
       const replaced = yield* readReplaced(dir);
       if (Option.isSome(replaced)) {
         const { pluginId, record } = replaced.value;
+        // The folder is back even if saving its settings has to wait for the next recovery.
+        restored?.add(pluginId);
         const directory = yield* fs
           .lstat(starting)
           .pipe(Effect.catchReason("PlatformError", "NotFound", () => Effect.undefined));
@@ -93,8 +95,9 @@ export const makePluginReplacements = Effect.fn("PluginReplacements.make")(funct
             : null;
         // A leftover journal may outlive the restored plugin's next start.
         if (yield* config.restorePlugin(path.basename(dir), pluginId, record, marker)) {
-          restored?.add(pluginId);
           if (marker !== null) yield* fs.remove(file, { force: true });
+        } else {
+          restored?.delete(pluginId);
         }
       }
       yield* removeJournal(dir);

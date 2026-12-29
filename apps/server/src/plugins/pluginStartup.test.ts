@@ -105,6 +105,15 @@ it.layer(Layer.merge(NodeServices.layer, NodeCrypto.layerSecureRandom))("plugin 
         JSON.stringify({ pluginId: id, record }),
       );
       yield* leaveMarks(id, "exited");
+      yield* config.writeEnabled(id, true);
+      const valid = yield* fs.readFileString(file);
+      yield* fs.writeFileString(file, "{");
+      const interrupted = yield* (yield* makePluginReplacements(config)).recoverStaging;
+      yield* fs.writeFileString(file, valid);
+      yield* startup.recoverStarting(interrupted);
+      assert.isTrue((yield* config.reread(false)).plugins?.[id]?.enabled);
+      assert.sameMembers(yield* fs.readDirectory(directory), [id]);
+      yield* leaveMarks("exited");
       const replacements = yield* makePluginReplacements(config);
       const restored = yield* replacements.recoverStaging;
       const repaired = yield* fs.readFileString(file);
