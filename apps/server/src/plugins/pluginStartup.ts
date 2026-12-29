@@ -8,7 +8,7 @@ import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 
 import * as ServerConfig from "../config.ts";
-import type { makePluginsConfig } from "./pluginsConfig.ts";
+import { type makePluginsConfig, PluginConfigError } from "./pluginsConfig.ts";
 
 const isPluginId = Schema.is(PluginId);
 const STOPPED_WHILE_STARTING =
@@ -26,29 +26,34 @@ export const makePluginStartup = Effect.fn("PluginStartup.make")(function* (
   const starting = new Set<PluginId>();
   const mark = (pluginId: PluginId) =>
     fs.makeDirectory(directory, { recursive: true }).pipe(
-      Effect.andThen(fs.writeFileString(marker(pluginId), "", { flag: "wx" })),
-      Effect.map(() => {
-        starting.add(pluginId);
-        return true;
-      }),
-      Effect.catch((error) =>
-        Effect.logWarning("could not mark a plugin as starting", {
-          pluginId,
-          reason: error.reason._tag,
-        }).pipe(Effect.as(false)),
+      // The synchronous crash monitor must see every marker as soon as the file exists.
+      Effect.andThen(
+        Effect.try({
+          try: () => {
+            NodeFS.writeFileSync(marker(pluginId), "", { flag: "wx" });
+            starting.add(pluginId);
+            return true;
+          },
+          catch: (cause) => new PluginConfigError({ path: marker(pluginId), cause }),
+        }),
+      ),
+      Effect.catch(() =>
+        Effect.logWarning("could not mark a plugin as starting", { pluginId }).pipe(
+          Effect.as(false),
+        ),
       ),
     );
-  const unmark = (id: PluginId) => fs.remove(marker(id), { force: true }).pipe(Effect.ignore);
+  const unmark = (id: PluginId) =>
+    fs.remove(marker(id), { force: true }).pipe(
+      Effect.tap(() => Effect.sync(() => starting.delete(id))),
+      Effect.ignore,
+    );
 
   const withStarting = <A, E, R>(id: PluginId, start: Effect.Effect<A, E, R>) =>
     Effect.acquireUseRelease(
       mark(id),
       () => start,
-      (marked) => {
-        if (!marked) return Effect.void;
-        starting.delete(id);
-        return unmark(id);
-      },
+      (marked) => (marked ? unmark(id) : Effect.void),
     );
 
   const recoverStarting = Effect.fn("PluginStartup.recoverStarting")(

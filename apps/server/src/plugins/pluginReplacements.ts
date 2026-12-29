@@ -17,7 +17,7 @@ const decodeReplaced = Schema.decodeUnknownEffect(ReplacedRecord);
 const encodeReplaced = Schema.encodeEffect(ReplacedRecord);
 
 export const makePluginReplacements = Effect.fn("PluginReplacements.make")(function* (
-  writePlugin: Effect.Success<typeof makePluginsConfig>["writePlugin"],
+  config: Pick<Effect.Success<typeof makePluginsConfig>, "restorePlugin" | "finishRollback">,
 ) {
   const { stateDir } = yield* ServerConfig.ServerConfig;
   const fs = yield* FileSystem.FileSystem;
@@ -58,13 +58,12 @@ export const makePluginReplacements = Effect.fn("PluginReplacements.make")(funct
       Effect.asSome,
       Effect.catchReason("PlatformError", "NotFound", () => Effect.succeedNone),
     );
-  const readReplaced = Effect.fn("PluginReplacements.readReplaced")(function* (dir: string) {
-    const saved = yield* readJournalFile(dir, "replaced.json");
-    const restored = Option.isNone(saved);
-    const raw = restored ? yield* readJournalFile(dir, "restored.json") : saved;
-    if (Option.isNone(raw)) return Option.none();
-    return Option.some({ ...(yield* decodeReplaced(raw.value)), restored });
-  });
+  const readReplaced = (dir: string) =>
+    readJournalFile(dir, "replaced.json").pipe(
+      Effect.flatMap((raw) => Effect.transposeOption(Option.map(raw, decodeReplaced))),
+    );
+  const removeJournal = (dir: string) =>
+    remove(dir).pipe(Effect.andThen(config.finishRollback(path.basename(dir)).pipe(Effect.ignore)));
 
   const rollBack = Effect.fn("PluginReplacements.rollBack")(
     function* (dir: string, target: string, restored?: Set<PluginId>) {
@@ -82,20 +81,16 @@ export const makePluginReplacements = Effect.fn("PluginReplacements.make")(funct
       const replaced = yield* readReplaced(dir);
       if (Option.isSome(replaced)) {
         const { pluginId, record } = replaced.value;
-        if (!replaced.value.restored) yield* writePlugin(pluginId, () => record);
+        yield* config.restorePlugin(path.basename(dir), pluginId, record);
         restored?.add(pluginId);
         const directory = yield* fs
           .lstat(starting)
           .pipe(Effect.catchReason("PlatformError", "NotFound", () => Effect.undefined));
         if (directory?.type === "Directory") {
-          // A retry after failed marker cleanup must not overwrite a later disable or crash.
-          if (!replaced.value.restored) {
-            yield* fs.rename(path.join(dir, "replaced.json"), path.join(dir, "restored.json"));
-          }
           yield* fs.remove(path.join(starting, pluginId), { force: true });
         }
       }
-      yield* remove(dir);
+      yield* removeJournal(dir);
       return Option.getOrUndefined(replaced)?.pluginId;
     },
     (effect, dir, target, _restored?: Set<PluginId>) =>
@@ -130,7 +125,7 @@ export const makePluginReplacements = Effect.fn("PluginReplacements.make")(funct
       return Option.some({
         target,
         rollBack: rollBack(dir, target),
-        discard: remove(dir).pipe(
+        discard: removeJournal(dir).pipe(
           Effect.mapError(
             (cause) =>
               new PluginInstallError({ reason: "Could not delete an unfinished install.", cause }),

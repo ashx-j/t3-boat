@@ -29,7 +29,7 @@ const fixture = Effect.gen(function* () {
       .makeDirectory(dir, { recursive: true })
       .pipe(Effect.andThen(fs.writeFileString(path.join(dir, "version"), version)));
   const version = fs.readFileString(path.join(target, "version"));
-  const start = makePluginReplacements(config.writePlugin);
+  const start = makePluginReplacements(config);
   return { fs, path, stateDir, config, staging, target, release, version, start };
 });
 
@@ -141,7 +141,7 @@ it.layer(Layer.merge(NodeServices.layer, NodeCrypto.layerSecureRandom))(
         assert.strictEqual(yield* version, "1");
         yield* fs.writeFileString(file, JSON.stringify({ agentTools: true }));
         const restarted = yield* makePluginsConfig;
-        const journal = yield* makePluginReplacements(restarted.writePlugin);
+        const journal = yield* makePluginReplacements(restarted);
         assert.deepStrictEqual(yield* journal.recoverStaging, new Set([id]));
         assert.deepStrictEqual(yield* restarted.current, {
           agentTools: true,

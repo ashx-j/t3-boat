@@ -43,6 +43,7 @@ export type PluginConfigRecord = typeof PluginConfigRecord.Type;
 const PluginsConfigFile = Schema.StructWithRest(
   Schema.Struct({
     plugins: Schema.optionalKey(Schema.Record(Schema.String, PluginConfigRecord)),
+    restoredRollbacks: Schema.optionalKey(Schema.Array(Schema.String)),
     agentTools: Schema.optionalKey(Schema.Boolean),
     devPaths: Schema.optionalKey(Schema.Array(Schema.String)),
     updates: Schema.optionalKey(
@@ -128,6 +129,26 @@ export const makePluginsConfig = Effect.gen(function* () {
     update: (record: PluginConfigRecord) => PluginConfigRecord | undefined,
   ) => write((config) => withPlugin(config, pluginId, update(config.plugins?.[pluginId] ?? {})));
 
+  // Record the rollback in the same atomic write so cleanup retries preserve later user choices.
+  const restorePlugin = (
+    journal: string,
+    pluginId: PluginId,
+    record: PluginConfigRecord | undefined,
+  ) =>
+    write((config) => {
+      const restored = config.restoredRollbacks ?? [];
+      if (restored.includes(journal)) return config;
+      return { ...withPlugin(config, pluginId, record), restoredRollbacks: [...restored, journal] };
+    });
+
+  const finishRollback = (journal: string) =>
+    write((config) => {
+      const { restoredRollbacks, ...rest } = config;
+      if (!restoredRollbacks?.includes(journal)) return config;
+      const remaining = restoredRollbacks.filter((id) => id !== journal);
+      return remaining.length === 0 ? rest : { ...rest, restoredRollbacks: remaining };
+    });
+
   const recordCrash = (pluginId: PluginId, message: string) => {
     const file = NodeFS.lstatSync(configPath, { throwIfNoEntry: false });
     const target = file?.isSymbolicLink() ? NodeFS.realpathSync.native(configPath) : configPath;
@@ -156,6 +177,8 @@ export const makePluginsConfig = Effect.gen(function* () {
     reread,
     write,
     writePlugin,
+    restorePlugin,
+    finishRollback,
     writeEnabled: (pluginId: PluginId, enabled: boolean) =>
       writePlugin(pluginId, (record) => ({ ...withoutCrash(record), enabled })),
     clearCrash: (pluginId: PluginId) =>

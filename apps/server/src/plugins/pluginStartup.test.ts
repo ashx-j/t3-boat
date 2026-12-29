@@ -103,7 +103,7 @@ it.layer(Layer.merge(NodeServices.layer, NodeCrypto.layerSecureRandom))("plugin 
         JSON.stringify({ pluginId: id, record }),
       );
       yield* leaveMarks(id, "exited");
-      const replacements = yield* makePluginReplacements(config.writePlugin);
+      const replacements = yield* makePluginReplacements(config);
       const restored = yield* replacements.recoverStaging;
       const repaired = yield* fs.readFileString(file);
       yield* fs.writeFileString(file, "{");
@@ -114,7 +114,7 @@ it.layer(Layer.merge(NodeServices.layer, NodeCrypto.layerSecureRandom))("plugin 
       yield* fs.writeFileString(file, repaired);
       const restarted = yield* makePluginsConfig;
       const next = yield* makePluginStartup(restarted);
-      const nextReplacements = yield* makePluginReplacements(restarted.writePlugin);
+      const nextReplacements = yield* makePluginReplacements(restarted);
       yield* next.recoverStarting(yield* nextReplacements.recoverStaging);
       const plugins = (yield* restarted.reread(false)).plugins;
       assert.deepStrictEqual(plugins?.[id], record);
@@ -137,7 +137,7 @@ it.layer(Layer.merge(NodeServices.layer, NodeCrypto.layerSecureRandom))("plugin 
       yield* leaveMarks(id);
       const recover = Effect.gen(function* () {
         const startup = yield* makePluginStartup(config);
-        const replacements = yield* makePluginReplacements(config.writePlugin);
+        const replacements = yield* makePluginReplacements(config);
         yield* startup.recoverStarting(yield* replacements.recoverStaging);
       });
       yield* recover.pipe(
@@ -164,6 +164,29 @@ it.layer(Layer.merge(NodeServices.layer, NodeCrypto.layerSecureRandom))("plugin 
         enabled: false,
       });
       assert.isFalse(yield* fs.exists(journal));
+      assert.deepStrictEqual(yield* fs.readDirectory(directory), []);
+    }).pipe(Effect.provide(testConfig)),
+  );
+
+  it.effect("clears a bystander's marker when its earlier cleanup failed", () =>
+    Effect.gen(function* () {
+      const { fs, directory, config } = yield* fixture;
+      const startup = yield* makePluginStartup(config).pipe(
+        Effect.provideService(FileSystem.FileSystem, {
+          ...fs,
+          remove: () =>
+            Effect.fail(
+              PlatformError.systemError({
+                _tag: "PermissionDenied",
+                module: "FileSystem",
+                method: "remove",
+              }),
+            ),
+        }),
+      );
+      yield* startup.withStarting(id, Effect.void);
+      assert.deepStrictEqual(yield* fs.readDirectory(directory), [id]);
+      startup.recordCrash(PluginId.make("other"), "failed");
       assert.deepStrictEqual(yield* fs.readDirectory(directory), []);
     }).pipe(Effect.provide(testConfig)),
   );
