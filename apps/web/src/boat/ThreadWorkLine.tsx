@@ -1,29 +1,28 @@
 import { useAtomValue } from "@effect/atom-react";
 import {
+  type BranchAttempt,
+  branchPlan,
+  type BranchTarget,
+  createThreadWorkAtoms,
+  isWholeBranch,
+} from "@t3tools/client-runtime/boat/thread-result";
+import {
   canFetchWork,
   createShownWorkAtom,
-  hasAllWork,
   ignoredFilesText,
-  isVmUnreachable,
   leftOutText,
-  liveThreadWork,
   namedLeftOut,
   olderWorkText,
-  resultTargets,
   type ShownThreadWork,
   ThreadBranch,
   threadBranchErrorText,
   threadWorkAction,
   threadWorkAmount,
-  type ThreadWorkSource,
-  type ThreadWorkTarget,
-  threadWorkTargets,
-  workKey,
+  withoutLargeFiles,
 } from "@t3tools/client-runtime/boat/thread-work";
 import { parseScopedThreadKey, scopedThreadKey } from "@t3tools/client-runtime/environment";
-import { runAtomCommand, squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
-import { AuthTerminalOperateScope, AuthTerminalReadScope } from "@t3tools/contracts/auth";
-import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { BoatThreadWork } from "@t3tools/contracts/boat/threadCopy";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import * as DateTime from "effect/DateTime";
@@ -56,12 +55,13 @@ import { useClientSettings } from "../hooks/useSettings";
 import { useCopyToClipboard } from "../hooks/useCopyToClipboard";
 import { getLocalStorageItem, setLocalStorageItem } from "../hooks/useLocalStorage";
 import { announce } from "../lib/announce";
+import { formatBytes } from "../lib/formatBytes";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { boatEnvironment } from "../state/boat";
 import { useProjects } from "../state/entities";
 import { environmentPresentations } from "../state/presentation";
 import { serverEnvironment } from "../state/server";
-import { environmentSession, sessionHasScope } from "../state/session";
+import { environmentSession } from "../state/session";
 import { environmentSnapshotAtom } from "../state/shell";
 import { openThreadCopyAtom } from "../state/threads";
 import { formatDayAwareTimestamp } from "../timestampFormat";
@@ -86,30 +86,6 @@ const shownWorkAtom = createShownWorkAtom({
   openCopyAtom: (ref) => openThreadCopyAtom(ref),
 });
 
-/** The project that the thread came from. Null when its work cannot be fetched from its VM. */
-const sourceAtom = Atom.family((key: string) => {
-  const ref = parseScopedThreadKey(key);
-  return Atom.make((get): ThreadWorkSource | null => {
-    if (ref === null || get(isThreadGoneAtom(key))) return null;
-    const vm = get(serverEnvironment.configValueAtom(ref.environmentId));
-    if (vm && !vm.environment.capabilities.boatThreadResults) return null;
-    for (const starterId of get(threadSends.catalogValueAtom).entries.keys()) {
-      const source = get(cloudStateAtom(starterId))?.sources?.find(
-        ({ environmentId, threadId }) =>
-          environmentId === ref.environmentId && threadId === ref.threadId,
-      );
-      if (source?.source === "github" && source.repository) {
-        return { ...source, repository: source.repository, starterId };
-      }
-    }
-    return null;
-  });
-});
-
-// A copy also has a `projectId`, and the key of an object with one names the project.
-const useSource = ({ environmentId, threadId }: ScopedThreadRef) =>
-  useAtomValue(sourceAtom(scopedThreadKey({ environmentId, threadId })));
-
 /** What the running VM says of its checkout. Asked again after each run, and not during one. */
 const answerAtom = Atom.family((key: string) => {
   const ref = parseScopedThreadKey(key);
@@ -128,29 +104,29 @@ const answerAtom = Atom.family((key: string) => {
   });
 });
 
-/** The work that the thread's VM can hand over, while no copy at home tells of it. */
-const liveWorkAtom = Atom.family((key: string) => {
-  const ref = parseScopedThreadKey(key);
-  return Atom.make((get) => {
-    const source = get(sourceAtom(key));
-    if (ref === null || source === null) return null;
-    const { environmentId } = ref;
-    const isConnected = get(isConnectedAtom(environmentId));
-    return liveThreadWork({
-      source,
-      isConnected,
-      copy: get(threadSends.copyAtom(environmentId))?.copy ?? null,
-      isOutdated: get(openThreadCopyAtom(ref))?.isOutdated === true,
-      isAsleep:
-        get(environmentPresentations.connectionAtom(environmentId))?.sleep?.power === "asleep" &&
-        !get(awaitsCopiesAtom),
-      answer: isConnected ? get(answerAtom(key)) : null,
-    });
-  });
+const powerAtom = Atom.family((environmentId: EnvironmentId) =>
+  Atom.make(
+    (get) => get(environmentPresentations.connectionAtom(environmentId))?.sleep?.power ?? null,
+  ),
+);
+
+const threadWork = createThreadWorkAtoms({
+  starterIdsAtom: Atom.make((get) => [...get(threadSends.catalogValueAtom).entries.keys()]),
+  cloudAtom: cloudStateAtom,
+  descriptorAtom: Atom.family((environmentId: EnvironmentId) =>
+    Atom.make((get) => get(serverEnvironment.configValueAtom(environmentId))?.environment ?? null),
+  ),
+  isGoneAtom: isThreadGoneAtom,
+  isConnectedAtom,
+  powerAtom,
+  copyAtom: threadSends.copyAtom,
+  awaitsCopiesAtom,
+  openCopyAtom: (ref) => openThreadCopyAtom(ref),
+  answerAtom: (ref) => answerAtom(scopedThreadKey(ref)),
+  shownCopyAtom: (ref) => shownWorkAtom(ref),
 });
 
-export const useLiveWork = (ref: ScopedThreadRef) =>
-  useAtomValue(liveWorkAtom(scopedThreadKey(ref)));
+export const useLiveWork = (ref: ScopedThreadRef) => useAtomValue(threadWork.liveAtom(ref));
 
 function readBranches(): ReadonlyArray<ThreadBranch> {
   try {
@@ -175,36 +151,9 @@ function rememberBranch(branch: ThreadBranch) {
   }
 }
 
-/**
- * What came of the last press of the button. Fetching wakes the VM, and what is known of the work
- * changes meanwhile. `shown` keeps the button and its panel there until the user closes the panel.
- */
-type Attempt =
-  | { readonly state: "idle" }
-  | { readonly state: "pending" | "done"; readonly shown: ShownThreadWork }
-  | { readonly state: "failed"; readonly shown: ShownThreadWork; readonly error: unknown };
-
-const IDLE: Attempt = { state: "idle" };
-const attemptAtom = Atom.family((_threadId: ThreadId) =>
-  Atom.make<Attempt>(IDLE).pipe(Atom.keepAlive),
-);
-
-const shownInLineAtom = Atom.family((key: string) => {
-  const ref = parseScopedThreadKey(key);
-  return Atom.make((get) => {
-    if (ref === null) return null;
-    const attempt = get(attemptAtom(ref.threadId));
-    return (
-      get(shownWorkAtom(ref)) ??
-      get(liveWorkAtom(key)) ??
-      (attempt.state === "idle" ? null : attempt.shown)
-    );
-  });
-});
-
 /** One line about work that GitHub lacks. Null when there is none. */
 export function useThreadWorkLine(ref: ScopedThreadRef | null) {
-  const shown = useAtomValue(ref === null ? NOTHING_ATOM : shownInLineAtom(scopedThreadKey(ref)));
+  const shown = useAtomValue(ref === null ? NOTHING_ATOM : threadWork.shownAtom(ref));
   return shown === null ? null : <ThreadWorkLine key={shown.threadId} shown={shown} />;
 }
 
@@ -213,8 +162,9 @@ function ThreadWorkLine({ shown }: { readonly shown: ShownThreadWork }) {
   const m = useMessages();
   const { environmentId, work } = shown;
   const branch = useBranch(shown);
-  const isComplete = useHasAllWork(shown, branch);
-  const canFetch = useCanFetch(shown);
+  const canFetch = useSource(shown) !== null;
+  const attempt = useAtomValue(threadWork.attemptAtom(shown.threadId));
+  const isComplete = isWholeBranch(branch, shown, attempt, canFetch);
   const sleep = useAtomValue(
     environmentPresentations.connectionAtom(environmentId),
     (connection) => connection?.sleep,
@@ -249,7 +199,7 @@ function ThreadWorkLine({ shown }: { readonly shown: ShownThreadWork }) {
       icon={noProject ? <FileIcon /> : <GitBranchIcon />}
       label={label}
       action={
-        action === "branch" ? (
+        action === "branch" || attempt.state !== "idle" ? (
           <BranchButton shown={shown} />
         ) : hasDetails ? (
           <Popover>
@@ -293,23 +243,11 @@ export const useBranch = (copy: ScopedThreadRef | null) =>
     (branches) => branches.find(({ threadId }) => threadId === copy?.threadId) ?? null,
   );
 
-/** Whether the branch has everything that is known of the work. */
-function useHasAllWork(shown: ShownThreadWork, branch: ThreadBranch | null) {
-  const attempt = useAtomValue(attemptAtom(shown.threadId));
-  if (branch === null) return false;
-  // Nothing is known of a sleeping machine's work, so a branch counts right after the fetch.
-  return shown.work === null
-    ? attempt.state === "done" && attempt.shown.work === null
-    : hasAllWork(branch, shown);
-}
-
-function useCanFetch(shown: ShownThreadWork) {
-  const source = useSource(shown);
-  const power = useAtomValue(
-    environmentPresentations.connectionAtom(shown.environmentId),
-    (connection) => connection?.sleep?.power ?? null,
-  );
-  return source !== null && canFetchWork(shown, power);
+/** Null when the VM cannot hand over the work. */
+function useSource(shown: ShownThreadWork) {
+  const source = useAtomValue(threadWork.sourceAtom(shown));
+  const power = useAtomValue(powerAtom(shown.environmentId));
+  return canFetchWork(shown, power) ? source : null;
 }
 
 /** Makes a branch of the thread's work, or shows the one that has it. */
@@ -320,83 +258,71 @@ export function BranchButton(props: {
 }) {
   const gt = useGT();
   const m = useMessages();
-  const { shown } = props;
-  const { environmentId, threadId, work } = shown;
+  const { environmentId, threadId } = props.shown;
+  const attempt = useAtomValue(threadWork.attemptAtom(threadId));
+  const setAttempt = (next: BranchAttempt) =>
+    appAtomRegistry.set(threadWork.attemptAtom(threadId), next);
+  const shown = attempt.state === "nothing" ? attempt.shown : props.shown;
   const branch = useBranch(shown);
-  const attempt = useAtomValue(attemptAtom(threadId));
-  const setAttempt = (next: Attempt) => appAtomRegistry.set(attemptAtom(threadId), next);
-  const isPending = attempt.state === "pending";
-  const isComplete = useHasAllWork(shown, branch);
+  const source = useSource(shown);
   const [picked, setPicked] = useState<string | null>(null);
   const [createdCount, setCreatedCount] = useState(0);
   const timestampFormat = useClientSettings((settings) => settings.timestampFormat);
   const isConnected = useAtomValue(isConnectedAtom(environmentId));
-  const source = useSource(shown);
-  const canFetch = useCanFetch(shown);
-  const { away, copy, older, targets, usesCopy } = useTargets({
+  const kept = useAtomValue(threadKeptByAtom(environmentId));
+  const presentations = useAtomValue(environmentPresentations.presentationsAtom);
+  const newestCopy = useAtomValue(threadSends.copyAtom(environmentId))?.copy ?? null;
+  const projects = useProjects();
+  const machines = new Map(
+    [...presentations].map(([id, { connection, entry }]) => [
+      id,
+      { label: entry.target.label, isConnected: connection.phase === "connected" },
+    ]),
+  );
+  const plan = branchPlan({
     shown,
-    source: canFetch ? source : null,
-    isVmUnreachable: attempt.state === "failed" && isVmUnreachable(attempt.error),
+    source,
+    newestCopy,
+    kept,
+    projects,
+    machines,
+    branch,
+    attempt,
+    picked,
   });
-  const target =
-    targets.find((candidate) => keyOf(candidate) === picked) ??
-    (isComplete ? targets.find(({ place }) => place === branch?.place) : undefined) ??
-    targets[0];
-  const wakesVm = !isConnected && canFetch && target?.isAtHome === false;
+  const { away, copy, isComplete, target, targets } = plan;
+  const isPending = attempt.state === "preparing" || attempt.state === "downloading";
+  const isAsking = attempt.state === "asking";
+  const machine = target?.machine ?? target?.project.title ?? "";
   const copiedAt =
     copy?.work.savedAt &&
     formatDayAwareTimestamp(copy.work.savedAt, timestampFormat, undefined, undefined, m);
 
-  const create = async ({ hostId, isAtHome, place, project }: PlacedTarget) => {
-    setAttempt({ state: "pending", shown });
-    const input = { environmentId, threadId, projectId: project.id };
-    const machine = appAtomRegistry.get(serverEnvironment.configValueAtom(hostId))?.environment;
-    const session = appAtomRegistry.get(environmentSession.sessionStateAtom(hostId));
-    const result =
-      isAtHome || source === null || !machine
-        ? await runAtomCommand(
-            appAtomRegistry,
-            boatEnvironment.createThreadBranch,
-            { environmentId: hostId, input },
-            { reportFailure: false, reportDefect: false },
-          )
-        : await runAtomCommand(
-            appAtomRegistry,
-            boatEnvironment.getThreadWork,
-            {
-              source,
-              target: { hostId, project },
-              machine,
-              canUseTerminal:
-                sessionHasScope(session, AuthTerminalOperateScope) &&
-                sessionHasScope(session, AuthTerminalReadScope),
-            },
-            { reportFailure: false, reportDefect: false },
-          );
-    if (result._tag !== "Success") {
-      setAttempt({ state: "failed", shown, error: squashAtomCommandFailure(result) });
-      return;
-    }
-    const { branch: name, created, savedAt } = result.value;
-    const made =
-      "work" in result.value
-        ? result.value
-        : copy?.work.savedAt === savedAt
-          ? { work: copy.work, endedAt: copy.endedAt }
-          : null;
-    rememberBranch({
-      threadId,
-      place,
-      branch: name,
-      created,
-      savedAt,
-      ...(made && { workKey: workKey(made.endedAt, made.work) }),
-    });
-    setAttempt({ state: "done", shown });
+  const create = async (chosen: BranchTarget) => {
+    const session = appAtomRegistry.get(environmentSession.sessionStateAtom(chosen.hostId));
+    const result = await runAtomCommand(
+      appAtomRegistry,
+      boatEnvironment.makeThreadBranch,
+      {
+        shown,
+        source: plan.isFallback ? null : source,
+        copy,
+        target: chosen,
+        environment: appAtomRegistry.get(serverEnvironment.configValueAtom(chosen.hostId))
+          ?.environment,
+        session: AsyncResult.getOrElse(session, () => null),
+        ...(attempt.state === "asking" && { agreed: attempt.prepared }),
+        setAttempt,
+      },
+      { reportFailure: false, reportDefect: false },
+    );
+    if (result._tag !== "Success" || result.value === null) return;
+    const made = result.value;
+    rememberBranch(made);
     setCreatedCount((count) => count + 1);
     announce(
-      created
-        ? m(msg`Branch created: ${{ branch: name }}`)
+      made.created
+        ? m(msg`Branch created: ${{ branch: made.branch }}`)
         : m(msg("You already have this branch")),
     );
   };
@@ -404,7 +330,7 @@ export function BranchButton(props: {
   return (
     <Popover
       onOpenChange={(open) => {
-        if (!open && !isPending) setAttempt(IDLE);
+        if (!open && !isPending) setAttempt({ state: "idle" });
       }}
     >
       <PopoverTrigger
@@ -425,39 +351,68 @@ export function BranchButton(props: {
               </p>
             </div>
           )}
-          {work === null ? null : <LeftOut work={work} disk={shown.disk} />}
-          {away === null || isComplete ? null : (
+          {shown.work === null ? null : (
+            <LeftOut
+              work={plan.fetches || isComplete ? withoutLargeFiles(shown.work) : shown.work}
+              disk={shown.disk}
+            />
+          )}
+          {isComplete || attempt.state === "nothing" ? null : away !== null ? (
             <p className="text-muted-foreground text-xs">
               {targets.length > 0
                 ? gt`${{ machine: away }} is not connected. The branch goes into another checkout of this project.`
                 : gt`${{ machine: away }} is not connected. Connect it to create the branch there.`}
             </p>
-          )}
+          ) : plan.isHomeless && targets.length > 0 ? (
+            <p className="text-muted-foreground text-xs">
+              <T>
+                The project that this thread came from is not available. The branch goes into
+                another checkout of it.
+              </T>
+            </p>
+          ) : null}
           {attempt.state === "failed" ? (
             <p role="alert" className="wrap-anywhere text-destructive-foreground text-xs">
               {threadBranchErrorText(attempt.error, m)}
             </p>
           ) : null}
-          {usesCopy && copiedAt ? (
+          {plan.isFallback && copiedAt ? (
             <p className="text-warning-foreground text-xs">
               {gt`You can create the branch from the copy of ${{ time: copiedAt }}. It may lack newer work.`}
             </p>
-          ) : copy && copiedAt && older ? (
+          ) : copy && copiedAt && plan.isOlder ? (
             <p className="text-warning-foreground text-xs">{olderWorkText(copy, copiedAt, m)}</p>
           ) : null}
-          {wakesVm && (isPending || !isComplete) ? (
+          {attempt.state === "nothing" ? (
+            <p role="status" className="text-xs">
+              <T>There is nothing left to put on a branch.</T>
+            </p>
+          ) : attempt.state === "asking" ? (
+            <p role="alert" className="text-sm">
+              {gt`This work takes about ${{ size: formatBytes(attempt.prepared.ticket.bytes) }} on ${{ machine }}.`}
+            </p>
+          ) : attempt.state === "downloading" ? (
+            <p role="status" className="text-muted-foreground text-xs">
+              {gt`${{ machine }} is downloading the work.`}
+            </p>
+          ) : attempt.state === "preparing" && plan.fetches && isConnected ? (
+            <p role="status" className="text-muted-foreground text-xs">
+              <T>The cloud machine is preparing the work.</T>
+            </p>
+          ) : plan.fetches && !isConnected && (isPending || !isComplete) ? (
             <p className="text-muted-foreground text-xs">
               <T>If the cloud machine sleeps, it wakes for this. That can take a minute.</T>
             </p>
           ) : null}
-          {target === undefined && away !== null ? null : (
+          {attempt.state === "nothing" || (target === undefined && away !== null) ? null : (
             <CreateBranch
               targets={targets}
               target={target}
               createdIn={isComplete ? (branch?.place ?? null) : null}
               isPending={isPending}
+              isAsking={isAsking}
               onPick={setPicked}
-              onCreate={(picked) => void create(picked)}
+              onCreate={(chosen) => void create(chosen)}
             />
           )}
         </div>
@@ -467,15 +422,17 @@ export function BranchButton(props: {
 }
 
 function CreateBranch(props: {
-  readonly targets: ReadonlyArray<PlacedTarget>;
-  readonly target: PlacedTarget | undefined;
+  readonly targets: ReadonlyArray<BranchTarget>;
+  readonly target: BranchTarget | undefined;
   /** Where the user has it already. */
   readonly createdIn: string | null;
   readonly isPending: boolean;
+  /** Whether the user has to agree to the download first. */
+  readonly isAsking: boolean;
   readonly onPick: (key: string) => void;
-  readonly onCreate: (target: PlacedTarget) => void;
+  readonly onCreate: (target: BranchTarget) => void;
 }) {
-  const { createdIn, isPending, onCreate, onPick, target, targets } = props;
+  const { createdIn, isAsking, isPending, onCreate, onPick, target, targets } = props;
   if (target === undefined) {
     return (
       <p className="text-muted-foreground text-xs">
@@ -490,7 +447,12 @@ function CreateBranch(props: {
       }
     >
       {targets.length > 1 ? (
-        <TargetSelect targets={targets} target={target} isDisabled={isPending} onPick={onPick} />
+        <TargetSelect
+          targets={targets}
+          target={target}
+          isDisabled={isPending || isAsking}
+          onPick={onPick}
+        />
       ) : target.place === createdIn ? null : (
         <span className="min-w-0 flex-1 truncate text-muted-foreground text-xs">
           {target.place}
@@ -503,80 +465,32 @@ function CreateBranch(props: {
         onClick={() => onCreate(target)}
       >
         {isPending ? <Spinner className="size-3.5" /> : null}
-        {createdIn === null ? <T>Create branch</T> : <T>Create again</T>}
+        {isAsking ? (
+          <T>Download</T>
+        ) : createdIn === null ? (
+          <T>Create branch</T>
+        ) : (
+          <T>Create again</T>
+        )}
       </Button>
     </div>
   );
 }
 
-interface PlacedTarget extends ThreadWorkTarget {
-  /** The project and its machine, as the user knows them. */
-  readonly place: string;
-  /** Whether that machine makes the branch from its copy, without the VM. */
-  readonly isAtHome: boolean;
-}
-
-/**
- * Where the branch can go. With `source` that is every connected checkout, and a machine whose copy
- * has all of the work uses that. Without it, or when the VM cannot be reached, only copies are left.
- */
-function useTargets(input: {
-  readonly shown: ShownThreadWork;
-  readonly source: ThreadWorkSource | null;
-  readonly isVmUnreachable: boolean;
-}) {
-  const { shown, source } = input;
-  const kept = useAtomValue(threadKeptByAtom(shown.environmentId));
-  const machines = useAtomValue(environmentPresentations.presentationsAtom);
-  const newest = useAtomValue(threadSends.copyAtom(shown.environmentId));
-  const projects = useProjects();
-  const isConnected = (id: EnvironmentId) => machines.get(id)?.connection.phase === "connected";
-  const copy =
-    "copyId" in shown ? shown : newest?.copy.threadId === shown.threadId ? newest.copy : null;
-  const copies = copy ? threadWorkTargets(kept, projects, copy) : [];
-  const usesCopy = input.isVmUnreachable && copies.length > 0;
-  const fetches = source !== null && !usesCopy;
-  const older = copy !== null && olderWorkText(copy, "") !== null;
-  const atHome = new Set(fetches && (older || !("copyId" in shown)) ? [] : copies.map(keyOf));
-  const home = source && (source.projectEnvironmentId ?? source.starterId);
-  const targets = fetches
-    ? resultTargets(source, projects, new Set([...machines.keys()].filter(isConnected)))
-    : copies;
-  return {
-    copy,
-    older: older && !fetches,
-    usesCopy,
-    /** The project's machine while it is not connected. */
-    away:
-      home && fetches && !isConnected(home)
-        ? (machines.get(home)?.entry.target.label ?? null)
-        : null,
-    targets: targets.map((target): PlacedTarget => ({
-      ...target,
-      isAtHome: atHome.has(keyOf(target)),
-      place: [target.project.title, machines.get(target.hostId)?.entry.target.label]
-        .filter((part) => part !== undefined)
-        .join(" · "),
-    })),
-  };
-}
-
-const keyOf = ({ hostId, project }: ThreadWorkTarget) => `${hostId}:${project.id}`;
-
 /** In which of several checkouts the branch goes. */
 function TargetSelect(props: {
-  readonly targets: ReadonlyArray<PlacedTarget>;
-  readonly target: PlacedTarget;
+  readonly targets: ReadonlyArray<BranchTarget>;
+  readonly target: BranchTarget;
   readonly isDisabled: boolean;
   readonly onPick: (key: string) => void;
 }) {
   const gt = useGT();
-  const items = props.targets.map((target) => ({ value: keyOf(target), label: target.place }));
+  const items = props.targets.map((target) => ({ value: target.key, label: target.place }));
   return (
     <div className="w-full min-w-0">
       <Select
         items={items}
-        value={keyOf(props.target)}
+        value={props.target.key}
         disabled={props.isDisabled}
         onValueChange={(value) => value !== null && props.onPick(value)}
       >

@@ -21,7 +21,7 @@ import {
   refreshProjectWork,
   sendProjectFiles,
 } from "../boat/machineTransfer.ts";
-import { getThreadWork } from "../boat/threadResult.ts";
+import { makeThreadBranch } from "../boat/threadResult.ts";
 import type { EnvironmentSessions } from "./environmentSessions.ts";
 import type { EnvironmentRegistry } from "../connection/registry.ts";
 import { type Marked, withI18nMessage } from "../errors/translatable.ts";
@@ -189,13 +189,9 @@ export function createBoatEnvironmentAtoms<R, E>(
       staleTimeMs: 0,
       idleTtlMs: 0,
     }),
-    getThreadWork: createRuntimeCommand(runtime, {
-      label: "environment-data:boat:get-thread-work",
-      execute: getThreadWork,
-    }),
-    createThreadBranch: createEnvironmentRpcCommand(runtime, {
-      label: "environment-data:boat:create-thread-branch",
-      tag: BOAT_WS_METHODS.createThreadBranch,
+    makeThreadBranch: createRuntimeCommand(runtime, {
+      label: "environment-data:boat:make-thread-branch",
+      execute: makeThreadBranch,
     }),
     /** What GitHub lacks of a draft's base. Runs Git, so only for a draft that goes to Cloud, on each mount. */
     localWork: createEnvironmentRpcQueryAtomFamily(runtime, {

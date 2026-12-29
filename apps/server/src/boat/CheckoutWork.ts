@@ -9,8 +9,10 @@ import * as Schema from "effect/Schema";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import { BUNDLE_REF } from "./ThreadVmLocalWork.ts";
 
-const MAX_OUTPUT_BYTES = 32 * 1024 * 1024;
-const TIMEOUT_MS = 2 * 60_000;
+/** For one command of Git. */
+const LIMITS = { timeoutMs: 2 * 60_000, maxOutputBytes: 32 * 1024 * 1024 };
+/** Git reads a file above this in pieces and not at once, and looks for no similar one. */
+export const BIG_FILES = ["-c", "core.bigFileThreshold=32m"];
 
 /** For a commit that nobody made by hand. */
 export const T3_IDENTITY = {
@@ -107,7 +109,7 @@ function gitReason(stderr: string): string {
  * Reads what a checkout has and GitHub lacks. The checkout is never written to, and none of its hooks
  * run: new objects, the index they are made with and their ref go into a store of the caller's.
  */
-export const make = Effect.gen(function* () {
+export const makeWith = Effect.fnUntraced(function* (limits: typeof LIMITS) {
   const driver = yield* GitVcsDriver.GitVcsDriver;
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -138,8 +140,7 @@ export const make = Effect.gen(function* () {
         operation: "CheckoutWork",
         cwd,
         args,
-        timeoutMs: TIMEOUT_MS,
-        maxOutputBytes: MAX_OUTPUT_BYTES,
+        ...limits,
         ...options,
         allowNonZeroExit: true,
       })
@@ -312,6 +313,7 @@ export const make = Effect.gen(function* () {
         checkout,
         [
           ...config,
+          ...BIG_FILES,
           // Only the bundle has to be small, and Git compresses the files again for it.
           "-c",
           "core.looseCompression=0",
@@ -458,3 +460,5 @@ export const make = Effect.gen(function* () {
     writeBundle,
   };
 });
+
+export const make = makeWith(LIMITS);

@@ -58,6 +58,8 @@ export const BoatThreadWork = Schema.Struct({
           "too-large",
           /** Files with a merge conflict that is not resolved. */
           "conflict",
+          /** A merge that is not committed. Its files travel, and that they come from a merge does not. */
+          "merge",
           "submodule",
           /** A repository inside the checkout that is no submodule. */
           "nested-repository",

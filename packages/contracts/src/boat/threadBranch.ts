@@ -1,6 +1,6 @@
 import * as Schema from "effect/Schema";
 
-import { EnvironmentId, IsoDateTime, ProjectId, ThreadId } from "../baseSchemas.ts";
+import { EnvironmentId, IsoDateTime, NonNegativeInt, ProjectId, ThreadId } from "../baseSchemas.ts";
 import { BoatThreadWork } from "./threadCopy.ts";
 import { readUnknownAs } from "./unknown.ts";
 
@@ -26,7 +26,10 @@ export type BoatServeThreadWorkInput = typeof BoatServeThreadWorkInput.Type;
 export const BoatGetThreadWorkInput = Schema.Struct({
   ...BoatServeThreadWorkInput.fields,
   environmentId: EnvironmentId,
-  /** A project on the starter. Omit for a transfer to another machine. */
+  /**
+   * A project on the starter, which checks it before the VM wakes. `boat.takeThreadWork` then makes the
+   * branch there. Omit for a transfer to another machine.
+   */
   destinationProjectId: Schema.optionalKey(ProjectId),
   repository: Schema.String,
 });
@@ -40,20 +43,26 @@ const FetchedWork = {
   work: BoatThreadWork,
 };
 
-export const BoatServedThreadWork = Schema.Struct({
-  ...FetchedWork,
+const WorkTry = {
   tryId: Schema.String.check(Schema.isPattern(/^result-[a-f0-9-]{36}$/)),
   token: Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/)),
+  /** What the download and the files that it adds to a checkout take on the disk. The VM measured it. */
+  bytes: NonNegativeInt,
+};
+
+export const BoatServedThreadWork = Schema.Struct({
+  ...FetchedWork,
   repository: Schema.String,
   title: Schema.String,
+  /** Null when there is nothing for a branch. `work.leftOut` can still have entries. */
+  served: Schema.NullOr(Schema.Struct(WorkTry)),
 });
 export type BoatServedThreadWork = typeof BoatServedThreadWork.Type;
 
 /** What one try of the script on the project's machine needs. */
 export const BoatThreadWorkTicket = Schema.Struct({
+  ...WorkTry,
   url: Schema.String,
-  tryId: BoatServedThreadWork.fields.tryId,
-  token: BoatServedThreadWork.fields.token,
   name: Schema.String,
 });
 export type BoatThreadWorkTicket = typeof BoatThreadWorkTicket.Type;
@@ -77,16 +86,20 @@ export type BoatCreateThreadBranchResult = typeof BoatCreateThreadBranchResult.T
 
 export const BoatGetThreadWorkResult = Schema.Struct({
   ...FetchedWork,
-  /** The branch in `destinationProjectId`, or the ticket for another machine. */
-  result: Schema.Union([
-    BoatThreadWorkTicket,
-    Schema.Struct({
-      branch: BoatCreateThreadBranchResult.fields.branch,
-      created: BoatCreateThreadBranchResult.fields.created,
-    }),
-  ]),
+  /** Null when there is nothing for a branch. The VM drops it after 10 minutes without traffic. */
+  ticket: Schema.NullOr(BoatThreadWorkTicket),
 });
 export type BoatGetThreadWorkResult = typeof BoatGetThreadWorkResult.Type;
+
+/** After `boat.getThreadWork` with a `destinationProjectId`. */
+export const BoatTakeThreadWorkInput = Schema.Struct({ tryId: WorkTry.tryId });
+export type BoatTakeThreadWorkInput = typeof BoatTakeThreadWorkInput.Type;
+
+export const BoatTakeThreadWorkResult = Schema.Struct({
+  branch: BoatCreateThreadBranchResult.fields.branch,
+  created: BoatCreateThreadBranchResult.fields.created,
+});
+export type BoatTakeThreadWorkResult = typeof BoatTakeThreadWorkResult.Type;
 
 export const BoatThreadBranchFailure = readUnknownAs(
   Schema.Union([
@@ -96,8 +109,6 @@ export const BoatThreadBranchFailure = readUnknownAs(
         "no-work",
         /** The project's machine or the starter lost the VM on the way. */
         "network",
-        /** The VM cannot pack it, or the project's machine takes no more than its limits. */
-        "too-large",
         /** The VM could not read its checkout. */
         "unreadable",
         "no-space",
@@ -152,8 +163,6 @@ export class BoatThreadBranchError extends Schema.TaggedError<BoatThreadBranchEr
     switch (failure.reason) {
       case "network":
         return "The connection to the cloud VM broke. Try again.";
-      case "too-large":
-        return "The work is too large. Push the branch from the cloud VM.";
       case "unreadable":
         return "The cloud VM could not read its checkout.";
       case "no-space":

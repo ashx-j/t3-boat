@@ -1,9 +1,11 @@
 import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { BoatThreadBranchError } from "@t3tools/contracts/boat/threadBranch";
 import type { BoatThreadCopy, BoatThreadWork } from "@t3tools/contracts/boat/threadCopy";
 import { describe, expect, it } from "vite-plus/test";
 
 import type { EnvironmentProject } from "../state/shell.ts";
 import { projectOfCopy } from "./threadCopies.ts";
+import { branchPlan } from "./threadResult.ts";
 import {
   canFetchWork,
   hasAllWork,
@@ -49,6 +51,16 @@ const copy: BoatThreadCopy = {
   disk: "kept",
   work,
 };
+
+const projectOn = (
+  environmentId: EnvironmentId,
+  id: string,
+  repository = "Me/App",
+): EnvironmentProject => ({
+  ...projectOfCopy({ ...copy, projectId: ProjectId.make(id), repository }),
+  environmentId,
+  workspaceRoot: `/home/me/${id}/app`,
+});
 
 describe("the work of a cloud thread that GitHub lacks", () => {
   it.each([
@@ -181,17 +193,14 @@ describe("the work of a cloud thread that GitHub lacks", () => {
     }
     const onlyThere = { ...copy, work: { ...work, state: "too-large", savedAt: null } } as const;
     expect(threadWorkAction(onlyThere, true)).toBe("branch");
+    const large = { reason: "too-large", count: 1, paths: [] } as const;
+    const onlyLarge = { ...copy, work: { ...nothing.work, leftOut: [large] } } as const;
+    expect(threadWorkAction(onlyLarge)).toBe("wake");
+    expect(threadWorkAction(onlyLarge, true)).toBe("branch");
+    expect(canFetchWork(onlyLarge, "asleep")).toBe(true);
   });
 
   it("goes to a checkout of its repository, first to the project it was sent from", () => {
-    const projectOn = (
-      environmentId: EnvironmentId,
-      id: string,
-      repository = "Me/App",
-    ): EnvironmentProject => ({
-      ...projectOfCopy({ ...copy, projectId: ProjectId.make(id), repository }),
-      environmentId,
-    });
     const source = {
       ...copy,
       source: "github" as const,
@@ -239,5 +248,80 @@ describe("the work of a cloud thread that GitHub lacks", () => {
     ]);
     // No machine can get newer work than it has any more.
     expect(targetsOf({ ...copy, disk: "expired" })[0]).toEqual(["server", "project-there"]);
+  });
+
+  describe("the plan for a branch", () => {
+    const source = {
+      ...copy,
+      source: "github" as const,
+      starterId: server,
+      projectEnvironmentId: laptop,
+    };
+    const machine = (label: string, isConnected = true) => ({ label, isConnected });
+    const input = {
+      shown: { ...copy, work: { ...work, savedAt: null }, savedAt: null },
+      source,
+      newestCopy: copy,
+      kept: [{ hostId: server, copy }],
+      projects: [projectOn(server, "there"), projectOn(laptop, "project")],
+      machines: new Map([
+        [server, machine("Server")],
+        [laptop, machine("Laptop")],
+      ]),
+      branch: null,
+      attempt: { state: "idle" as const },
+      picked: null,
+    };
+    const { copyId: _copyId, ...live } = input.shown;
+    const running = { ...input, shown: { ...live, disk: "kept", source: "github" } as const };
+    const failedWith = (reason: "network" | "unreadable" | "route-missing" | "no-space") => ({
+      state: "failed" as const,
+      shown: running.shown,
+      error: new BoatThreadBranchError({ failure: { reason } }),
+    });
+
+    it("asks the VM, and offers the copy at home after any failure of the VM", () => {
+      const first = branchPlan(running);
+      expect(first).toMatchObject({ fetches: true, isFallback: false, isHomeless: false });
+      expect(first.target?.place).toBe("App · Laptop");
+      for (const reason of ["network", "unreadable", "route-missing"] as const) {
+        const plan = branchPlan({ ...running, attempt: failedWith(reason) });
+        expect(plan).toMatchObject({ fetches: false, isFallback: true, copy });
+        expect(plan.target?.place).toBe("App · Server");
+      }
+      // The disk of the user's machine is full, whatever the work comes from.
+      expect(branchPlan({ ...running, attempt: failedWith("no-space") }).isFallback).toBe(false);
+    });
+
+    it("uses a copy that has everything, and not one that lacks large files", () => {
+      const asleep = { ...input, shown: copy, picked: `${server}:there` };
+      expect(branchPlan(asleep).target).toMatchObject({ hostId: server, usesCopy: true });
+      const large = { reason: "too-large", count: 1, paths: [] } as const;
+      const partial = { ...copy, work: { ...work, leftOut: [large] } };
+      const plan = branchPlan({
+        ...asleep,
+        shown: partial,
+        kept: [{ hostId: server, copy: partial }],
+      });
+      expect(plan).toMatchObject({ fetches: true, target: { hostId: server, usesCopy: false } });
+    });
+
+    it("tells checkouts of one name apart, and says when the original is gone", () => {
+      const plan = branchPlan({
+        ...running,
+        projects: [projectOn(laptop, "one"), projectOn(laptop, "two"), projectOn(server, "there")],
+      });
+      expect(plan.targets.map(({ place }) => place)).toEqual([
+        "App · Laptop · one/app",
+        "App · Laptop · two/app",
+        "App · Server",
+      ]);
+      expect(plan).toMatchObject({ isHomeless: true, away: null });
+      const away = new Map([...input.machines, [laptop, machine("Laptop", false)]]);
+      expect(branchPlan({ ...running, machines: away })).toMatchObject({
+        isHomeless: false,
+        away: "Laptop",
+      });
+    });
   });
 });

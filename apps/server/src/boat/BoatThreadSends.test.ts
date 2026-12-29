@@ -120,6 +120,7 @@ const fakeVms = Effect.gen(function* () {
       clearTransfer = () => Effect.void,
       beforePack = Effect.void,
       removed = Effect.never,
+      onBoat = null,
     }: {
       readonly ready?: Effect.Effect<void, BoatThreadVmError>;
       readonly signIn?: ReturnType<BoatThreadVms.BoatThreadVms["Service"]["signIn"]>;
@@ -127,6 +128,7 @@ const fakeVms = Effect.gen(function* () {
       readonly clearTransfer?: BoatThreadVms.BoatThreadVms["Service"]["clearTransfer"];
       readonly beforePack?: Effect.Effect<void>;
       readonly removed?: ReturnType<BoatThreadVms.BoatThreadVms["Service"]["remove"]>;
+      readonly onBoat?: Stream.Success<BoatThreadVms.BoatThreadVms["Service"]["onBoat"]>;
     } = {},
   ) =>
     BoatThreadSends.layer.pipe(
@@ -143,7 +145,7 @@ const fakeVms = Effect.gen(function* () {
       Layer.provide(
         Layer.succeed(BoatThreadVms.BoatThreadVms, {
           changes: Stream.make([]).pipe(Stream.concat(Stream.never)),
-          onBoat: Stream.make(null).pipe(Stream.concat(Stream.never)),
+          onBoat: Stream.make(onBoat).pipe(Stream.concat(Stream.never)),
           read: Effect.never,
           wake: () => Effect.never,
           start: () => Effect.void,
@@ -1037,6 +1039,18 @@ it.effect("publishes the original after the send expires until the cloud thread 
       }),
     );
     yield* TestClock.adjust("31 days");
+    yield* Effect.gen(function* () {
+      const { changes } = yield* BoatThreadSends.BoatThreadSends;
+      const { sources } = yield* Stream.runHead(changes).pipe(Effect.map(Option.getOrThrow));
+      assert.deepStrictEqual(sources, []);
+    }).pipe(
+      // Boat no longer has the VM.
+      Effect.provide(
+        server(Effect.never, {
+          onBoat: { at: 1, environmentIds: new Set(), sandboxes: new Map() },
+        }),
+      ),
+    );
     yield* Effect.gen(function* () {
       const sends = yield* BoatThreadSends.BoatThreadSends;
       const read = Stream.runHead(sends.changes).pipe(Effect.map(Option.getOrThrow));

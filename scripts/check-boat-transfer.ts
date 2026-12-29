@@ -50,6 +50,7 @@ import {
 import { run, ScenarioError } from "./scenarios/shell.ts";
 
 const host = "127.0.0.1";
+const CHUNK_BYTES = 8 * 1024 * 1024;
 const check = (ok: boolean, message: string) =>
   ok ? Effect.void : Effect.fail(new ScenarioError({ message }));
 
@@ -59,6 +60,7 @@ const serveGit = Effect.fn("checkBoat.serveGit")(function* (root: string, token:
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   let waiting = true;
   let pushes = 0;
+  let sent = 0;
   const backend = Effect.gen(function* () {
     const req = yield* HttpServerRequest.HttpServerRequest;
     const url = new URL(req.url, "http://localhost");
@@ -95,7 +97,19 @@ const serveGit = Effect.fn("checkBoat.serveGit")(function* (root: string, token:
     const at = data.indexOf("\r\n\r\n");
     const contentType = /Content-Type: (.+)/i.exec(data.toString("ascii", 0, at))?.[1];
     if (at < 0 || !contentType) return HttpServerResponse.empty({ status: 500 });
-    return HttpServerResponse.uint8Array(data.subarray(at + 4), { contentType });
+    // Like a network, so that the script can end a download on its way.
+    sent = 0;
+    const chunks: Buffer[] = [];
+    for (let from = at + 4; from < data.length; from += CHUNK_BYTES)
+      chunks.push(data.subarray(from, from + CHUNK_BYTES));
+    const body = Stream.fromIterable(chunks).pipe(
+      Stream.tap((chunk) =>
+        Effect.sync(() => {
+          sent += chunk.length;
+        }).pipe(Effect.andThen(Effect.sleep(chunk.length < CHUNK_BYTES ? 0 : "250 millis"))),
+      ),
+    );
+    return HttpServerResponse.stream(body, { contentType });
   }).pipe(
     Effect.scoped,
     Effect.orElseSucceed(() => HttpServerResponse.empty({ status: 500 })),
@@ -106,7 +120,7 @@ const serveGit = Effect.fn("checkBoat.serveGit")(function* (root: string, token:
       disableLogger: true,
     }).pipe(Layer.provide(NodeHttpServer.layer(NodeHttp.createServer, { host, port }))),
   );
-  return { url: `http://${host}:${port}/repo`, pushes: () => pushes };
+  return { url: `http://${host}:${port}/repo`, pushes: () => pushes, sent: () => sent };
 });
 
 const start = Effect.fn("checkBoat.start")(function* (exe: string, root: string) {
@@ -277,7 +291,8 @@ export const checkTransfer = Effect.fn("checkBoat.transfer")(function* ({
   yield* git(vm, "update-ref", "refs/t3b/result", "refs/t3b/head");
   const branch = "t3code/cloud/check";
   const pushes = receiver.pushes();
-  const branchResult = yield* perform(repo, { ...remote, mode: "branch", name: branch });
+  const taken = { ...remote, mode: "branch", name: branch, bytes: 0 } as const;
+  const branchResult = yield* perform(repo, taken);
   yield* check(
     branchResult.status === "branch" &&
       branchResult.created &&
@@ -285,10 +300,28 @@ export const checkTransfer = Effect.fn("checkBoat.transfer")(function* ({
       receiver.pushes() === pushes,
     "Branch did not arrive or sent data back",
   );
-  const again = yield* perform(repo, { ...remote, mode: "branch", name: branch });
+  const again = yield* perform(repo, { ...taken, name: branch + "-renamed" });
   yield* check(
-    again.status === "branch" && again.index === 1 && !again.created,
+    again.status === "branch" && again.branch === branch && !again.created,
     "The same work made a second branch",
+  );
+  const size = 25 * CHUNK_BYTES;
+  const large = path.join(root, "large");
+  yield* git(root, "init", "-q", large);
+  yield* fs.writeFile(path.join(large, "file"), yield* random.randomBytes(size));
+  yield* git(large, "add", "file");
+  yield* git(large, "commit", "-qm", "large");
+  yield* git(vm, "fetch", "-q", large, "+HEAD:refs/t3b/result");
+  const tooMuch = yield* perform(repo, { ...taken, name: branch + "-large" });
+  yield* check(
+    tooMuch.status === "refused" && tooMuch.reason === "checkout-behind" && receiver.sent() < size,
+    "A download went on above the size that the VM told",
+  );
+  const whole = yield* perform(repo, { ...taken, name: branch + "-large", bytes: size });
+  yield* check(
+    whole.status === "branch" &&
+      (yield* git(repo, "cat-file", "-s", branch + "-large:file")) === String(size),
+    "Large work did not arrive",
   );
   const linked = path.join(root, "other checkout");
   yield* git(repo, "worktree", "add", "-qb", fixture.linked.branch, linked, "HEAD");
@@ -342,7 +375,12 @@ export const checkTransfer = Effect.fn("checkBoat.transfer")(function* ({
   );
   yield* git(vm, "update-ref", "refs/t3b/result", "refs/t3b/head");
   const sent = receiver.pushes();
-  const folderResult = yield* perform(folder, { ...remote, mode: "folder", name: "result" });
+  const folderResult = yield* perform(folder, {
+    ...remote,
+    mode: "folder",
+    name: "result",
+    bytes: 0,
+  });
   yield* check(
     folderResult.status === "taken" &&
       (yield* fs.readFileString(path.join(root, "result", "mixed.txt"))) === "a\r\nb\n" &&

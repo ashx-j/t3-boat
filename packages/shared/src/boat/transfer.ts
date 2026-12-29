@@ -1,8 +1,5 @@
-import {
-  BoatThreadBranchError,
-  type BoatThreadWorkTicket,
-} from "@t3tools/contracts/boat/threadBranch";
-import { commonScript, sendScript, takeScript } from "./transferScripts.ts";
+import { BoatThreadBranchError } from "@t3tools/contracts/boat/threadBranch";
+import { commonScript, sendRestScript, sendScript, takeScript } from "./transferScripts.ts";
 
 interface TransferRemote {
   readonly url: string;
@@ -18,24 +15,32 @@ export type TransferAction =
       readonly includeUncommitted: boolean;
       readonly canUseGitHub?: boolean;
     })
-  | (TransferRemote & { readonly mode: "branch" | "folder"; readonly name: string });
+  | (TransferRemote & {
+      readonly mode: "branch" | "folder";
+      readonly name: string;
+      /** The VM's own number, which the script holds it to. */
+      readonly bytes: number;
+    });
 
 export function transferEnvironment(action: TransferAction, windows: boolean) {
+  const isSend = action.mode === "send" || action.mode === "count";
   const env: Record<string, string> = {
     T3CODE_TERMINAL_SHELL: windows ? "cmd.exe" : "/bin/sh",
     HISTFILE: "",
     ENV: "",
     T3B_COMMON: commonScript,
-    T3B_ACTION: action.mode === "send" || action.mode === "count" ? sendScript : takeScript,
+    T3B_ACTION: isSend ? sendScript : takeScript,
+    T3B_REST: isSend ? sendRestScript : "",
     T3B_MODE: action.mode,
     T3B_FILES: action.mode === "send" && !action.includeUncommitted ? "0" : "1",
     T3B_GITHUB: action.mode === "send" && action.canUseGitHub ? "1" : "0",
     T3B_REMOTE: action.mode === "send" ? (action.remoteName ?? "origin") : "origin",
     T3B_BASE: action.mode === "send" ? (action.base ?? "") : "",
     T3B_NAME: "name" in action ? action.name : "",
+    T3B_BYTES: "bytes" in action ? String(action.bytes) : "0",
     GIT_CONFIG_COUNT: "1",
     GIT_CONFIG_KEY_0: "alias.t3b",
-    GIT_CONFIG_VALUE_0: '!eval "$T3B_COMMON$T3B_ACTION"',
+    GIT_CONFIG_VALUE_0: '!eval "$T3B_COMMON$T3B_ACTION$T3B_REST"',
   };
   if (action.mode !== "count") {
     const url = URL.parse(action.url);
@@ -78,9 +83,12 @@ export function terminalResult(text: string, mode: TransferAction["mode"]) {
       return { status: "count", files: Number(count[1]), bytes: Number(count[2]) } as const;
   }
   if (mode === "branch") {
-    const branch = /T3B:branch:(\d+):([01])!/.exec(text);
-    if (branch)
-      return { status: "branch", index: Number(branch[1]), created: branch[2] === "1" } as const;
+    const [, hex, created] = /T3B:branch:((?:[0-9a-f]{2})+):([01])!/.exec(text) ?? [];
+    if (hex) {
+      const bytes = Uint8Array.from(hex.match(/../g) ?? [], (byte) => Number.parseInt(byte, 16));
+      const branch = new TextDecoder().decode(bytes);
+      return { status: "branch", branch, created: created === "1" } as const;
+    }
   }
   return text.includes("T3B:taken!")
     ? ({ status: "taken" } as const)
@@ -91,7 +99,7 @@ export function terminalResult(text: string, mode: TransferAction["mode"]) {
 const REASONS: Readonly<
   Record<string, Exclude<BoatThreadBranchError["failure"]["reason"], "git-failed">>
 > = {
-  "too-large": "too-large",
+  "checkout-behind": "checkout-behind",
   "branch-exists": "branch-exists",
   "partial-clone": "partial-clone",
   "no-space": "no-space",
@@ -106,14 +114,9 @@ const REASONS: Readonly<
 };
 
 export function branchResult(
-  { name }: BoatThreadWorkTicket,
   answer: ReturnType<typeof terminalResult> | { readonly status: "path-too-long" },
 ) {
-  if (answer.status === "branch")
-    return {
-      branch: answer.index === 1 ? name : `${name}-${answer.index}`,
-      created: answer.created,
-    };
+  if (answer.status === "branch") return { branch: answer.branch, created: answer.created };
   return new BoatThreadBranchError({
     failure: {
       reason: REASONS[answer.status === "refused" ? answer.reason : answer.status] ?? "unknown",

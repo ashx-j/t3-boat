@@ -17,6 +17,7 @@ import {
   type TransferAction,
 } from "@t3tools/shared/boat/transfer";
 export { transferEnvironment, type TransferAction } from "@t3tools/shared/boat/transfer";
+
 export type MachineTransfer = {
   readonly threadId: string;
   readonly tryId: string;
@@ -45,6 +46,16 @@ interface Terminal<R> {
 const terminalText = (history: string) =>
   history.replaceAll(/\u001b\[[0-?]*[ -/]*[@-~]/g, "").replaceAll(/[\r\n]/g, "");
 
+/** Why no terminal can run a script there, as far as that is known before one opens. */
+export function terminalProblem(
+  machine: Pick<Extract<MachineTransfer, { cwd: string }>, "cwd" | "os" | "serverVersion">,
+) {
+  if (machine.os === "windows" && machine.cwd.length > 240) return "path-too-long" as const;
+  return /^0\.1\.(?:[0-9]|10)(?:\D|$)/.test(machine.serverVersion)
+    ? ("terminal-unavailable" as const)
+    : null;
+}
+
 export const runTransferTerminal = Effect.fn("Boat.runTransferTerminal")(
   function* <R>(terminal: Terminal<R>, input: MachineTransfer) {
     const session = {
@@ -56,11 +67,11 @@ export const runTransferTerminal = Effect.fn("Boat.runTransferTerminal")(
     );
     const events = Stream.suspend(() => terminal.attach(session));
     if (!input.follow) {
-      const { action, cwd, os, serverVersion } = input;
+      const { action, cwd, os } = input;
       const windows = os === "windows";
-      if (windows && cwd.length > 240) return { status: "path-too-long" } as const;
-      if (/^0\.1\.(?:[0-9]|10)(?:\D|$)/.test(serverVersion))
-        return { status: "unavailable" } as const;
+      const problem = terminalProblem(input);
+      if (problem === "path-too-long") return { status: problem } as const;
+      if (problem) return { status: "unavailable" } as const;
       if (action.mode === "folder" && (!action.name || /[\\/:\x00-\x1f]|[. ]$/.test(action.name))) {
         return { status: "refused", reason: "invalid-name" } as const;
       }

@@ -2,7 +2,7 @@ export const commonScript = String.raw`
 set -eu
 exec </dev/null
 unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY
-export GIT_TERMINAL_PROMPT=0 GCM_INTERACTIVE=never GIT_LFS_SKIP_SMUDGE=1 GIT_LFS_SKIP_PUSH=1
+export GIT_TERMINAL_PROMPT=0 GIT_ASKPASS= SSH_ASKPASS= GCM_INTERACTIVE=never GIT_LFS_SKIP_SMUDGE=1 GIT_LFS_SKIP_PUSH=1
 export GIT_NO_LAZY_FETCH=1 GIT_OPTIONAL_LOCKS=0 GIT_ASK_YESNO=false LC_ALL=C.UTF-8
 export GIT_AUTHOR_NAME='T3 Code' GIT_AUTHOR_EMAIL=t3code@localhost GIT_COMMITTER_NAME='T3 Code' GIT_COMMITTER_EMAIL=t3code@localhost
 export GIT_AUTHOR_DATE='1000000000 +0000' GIT_COMMITTER_DATE='1000000000 +0000'
@@ -13,14 +13,36 @@ fi
 printf '\nT3B:started!\n'
 tmp=
 partial=
+child=
+g=/nonexistent
+vm() { GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null git --git-dir="$g" "$@"; }
+halt() {
+  if [ -n "$child" ]; then
+    # A server can choose the old protocol, where the helpers download and go on without Git. Windows ends them with it.
+    kill "$child" $(ps -A -o pid= -o ppid= 2>/dev/null | awk -v top="$child" '
+      {up[$1]=$2}
+      END {for(id in up) {n=0; for(at=id; at in up && at!=top && n<99; n++) at=up[at]; if(at==top && id!=top) print id}}') 2>/dev/null || :
+    wait "$child" 2>/dev/null || :
+    child=
+  fi
+}
 cleanup() {
   code=$?
+  # The starter kills the script a second after it asks it to end.
+  trap '' HUP INT TERM
   trap - EXIT
-  if [ "$T3B_MODE" = branch ] || [ "$T3B_MODE" = folder ]; then
-    GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 git -c http.followRedirects=false -c http.lowSpeedTime=5 -c http.lowSpeedLimit=1 ls-remote "$T3B_URL/done" >/dev/null 2>&1 || :
-  fi
+  halt
   if [ -n "$partial" ]; then rm -rf "$partial"; fi
-  if [ -n "$tmp" ]; then rm -rf "$tmp"; fi
+  # A stopped helper can still write its last file.
+  for pause in 0 1 1 2 2; do
+    [ -n "$tmp" ] && [ -d "$tmp" ] || break
+    sleep "$pause"
+    rm -rf "$tmp" 2>/dev/null || :
+  done
+  if [ "$T3B_MODE" = branch ] || [ "$T3B_MODE" = folder ]; then
+    # Without its folder, Git reads no settings of the checkout, which can hold a header for another host.
+    vm -c http.followRedirects=false -c http.lowSpeedTime=5 -c http.lowSpeedLimit=1 ls-remote "$T3B_URL/done" >/dev/null 2>&1 || :
+  fi
   printf '\nT3B:end:%s!\n' "$code"
 }
 trap cleanup EXIT
@@ -42,7 +64,6 @@ if command -v cygpath >/dev/null 2>&1; then native=$(cygpath -m "$tmp"); tmp=$na
 g=$tmp/g
 git init -q --bare --object-format=sha1 --template= "$g"
 mkdir -p "$g/info" "$g/objects/info"
-vm() { GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null git --git-dir="$g" "$@"; }
 cat >>"$g/config" <<'CONFIG'
 [core]
   hooksPath = /dev/null
@@ -65,9 +86,10 @@ cat >>"$g/config" <<'CONFIG'
   window = 0
   compression = 1
 CONFIG
+is_partial() { git config --get-regexp '^(remote\..*\.promisor|extensions\.partialclone)$' >/dev/null; }
 borrow() {
   [ "$(git rev-parse --show-object-format)" = sha1 ] || refuse object-format
-  if git config --get-regexp '^(remote\..*\.promisor|extensions\.partialclone)$' >/dev/null; then
+  if is_partial; then
     # Older Git ignores GIT_NO_LAZY_FETCH.
     git --no-lazy-fetch version >/dev/null 2>&1 || refuse partial-clone
   fi
@@ -233,6 +255,10 @@ if [ "$files" = 1 ]; then
     head=$(source_git commit-tree "$tree" -p "$start" -m 'Uncommitted changes')
   fi
 fi
+`;
+
+/** Goes on where `sendScript` ends, because a terminal takes no variable above 8,192 characters. */
+export const sendRestScript = String.raw`
 # Commits that are only on another branch of GitHub's count as missing.
 if [ "$kind" = repo ] && [ -n "$branch" ] && [ "$head" = "$start" ] && on_github &&
   git merge-base --is-ancestor "$start" "refs/remotes/$T3B_REMOTE/$branch"; then nothing; fi
@@ -276,6 +302,10 @@ fi
 
 export const takeScript = String.raw`
 refuse() { echo "T3B:refused:$1!"; exit 1; }
+over() { if [ "$T3B_MODE" = branch ]; then refuse checkout-behind; else refuse invalid-result; fi; }
+# The VM's own number, with room for what this checkout lacks of GitHub's newer commits.
+most=$((T3B_BYTES + T3B_BYTES / 10 + 67108864))
+[ "$best" -gt "$T3B_BYTES" ] || refuse no-space
 if [ "$T3B_MODE" = branch ]; then
   borrow
   ref="refs/heads/$T3B_NAME"
@@ -283,47 +313,79 @@ if [ "$T3B_MODE" = branch ]; then
   git for-each-ref --format='create refs/have/%(objectname) %(objectname)' refs/heads refs/remotes |
     sort -u | vm update-ref --stdin
 fi
-again vm fetch -q --no-tags --no-recurse-submodules --no-auto-gc "$T3B_URL" +refs/t3b/result:refs/t3b/result
-[ "$(vm cat-file -t refs/t3b/result)" = commit ] || refuse invalid-result
-# Stop the producer at the ceiling. EOF before the final marker also fails the check.
-within() {
-  awk -v field="$1" '
-    $0=="complete" {ok=1; next}
-    NR>200000 {exit 1}
-    {bytes+=$field}
-    bytes>1073741824 {exit 1}
-    END {if(!ok) exit 1}'
+fits() {
+  [ "$(du -sk "$g/objects" 2>/dev/null | awk '{printf "%.0f\n",$1 * 1024}')" -le "$most" ] || { halt; over; }
+  [ "$(space "$tmp")" -gt $((best / 10)) ] || { halt; refuse no-space; }
 }
-# Count everything received, even unreachable objects, without counting the local checkout.
-alternates=$g/objects/info/alternates
-if [ -f "$alternates" ]; then mv "$alternates" "$tmp/local"; fi
-{ vm cat-file --batch-all-objects --batch-check='%(objectsize)' && echo complete; } | within 1 || refuse too-large
-if [ -f "$tmp/local" ]; then mv "$tmp/local" "$alternates"; fi
-# A tree may repeat the same blob or subtree under many names.
-{ vm ls-tree -rtl refs/t3b/result && echo complete; } | within 4 || refuse too-large
+download() {
+  rm -f "$g"/objects/pack/tmp_*
+  # Not through vm(), whose shell would get the signal in place of Git.
+  (
+    export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
+    exec git --git-dir="$g" fetch -q --no-tags --no-recurse-submodules --no-auto-gc "$T3B_URL" +refs/t3b/result:refs/t3b/result
+  ) &
+  child=$!
+  while kill -0 "$child" 2>/dev/null; do
+    fits
+    sleep 1
+  done
+  code=0
+  wait "$child" || code=$?
+  child=
+  return "$code"
+}
+again download || { ! is_partial || refuse partial-clone; refuse failed; }
+fits
+[ "$(vm cat-file -t refs/t3b/result)" = commit ] || refuse invalid-result
+# A small download can unpack into any size, or name one folder many times. Stops Git at the limit.
+weigh() {
+  { vm ls-tree -rtl "$1" && echo complete; } | awk -v most="$2" '
+    $0=="complete" {ok=1; next}
+    {bytes+=$4+4096}
+    bytes>most {exit 1}
+    END {if(!ok) exit 1; printf "%.0f\n",bytes}'
+}
+base=
+if [ "$T3B_MODE" = branch ]; then
+  vm rev-list --boundary refs/t3b/result --not --glob='refs/have/*' >"$tmp/commits"
+  sed -n 's/^-//p' "$tmp/commits" | head -n 100 >"$tmp/bases"
+  if [ -s "$tmp/bases" ]; then base=$(xargs git --git-dir="$g" merge-base --independent <"$tmp/bases" | head -n 1); fi
+  if [ ! -s "$tmp/commits" ]; then base=refs/t3b/result; fi
+fi
+before=0
+if [ -n "$base" ]; then before=$(weigh "$base" 9007199254740991); fi
+weigh refs/t3b/result $((before + most)) >/dev/null || over
 if [ "$T3B_MODE" = branch ]; then
   head=$(vm rev-parse refs/t3b/result)
-  git worktree list --porcelain >"$tmp/branches"
-  git for-each-ref --format='branch %(refname)' refs/heads >>"$tmp/branches"
-  n=1
+  found=
   created=0
-  while :; do
-    [ "$n" -le 100 ] || refuse branch-exists
-    ref="refs/heads/$T3B_NAME"
-    if [ "$n" != 1 ]; then ref="$ref-$n"; fi
-    if ! grep -Fxiq "branch $ref" "$tmp/branches"; then
-      git -c core.hooksPath=/dev/null -c fetch.fsckObjects=true fetch -q --no-tags --no-recurse-submodules --no-write-fetch-head --no-auto-gc "$g" refs/t3b/result
-      printf 'create %s %s\n' "$ref" "$head" |
-        git -c core.hooksPath=/dev/null update-ref --create-reflog -m 'cloud thread' --stdin || refuse branch-exists
-      created=1
-      break
-    fi
-    if [ "$(git rev-parse --verify -q "$ref" || :)" = "$head" ]; then break; fi
-    if [ "$(git rev-list --walk-reflogs "$ref" -- 2>/dev/null | tail -1)" = "$head" ] &&
-      git merge-base --is-ancestor "$head" "$ref"; then break; fi
-    n=$((n+1))
-  done
-  echo "T3B:branch:$n:$created!"
+  # The first entry of a branch's log says what it was made of. The user can have added commits.
+  if git cat-file -e "$head" 2>/dev/null; then
+    for ref in $(git for-each-ref --format='%(refname)' --contains="$head" refs/heads/t3code/cloud/); do
+      if [ "$(git rev-parse "$ref")" = "$head" ] ||
+        [ "$(git rev-list --walk-reflogs "$ref" -- 2>/dev/null | tail -n 1)" = "$head" ]; then found=$ref; break; fi
+    done
+  fi
+  if [ -z "$found" ]; then
+    git worktree list --porcelain >"$tmp/branches"
+    git for-each-ref --format='branch %(refname)' refs/heads >>"$tmp/branches"
+    n=1
+    found="refs/heads/$T3B_NAME"
+    while grep -Fxiq "branch $found" "$tmp/branches"; do
+      n=$((n+1))
+      [ "$n" -le 100 ] || refuse branch-exists
+      found="refs/heads/$T3B_NAME-$n"
+    done
+    size=$(du -sk "$g/objects" | awk '{printf "%.0f\n",$1 * 1024}')
+    [ "$(space "$(git rev-parse --path-format=absolute --git-path objects)")" -gt "$size" ] || refuse no-space
+    git -c core.hooksPath=/dev/null -c fetch.fsckObjects=true -c fetch.unpackLimit=1 -c transfer.unpackLimit=1 fetch -q --no-tags --no-recurse-submodules --no-write-fetch-head --no-auto-gc "$g" refs/t3b/result ||
+      { ! is_partial || refuse partial-clone; refuse failed; }
+    printf 'create %s %s\n' "$found" "$head" |
+      git -c core.hooksPath=/dev/null update-ref --create-reflog -m 'cloud thread' --stdin || refuse branch-exists
+    created=1
+  fi
+  # In hex, because a user can rename a branch to anything.
+  echo "T3B:branch:$(git for-each-ref --format='%(refname:lstrip=2)' "$found" | tr -d '\n' | od -An -v -tx1 | tr -d ' \t\n'):$created!"
 else
   parent=$(cd .. && { pwd -W 2>/dev/null || pwd -P; })
   folder=$parent/$T3B_NAME

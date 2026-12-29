@@ -32,6 +32,8 @@ import {
   BoatGetThreadWorkResult,
   BoatServedThreadWork,
   BoatServeThreadWorkInput,
+  BoatTakeThreadWorkInput,
+  BoatTakeThreadWorkResult,
   BoatThreadBranchError,
 } from "./threadBranch.ts";
 import { BoatThreadCopies, BoatThreadCopiesUpdate, BoatThreadCopyError } from "./threadCopy.ts";
@@ -91,6 +93,7 @@ export const BOAT_WS_METHODS = {
   readThreadPresence: "boat.readThreadPresence",
   createThreadBranch: "boat.createThreadBranch",
   getThreadWork: "boat.getThreadWork",
+  takeThreadWork: "boat.takeThreadWork",
   serveThreadWork: "boat.serveThreadWork",
 } as const;
 
@@ -297,6 +300,11 @@ export const BoatRpcGroup = RpcGroup.make(
     success: BoatGetThreadWorkResult,
     error: Schema.Union([BoatThreadBranchError, BoatThreadVmError, EnvironmentAuthorizationError]),
   }),
+  Rpc.make(BOAT_WS_METHODS.takeThreadWork, {
+    payload: BoatTakeThreadWorkInput,
+    success: BoatTakeThreadWorkResult,
+    error: Schema.Union([BoatThreadBranchError, EnvironmentAuthorizationError]),
+  }),
   Rpc.make(BOAT_WS_METHODS.serveThreadWork, {
     payload: BoatServeThreadWorkInput,
     success: BoatServedThreadWork,
@@ -307,6 +315,7 @@ export const BoatRpcGroup = RpcGroup.make(
 /** Their part of `CLIENT_GUARDED_RPC_SCOPES`. */
 export const BOAT_CLIENT_GUARDED_RPC_SCOPES = {
   [BOAT_WS_METHODS.getThreadWork]: AuthOrchestrationOperateScope,
+  [BOAT_WS_METHODS.takeThreadWork]: AuthSourceControlWriteScope,
   [BOAT_WS_METHODS.serveThreadWork]: AuthOrchestrationOperateScope,
   [BOAT_WS_METHODS.createThreadBranch]: AuthSourceControlWriteScope,
   // Builds a VM on the account whose key only settings writers may change.

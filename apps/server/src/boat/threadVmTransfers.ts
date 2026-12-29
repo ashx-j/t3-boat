@@ -23,6 +23,7 @@ import * as ServerConfig from "../config.ts";
 import { allowLongUpload } from "../httpResponseErrorGuard.ts";
 
 import { decodeThreadVmRecord, THREAD_VM_RECORD_FILE } from "./ThreadVmRecord.ts";
+import { PACKING_PREFIX } from "./ThreadWorkPack.ts";
 import {
   TRANSFER_IDLE_MS,
   TRANSFER_PATH,
@@ -82,7 +83,8 @@ export const registerResult = Effect.gen(function* () {
   const folder = path.join(stateDir, TRANSFERS_FOLDER);
   const close = (base: string) =>
     closeResult(base).pipe(Effect.provideService(FileSystem.FileSystem, fs), Effect.ignore);
-  return Effect.fn("boatTransfer.registerResult")(function* <A, E>(
+  return Effect.fn("boatTransfer.registerResult")(function* <A extends { bytes?: number }, E>(
+    /** Without `bytes` there is nothing to fetch. */
     prepare: (folder: string, repository: string) => Effect.Effect<A, E>,
   ) {
     const tryId = `result-${NodeCrypto.randomUUID()}`;
@@ -90,17 +92,18 @@ export const registerResult = Effect.gen(function* () {
     const hash = NodeCrypto.createHash("sha256").update(token).digest("hex");
     const base = path.join(folder, tryId);
     yield* fs.makeDirectory(folder, { recursive: true });
-    // Before the work, so that the VM stays awake for it.
-    const prepared = yield* fs
-      .writeFileString(
-        base + ".json",
-        yield* encodeRegistration({ direction: "serve", hash, maxBytes: 0 }),
-      )
-      .pipe(
-        Effect.andThen(prepare(folder, base + ".git")),
-        Effect.onError(() => close(base)),
-      );
-    return { tryId, token, prepared };
+    const registration = yield* encodeRegistration({ direction: "serve", hash, maxBytes: 0 });
+    // Counts as a request, so that the VM stays awake however long it takes.
+    requests++;
+    const prepared = yield* prepare(folder, base + ".git").pipe(
+      Effect.tap(({ bytes }) =>
+        bytes === undefined ? Effect.void : fs.writeFileString(base + ".json", registration),
+      ),
+      Effect.onError(() => close(base)),
+      Effect.ensuring(Effect.sync(() => requests--)),
+    );
+    const { bytes } = prepared;
+    return { prepared, served: bytes === undefined ? null : { tryId, token, bytes } };
   });
 });
 
@@ -235,6 +238,9 @@ export const cleanOnStart = Effect.gen(function* () {
   if (!(yield* fs.exists(folder))) return;
   const now = yield* Clock.currentTimeMillis;
   for (const name of yield* fs.readDirectory(folder)) {
+    if (name.startsWith(PACKING_PREFIX)) {
+      yield* fs.remove(path.join(folder, name), { recursive: true, force: true });
+    }
     if (!name.endsWith(".json")) continue;
     const base = path.join(folder, name.slice(0, -5));
     if (receiving.has(base)) continue;

@@ -13,6 +13,7 @@ import {
   hasAllWork,
   ignoredFilesText,
   threadWorkAction,
+  withoutLargeFiles,
 } from "@t3tools/client-runtime/boat/thread-work";
 import { parseScopedThreadKey, scopedThreadKey } from "@t3tools/client-runtime/environment";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
@@ -144,13 +145,19 @@ export function ThreadLosses({ threadRef }: { readonly threadRef: ScopedThreadRe
   }
   const { isUncertain, work } = losses;
   const amount = workLossText(losses, m);
-  const others = otherLossTexts(losses, m);
   const paths = fileLossPaths(losses);
   const ignored = work && ignoredFilesText(work, m);
   const shown = isOnVm ? live : copy;
   const offered =
-    amount !== null && shown !== null && threadWorkAction(shown) === "branch" ? shown : null;
-  const savedIn = offered && branch && hasAllWork(branch, offered) ? branch.branch : null;
+    amount !== null && shown !== null && threadWorkAction(shown, isOnVm) === "branch"
+      ? shown
+      : null;
+  const savedIn = offered && branch && hasAllWork(branch, offered, isOnVm) ? branch.branch : null;
+  // The VM hands over large files as well, so the branch has them.
+  const others = otherLossTexts(
+    savedIn && isOnVm && work ? { ...losses, work: withoutLargeFiles(work) } : losses,
+    m,
+  );
   if (amount === null && others.length === 0 && !isUncertain && ignored === null) return null;
   const heading = (
     <h3 className="font-medium text-muted-foreground text-xs">

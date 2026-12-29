@@ -5,13 +5,17 @@ import {
   type BoatGetThreadWorkResult,
   type BoatServedThreadWork,
   type BoatServeThreadWorkInput,
+  type BoatTakeThreadWorkInput,
+  type BoatTakeThreadWorkResult,
   type BoatThreadWorkTicket,
 } from "@t3tools/contracts/boat/threadBranch";
 import { BoatThreadVmError } from "@t3tools/contracts/boat/threadVm";
 import { branchResult, terminalResult, transferEnvironment } from "@t3tools/shared/boat/transfer";
 import { branchNameFromTitle } from "@t3tools/shared/git";
+import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
@@ -26,8 +30,13 @@ import { describeWork } from "./ThreadCopyRecord.ts";
 import { ThreadVm } from "./ThreadVm.ts";
 import { makeThreadVmThreads } from "./ThreadVmThreads.ts";
 import { registerResult } from "./threadVmTransfers.ts";
-import { TRANSFER_PATH } from "./transfer.ts";
+import { TRANSFER_IDLE_MS, TRANSFER_PATH } from "./transfer.ts";
 import { connect, readVmConfig } from "./VmClient.ts";
+
+/** For work of many gigabytes on a small VM. */
+const PREPARE_MINUTES = 60;
+/** A download that is slower than this for its whole length ends. */
+const SLOWEST_BYTES_PER_SECOND = 256 * 1024;
 
 const failed = (reason: Exclude<BoatThreadBranchError["failure"]["reason"], "git-failed">) =>
   new BoatThreadBranchError({ failure: { reason } });
@@ -38,11 +47,15 @@ const isVmError = Schema.is(BoatThreadVmError);
 export class BoatThreadResults extends Context.Service<
   BoatThreadResults,
   {
-    /** On the starter. It makes the branch itself in `destinationProjectId`. */
+    /** On the starter. */
     readonly get: (
       input: BoatGetThreadWorkInput,
       canWrite: boolean,
     ) => Effect.Effect<BoatGetThreadWorkResult, BoatThreadBranchError | BoatThreadVmError>;
+    /** On the starter, for a project there. */
+    readonly take: (
+      input: BoatTakeThreadWorkInput,
+    ) => Effect.Effect<BoatTakeThreadWorkResult, BoatThreadBranchError>;
     /** On the VM. */
     readonly serve: (
       input: BoatServeThreadWorkInput,
@@ -59,12 +72,21 @@ export const takeBranch = Effect.fn("BoatThreadResults.takeBranch")(function* (
   const env = transferEnvironment({ ...ticket, mode: "branch" }, false);
   if (!env) return yield* failed("not-accepted");
   const { stdout } = yield* runner
-    .run({ command: "git", args: ["t3b"], cwd, env, timeout: "30 minutes" })
+    .run({
+      command: "git",
+      args: ["t3b"],
+      cwd,
+      env,
+      timeout: Duration.sum(
+        Duration.minutes(30),
+        Duration.seconds(ticket.bytes / SLOWEST_BYTES_PER_SECOND),
+      ),
+    })
     .pipe(
       Effect.tapError((cause) => Effect.logWarning("Could not fetch a cloud branch", { cause })),
       Effect.mapError(() => failed("unknown")),
     );
-  const result = branchResult(ticket, terminalResult(stdout, "branch"));
+  const result = branchResult(terminalResult(stdout, "branch"));
   if (isBranchError(result)) return yield* result;
   return result;
 });
@@ -79,6 +101,12 @@ const make = Effect.gen(function* () {
   const enrichment = yield* ProjectEnrichmentService.ProjectEnrichmentService;
   const runner = yield* ProcessRunner.ProcessRunner;
 
+  /** By try. The VM drops one after as long. */
+  const tickets = new Map<
+    string,
+    { readonly cwd: string; readonly ticket: BoatThreadWorkTicket; readonly until: number }
+  >();
+
   const serve = Effect.fn("BoatThreadResults.serve")(
     function* ({ threadId }: BoatServeThreadWorkInput) {
       if (!vm || !request || request.project.source === "empty")
@@ -87,21 +115,16 @@ const make = Effect.gen(function* () {
         ({ id, projectId }) => id === threadId && projectId === request.project.id,
       );
       if (!thread) return yield* failed("no-work");
-      const { prepared, ...registration } = yield* register((folder, result) =>
-        Effect.gen(function* () {
-          const { work } = yield* vm.readWork(thread, folder, null, result);
-          if (work.state === "saved") return work;
-          return yield* failed(
-            work.state === "none"
-              ? "no-work"
-              : work.state === "too-large"
-                ? "too-large"
-                : "unreadable",
-          );
-        }),
+      const { prepared, served } = yield* register((folder, result) =>
+        vm.readWork(thread, folder, null, result).pipe(
+          Effect.filterOrFail(
+            ({ work }) => work.state !== "unreadable",
+            () => failed("unreadable"),
+          ),
+        ),
       );
       return {
-        ...registration,
+        served,
         title: thread.title,
         repository: request.project.repositoryUrl
           .slice("https://github.com/".length)
@@ -110,7 +133,7 @@ const make = Effect.gen(function* () {
         endedAt: thread.latestRunCompletedAt
           ? DateTime.formatIso(thread.latestRunCompletedAt)
           : null,
-        work: describeWork({ summary: prepared, wanted: null, held: null }),
+        work: describeWork({ summary: prepared.work, wanted: null, held: null }),
       };
     },
     Effect.catchIf(
@@ -130,25 +153,24 @@ const make = Effect.gen(function* () {
         ...source,
         branch: null,
         repairs: false,
-        ttlMinutes: 2,
+        ttlMinutes: PREPARE_MINUTES + 5,
       });
       const client = yield* connect(session);
       const { environment } = yield* readVmConfig(client);
       if (!environment.capabilities.boatThreadResults) return yield* failed("route-missing");
       const served = yield* client[BOAT_WS_METHODS.serveThreadWork]({ threadId, mode }).pipe(
-        Effect.timeout("60 seconds"),
+        Effect.timeout(Duration.minutes(PREPARE_MINUTES)),
       );
       if (served.repository.toLowerCase() !== repository.toLowerCase())
         return yield* failed("other-repository");
-      const { tryId, token, title, savedAt, endedAt, work } = served;
+      const { title, savedAt, endedAt, work } = served;
       return {
         savedAt,
         endedAt,
         work,
-        result: {
-          tryId,
-          token,
-          url: `${session.address}${TRANSFER_PATH}/${tryId}`,
+        ticket: served.served && {
+          ...served.served,
+          url: `${session.address}${TRANSFER_PATH}/${served.served.tryId}`,
           name: BRANCH_PREFIX + (branchNameFromTitle(title) || "thread"),
         },
       };
@@ -173,10 +195,23 @@ const make = Effect.gen(function* () {
     const repository = gitHubRepository(yield* enrichment.readRepositoryIdentity(workspaceRoot));
     if (repository?.toLowerCase() !== input.repository.toLowerCase())
       return yield* failed("other-repository");
-    const { result, ...fetched } = yield* prepare(input);
-    return { ...fetched, result: yield* takeBranch(runner, workspaceRoot, result) };
+    const prepared = yield* prepare(input);
+    const now = yield* Clock.currentTimeMillis;
+    for (const [tryId, { until }] of tickets) if (until < now) tickets.delete(tryId);
+    if (prepared.ticket) {
+      const { ticket } = prepared;
+      tickets.set(ticket.tryId, { cwd: workspaceRoot, ticket, until: now + TRANSFER_IDLE_MS });
+    }
+    return prepared;
   });
-  return BoatThreadResults.of({ get, serve });
+
+  const take = Effect.fn("BoatThreadResults.take")(function* ({ tryId }: BoatTakeThreadWorkInput) {
+    const prepared = tickets.get(tryId);
+    if (!prepared) return yield* failed("network");
+    tickets.delete(tryId);
+    return yield* takeBranch(runner, prepared.cwd, prepared.ticket);
+  });
+  return BoatThreadResults.of({ get, take, serve });
 });
 
 export const layer = Layer.effect(BoatThreadResults, make).pipe(Layer.provide(ProcessRunner.layer));

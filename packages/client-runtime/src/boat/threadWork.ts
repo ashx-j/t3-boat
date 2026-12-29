@@ -29,6 +29,16 @@ const isVmError = Schema.is(BoatThreadVmError);
 export const namedLeftOut = ({ leftOut }: BoatThreadWork): ReadonlyArray<NamedLeftOut> =>
   leftOut.filter((entry): entry is NamedLeftOut => entry.reason !== "ignored");
 
+/** Whether some of it was too much for the VM's stop. A fetch brings that as well. */
+export const hasLargeWork = ({ leftOut, state }: BoatThreadWork) =>
+  state === "too-large" || leftOut.some(({ reason }) => reason === "too-large");
+
+/** Without the large files, which stay behind at a stop only. */
+export const withoutLargeFiles = (work: BoatThreadWork): BoatThreadWork => ({
+  ...work,
+  leftOut: work.leftOut.filter(({ reason }) => reason !== "too-large"),
+});
+
 /** The files and folders that Git ignores, in one line. Null when there are none. */
 export function ignoredFilesText({ leftOut }: BoatThreadWork, resolve: M = mSource): string | null {
   const paths = leftOut.flatMap((entry) => (entry.reason === "ignored" ? entry.paths : []));
@@ -67,8 +77,9 @@ export function threadWorkAction(
   if (work === null) return canFetch ? "branch" : null;
   if (work.state === "none" && namedLeftOut(work).length === 0) return null;
   if (work.savedAt !== null) return "branch";
-  if (work.state === "none") return disk === "kept" ? "wake" : "lost";
   if (disk !== "kept") return "lost";
+  if (canFetch && hasLargeWork(work)) return "branch";
+  if (work.state === "none") return "wake";
   return canFetch || work.state === "saved" || work.state === "coming" ? "branch" : "wake";
 }
 
@@ -76,7 +87,11 @@ export function threadWorkAction(
 export const canFetchWork = (
   { disk, work }: ShownThreadWork,
   power: MachineSleep["power"] | null,
-) => disk === "kept" && power !== "failed" && power !== "gone" && work?.state !== "none";
+) =>
+  disk === "kept" &&
+  power !== "failed" &&
+  power !== "gone" &&
+  (work?.state !== "none" || hasLargeWork(work));
 
 /** What the VM says of the thread's work, or that it may have some. Null when there is none. */
 export function liveThreadWork(input: {
@@ -177,9 +192,16 @@ export const workKey = (endedAt: string | null, work: BoatThreadWork) =>
 /** Whether the branch has all the work that a copy tells of. */
 export function hasAllWork(
   branch: ThreadBranch,
-  { endedAt, savedAt, work }: ShownThreadWork,
+  { disk, endedAt, savedAt, work }: ShownThreadWork,
+  /** Whether the VM can hand over what a stop leaves behind. */
+  canFetch = false,
 ): boolean {
   if (work === null) return false;
+  if (canFetch && disk === "kept" && hasLargeWork(work)) {
+    // A stop only counts the large files, so nothing more can be compared.
+    const start = JSON.stringify([endedAt, work.commits]).slice(0, -1);
+    return endedAt !== null && branch.workKey?.startsWith(`${start},`) === true;
+  }
   const isSaved = work.state === "saved";
   // Otherwise `work.savedAt` is the time of an earlier version.
   const workFrom = (isSaved ? work.savedAt : null) ?? savedAt;
@@ -310,6 +332,8 @@ export function leftOutText({ count, reason }: NamedLeftOut, resolve: M = mSourc
           },
         )}`,
       );
+    case "merge":
+      return resolve(msg("The state of an unfinished merge"));
     case "submodule":
       return resolve(
         msg`${plural(
@@ -425,9 +449,18 @@ export function threadWorkAmount(work: BoatThreadWork, resolve: M = mSource): st
     : leftOut.map((entry) => leftOutText(entry, resolve)).join(", ");
 }
 
-/** Whether the VM is the reason that there is no branch, so that an older copy can help. */
-export const isVmUnreachable = (error: unknown) =>
-  isVmError(error) || (isBranchError(error) && error.failure.reason === "network");
+const VM_FAILURES: ReadonlySet<BoatThreadBranchError["failure"]["reason"]> = new Set([
+  "network",
+  "unreadable",
+  "route-missing",
+  "not-accepted",
+  "checkout-behind",
+  "unknown",
+]);
+
+/** Whether an older copy can help, because the project and its machine are not the problem. */
+export const isVmFailure = (error: unknown) =>
+  !isBranchError(error) || VM_FAILURES.has(error.failure.reason);
 
 /** Why there is no branch, and what helps. */
 export function threadBranchErrorText(error: unknown, resolve: M = mSource): string {
@@ -441,8 +474,6 @@ export function threadBranchErrorText(error: unknown, resolve: M = mSource): str
   switch (failure.reason) {
     case "network":
       return resolve(msg("The connection to the cloud machine broke. Try again."));
-    case "too-large":
-      return resolve(msg("This work is too large. Ask the agent to push its branch to GitHub."));
     case "unreadable":
       return resolve(
         msg("The cloud machine cannot read its files. Ask the agent to push its branch to GitHub."),

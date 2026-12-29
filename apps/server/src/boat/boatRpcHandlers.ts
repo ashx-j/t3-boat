@@ -113,6 +113,7 @@ export const makeBoatRpcLayer = Effect.gen(function* () {
         ),
       [BOAT_WS_METHODS.getThreadWork]: (input) =>
         results.get(input, scopes.includes(AuthSourceControlWriteScope)),
+      [BOAT_WS_METHODS.takeThreadWork]: (input) => results.take(input),
       [BOAT_WS_METHODS.serveThreadWork]: (input) => results.serve(input),
       [BOAT_WS_METHODS.createThreadBranch]: (input) => branches.create(input),
     });

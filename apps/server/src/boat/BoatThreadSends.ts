@@ -304,17 +304,19 @@ function listed(
   }
 }
 
+type OnBoat = Stream.Success<BoatThreadVms.BoatThreadVms["Service"]["onBoat"]>;
+
+const sentAt = ({ record: { state } }: Send) => (state.phase === "sent" ? state.at : Infinity);
+
+/** Whether Boat no longer has the VM. */
+const isGone = (send: Send, onBoat: OnBoat) =>
+  onBoat !== null &&
+  onBoat.at > sentAt(send) &&
+  !onBoat.environmentIds.has(send.record.environmentId);
+
 /** Without the sent ones that are old, and those whose VM Boat no longer has. */
-function shown(
-  all: ReadonlyMap<ThreadId, Send>,
-  onBoat: Stream.Success<BoatThreadVms.BoatThreadVms["Service"]["onBoat"]>,
-): ReadonlyArray<Send> {
-  const sentAt = ({ record: { state } }: Send) => (state.phase === "sent" ? state.at : Infinity);
-  const isGone = (send: Send) =>
-    onBoat !== null &&
-    onBoat.at > sentAt(send) &&
-    !onBoat.environmentIds.has(send.record.environmentId);
-  const sends = [...all.values()].filter((send) => !send.expired && !isGone(send));
+function shown(all: ReadonlyMap<ThreadId, Send>, onBoat: OnBoat): ReadonlyArray<Send> {
+  const sends = [...all.values()].filter((send) => !send.expired && !isGone(send, onBoat));
   const sent = sends.filter(({ record }) => record.state.phase === "sent");
   const hidden = new Set(sent.toSorted((a, b) => sentAt(b) - sentAt(a)).slice(MAX_LISTED_SENT));
   return sends.filter((send) => !hidden.has(send));
@@ -1564,8 +1566,9 @@ const make = Effect.gen(function* () {
             Stream.zipLatestWith(SubscriptionRef.changes(sends), ([threadVms, onBoat], all) => ({
               threadVms,
               sends: shown(all, onBoat).flatMap((send) => listed(send, threadVms) ?? []),
-              sources: [...all.values()].flatMap(({ record }) => {
-                if (record.state.phase !== "sent") return [];
+              sources: [...all.values()].flatMap((send) => {
+                const { record } = send;
+                if (record.state.phase !== "sent" || isGone(send, onBoat)) return [];
                 const {
                   environmentId,
                   threadId,
