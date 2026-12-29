@@ -283,7 +283,7 @@ async function finishTakeBack(entry: TakeBack, router: AppRouter) {
   const result = await runAtomCommand(
     appAtomRegistry,
     boatEnvironment.discardSend,
-    { environmentId: hostId, input: { environmentId, threadId } },
+    { environmentId: hostId, input: { environmentId, threadId, acceptsThreadProjects: true } },
     QUIET,
   );
   // Without an answer the message may be back already, and only the machine still has its text.

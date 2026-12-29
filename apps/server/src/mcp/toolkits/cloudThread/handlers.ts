@@ -10,6 +10,7 @@ import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as BoatTemplateVm from "../../../boat/BoatTemplateVm.ts";
 import * as BoatThreadSends from "../../../boat/BoatThreadSends.ts";
 import * as ThreadDelivery from "../../../boat/ThreadDelivery.ts";
+import { normalizeGitHubUrl } from "../../../boat/ThreadVmRequest.ts";
 import * as ManagedProjectFolders from "../../../project/ManagedProjectFolders.ts";
 import * as ProviderRegistry from "../../../provider/ProviderRegistry.ts";
 import * as ServerSettings from "../../../serverSettings.ts";
@@ -85,14 +86,12 @@ const handlers = {
       }
       const clientRequestId =
         input.clientRequestId ?? (yield* (yield* SecureRandom.SecureRandom).uuidV4());
-      const project = input.repositoryUrl
+      const repositoryUrl = input.repositoryUrl && normalizeGitHubUrl(input.repositoryUrl);
+      const project = repositoryUrl
         ? {
             source: "github" as const,
-            repositoryUrl: input.repositoryUrl,
-            title: input.repositoryUrl
-              .split("/")
-              .at(-1)!
-              .replace(/\.git$/, ""),
+            repositoryUrl,
+            title: repositoryUrl.split("/").at(-1)!,
           }
         : input.noProject
           ? { source: "empty" as const, title: "No project" }
@@ -101,7 +100,7 @@ const handlers = {
         ? ProjectId.make(
             yield* launchCommandId(
               caller.scope.requestNamespace,
-              ["cloud-project", clientRequestId, input.repositoryUrl ?? "empty"].join("\n"),
+              ["cloud-project", clientRequestId, repositoryUrl ?? "empty"].join("\n"),
             ),
           )
         : yield* resolveProjectId(caller, input.projectId);

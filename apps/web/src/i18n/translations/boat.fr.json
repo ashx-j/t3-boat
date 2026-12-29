@@ -64,6 +64,7 @@
   "b85a32c1b7db4eb6": "T3 Code a refusé ce travail, car il est trop volumineux, endommagé ou non sûr.",
   "d3a4a610b840cbcc": ["Git n’a pas pu créer la branche : ", ["message"]],
   "ff92d7cb46312064": "Boat a envoyé une réponse que cette version de T3 Code ne peut pas lire.",
+  "05c2a43fcca7bfe5": "L’espace de travail ne correspond pas à ce projet.",
   "248a63f1e33497b7": "Cloud a déjà un autre message pour ce fil.",
   "f9ba4bb7f1b268dc": "Votre machine n’a pas pu enregistrer le message.",
   "ca1c4ae1e1ef45ca": "Votre machine n’a plus ce message.",

@@ -172,6 +172,8 @@ export const BoatDiscardSendInput = Schema.Struct({
    * has taken by now. For a client that has the message itself.
    */
   onlyPacking: Schema.optionalKey(Schema.Boolean),
+  /** The client can restore a project description and a launch without a worktree. */
+  acceptsThreadProjects: Schema.optionalKey(Schema.Boolean),
 });
 export type BoatDiscardSendInput = typeof BoatDiscardSendInput.Type;
 
@@ -208,6 +210,7 @@ export class BoatThreadSendError extends Schema.TaggedError<BoatThreadSendError>
         reason: Schema.Literals([
           /** This thread or this VM already has a send with another content. */
           "other-send",
+          "invalid-workspace",
           /** This server could not write it to its disk. */
           "not-saved",
           "not-found",
@@ -262,6 +265,8 @@ export class BoatThreadSendError extends Schema.TaggedError<BoatThreadSendError>
     const { failure } = this;
     const megabytes = (bytes: number) => Math.ceil(bytes / 1024 / 1024);
     switch (failure.reason) {
+      case "invalid-workspace":
+        return "The workspace does not match this project.";
       case "other-send":
         return "Cloud already has another message for this thread.";
       case "not-saved":

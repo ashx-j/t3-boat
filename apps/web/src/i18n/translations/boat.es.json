@@ -64,6 +64,7 @@
   "b85a32c1b7db4eb6": "T3 Code rechazó este trabajo porque es demasiado grande, está dañado o no es seguro.",
   "d3a4a610b840cbcc": ["Git no pudo crear la rama: ", ["message"]],
   "ff92d7cb46312064": "Boat envió una respuesta que esta versión de T3 Code no puede leer.",
+  "05c2a43fcca7bfe5": "El espacio de trabajo no corresponde a este proyecto.",
   "248a63f1e33497b7": "Cloud ya tiene otro mensaje para este hilo.",
   "f9ba4bb7f1b268dc": "Tu máquina no pudo guardar el mensaje.",
   "ca1c4ae1e1ef45ca": "Tu máquina ya no tiene este mensaje.",

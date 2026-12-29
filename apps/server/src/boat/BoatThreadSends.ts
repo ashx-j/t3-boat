@@ -54,6 +54,7 @@ import {
   resolveAttachmentPath,
 } from "../attachmentStore.ts";
 import * as ServerConfig from "../config.ts";
+import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import { forkParked } from "../serverActivation.ts";
 import * as AgentFiles from "./AgentFiles.ts";
@@ -148,7 +149,14 @@ export class BoatThreadSends extends Context.Service<
   }
 >()("t3/boat/BoatThreadSends") {}
 
-type PlainReason = "discarded" | "may-be-sent" | "not-found" | "not-saved" | "other-send" | "sent";
+type PlainReason =
+  | "invalid-workspace"
+  | "discarded"
+  | "may-be-sent"
+  | "not-found"
+  | "not-saved"
+  | "other-send"
+  | "sent";
 const failed = (reason: PlainReason) => new BoatThreadSendError({ failure: { reason } });
 
 /** Whether the same call can work a little later, without the user doing something. */
@@ -255,6 +263,7 @@ function shown(
 
 const make = Effect.gen(function* () {
   const vms = yield* BoatThreadVms.BoatThreadVms;
+  const folders = yield* ManagedProjectFolders.ManagedProjectFolders;
   const agentFiles = yield* AgentFiles.AgentFiles;
   const localWork = yield* LocalWork.LocalWork;
   const providers = yield* ProviderRegistry.ProviderRegistry;
@@ -730,6 +739,12 @@ const make = Effect.gen(function* () {
     );
     if (yield* isAccepted(input, fingerprint)) return;
     if (cancelledCommands.has(input.launch.commandId)) return yield* failed("discarded");
+    const scratch = input.project
+      ? input.project.source === "empty"
+      : yield* folders.isScratchProject(projectId);
+    if (scratch !== (input.launch.workspaceStrategy.type === "root")) {
+      return yield* failed("invalid-workspace");
+    }
     // Can take a minute, so other threads' sends do not wait for it.
     const packed = input.localWork === undefined ? null : yield* pack(input, input.localWork);
     yield* accepting.withPermit(finishAccept(input, fingerprint, packed));
@@ -942,8 +957,15 @@ const make = Effect.gen(function* () {
 
   const discard = Effect.fn("BoatThreadSends.discard")(function* (input: BoatDiscardSendInput) {
     if (input.onlyPacking) return yield* stopPacking(input.environmentId);
-    return yield* withSend(input, ({ threadId }) =>
-      Effect.gen(function* () {
+    return yield* withSend(input, ({ threadId, payload: held }) => {
+      // Old clients must be able to decode the refusal as well as a successful take-back.
+      if (
+        !input.acceptsThreadProjects &&
+        (held?.project || held?.launch.workspaceStrategy.type === "root")
+      ) {
+        return Effect.fail(failed("not-saved"));
+      }
+      return Effect.gen(function* () {
         yield* FiberMap.remove(deliveries, threadId);
         const record = yield* current(threadId);
         if (record?.state.phase === "sent") return yield* failed("sent");
@@ -1000,8 +1022,8 @@ const make = Effect.gen(function* () {
         ),
         // It has stopped the delivery, so it has to come to an end without its caller too.
         Effect.uninterruptible,
-      ),
-    );
+      );
+    });
   });
 
   const end: BoatThreadSends["Service"]["end"] = Effect.fn("BoatThreadSends.end")(function* (

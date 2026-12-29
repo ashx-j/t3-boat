@@ -26,6 +26,8 @@ const nameFor = Effect.fnUntraced(function* (prefix: string, id: string) {
 export const threadVmProjectVariable = (projectId: ProjectId, external = false) =>
   nameFor(external ? "T3_BOAT_EXTERNAL_" : "T3_BOAT_PROJECT_", projectId);
 
+export const normalizeGitHubUrl = (url: string) => url.toLowerCase().replace(/\.git$/, "");
+
 /** Titles and scripts can change between the start of a draft and its send. */
 export const threadVmSourceVariable = (project: BoatThreadProject) =>
   nameFor(
@@ -34,7 +36,7 @@ export const threadVmSourceVariable = (project: BoatThreadProject) =>
       project.environmentId,
       project.source,
       ...(project.source === "github"
-        ? [project.repositoryUrl.toLowerCase().replace(/\.git$/, ""), project.subdirectory ?? null]
+        ? [normalizeGitHubUrl(project.repositoryUrl), project.subdirectory ?? null]
         : []),
     ]),
   );
