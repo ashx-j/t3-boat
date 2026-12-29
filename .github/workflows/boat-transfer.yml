@@ -1,0 +1,75 @@
+name: Boat transfer against upstream nightly
+
+on:
+  push:
+    branches: [t3/boat-file-transfer-and-nightly-check]
+  schedule:
+    - cron: "19 5 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  transfer:
+    name: Transfer on ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            /*
+            !/.repos/
+          sparse-checkout-cone-mode: false
+      - uses: ./.github/actions/setup-ci-deps
+        with:
+          install-args: --filter=@t3tools/scripts... --filter=@t3tools/client-runtime...
+      - name: Download the newest official nightly
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $version = gh release list --repo pingdotgg/t3code --exclude-drafts --limit 50 --json tagName --jq '[.[].tagName | select(contains("-nightly."))][0]'
+          if ($version -notmatch '^v\d+\.\d+\.\d+-nightly\.\d+\.\d+$') { throw 'No nightly found' }
+          $suffix = if ($IsWindows) { 'win32-x64.zip' } elseif ($IsMacOS) { 'darwin-arm64.tar.gz' } else { 'linux-x64.tar.gz' }
+          $name = "t3-$($version.Substring(1))-$suffix"
+          Write-Host "Checking $name"
+          $dest = Join-Path $env:RUNNER_TEMP official
+          New-Item -ItemType Directory $dest | Out-Null
+          gh release download $version --repo pingdotgg/t3code -p $name -D $env:RUNNER_TEMP
+          if ($IsWindows) {
+            Expand-Archive "$env:RUNNER_TEMP/$name" $dest
+            "PATH=" + (($env:PATH -split ";" | Where-Object { $_ -notmatch "\\Git\\(usr|mingw64|bin)" }) -join ";") >> $env:GITHUB_ENV
+          } else {
+            tar -xzf "$env:RUNNER_TEMP/$name" -C $dest
+          }
+          $exe = Get-ChildItem $dest -Recurse -File | Where-Object { $_.Name -eq ($IsWindows ? 't3.exe' : 't3') } | Select-Object -First 1
+          if (!$exe) { throw 'No server executable in the archive' }
+          "OFFICIAL=$($exe.FullName)" >> $env:GITHUB_ENV
+      - name: Run transfer
+        shell: pwsh
+        run: node scripts/check-boat-transfer.ts "$env:OFFICIAL"
+
+  report:
+    needs: transfer
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Distinguish missing runners from failed transfers
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs" --jq '
+            .jobs[] | select(.name | startswith("Transfer on ")) |
+            .name + " | " +
+              (if (.runner_name // "") == "" then "No runner assigned"
+               elif any(.steps[]?; .name == "Run transfer" and .conclusion == "success") then "Passed"
+               elif any(.steps[]?; .name == "Run transfer" and .conclusion != "skipped") then "Transfer failed"
+               else "Setup failed" end)' | tee -a "$GITHUB_STEP_SUMMARY"
