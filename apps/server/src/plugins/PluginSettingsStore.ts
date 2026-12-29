@@ -177,20 +177,25 @@ const secretFields = (settingsSchema: Schema.JsonObject | undefined): ReadonlySe
 };
 
 // JSON Schema import ignores unknown formats. Refuse secret markers we cannot safely store.
-const hasUnsupportedSecret = (settingsSchema: Schema.JsonObject) => {
-  const visit = (value: unknown, topLevelField: boolean): boolean => {
-    if (typeof value !== "object" || value === null) return false;
+const unsupportedSecretPaths = (settingsSchema: Schema.JsonObject) => {
+  const paths: Array<string> = [];
+  const visit = (value: unknown, pointer: string, topLevelField: boolean) => {
+    if (typeof value !== "object" || value === null) return;
     if (
       "format" in value &&
       typeof value.format === "string" &&
       /(?:^|-)secret$/i.test(value.format) &&
       !(topLevelField && isSecretField(value))
     ) {
-      return true;
+      paths.push(pointer);
     }
-    return Object.values(value).some((child) => visit(child, value === settingsSchema.properties));
+    for (const [key, child] of Object.entries(value)) {
+      const segment = key.replaceAll("~", "~0").replaceAll("/", "~1");
+      visit(child, `${pointer}/${segment}`, value === settingsSchema.properties);
+    }
   };
-  return visit(settingsSchema, false);
+  visit(settingsSchema, "", false);
+  return paths;
 };
 
 // Top-level `default`s, which the plugin reads for fields nobody saved. Secrets have none.
@@ -239,7 +244,10 @@ const summarizeIssue = (issue: SchemaIssue.Issue) => {
 };
 
 const compileSettingsSchema = (settingsSchema: Schema.JsonObject) => {
-  if (hasUnsupportedSecret(settingsSchema)) return Result.fail({ reason: INVALID_SECRET_FORMAT });
+  const unsupportedSecrets = unsupportedSecretPaths(settingsSchema);
+  if (unsupportedSecrets.length > 0) {
+    return Result.fail({ reason: INVALID_SECRET_FORMAT, unsupportedSecrets });
+  }
   return Result.try({
     try: () =>
       Schema.decodeUnknownResult(
@@ -253,7 +261,7 @@ const compileSettingsSchema = (settingsSchema: Schema.JsonObject) => {
         ),
         { onExcessProperty: "error", errors: "all" },
       ),
-    catch: (cause) => ({ reason: INVALID_SCHEMA, cause }),
+    catch: (cause) => ({ reason: INVALID_SCHEMA, cause, unsupportedSecrets }),
   });
 };
 
@@ -262,7 +270,8 @@ export const settingsSchemaProblem = (settingsSchema: Schema.JsonObject) => {
   const { required: _required, ...withoutRequired } = settingsSchema;
   const validator = compileSettingsSchema(withoutRequired);
   if (Result.isFailure(validator)) {
-    return { kind: "unreadable", reason: validator.failure.reason } as const;
+    const { reason, unsupportedSecrets } = validator.failure;
+    return { kind: "unreadable", reason, unsupportedSecrets } as const;
   }
   const validation = validator.success(defaultsOf(settingsSchema));
   return Result.isFailure(validation)
