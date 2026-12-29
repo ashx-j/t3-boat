@@ -56,7 +56,7 @@ import * as ServerSettings from "../serverSettings.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as AgentFiles from "./AgentFiles.ts";
 import * as BoatApi from "./BoatApi.ts";
-import { BOAT_LABEL, boatServerVersion, extraLabels } from "./boatLabels.ts";
+import { BOAT_LABEL, boatServerVersion, extraLabels, INSTALL_LABEL } from "./boatLabels.ts";
 import * as BoatTemplateVm from "./BoatTemplateVm.ts";
 import { decodeThreadVmRecord, THREAD_VM_RECORD_FILE } from "./ThreadVmRecord.ts";
 import {
@@ -384,7 +384,8 @@ const make = Effect.gen(function* () {
 
   /**
    * Labels alone do not make a thread VM, because any sandbox of the account can change its own. The
-   * variable proves that the VM was made for the environment that its label names.
+   * variable proves that the VM was made for the environment that its label names. Leaves out the VMs
+   * of servers under development, unless this is one.
    */
   const listThreadVms = (wanted: Readonly<Record<string, string>>) =>
     boat.listSandboxes({ ...wanted, [BOAT_LABEL.role]: "thread" }).pipe(
@@ -392,10 +393,12 @@ const make = Effect.gen(function* () {
       Effect.flatMap((sandboxes) =>
         sandboxes.some(({ variables }) => variables === null)
           ? Effect.fail(unexpectedAnswer())
-          : Effect.filter(sandboxes, ({ labels, variables }) =>
-              idVariable(EnvironmentId.make(labels[BOAT_LABEL.environment] ?? "")).pipe(
-                Effect.map((own) => variables?.includes(own) === true),
-              ),
+          : Effect.filter(
+              sandboxes.filter((vm) => vm.labels[INSTALL_LABEL] === labels[INSTALL_LABEL]),
+              (vm) =>
+                idVariable(EnvironmentId.make(vm.labels[BOAT_LABEL.environment] ?? "")).pipe(
+                  Effect.map((own) => vm.variables?.includes(own) === true),
+                ),
             ),
       ),
     );
