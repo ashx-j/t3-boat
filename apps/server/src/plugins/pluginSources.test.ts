@@ -45,6 +45,15 @@ it.layer(testLayer)("plugin sources", (it) => {
       yield* fs.writeFileString(path.join(folder, "notes.txt"), "changed");
       assert.strictEqual(yield* fs.readFileString(path.join(into, "notes.txt")), "original");
       assert.deepStrictEqual(yield* readSourceManifest(into), manifest);
+
+      if (!(yield* HostProcess.isWindows)) {
+        const alias = path.join(root, "alias");
+        const copy = path.join(root, "copy");
+        yield* fs.symlink("source", alias);
+        yield* fetchSource({ type: "path", path: alias }, copy);
+        yield* fs.remove(folder, { recursive: true });
+        assert.deepStrictEqual(yield* readSourceManifest(copy), manifest);
+      }
     }).pipe(Effect.scoped),
   );
 

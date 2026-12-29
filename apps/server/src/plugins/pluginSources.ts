@@ -110,16 +110,11 @@ export const makePluginSources = Effect.gen(function* () {
     into: string,
   ) {
     if (source.type === "path") {
-      const from = path.resolve(source.path);
-      const info = yield* fs.stat(from).pipe(
-        Effect.mapError(
-          (cause) =>
-            new PluginInstallError({
-              reason: `${source.path} does not exist on the server.`,
-              cause,
-            }),
-        ),
-      );
+      const missing = (cause: unknown) =>
+        new PluginInstallError({ reason: `${source.path} does not exist on the server.`, cause });
+      // FileSystem.copy preserves symlinks, but a staged copy must outlive the source folder.
+      const from = yield* fs.realPath(path.resolve(source.path)).pipe(Effect.mapError(missing));
+      const info = yield* fs.stat(from).pipe(Effect.mapError(missing));
       if (info.type !== "Directory") {
         return yield* new PluginInstallError({ reason: `${source.path} is not a folder.` });
       }
