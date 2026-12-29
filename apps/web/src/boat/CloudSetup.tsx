@@ -22,7 +22,7 @@ import { type DraftId, useComposerDraftStore } from "../composerDraftStore";
 import { useScratchProject } from "../hooks/useScratchProject";
 import { moveDraftToProject } from "../lib/moveDraftToProject";
 import { boatEnvironment } from "../state/boat";
-import { useEnvironment } from "../state/environments";
+import { useEnvironment, useEnvironmentLabel } from "../state/environments";
 import { useEnvironmentQuery } from "../state/query";
 import { resolveServerSelfUpdateCapability, supportsDesktopAppUpdate } from "../versionSkew";
 import { cloudHostsAtom, pickCloudModel } from "./pickCloud";
@@ -63,6 +63,7 @@ export function useCloudSetup(
       : hosts.find((h) => !h.supportsProjects);
   });
   const machine = useEnvironment(host?.environmentId ?? null);
+  const source = useEnvironmentLabel(cloud?.source.environmentId ?? null);
   const { refresh, error, isPending } = useEnvironmentQuery(
     host?.loadFailed || host?.template?.status === "unavailable"
       ? boatEnvironment.cloud({ environmentId: host.environmentId, input: {} })
@@ -96,7 +97,11 @@ export function useCloudSetup(
       render={<Link to="/settings/providers" search={{ machine: environmentId }} />}
     >{gt`Open provider settings`}</Button>
   );
-  const step = cloudSetupStep(host);
+  const remote = cloud.project?.source === "github" && environmentId !== cloud.source.environmentId;
+  const step =
+    remote && !serverConfig?.environment.capabilities.boatMachineTransfers
+      ? "update-server"
+      : cloudSetupStep(host);
   switch (step) {
     case "update-server":
       return notice(
@@ -184,10 +189,10 @@ export function useCloudSetup(
           ),
         );
       }
-      if (cloud.project?.source === "github" && environmentId !== cloud.source.environmentId) {
+      if (remote) {
         return {
           ...notice(
-            gt`Cloud uses the GitHub branch. Local changes stay on the project machine for now. Instructions and skills may differ.`,
+            gt`Cloud sends local work from ${{ machine: source ?? cloud.project.title }}. Ignored files and changes to .env files stay there.`,
           ),
           reason: null,
         };

@@ -6,6 +6,7 @@ import {
   ThreadId,
 } from "@t3tools/contracts/baseSchemas";
 import type { BoatLocalWork } from "@t3tools/contracts/boat/localWork";
+import { projectLocalWork } from "./localWork.ts";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { v2Project } from "../state/orchestrationV2TestFixtures.ts";
 import { describe, expect, it } from "vite-plus/test";
@@ -156,7 +157,39 @@ describe("the local work of a cloud draft", () => {
     };
   };
 
-  it("sends the origin and subdirectory to another machine without local work or remote credentials", () => {
+  it("excludes env changes from the current checkout and leaves other branches unknown", () => {
+    const status = {
+      isRepo: true,
+      isDefaultRef: true,
+      refName: "main",
+      hasPrimaryRemote: true,
+      hasUpstream: true,
+      aheadCount: 2,
+      behindCount: 0,
+      pr: null,
+      hasWorkingTreeChanges: true,
+      workingTree: {
+        insertions: 1,
+        deletions: 0,
+        files: ["app/.ENV.local", ".env/keys", ".envrc"].map((path) => ({
+          path,
+          insertions: 1,
+          deletions: 0,
+        })),
+      },
+    };
+    expect(projectLocalWork(status, "origin/main", "/app")).toMatchObject({
+      commits: 2,
+      changedFiles: 1,
+      leftBehind: { ignoredPaths: ["app/.ENV.local", ".env/keys"] },
+    });
+    expect(projectLocalWork(status, "other", "/app")).toBeNull();
+    expect(
+      projectLocalWork({ ...status, hasUpstream: false }, null, "/app")?.githubBranch,
+    ).toBeNull();
+  });
+
+  it("sends local work from the project machine only when GitHub may lack something", () => {
     const project = describeCloudProject({
       ...v2Project,
       environmentId: host.environmentId,
@@ -175,13 +208,25 @@ describe("the local work of a cloud draft", () => {
     const remote = { ...cloud, starterId: EnvironmentId.make("desktop"), project };
     expect(send({ cloud: remote, draft: { ...draft, envMode: "local" } })).toMatchObject({
       baseRef: "main",
-      localWork: undefined,
+      localWork: { transferFrom: host.environmentId, includeUncommitted: true },
       project: {
         environmentId: host.environmentId,
         repositoryUrl: "https://github.com/fork/repo",
         subdirectory: "app",
       },
     });
+    const clean = { ...work, commits: 0, changedFiles: 0 };
+    expect(send({ cloud: remote, work: clean }).localWork).toBeUndefined();
+    expect(
+      send({ cloud: remote, work: { ...clean, githubBranch: null } }).localWork?.transferFrom,
+    ).toBe(host.environmentId);
+    expect(send({ cloud: remote, work: { ...clean, commits: 1 } }).localWork?.transferFrom).toBe(
+      host.environmentId,
+    );
+    expect(
+      send({ cloud: { ...remote, localWork: "commits" }, work: { ...clean, changedFiles: 1 } })
+        .localWork,
+    ).toBeUndefined();
     const empty = { source: "empty" as const, title: "Scratch", environmentId: host.environmentId };
     expect(send({ cloud: { ...remote, project: empty } })).toEqual({ project: empty, root: true });
     expect(send({ cloud: { ...cloud, project: empty } })).toEqual({ root: true });

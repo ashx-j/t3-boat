@@ -371,6 +371,7 @@ const makeWorld = Effect.gen(function* () {
         changes: Stream.never,
         send: () => wakesOrChanges,
         readTransfer: () => wakesOrChanges,
+        failTransfer: () => wakesOrChanges,
         retry: () => wakesOrChanges,
         discard: () => wakesOrChanges,
         discardMove: () => wakesOrChanges,

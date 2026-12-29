@@ -553,6 +553,8 @@ it.effect(
         const sends = yield* BoatThreadSends.BoatThreadSends;
         yield* sends.send(fromAnotherMachine);
         const ticket = yield* sends.readTransfer(THREAD);
+        assert.deepEqual(yield* sends.readTransfer(THREAD, true), ticket);
+        assert.isNull(yield* sends.readTransfer(THREAD, true));
         assert.isFalse(ticket?.ready);
         assert.isNull(ticket?.maxBytes);
         assert.notInclude(JSON.stringify(yield* transferProgress("waiting")), ticket!.token);
@@ -583,14 +585,22 @@ it.effect(
       const head = "b".repeat(40);
       yield* Queue.offer(
         replies,
-        `bytesReceived=210\ncomplete\n${start}\n${head}\n${start}\nbranch=main\nstart=${start}\nhead=${head}\ndone`,
+        `bytesReceived=210\ncomplete\n${start}\n${head}\n${start}\nbranch=main\nstart=${start}\nhead=${head}\ncommits=1\nchanges=2\nignored=build/\nsecret=.env\ncase=.ENV\nnested=sub\nlfs=file\nignored=bad\rname\nignored=${"a".repeat(300)}\ndone`,
       );
       for (let i = 0; i < 2; i++) {
         yield* Effect.gen(function* () {
           assert.equal(yield* Queue.take(calls), "start");
           const sends = yield* BoatThreadSends.BoatThreadSends;
           assert.isNull(yield* sends.readTransfer(THREAD));
-          assert.equal((yield* transferProgress("arrived"))?.transfer?.tryId, early.tryId);
+          const received = yield* transferProgress("arrived");
+          assert.equal(received?.transfer?.tryId, early.tryId);
+          assert.deepEqual(received?.localWork?.leftBehind, {
+            ignoredFiles: 3,
+            ignoredPaths: ["build/", ".env", ".ENV"],
+            submodulePaths: ["sub"],
+            lfsPaths: ["file"],
+          });
+          assert.equal(received?.localWork?.changedFiles, 2);
           assert.include(yield* fs.readFileString((yield* folder) + "/send.json"), head);
         }).pipe(Effect.provide(restart()));
       }
@@ -633,6 +643,21 @@ it.effect(
         const second = yield* sends.readTransfer(THREAD);
         assert.notEqual(first?.token, second?.token);
         assert.notEqual(first?.tryId, second?.tryId);
+        yield* sends.failTransfer({
+          threadId: THREAD,
+          tryId: first!.tryId,
+          problem: "disconnected",
+        });
+        assert.equal((yield* sends.readTransfer(THREAD))?.tryId, second?.tryId);
+        yield* sends.failTransfer({
+          threadId: THREAD,
+          tryId: second!.tryId,
+          problem: "permission",
+        });
+        const stopped = yield* awaitSend("failed");
+        assert.deepInclude(stopped?.state.phase === "failed" && stopped.state.failure, {
+          transferProblem: "permission",
+        });
         const kept = yield* sends.discard({
           environmentId: ENVIRONMENT,
           acceptsThreadProjects: true,
@@ -643,6 +668,42 @@ it.effect(
         assert.isNull(yield* sends.readTransfer(THREAD));
       }).pipe(Effect.provide(vm));
     }).pipe(Effect.provide(layerServerDisk)),
+);
+
+it.effect("can drop the failed transfer for GitHub only for the try the user saw", () =>
+  Effect.gen(function* () {
+    yield* saveNotes;
+    const { server, calls } = yield* fakeVms;
+    yield* Effect.gen(function* () {
+      const sends = yield* BoatThreadSends.BoatThreadSends;
+      yield* sends.send(fromAnotherMachine);
+      const ticket = yield* sends.readTransfer(THREAD, true);
+      yield* sends.failTransfer({
+        threadId: THREAD,
+        tryId: ticket!.tryId,
+        problem: "disconnected",
+      });
+      assert.equal(
+        yield* reasonOf(sends.retry({ environmentId: ENVIRONMENT, githubInsteadOf: "stale" })),
+        "other-send",
+      );
+      yield* sends.retry({ environmentId: ENVIRONMENT, githubInsteadOf: ticket!.tryId });
+      assert.isNull(yield* sends.readTransfer(THREAD));
+      assert.equal(yield* Queue.take(calls), "start");
+      assert.isUndefined((yield* awaitSend("waiting"))?.transfer);
+    }).pipe(
+      Effect.provide(
+        server(Effect.never, {
+          transferVm: () =>
+            Effect.succeed({
+              address: "https://vm.example",
+              ready: Effect.never,
+              run: () => Effect.never,
+            }),
+        }),
+      ),
+    );
+  }).pipe(Effect.provide(layerServerDisk)),
 );
 
 it.effect(

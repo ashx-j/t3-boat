@@ -389,6 +389,10 @@ Proposed:
 - The receiver advertises up to 5,000 recent commit ids from the clone. A sender behind GitHub may know
   an older commit even when it knows none of the branch tips. The token grants no fetch access. If Git
   finds no common commit, it sends the full history available to the sender.
+- For a GitHub project on another machine the draft reads that checkout's VCS status. It skips the
+  transfer when GitHub has the selected commits and the user takes no changed files. Without a known
+  upstream or a status for the selected branch it requests a snapshot. The official server cannot list
+  ignored files in advance. The send keeps a bounded sample of excluded names from the report for display.
 - On a machine with the official server, the app starts the script in a hidden terminal, which any client
   with the permission for terminals may open. The app says once in words that T3 Code sends this folder from
   that machine. The terminal's id names the thread and the try, so a second window finds the same one.
@@ -407,7 +411,10 @@ Proposed:
   ref arrives, and the starter records both commit ids. A late push then changes nothing.
 - `boat.sendThread` takes `localWork.transferFrom`, the environment of the project. Only a client that
   may operate threads can ask `boat.readTransfer` for the URL, bearer token, try id and limit. The URL
-  can come before the VM boots. The script runs `git ls-remote "$T3B_URL/limit" 'refs/t3b-limit/*'`
+  can come before the VM boots. The sending window claims the try with that call. Other windows follow
+  the saved byte count. A terminal failure goes back through `boat.failTransfer` for that try alone.
+  The user can retry with a fresh snapshot or explicitly switch the failed send to the GitHub branch.
+  The script runs `git ls-remote "$T3B_URL/limit" 'refs/t3b-limit/*'`
   until it sees the limit in bytes. This lists a single name without granting access to fetch files.
 - The script pushes `refs/t3b/start` first and `refs/t3b/head` second. The blob at `refs/t3b/answer`
   says `done` and must arrive before or together with `refs/t3b/report`, even for a shallow clone.

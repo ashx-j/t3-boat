@@ -52,7 +52,7 @@ import { boatEnvironment } from "../state/boat";
 
 import { useCloudSetup } from "./CloudSetup";
 import { forgetHandOver, keepsEarlierHandOver } from "./handOver";
-import { settleLocalWork } from "./localWork";
+import { sendProjectFiles, settleLocalWork } from "./localWork";
 import { chooseLocalWork, leaveCloud, ownLocalWork } from "./localWorkChoice";
 import { canRunInCloud, putDraftInCloud, startVm } from "./pickCloud";
 import { isRestoringAtom } from "./takeBack";
@@ -307,6 +307,14 @@ export function useCloudDraft(input: {
                 { environmentId: starterId, input },
                 QUIET,
               );
+              if (result._tag === "Success" && input.localWork?.transferFrom) {
+                sendProjectFiles(
+                  starterId,
+                  input.localWork.transferFrom,
+                  input.projectId,
+                  turn.threadId,
+                );
+              }
               appAtomRegistry.set(
                 handOverAtom(draftId),
                 result._tag === "Success" ? { ...handOver, isDone: true } : null,

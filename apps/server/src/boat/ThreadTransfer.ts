@@ -1,3 +1,4 @@
+import { BOAT_LOCAL_WORK_MAX_PATHS, type BoatLocalWork } from "@t3tools/contracts/boat/localWork";
 import type { BoatReadTransferResult } from "@t3tools/contracts/boat/threadSend";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Clock from "effect/Clock";
@@ -43,7 +44,7 @@ if test -f "$GIT_DIR/refs/t3b/report"; then
   git rev-parse --verify "refs/t3b/start^{commit}" 2>/dev/null || echo missing
   git rev-parse --verify "refs/t3b/head^{commit}" 2>/dev/null || echo missing
   git rev-parse --verify "refs/t3b/head^" 2>/dev/null || echo none
-  git cat-file blob refs/t3b/report | head -c 8192 | sed -n '/^branch=/p; /^start=/p; /^head=/p'
+  git cat-file blob refs/t3b/report | head -c 8192 | sed -n '/^branch=/p; /^start=/p; /^head=/p; /^commits=/p; /^changes=/p; /^ignored=/p; /^secret=/p; /^nested=/p; /^case=/p; /^lfs=/p'
   git cat-file blob refs/t3b/answer | head -c 1024 | sed -n '/^done$/p'
   exit
 fi
@@ -72,6 +73,37 @@ function parse(stdout: string) {
     const n = Number(field(name));
     return Number.isSafeInteger(n) && n >= 0 ? n : undefined;
   };
+  const paths = (keys: RegExp) =>
+    Array.from(
+      new Set(
+        lines.flatMap((line) => {
+          if (!keys.test(line)) return [];
+          const name = line.slice(line.indexOf("=") + 1);
+          return name &&
+            name.length <= 256 &&
+            !/[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/.test(name)
+            ? [name]
+            : [];
+        }),
+      ),
+    ).slice(0, BOAT_LOCAL_WORK_MAX_PATHS);
+  const ignoredPaths = paths(/^(ignored|secret|case)=/);
+  const work: BoatLocalWork = {
+    commits: number("commits") ?? 0,
+    changedFiles: number("changes") ?? 0,
+    checkout: null,
+    githubBranch: null,
+    untrackedPaths: [],
+    untrackedFiles: 0,
+    conflictedFiles: 0,
+    hasUnfinishedMerge: false,
+    leftBehind: {
+      ignoredFiles: ignoredPaths.length,
+      ignoredPaths,
+      lfsPaths: paths(/^lfs=/),
+      submodulePaths: paths(/^nested=/),
+    },
+  };
   const at = lines.indexOf("complete");
   const start = lines[at + 1];
   const head = lines[at + 2];
@@ -94,7 +126,7 @@ function parse(stdout: string) {
     problem: field("refused") ?? (at !== -1 && !valid ? "invalid-report" : undefined),
     needed: number("bytes"),
     maxBytes: number("maxBytes"),
-    arrived: valid ? { start, head, branch } : null,
+    arrived: valid ? { start, head, branch, work } : null,
   };
 }
 

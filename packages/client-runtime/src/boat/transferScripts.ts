@@ -215,6 +215,10 @@ if [ "$files" = 1 ]; then
     head=$(source_git commit-tree "$tree" -p "$start" -m 'Uncommitted changes')
   fi
 fi
+commits=0
+if [ "$kind" = repo ]; then
+  commits=$(GIT_OBJECT_DIRECTORY="$g/objects" git rev-list --count "$start" --not --remotes) || refuse missing-object
+fi
 bytes=$(GIT_OBJECT_DIRECTORY="$g/objects" git rev-list --disk-usage --objects "$head" --not --remotes) || refuse missing-object
 unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY
 if [ "$T3B_MODE" = count ]; then
@@ -226,6 +230,8 @@ vm update-ref refs/t3b/start "$start"
 vm update-ref refs/t3b/head "$head"
 {
   printf 'kind=%s\nbranch=%s\nstart=%s\nhead=%s\nprefix=%s\n' "$kind" "$branch" "$start" "$head" "$prefix"
+  echo "commits=$commits"
+  echo "changes=$(vm diff --name-only --no-renames "$start" "$head" | wc -l)"
   cat "$tmp/stayed"
 } >"$tmp/report"
 vm update-ref refs/t3b/report "$(vm hash-object -w "$tmp/report")"

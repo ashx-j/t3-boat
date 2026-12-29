@@ -227,8 +227,9 @@ const handlers = {
         );
       }
       const localWork = yield* sends.localWorkOf(threadId);
-      const hint =
-        input.localWork === "all" && localWork?.checkout === null
+      const hint = repositoryUrl
+        ? " This starts from GitHub. Local work on other machines was not included."
+        : input.localWork === "all" && localWork?.checkout === null
           ? " No uncommitted files went along, because no checkout here has that branch open."
           : "";
       return {

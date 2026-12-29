@@ -21,7 +21,7 @@ import type { EnvironmentProject } from "../state/models.ts";
 import type { StartThreadTurnInput } from "../operations/commands.ts";
 import { sourceControlClients } from "../sourceControlClients.ts";
 import { normalizeThreadPullRequestKey } from "../threadPullRequests.ts";
-import { keepsChangesHere } from "./localWork.ts";
+import { countTaken, keepsChangesHere } from "./localWork.ts";
 
 /** What an unsent draft remembers about the VM it will run on. */
 export const CloudDraft = Schema.Struct({
@@ -74,8 +74,8 @@ export function describeCloudProject(project: EnvironmentProject): BoatThreadPro
 }
 
 export const takesLocalWork = (cloud: CloudDraft) =>
-  cloud.source.environmentId === cloud.starterId &&
-  (cloud.project?.source ?? "github") === "github";
+  cloud.project?.source === "github" ||
+  (!cloud.project && cloud.source.environmentId === cloud.starterId);
 
 export function cloudVmRequest(cloud: CloudDraft): BoatStartThreadVmInput {
   const { environmentId, source, starterId, project } = cloud;
@@ -281,13 +281,14 @@ export function cloudThreadSend(input: {
 }): BoatSendMessageInput {
   const { cloud, draft, turn, work } = input;
   const choice = localWorkChoice(cloud, work);
+  const remote = cloud.starterId !== cloud.source.environmentId;
+  const needsSnapshot = !remote || !work?.githubBranch || countTaken(work, choice) > 0;
   // With `origin/` the machine finds no local work, and without it the local branch of that name.
-  const baseRef =
-    cloud.starterId !== cloud.source.environmentId
-      ? (draft.branch?.replace(/^origin\//, "") ?? null)
-      : choice === "none"
-        ? cloudRef(draft)
-        : draft.branch;
+  const baseRef = remote
+    ? (draft.branch?.replace(/^origin\//, "") ?? work?.githubBranch ?? null)
+    : choice === "none"
+      ? cloudRef(draft)
+      : draft.branch;
   const isHeldBack = choice === "all" && work !== null && keepsChangesHere(work);
   const pullRequest =
     input.pullRequestUrl === null
@@ -301,10 +302,11 @@ export function cloudThreadSend(input: {
   );
   return {
     ...cloudVmRequest(cloud),
-    ...(choice === "none"
+    ...(choice === "none" || !needsSnapshot
       ? {}
       : {
           localWork: {
+            ...(remote && { transferFrom: cloud.source.environmentId }),
             includeUncommitted: choice === "all" && !isHeldBack,
             ...(isHeldBack ? { wantsUncommitted: true } : {}),
           },

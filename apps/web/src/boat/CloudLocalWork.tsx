@@ -10,6 +10,7 @@ import {
   keepsChangesHere,
   localWorkCount,
   localWorkText,
+  projectLocalWork,
   takesLikelySecret,
   takesUncommitted,
   uncommittedFiles,
@@ -39,7 +40,7 @@ import { useEnvironmentQuery, useEnvironmentQueryRefresh } from "../state/query"
 import { serverEnvironment } from "../state/server";
 import { useEnvironmentScopeDenied } from "../state/session";
 import { vcsEnvironment } from "../state/vcs";
-import { localWorkQuery } from "./localWork";
+import { localWorkQuery, projectStatus } from "./localWork";
 import { chooseLocalWork } from "./localWorkChoice";
 
 const MAX_NAMES = 5;
@@ -208,19 +209,7 @@ function LeftBehind({
           )}
         </p>
       ) : null}
-      <LeftFiles
-        title={m(
-          msg`${plural(
-            { count: ignoredFiles },
-            {
-              one: part`${{ count: ignoredFiles }} file that Git ignores`,
-              other: part`${{ count: ignoredFiles }} files that Git ignores`,
-            },
-          )}`,
-        )}
-        paths={ignoredPaths}
-        total={ignoredFiles}
-      />
+      <LeftFiles title={m(msg("Excluded files"))} paths={ignoredPaths} total={ignoredFiles} />
       <LeftFiles
         title={m(msg("Contents of Git LFS files"))}
         paths={lfsPaths}
@@ -393,9 +382,16 @@ function LocalWorkControl({
   const isConnected = useEnvironmentConnectedWithConfig(hostId);
   const isDenied = useEnvironmentScopeDenied(hostId, AuthFilesystemReadScope);
   const machine = useEnvironmentLabel(hostId) ?? "";
-  const query = isServed && !isDenied ? localWorkQuery(cloud, baseRef) : null;
-  const { data: work, dataUpdatedAt, error } = useEnvironmentQuery(query);
-  const elsewhere = useChangesElsewhere(cloud.source, isServed ? baseRef : null);
+  const remote = cloud.starterId !== hostId;
+  const cwd = useProject(cloud.source)?.workspaceRoot;
+  const query = !remote && isServed && !isDenied ? localWorkQuery(cloud, baseRef) : null;
+  const local = useEnvironmentQuery(query);
+  const status = useEnvironmentQuery(
+    remote && isConnected && cwd && !isDenied ? projectStatus(hostId, cwd) : null,
+  );
+  const work = remote ? projectLocalWork(status.data, baseRef, cwd ?? "") : local.data;
+  const { dataUpdatedAt, error } = remote ? status : local;
+  const elsewhere = useChangesElsewhere(cloud.source, !remote && isServed ? baseRef : null);
   const { isPending, refresh } = useEnvironmentQueryRefresh(query);
   const readAgain = useEffectEvent(() => {
     if (query !== null && !isPending()) refresh();
@@ -412,29 +408,47 @@ function LocalWorkControl({
   useEffect(() => subscribeDocumentReturn(readOnReturn), []);
 
   const failure = !isConnected
-    ? null
+    ? remote
+      ? m(msg("Reconnect the project machine."))
+      : null
     : isDenied
       ? m(msg`This connection lacks permission to see files on ${{ machine }}.`)
       : error;
   const found = failure === null ? work : null;
-  if (!isServed || (found === null && failure === null && !isConnected)) return null;
-  if (found !== null && !hasLocalWork(found) && elsewhere === null) return null;
+  if (!remote && (!isServed || (found === null && failure === null && !isConnected))) return null;
+  if (!remote && found !== null && !hasLocalWork(found) && elsewhere === null) return null;
   const choice = localWorkChoice(cloud, found);
   const summarize = () => {
     if (found === null) {
+      const reading = failure === null && (!remote || status.data === null);
       return {
-        Icon: failure === null ? CloudUploadIcon : CloudAlertIcon,
-        count: failure === null ? "…" : null,
+        Icon: reading ? CloudUploadIcon : CloudAlertIcon,
+        count: reading ? "…" : null,
         label:
           choice === "none"
             ? m(msg("Without local work"))
-            : failure === null
+            : reading
               ? m(msg("Reading local work"))
               : choice === "all"
                 ? m(msg("With local work, not checked"))
                 : m(msg("With commits, not checked")),
         mayTakeSecret: false,
       };
+    }
+    if (remote && !hasLocalWork(found)) {
+      return found.githubBranch
+        ? {
+            Icon: CloudOffIcon,
+            count: "0",
+            label: m(msg("Without local work")),
+            mayTakeSecret: false,
+          }
+        : {
+            Icon: CloudUploadIcon,
+            count: null,
+            label: m(msg("With commits, not checked")),
+            mayTakeSecret: false,
+          };
     }
     if (!hasLocalWork(found)) {
       const changes = elsewhere?.count ?? 0;
@@ -489,10 +503,22 @@ function LocalWorkControl({
         {found === null ? (
           <div className="flex flex-col items-start gap-3 text-sm">
             <UnreadLocalWork choice={choice} />
+            {remote ? (
+              <label className="flex w-full items-center justify-between gap-3">
+                {m(msg("Include uncommitted changes"))}
+                <Switch
+                  size="sm"
+                  checked={choice === "all"}
+                  onCheckedChange={(checked) =>
+                    chooseLocalWork(draftId, checked ? "all" : "commits", null)
+                  }
+                />
+              </label>
+            ) : null}
             {failure === null ? null : (
               <>
                 <p className="wrap-anywhere text-muted-foreground">{failure}</p>
-                {isDenied ? null : (
+                {isDenied || remote ? null : (
                   <Button size="xs" variant="outline" onClick={readAgain}>
                     {m(msg("Try again"))}
                   </Button>
@@ -500,6 +526,12 @@ function LocalWorkControl({
               </>
             )}
           </div>
+        ) : remote && !hasLocalWork(found) && !found.leftBehind.ignoredFiles ? (
+          <p className="text-sm">
+            {found.githubBranch
+              ? m(msg("The thread starts from what GitHub has of this branch."))
+              : m(msg("Unpushed commits go along."))}
+          </p>
         ) : (
           <DraftLocalWork
             choice={choice}

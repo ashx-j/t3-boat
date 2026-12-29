@@ -33,6 +33,8 @@ import { Spinner } from "../components/ui/spinner";
 import { stackedThreadToast, toastManager } from "../components/ui/toast";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { boatEnvironment } from "../state/boat";
+import { useEnvironmentLabel } from "../state/environments";
+import { sendProjectFiles } from "./localWork";
 import { serverEnvironment } from "../state/server";
 import { sentThreads } from "../state/threads";
 import { waitForAtomValue } from "../state/waitForAtomValue";
@@ -75,6 +77,13 @@ export function useCloudSend(threadRef: ScopedThreadRef) {
   const state = entry?.send.state ?? null;
   const failure = state?.phase === "failed" ? state.failure : null;
   const localWork = entry?.send.localWork ?? null;
+  const transfer = entry?.send.transfer;
+  const source = transfer?.from;
+  const machine = useEnvironmentLabel(source ?? null) ?? entry?.send.projectTitle ?? "";
+  const transferring = source && transfer?.phase !== "arrived";
+  const canUseGitHub =
+    transferring ||
+    (source && failure?.reason === "refused" && failure.transferProblem !== undefined);
   const isUnsent = standsIn && state?.phase !== "sent";
 
   const showError = (title: string, result: AtomCommandResult<unknown, unknown>) => {
@@ -88,16 +97,23 @@ export function useCloudSend(threadRef: ScopedThreadRef) {
     );
   };
 
-  const retry = async () => {
+  const retry = async (github = false) => {
     if (entry === null || failure === null) return;
     const retryOn = (newEnvironmentId?: EnvironmentId) =>
       run(boatEnvironment.retrySend, {
         environmentId: entry.hostId,
-        input: { environmentId, ...(newEnvironmentId ? { newEnvironmentId } : {}) },
+        input: {
+          environmentId,
+          ...(newEnvironmentId ? { newEnvironmentId } : {}),
+          ...(github && transfer && { githubInsteadOf: transfer.tryId }),
+        },
       });
     setIsRetrying(true);
     const newVm = needsNewVm(failure) ? nextVmId(environmentId) : undefined;
     const result = await retryOn(newVm);
+    if (result._tag === "Success" && source && !github) {
+      sendProjectFiles(entry.hostId, source, entry.send.projectId, threadId);
+    }
     if (result._tag === "Failure") {
       const error = squashAtomCommandFailure(result);
       const reason = isSendError(error) ? error.failure.reason : null;
@@ -141,11 +157,15 @@ export function useCloudSend(threadRef: ScopedThreadRef) {
 
   const progress = isTakingBack
     ? m(msg("Taking the message back"))
-    : state?.phase === "waiting"
-      ? m(msg("Starting Cloud"))
-      : state?.phase === "sent"
-        ? m(msg("Connecting to Cloud"))
-        : m(msg("Sending"));
+    : transferring && transfer && state?.phase !== "sent"
+      ? m(
+          msg`Sending files from ${{ machine }} · ${{ bytes: transfer.bytes.toLocaleString() }} bytes`,
+        )
+      : state?.phase === "waiting"
+        ? m(msg("Starting Cloud"))
+        : state?.phase === "sent"
+          ? m(msg("Connecting to Cloud"))
+          : m(msg("Sending"));
   const takeBackButton = (
     <Button
       size="xs"
@@ -172,7 +192,15 @@ export function useCloudSend(threadRef: ScopedThreadRef) {
           variant: "error",
           icon: <CloudAlertIcon />,
           title: threadSendFailureTitle(failure, m),
-          description: threadSendFailureText(failure, m),
+          description: transferring ? null : threadSendFailureText(failure, m),
+          children: transferring ? (
+            <p className="px-3 pb-2 text-xs leading-relaxed wrap-anywhere">
+              {threadSendFailureText(failure, m)}{" "}
+              {m(
+                msg`Retry takes a new snapshot from ${{ machine }} if the files have not arrived.`,
+              )}
+            </p>
+          ) : null,
           actions: (
             <>
               {needsCloudSettings(failure) ? (
@@ -190,6 +218,16 @@ export function useCloudSend(threadRef: ScopedThreadRef) {
                 </Button>
               ) : null}
               {takeBackButton}
+              {canUseGitHub ? (
+                <Button
+                  size="xs"
+                  variant="ghost"
+                  disabled={isRetrying}
+                  onClick={() => void retry(true)}
+                >
+                  {m(msg("Use GitHub branch"))}
+                </Button>
+              ) : null}
               <Button
                 size="xs"
                 variant="outline"

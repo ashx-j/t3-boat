@@ -16,6 +16,8 @@ import * as Stream from "effect/Stream";
 import type * as Atom from "effect/reactivity/Atom";
 import { mSource, msg, type M } from "gt-i18n";
 
+import { sendProjectFiles } from "../boat/machineTransfer.ts";
+import type { EnvironmentSessions } from "./environmentSessions.ts";
 import type { EnvironmentRegistry } from "../connection/registry.ts";
 import { type Marked, withI18nMessage } from "../errors/translatable.ts";
 import { awaitSession, resendAfterSocketLoss } from "../operations/commands.ts";
@@ -23,6 +25,7 @@ import type * as Persistence from "../platform/persistence.ts";
 import { request, requestGuarded } from "../rpc/client.ts";
 import { secretRequestReference, type SecretRequestSource } from "../secretRequest.ts";
 import {
+  createRuntimeCommand,
   createEnvironmentRpcCommand,
   createEnvironmentRpcQueryAtomFamily,
   createEnvironmentRpcSubscriptionAtomFamily,
@@ -60,7 +63,10 @@ export const BOAT_BILLING_URL = "https://boat.dev/dashboard?tab=billing";
 export const BOAT_KEY_COMMAND = `boat api-key create t3-code --ttl 365d --actions ${BOAT_KEY_ACTIONS.join(",")}`;
 
 export function createBoatEnvironmentAtoms<R, E>(
-  runtime: Atom.AtomRuntime<EnvironmentRegistry | Persistence.EnvironmentCacheStore | R, E>,
+  runtime: Atom.AtomRuntime<
+    EnvironmentRegistry | EnvironmentSessions | Persistence.EnvironmentCacheStore | R,
+    E
+  >,
 ) {
   return {
     /** The account behind the saved key. Needs `settings:write`, like `checkKey`. */
@@ -108,9 +114,9 @@ export function createBoatEnvironmentAtoms<R, E>(
       tag: BOAT_WS_METHODS.sendThread,
       execute: sendCloudThread,
     }),
-    readTransfer: createEnvironmentRpcCommand(runtime, {
-      label: "environment-data:boat:read-transfer",
-      tag: BOAT_WS_METHODS.readTransfer,
+    sendProjectFiles: createRuntimeCommand(runtime, {
+      label: "environment-data:boat:send-project-files",
+      execute: sendProjectFiles,
     }),
     retrySend: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:boat:retry-send",

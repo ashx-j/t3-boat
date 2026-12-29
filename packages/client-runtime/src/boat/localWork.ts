@@ -1,8 +1,49 @@
-import { type BoatLocalWork, isLikelySecret } from "@t3tools/contracts/boat/localWork";
+import {
+  BOAT_LOCAL_WORK_MAX_PATHS,
+  type BoatLocalWork,
+  isLikelySecret,
+} from "@t3tools/contracts/boat/localWork";
+import type { VcsStatusResult } from "@t3tools/contracts/git";
 import type { BoatThreadSendError } from "@t3tools/contracts/boat/threadSend";
 import { mSource, msg, part, plural, type M } from "gt-i18n";
 
 import type { LocalWorkChoice } from "./cloudDraft.ts";
+
+/** Official servers only report the checkout's status, without distinguishing new files. */
+export function projectLocalWork(
+  status: VcsStatusResult | null,
+  base: string | null,
+  cwd: string,
+): BoatLocalWork | null {
+  if (
+    !status?.isRepo ||
+    !status.refName ||
+    (base && status.refName !== base.replace(/^origin\//, ""))
+  )
+    return null;
+  const { workingTree, hasWorkingTreeChanges } = status;
+  const count = workingTree.fileCount ?? workingTree.files.length;
+  if (hasWorkingTreeChanges && !count) return null;
+  const excluded = workingTree.files.filter(({ path }) =>
+    /(^|\/)\.env(\.[^/]*)?(\/|$)/i.test(path),
+  );
+  return {
+    checkout: workingTree.rootPath ?? cwd,
+    commits: status.aheadCount,
+    githubBranch: status.hasUpstream ? status.refName : null,
+    changedFiles: Math.max(0, count - excluded.length),
+    untrackedFiles: 0,
+    untrackedPaths: [],
+    conflictedFiles: 0,
+    hasUnfinishedMerge: false,
+    leftBehind: {
+      ignoredFiles: excluded.length,
+      ignoredPaths: excluded.slice(0, BOAT_LOCAL_WORK_MAX_PATHS).map(({ path }) => path),
+      lfsPaths: [],
+      submodulePaths: [],
+    },
+  };
+}
 
 export const uncommittedFiles = ({ changedFiles, untrackedFiles }: BoatLocalWork) =>
   changedFiles + untrackedFiles;
@@ -103,7 +144,13 @@ export function localWorkText(
 export function sentLocalWorkText(work: BoatLocalWork, resolve: M = mSource): string | null {
   const taken = hasLocalWork(work) ? localWorkText(work, "all", resolve) : null;
   const files = work.leftBehind.lfsPaths.length;
-  if (files === 0) return taken;
+  if (files === 0)
+    return (
+      taken ??
+      (work.leftBehind.ignoredFiles || work.leftBehind.submodulePaths.length
+        ? resolve(msg("Stayed on your machine"))
+        : null)
+    );
   const left = resolve(
     msg`${plural(
       { files },
