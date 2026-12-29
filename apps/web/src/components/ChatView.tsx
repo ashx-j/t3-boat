@@ -62,6 +62,7 @@ import { useCloudDraft } from "../boat/useCloudDraft";
 import { useCloudMachine } from "../boat/useCloudMachine";
 import { GoneThreadBar } from "../boat/GoneThreadBar";
 import { isThreadGoneAtom } from "../boat/threadSends";
+import { useCloudMoveBanner } from "../boat/CloudMove";
 import { useCloudSend } from "../boat/useCloudSend";
 import { useLogicalProjectEnvironments } from "../hooks/useLogicalProjectEnvironments";
 import { useStableCallback } from "../hooks/useStableCallback";
@@ -3292,8 +3293,11 @@ export default function ChatView(props: ChatViewProps) {
     messages,
   );
   const threadHandoffBannerItem = useThreadHandoffBannerItem(activeThreadShell);
+  const cloudMoveBannerItem = useCloudMoveBanner(routeThreadRef);
   const composerBannerItems = (() => {
-    const handoffItems = threadHandoffBannerItem === null ? [] : [threadHandoffBannerItem];
+    const handoffItems = [threadHandoffBannerItem, cloudMoveBannerItem].filter(
+      (item) => item !== null,
+    );
     const fallbackSelection = draftFallback?.selection;
     const defaultSelection =
       draftDefaultModelSelection ??
