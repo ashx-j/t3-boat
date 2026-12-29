@@ -160,6 +160,7 @@ const startDevBoat = Effect.fn("devBoat.start")(function* (input: {
   readonly startSeconds: number;
   readonly templateVersion: string;
   readonly withoutTemplate: boolean;
+  readonly withoutSetup: boolean;
   readonly withoutProject: boolean;
   readonly idleSeconds: number;
   readonly waitingSeconds: number;
@@ -224,7 +225,7 @@ T3_BOAT_WAITING_STOP_SECONDS=${input.waitingSeconds}
     startSeconds: input.startSeconds,
     stopSeconds: 1,
   }).pipe(Effect.forkScoped);
-  if (!input.withoutTemplate) {
+  if (!input.withoutTemplate && !input.withoutSetup) {
     yield* prepareTemplate({
       apiUrl,
       homes: path.join(boatDirectory, "sandboxes"),
@@ -243,7 +244,7 @@ T3_BOAT_WAITING_STOP_SECONDS=${input.waitingSeconds}
     // The server moves the key into its secret store when it starts.
     const contents = yield* encodeJson({
       ...REPLAY_ONLY_SETTINGS,
-      boat: { apiKey: KEY },
+      ...(!input.withoutSetup && { boat: { apiKey: KEY } }),
     });
     yield* fs.writeFileString(settings, contents, { mode: 0o600 });
     const entry = path.join(checkout, "apps/server/src/bin.ts");
@@ -326,6 +327,10 @@ const command = Command.make(
       Flag.withDescription(
         "Skip the starter's clone and project for testing remote projects and No project.",
       ),
+      Flag.withDefault(false),
+    ),
+    withoutSetup: Flag.Boolean("without-setup").pipe(
+      Flag.withDescription("Start without a Boat key or a template."),
       Flag.withDefault(false),
     ),
     withoutTemplate: Flag.Boolean("without-template").pipe(

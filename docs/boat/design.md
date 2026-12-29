@@ -77,6 +77,8 @@ Proposed:
   skills can differ from those on the machine with the project.
 - Any connected machine can start a VM if it announces the new capability for these requests, also one
   without the project. With only `boat` it needs an update, and the draft offers that as the next step.
+  Before a VM starts, another machine that finishes setup first can take over. Once the draft requests
+  a VM or hands over a message, the starter stays the same through reloads and retries.
 - Cloud is there for a `t3 triage` draft too. The move menu and the agent's card offer Cloud even
   without linked machines or permission to use them.
 - For a project on another machine the starter gets a short description. It says where the code comes
@@ -99,6 +101,12 @@ Proposed:
 - The send button waits and gives the reason, and the text stays in the draft. After the last step the draft
   starts its VM by itself, and the app says that Cloud is ready. A queue for the message was rejected. Only
   the app would have that message, although the user takes it for sent.
+  If setup finishes on another page, the app still starts the VM and reports that Cloud is ready.
+- For now, GitHub projects on another machine start from the branch on GitHub. Local work stays on
+  the project machine. For other folders the draft offers to move to "No project" in Cloud until
+  sending files is available.
+- The check of the tools opens a "No project" draft. For triage the VM prepares its own playbook
+  before the first turn and replaces the link to the file on the original machine.
 - `t3_cloud_thread_start` takes a project of the machine it runs on, a GitHub address or no project. An
   official server does not have this tool. An agent there can ask the user to move its thread, see
   [Moving a started thread](#moving-a-started-thread).

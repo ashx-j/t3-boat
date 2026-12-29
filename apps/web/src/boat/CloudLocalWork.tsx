@@ -1,5 +1,9 @@
 import { useAtomValue } from "@effect/atom-react";
-import { localWorkChoice, type LocalWorkChoice } from "@t3tools/client-runtime/boat/cloud-draft";
+import {
+  takesLocalWork,
+  localWorkChoice,
+  type LocalWorkChoice,
+} from "@t3tools/client-runtime/boat/cloud-draft";
 import {
   countTaken,
   hasLocalWork,
@@ -368,7 +372,7 @@ function UnreadLocalWork({ choice }: { readonly choice: LocalWorkChoice }) {
 export function CloudLocalWork({ draftId }: { readonly draftId: DraftId }) {
   const draft = useComposerDraftStore((store) => store.getDraftSession(draftId));
   // A message on its way takes along what was chosen before.
-  return draft?.cloud && !draft.promotedTo ? (
+  return draft?.cloud && takesLocalWork(draft.cloud) && !draft.promotedTo ? (
     <LocalWorkControl draftId={draftId} cloud={draft.cloud} baseRef={draft.branch} />
   ) : null;
 }
@@ -384,14 +388,14 @@ function LocalWorkControl({
 }) {
   const m = useMessages();
   const menuProps = useComposerMenuProps();
-  const hostId = cloud.host.environmentId;
+  const hostId = cloud.source.environmentId;
   const isServed = useAtomValue(serverEnvironment.configValueAtom(hostId), servesBoat);
   const isConnected = useEnvironmentConnectedWithConfig(hostId);
   const isDenied = useEnvironmentScopeDenied(hostId, AuthFilesystemReadScope);
   const machine = useEnvironmentLabel(hostId) ?? "";
   const query = isServed && !isDenied ? localWorkQuery(cloud, baseRef) : null;
   const { data: work, dataUpdatedAt, error } = useEnvironmentQuery(query);
-  const elsewhere = useChangesElsewhere(cloud.host, isServed ? baseRef : null);
+  const elsewhere = useChangesElsewhere(cloud.source, isServed ? baseRef : null);
   const { isPending, refresh } = useEnvironmentQueryRefresh(query);
   const readAgain = useEffectEvent(() => {
     if (query !== null && !isPending()) refresh();

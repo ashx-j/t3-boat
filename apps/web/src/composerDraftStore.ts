@@ -36,7 +36,7 @@ import type { ScopedProjectRef, ScopedThreadRef } from "@t3tools/contracts/envir
 import {
   CloudDraft,
   cloudDraftAfterChange,
-  isCloudDraft,
+  restoreCloudDraft,
 } from "@t3tools/client-runtime/boat/cloud-draft";
 import {
   PreviewAnnotationPayloadSchema,
@@ -2128,6 +2128,7 @@ function normalizePersistedDraftThreads(
       const worktreePath = candidateDraftThread.worktreePath;
       const startFromOrigin = candidateDraftThread.startFromOrigin === true;
       const normalizedWorktreePath = typeof worktreePath === "string" ? worktreePath : null;
+      const cloud = restoreCloudDraft(candidateDraftThread.cloud);
       const checkoutPullRequest = normalizePersistedCheckoutPullRequest(
         candidateDraftThread.checkoutPullRequest,
       );
@@ -2198,7 +2199,7 @@ function normalizePersistedDraftThreads(
             }
           : {}),
         ...(isThreadGroup(candidateDraftThread.group) ? { group: candidateDraftThread.group } : {}),
-        ...(isCloudDraft(candidateDraftThread.cloud) ? { cloud: candidateDraftThread.cloud } : {}),
+        ...(cloud ? { cloud } : {}),
         promotedTo,
       };
     }
@@ -2708,9 +2709,7 @@ export function partializeComposerDraftStoreState(
     };
     persistedDraftsByThreadKey[threadKey] = persistedDraft;
   }
-  const persistedDraftThreadsByThreadKey: Types.DeepMutable<
-    PersistedComposerDraftStoreState["draftThreadsByThreadKey"]
-  > = {};
+  const persistedDraftThreadsByThreadKey: Record<string, PersistedDraftThreadState> = {};
   for (const [threadKey, draftThread] of Object.entries(state.draftThreadsByThreadKey)) {
     if (!keptSessionKeys.has(threadKey)) {
       continue;

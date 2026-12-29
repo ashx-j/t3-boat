@@ -230,6 +230,30 @@ const standIn = [{ id: threadId, standsIn: true }];
 const real = [{ id: threadId, standsIn: false }];
 
 describe("a thread that its machine still sends", () => {
+  it("keeps the source separate from the sender even before pairing and after a copy replaces the send", () => {
+    const { atoms, registry, sends, set } = setUp();
+    const projectEnvironmentId = EnvironmentId.make("source");
+    set(atoms.sendsAtom, [{ ...delivering, projectEnvironmentId, projectTitle: "Other project" }]);
+    expect(registry.get(sends.projectAtom(vmId))?.title).toBe("Other project");
+    expect(registry.get(sends.sourceAtom(vmId))).toBe(projectEnvironmentId);
+    expect(registry.get(sends.hostAtom(vmId))).toBe(hostId);
+    set(atoms.sendsAtom, []);
+    set(
+      atoms.copiesAtom,
+      new Map([
+        [
+          vmId,
+          {
+            hostId,
+            copy: { ...copy, projectEnvironmentId, repository: "", source: "empty" as const },
+          },
+        ],
+      ]),
+    );
+    expect(registry.get(sends.sourceAtom(vmId))).toBe(projectEnvironmentId);
+    expect(registry.get(sends.projectAtom(vmId))?.repositoryIdentity).toBeNull();
+  });
+
   it("has one row at every moment, whichever list is first", () => {
     for (const listFirst of [true, false]) {
       const { atoms, pair, rows, set } = setUp();

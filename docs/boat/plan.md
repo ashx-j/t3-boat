@@ -319,19 +319,19 @@ a started thread" and "Results". It comes in 3 parts, and each one is useful wit
       works in its own folder. At the stop and before a delete, `ThreadWorkPack.ts` counts the files
       that only the VM has and names the first few.
 
-- [ ] **6.3 Two machines in the app.** Split `CloudDraft.host` into the machine with the project and the
+- [x] **6.3 Two machines in the app.** Split `CloudDraft.host` into the machine with the project and the
       starter. `selectCloudHost` picks among all connected machines with the new capability.
-  - [ ] `useCloudMachine.ts` offers Cloud for GitHub projects on any machine and for "No project", also
+  - [x] `useCloudMachine.ts` offers Cloud for GitHub projects on any machine and for "No project", also
         for a `t3 triage` draft. The check of the tools works in "No project" without a GitHub project.
-  - [ ] For a project on another machine the VM starts from GitHub's version of the branch. The composer
+  - [x] For a project on another machine the VM starts from GitHub's version of the branch. The composer
         says that local changes stay for now. Projects outside GitHub follow in part 3.
-  - [ ] When the starter is not the source of the agent files, the thread says that the VM has none.
-  - [ ] A pending or failed send stays under the draft's project. Taking the message back restores it
+  - [x] When the starter is not the source of the agent files, the thread says that the VM has none.
+  - [x] A pending or failed send stays under the draft's project. Taking the message back restores it
         there with its attachments, also after a reload.
-  - [ ] A copy keeps the project and its machine. For "No project" and for code that comes as files,
+  - [x] A copy keeps the project and its machine. For "No project" and for code that comes as files,
         `threadCopies.ts` no longer makes up a GitHub address.
 
-- [ ] **6.4 The setup in the draft.** Cloud can be picked before anything is set up. The draft shows the next
+- [x] **6.4 The setup in the draft.** Cloud can be picked before anything is set up. The draft shows the next
       missing step above the composer, the send button waits with the reason, and the VM starts after the last
       step. For a starter with only `boat`, the next step is to update that server. Reuse the parts of the
       Cloud page.

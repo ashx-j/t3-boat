@@ -232,19 +232,26 @@ export const projectOfCopy = ({
   projectId,
   projectTitle,
   repository,
+  source,
   savedAt,
-}: BoatThreadCopy): OrchestrationProjectShell => ({
+}: Pick<
+  BoatThreadCopy,
+  "projectId" | "projectTitle" | "repository" | "source" | "savedAt"
+>): OrchestrationProjectShell => ({
   id: projectId,
-  title: projectTitle.trim() || repository,
-  workspaceRoot: repository,
-  repositoryIdentity: {
-    canonicalKey: `github.com/${repository.toLowerCase()}`,
-    locator: {
-      source: "git-remote",
-      remoteName: "origin",
-      remoteUrl: `https://github.com/${repository}.git`,
-    },
-  },
+  title: projectTitle.trim() || repository || projectId,
+  workspaceRoot: repository || projectId,
+  repositoryIdentity:
+    !repository || source === "empty" || source === "files"
+      ? null
+      : {
+          canonicalKey: `github.com/${repository.toLowerCase()}`,
+          locator: {
+            source: "git-remote",
+            remoteName: "origin",
+            remoteUrl: `https://github.com/${repository}.git`,
+          },
+        },
   defaultModelSelection: null,
   scripts: [],
   createdAt: savedAt,

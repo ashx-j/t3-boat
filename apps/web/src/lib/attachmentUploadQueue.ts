@@ -106,7 +106,7 @@ function resolveCurrentFileDraftTarget(job: DraftFileOwner): ComposerThreadTarge
     }
     const draftSession = store.draftThreadsByThreadKey[key];
     if (draftSession !== undefined) {
-      if (draftSession.environmentId === job.environmentId) {
+      if ((draftSession.cloud?.starterId ?? draftSession.environmentId) === job.environmentId) {
         return DraftId.make(key);
       }
       continue;
