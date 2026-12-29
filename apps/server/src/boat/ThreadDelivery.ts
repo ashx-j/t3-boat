@@ -29,7 +29,14 @@ import * as HttpClientRequest from "effect/http/HttpClientRequest";
 import { attachmentRelativePath } from "../attachmentStore.ts";
 import * as OrchestratorMcp from "../mcp/OrchestratorMcpService.ts";
 import type { BoatVmSession } from "./BoatThreadVms.ts";
-import { BASE_MISSING, COMMIT_MISSING, GITHUB_SILENT, takeLocalWork } from "./LocalWork.ts";
+import {
+  BASE_MISSING,
+  COMMIT_MISSING,
+  GITHUB_SILENT,
+  TRANSFER_TOO_LARGE,
+  takeLocalWork,
+} from "./LocalWork.ts";
+import * as ThreadTransfer from "./ThreadTransfer.ts";
 import type { LocalWorkStart } from "./ThreadVmLocalWork.ts";
 import { uploadOf } from "./ThreadSendRecord.ts";
 import {
@@ -227,12 +234,20 @@ const takeOnVm = Effect.fn("ThreadDelivery.takeOnVm")(function* (
   session: BoatVmSession,
   input: Parameters<typeof takeLocalWork>[0],
 ) {
-  const { exitCode, stderr, timedOut } = yield* session
+  const { exitCode, stdout, stderr, timedOut } = yield* session
     .run(takeLocalWork(input))
     .pipe(Effect.mapError(({ failure }) => new ThreadDeliveryError({ failure })));
   if (timedOut) return yield* new ThreadDeliveryError({ failure: { reason: "timed-out" } });
   if (exitCode === 0) return;
   yield* Effect.logWarning("A cloud VM did not take the local work", { exitCode });
+  if (exitCode === TRANSFER_TOO_LARGE) {
+    const match = /^transfer-too-large (\d+) (\d+)$/m.exec(stdout);
+    const bytes = Number(match?.[1]);
+    const maxBytes = Number(match?.[2]);
+    if (Number.isSafeInteger(bytes) && Number.isSafeInteger(maxBytes))
+      return yield* ThreadTransfer.failure("too-large", bytes, maxBytes);
+    return yield* noAnswer(null);
+  }
   if (exitCode === GITHUB_SILENT) {
     return yield* refused(
       "The cloud VM cannot reach GitHub, and needs it for this branch. Try again later.",

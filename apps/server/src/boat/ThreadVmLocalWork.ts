@@ -7,6 +7,7 @@ import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
+import { TransferIdPattern } from "./transfer.ts";
 import * as ThreadVm from "./ThreadVm.ts";
 
 /** The bundle's only ref. */
@@ -18,6 +19,12 @@ export const LocalWorkStart = Schema.Struct({
   /** The commits on GitHub that the bundle builds on, or `commit` itself. */
   parents: Schema.Array(Schema.String),
   hasBundle: Schema.Boolean,
+  transfer: Schema.optionalKey(
+    Schema.Struct({
+      tryId: Schema.String.check(Schema.isPattern(TransferIdPattern)),
+      head: Schema.String.check(Schema.isPattern(/^[a-f0-9]{40}$/)),
+    }),
+  ),
   /** Whether the bundle ends in a commit on `commit` that holds the uncommitted changes. */
   hasUncommitted: Schema.Boolean,
 });

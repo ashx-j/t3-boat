@@ -380,9 +380,15 @@ gigabytes that GitHub and the package registry already hold. The download is che
 
 Proposed:
 
-- The files travel with Git over https, as a push to the VM. Git sends only what the VM lacks, and the
-  machine needs no other program. The VM takes them into a temporary bare repository, behind a route that
-  belongs to this fork.
+- The files travel with Git over HTTPS, as a push to a temporary bare repository on the VM. The
+  sender needs only Git. For a GitHub project the starter gives the script its address early, then
+  waits for the clone before it registers the transfer. Other sources need no clone.
+- To avoid uploading history the VM already has, the transfer borrows objects from the clone. A local
+  mirror keeps hard links to those objects until the transfer is removed, even if Git cleans up the
+  clone meanwhile. A missing or broken clone leaves the transfer ready for a full push.
+- The receiver advertises up to 5,000 recent commit ids from the clone. A sender behind GitHub may know
+  an older commit even when it knows none of the branch tips. The token grants no fetch access. If Git
+  finds no common commit, it sends the full history available to the sender.
 - On a machine with the official server, the app starts the script in a hidden terminal, which any client
   with the permission for terminals may open. The app says once in words that T3 Code sends this folder from
   that machine. The terminal's id names the thread and the try, so a second window finds the same one.
@@ -398,7 +404,23 @@ Proposed:
   its output for a while. A token counts for one transfer in one direction and ends with it. A hash in the
   fork request was rejected, because a repeated request would carry another one and Boat would refuse it.
 - Each try has its own id. A new try ends the one before it. The VM closes the transfer when the last
-  ref arrives, and the starter records the commit. A late push then changes nothing.
+  ref arrives, and the starter records both commit ids. A late push then changes nothing.
+- `boat.sendThread` takes `localWork.transferFrom`, the environment of the project. Only a client that
+  may operate threads can ask `boat.readTransfer` for the URL, bearer token, try id and limit. The URL
+  can come before the VM boots. The script runs `git ls-remote "$T3B_URL/limit" 'refs/t3b-limit/*'`
+  until it sees the limit in bytes. This lists a single name without granting access to fetch files.
+- The script pushes `refs/t3b/start` first and `refs/t3b/head` second. The blob at `refs/t3b/answer`
+  says `done` and must arrive before or together with `refs/t3b/report`, even for a shallow clone.
+  The report names the branch, start and head. A refusal sends only the answer, with `refused=<reason>`
+  and, when the files do not fit, `bytes` and `maxBytes`. An exit code alone proves nothing.
+- Registration reads the disk size and free space in the same command. Keep 10% of the disk free and
+  divide the rest by 3 for the transfer repository, the project's objects and the checkout. Before
+  fetching, the VM checks again using the size of the new objects and the uncompressed files in
+  each checkout. Borrowed objects need no second copy. Each push also has Git's own limit on the pack.
+  The starter wakes and registers again when Boat refuses a command during a stop.
+- A push may have to start over. The sender disables redirects, sets `pack.window=0` and retries after
+  network failures. Git gives up below 1 byte a second for 120 seconds on a push or 60 on a fetch.
+  The VM removes Git's unfinished object folders when a push ends, before another and at startup.
 - Before trying again, the starter looks whether the transfer arrived after all. If it did, it uses that
   commit without packing again. Taking the send back or restarting clears away unfinished transfers.
 - T3's web server ends a request after 5 minutes. The route needs the exception that large uploads have.
@@ -667,6 +689,8 @@ Proposed:
 - The same send again joins the first. Another message for the same thread or the same VM is
   refused. A delivered send leaves its manifest without the message for 30 days, so a client that
   repeats a call late does not start a second VM.
+- Sends with a transfer use a newer manifest version so an older starter cannot deliver them without
+  the files. Other sends keep the original version.
 - The manifest records that the launch is about to leave. From then on the machine only wakes that VM
   and never starts another, and "Try again" cannot move the send to a new one. Before that it can,
   for a VM that is broken or deleted.
@@ -674,9 +698,9 @@ Proposed:
   waits for "Try again" or for the user to take the message back. The 10 minutes start at the first
   failure, because a start alone can take longer. Every other failure shows at once.
 - A send that waits for files from another machine is in a state of its own, and the VM says how much has
-  arrived. It has no time limit while bytes arrive. If nothing starts or arrives for some minutes, the send
-  fails and keeps the message. If the files are still missing, "Try again" for a new thread needs that
-  machine and says that it takes a new snapshot. A move keeps its first one.
+  arrived. A lost reply from Boat leaves the push running. The send fails after 10 minutes without
+  progress and keeps the message. Before launch, "Try again" checks for the pinned commit on the VM.
+  If the files are gone, a new thread needs another snapshot from that machine. A move keeps its first one.
 - A VM that sleeps cannot take a push, and Boat does not wake it for one. So the user's machine wakes it
   before it registers the token.
 - A delivery does not repair a VM that Boat reports as broken when the VM may have the thread. A repair
@@ -755,9 +779,10 @@ Proposed:
   only the commits go, because the changes in the project's folder belong to another branch.
 - The thread then starts from the local branch, also when T3 is set to start new worktrees from
   GitHub's version of it. Without anything local, that setting counts as before.
-- For its own projects the starter checks the free disk space in place of the fixed 500 MiB limit.
-  Before accepting a send that needs a push, it saves the repository in the send's folder with every
-  object it needs, so it can push after a restart without the checkout.
+- For its own projects the starter checks space for changed files and unpushed commits. Before a push
+  it also checks the size of the history that it must copy from the checkout. Before accepting the send
+  it saves the repository with every object it needs, so it can push after a restart without the checkout.
+  The estimate for the upload uses the bundle size, which leaves out history available on GitHub.
 - The user's checkout gets no ref, no object and no changed index, also when the machine dies in the
   middle. T3's thread move does not fit, because it always takes the uncommitted changes, packs only the
   branch that is checked out, writes temporary refs into the checkout and refuses changed files in Git
@@ -914,7 +939,8 @@ Proposed:
 
 - Working covers a turn in progress with its tools and subagents, a working child thread, and a
   command that the agent told T3 it is waiting for.
-- A VM that waits for files is Working only until their send fails, which takes some minutes without a byte.
+- A request in progress counts as user activity, as does an open transfer for 10 minutes after
+  registration or the last byte. The idle clock starts again after that activity.
 - A turn that waits for the user's answer is Waiting, and so is a message queued behind it. A
   question that the agent asks while it works on leaves the thread Working.
 - A message in the queue of a thread that runs nothing is Waiting. T3 starts such a message within
@@ -1355,26 +1381,26 @@ Proposed:
 
 These cases could cost a message, work or the original of a thread.
 
-| What happens                                                | What the user still has                                                                                               |
-| ----------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
-| The user presses send while a setup step is missing         | The text in the draft. Nothing counts as sent                                                                         |
-| The app closes before the script runs, or the terminal ends | The message on the starter, or the original of a move. The send fails after some minutes                              |
-| The connection breaks during a push                         | The files at home. If the push arrived after all, T3 uses it. Otherwise the next try starts the push over             |
-| A second window or a late repeat pushes again               | The files of the first push. The VM refuses a transfer that is closed                                                 |
-| Boat may not read the repository                            | The message. The user gives Boat access or sends the code from the machine                                            |
-| The conversation of a move gets lost on its way             | The original, unchanged. The send was never accepted                                                                  |
-| The files do not fit on the VM                              | Everything at home. The VM refuses the push while it still has room, because Boat cannot save a disk that is 95% full |
-| The snapshot does not fit on the user's machine             | Everything as before. The script checks that first and says so                                                        |
-| Fewer files arrive than the script counted                  | The message. The VM compares the 2 and the send fails                                                                 |
-| The checkout is in a merge or a rebase                      | The commits go. The files stay at home, and the send says so                                                          |
-| The VM has the thread but has not confirmed the message     | The original stays open. Another try repeats the same command                                                         |
-| The original goes on after the snapshot                     | Both threads open. The app says so and never copies again for this move                                               |
-| The original cannot be settled                              | Both threads, with a link between them. The app checks the original again before another try                          |
-| The VM of a moved thread is gone                            | The original. A new message brings it back. The cloud conversation is at home only if a copy came home first          |
-| Boat drops the disk of a stopped VM                         | Only a copy that came home before the loss. Work outside GitHub is lost unless it came home too                       |
-| A merge into a plain folder fails                           | The folder as it was, and the new folder with the result                                                              |
-| The result is larger than the limit                         | The work on the VM. Nothing is written at home                                                                        |
-| Upstream closes the way through the terminal                | Threads without a project and clones from GitHub still work. That machine cannot send files                           |
+| What happens                                                | What the user still has                                                                                      |
+| ----------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
+| The user presses send while a setup step is missing         | The text in the draft. Nothing counts as sent                                                                |
+| The app closes before the script runs, or the terminal ends | The message on the starter, or the original of a move. The send fails after some minutes                     |
+| The connection breaks during a push                         | The files at home. If the push arrived after all, T3 uses it. Otherwise the next try starts the push over    |
+| A second window or a late repeat pushes again               | The files of the first push. The VM refuses a transfer that is closed                                        |
+| Boat may not read the repository                            | The message. The user gives Boat access or sends the code from the machine                                   |
+| The conversation of a move gets lost on its way             | The original, unchanged. The send was never accepted                                                         |
+| The files do not fit on the VM                              | Everything at home. The VM keeps space for the checkout and for a later wake                                 |
+| The snapshot does not fit on the user's machine             | Everything as before. The script checks that first and says so                                               |
+| Fewer files arrive than the script counted                  | The message. The VM compares the 2 and the send fails                                                        |
+| The checkout is in a merge or a rebase                      | The commits go. The files stay at home, and the send says so                                                 |
+| The VM has the thread but has not confirmed the message     | The original stays open. Another try repeats the same command                                                |
+| The original goes on after the snapshot                     | Both threads open. The app says so and never copies again for this move                                      |
+| The original cannot be settled                              | Both threads, with a link between them. The app checks the original again before another try                 |
+| The VM of a moved thread is gone                            | The original. A new message brings it back. The cloud conversation is at home only if a copy came home first |
+| Boat drops the disk of a stopped VM                         | Only a copy that came home before the loss. Work outside GitHub is lost unless it came home too              |
+| A merge into a plain folder fails                           | The folder as it was, and the new folder with the result                                                     |
+| The result is larger than the limit                         | The work on the VM. Nothing is written at home                                                               |
+| Upstream closes the way through the terminal                | Threads without a project and clones from GitHub still work. That machine cannot send files                  |
 
 ## Not in the first version
 
@@ -1426,6 +1452,22 @@ yes in a discussion first. That discussion is drafted and not posted.
 - Files went from an official Linux server to a `small` VM with `git push`. A repository of 330 MB took
   112 seconds, and a second push without changes 1.3. A plain folder of 220 MB took 81 seconds. A result
   of 120 MB came back in 31 seconds. The line at home was probably what limited this.
+- A shallow sender behind GitHub added a one-line file to a repository with 332 MB of objects
+  on a small VM. With the clone's recent commits advertised, the 4 pushes took 15.72 seconds and
+  sent 17,130 bytes. Git counted 15,958 bytes of new objects on both machines.
+- With the route in T3's server, a push of 1.3 GB took 279 seconds and a push at 60 KB/s lasted 413
+  seconds. T3 used 473 to 484 MB during the larger push. Without the long upload exception, a local
+  transfer ended after 325 seconds. Git used 401 MB for one 400 MB file before the large file threshold
+  was set to 32 MiB.
+- Boat cut a stalled upload about 10 seconds after the last byte. An interrupted push left up to 576 MB
+  of temporary objects and no ref. A sleeping VM left Git waiting 111 seconds for a push and more than
+  13 minutes for a fetch. Boat returned 409 for registration during a stop. Its record showed the hash
+  alone. With a 60 second idle limit, a VM waited 240 seconds and then received a 168 second push.
+- Git refused a pack over its limit, but the sender sometimes got only a connection error. Boat saved
+  even a full disk. A cold wake on a small machine worked at 75 GB used and failed at 80.3 GB.
+- On a real VM, `ThreadImportService` took a prepared checkout with local commits and uncommitted files.
+  Repeated and concurrent calls created one thread. The import needs a dedicated call with permission
+  to operate threads. It can prepare the checkout once inside the service's workspace callback.
 
 ### From Boat's docs, not tested
 
@@ -1451,14 +1493,7 @@ yes in a discussion first. That discussion is drafted and not posted.
   still freeze it.
 - The script on Windows and macOS. A check for both is written and has not run. Without it, nothing shows
   that a machine with one of them can send or fetch files.
-- The route in T3's own server. The pushes above went to a small separate program on the VM. Open are a
-  push of over 1 GB, one of over 5 minutes, and how much memory they take.
-- A VM that goes to sleep during a transfer, or that waits 10 minutes for one.
-- A push that the VM refuses for lack of space, and whether Boat can still save that VM.
-- That Boat's record of the command shows only the hash of a token.
-- The import with a checkout that is already prepared. The code allows it.
 - Closing the agent's card on an official server. In the code, declining it only records the answer.
-- A push whose connection breaks. That it leaves nothing behind is an assumption.
 - Whether a line that the script prints gets through the Windows console unchanged. The counts before a
   send or a merge need that. Without them, a merge cannot be offered there.
 - The rollback of a merge on Windows, such as with a file that another program holds open.

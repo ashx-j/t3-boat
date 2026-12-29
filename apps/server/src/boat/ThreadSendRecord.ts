@@ -10,6 +10,7 @@ import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { ChatAttachment } from "@t3tools/contracts/chatAttachment";
 import * as Schema from "effect/Schema";
 
+import { TransferIdPattern } from "./transfer.ts";
 import { LocalWorkStart } from "./ThreadVmLocalWork.ts";
 
 const { state: _state, ...ListedFields } = BoatThreadSend.fields;
@@ -24,7 +25,8 @@ export const UNFINISHED_PREFIX = "new-";
  * attachment `n`, and `attachments/local-work.bundle` the local work if `start` has a bundle.
  */
 export const ThreadSendRecord = Schema.Struct({
-  version: Schema.Literal(1),
+  // Older starters must leave a transfer alone instead of launching without its files.
+  version: Schema.Literals([1, 2]),
   ...ListedFields,
   /** A hash of the first call, which tells a repeated one from another message. */
   fingerprint: Schema.String,
@@ -54,6 +56,14 @@ export const ThreadSendRecord = Schema.Struct({
       driver: Schema.NullOr(Schema.String),
       /** Whether the launch has left for the VM, which may have it since. */
       launched: Schema.Boolean,
+      transfer: Schema.optionalKey(
+        Schema.Struct({
+          token: Schema.String,
+          lastActivity: Schema.optionalKey(Schema.Number),
+          local: Schema.optionalKey(Schema.Struct({ bytes: Schema.Number, head: Schema.String })),
+          previous: Schema.optionalKey(Schema.String.check(Schema.isPattern(TransferIdPattern))),
+        }),
+      ),
       localWork: Schema.optionalKey(
         Schema.Struct({
           ...BoatLocalWorkInput.fields,

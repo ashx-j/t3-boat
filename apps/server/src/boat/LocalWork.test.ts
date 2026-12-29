@@ -196,8 +196,6 @@ it.effect("starts from a branch that GitHub lacks or has deleted, and needs a co
 
 it.effect("leaves the files of an unfinished merge behind, and says what can go without them", () =>
   Effect.gen(function* () {
-    const fs = yield* FileSystem.FileSystem;
-    const random = yield* SecureRandom.SecureRandom;
     const { commit, git, mine, pack, write } = yield* makeTravel;
     const refusalOf = (...input: Parameters<typeof pack>) =>
       pack(...input).pipe(
@@ -219,12 +217,57 @@ it.effect("leaves the files of an unfinished merge behind, and says what can go 
     assert.deepStrictEqual(yield* refusalOf("main"), { reason: "local-work-conflicts" });
     const resolved = (yield* pack("main", false)).sent;
     assert.deepInclude(resolved, { conflictedFiles: 0, hasUnfinishedMerge: true, commits: 1 });
+  }).pipe(Effect.provide(layerTest)),
+);
 
-    yield* git(mine, "merge", "--abort");
+it.effect("takes a push above 50 MiB after the original checkout is gone", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const random = yield* SecureRandom.SecureRandom;
+    const { git, mine, pack, home, vm, gitHub, take } = yield* makeTravel;
     yield* fs.writeFile(`${mine}/large`, yield* random.randomBytes(51 * 1024 * 1024));
-    const tooLarge = { reason: "local-work-too-large", hasUncommitted: true } as const;
-    assert.deepInclude(yield* refusalOf("main"), { ...tooLarge, githubBranch: "main" });
-    yield* git(mine, "switch", "--quiet", "--create", "mine-only");
-    assert.deepInclude(yield* refusalOf(null), { ...tooLarge, githubBranch: null });
+    const packed = yield* pack("main");
+    assert.isDefined(packed.push);
+    yield* fs.remove(mine, { recursive: true });
+    const transfers = home + "/.t3/userdata/boat-transfers";
+    yield* fs.makeDirectory(transfers);
+    yield* fs.rename(packed.push!.repository, transfers + "/large.git");
+    yield* git(home, "clone", "--quiet", "--no-local", gitHub, vm);
+    yield* take({
+      base: "main",
+      branch: "main",
+      bundleFile: null,
+      formerBranches: [],
+      start: { ...packed.start!, transfer: { tryId: "large", head: packed.push!.head } },
+    });
+    assert.equal(
+      yield* git(vm, "cat-file", "-s", ThreadVmLocalWork.uncommittedRef(THREAD) + ":large"),
+      String(51 * 1024 * 1024),
+    );
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("leaves uncommitted env files behind, even staged modifications and deletions", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const { commit, git, mine, pack, write, gitHub, vm, arrive } = yield* makeTravel;
+    yield* commit(mine, { ".env.test": "public", "in/.env.local": "kept" });
+    yield* write(mine, { ".env.test": "private", "in/.env.dev": "other", edited: "new" });
+    yield* fs.remove(mine + "/in/.env.local");
+    yield* git(mine, "add", "-A");
+    yield* write(mine, { ".env.untracked": "secret" });
+    const packed = yield* pack("main");
+    assert.deepEqual([...packed.sent.leftBehind.ignoredPaths].sort(), [
+      ".env.test",
+      ".env.untracked",
+      "in/.env.dev",
+      "in/.env.local",
+    ]);
+    yield* git(gitHub, "clone", "--quiet", "--no-local", gitHub, vm);
+    const tree = yield* arrive(packed, "cloud");
+    assert.equal(yield* fs.readFileString(tree + "/.env.test"), "public");
+    assert.equal(yield* fs.readFileString(tree + "/in/.env.local"), "kept");
+    assert.isFalse(yield* fs.exists(tree + "/in/.env.dev"));
+    assert.isFalse(yield* fs.exists(tree + "/.env.untracked"));
   }).pipe(Effect.provide(layerTest)),
 );

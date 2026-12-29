@@ -215,6 +215,13 @@ const fakeBoat = (options: {
     runCommand: ({ sandboxId, command }) =>
       Effect.gen(function* () {
         const sandbox = sandboxes.get(sandboxId)!;
+        if (sandbox.state === "archived") {
+          return yield* new BoatApi.BoatConflictError({
+            operation: "runCommand",
+            code: "sandbox_not_ready",
+            retryAfterSeconds: null,
+          });
+        }
         const answer = (stdout: string) => ({ stdout, stderr: "", exitCode: 0, timedOut: false });
         if (command.startsWith("cat ")) {
           return answer(
@@ -327,6 +334,30 @@ const within = <A, E, R>(minutes: number, effect: Effect.Effect<A, E, R>) =>
   });
 
 it.layer(layerProject)("BoatThreadVms", (it) => {
+  it.effect(
+    "gives a sender the address before boot and wakes after a registration conflict",
+    () => {
+      const { sandboxes, calls, layer } = fakeBoat({
+        onServerStart: (box, count) => {
+          if (count > 1) becomesReady(box);
+        },
+      });
+      return Effect.gen(function* () {
+        const vms = yield* BoatThreadVms.BoatThreadVms;
+        const transfer = yield* vms.transferVm(input("vm-1"));
+        assert.equal(transfer.address, "https://box-1-3773.on.boat.dev");
+        const box = sandboxes.get("box-1")!;
+        assert.isFalse(box.serving);
+        becomesReady(box);
+        yield* within(1, transfer.ready);
+        box.state = "archived";
+        assert.isNull(yield* within(1, transfer.run("register")));
+        assert.lengthOf(calls.resumes, 1);
+        assert.equal((yield* transfer.run("register"))?.exitCode, 0);
+      }).pipe(Effect.provide(layer));
+    },
+  );
+
   it.effect("starts a VM when the template's Boat environment was deleted", () => {
     const { sandboxes, layer } = fakeBoat({ onServerStart: becomesReady, environment: "deleted" });
     return Effect.gen(function* () {

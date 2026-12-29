@@ -37,6 +37,7 @@ import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Predicate from "effect/Predicate";
 import * as Redacted from "effect/Redacted";
+import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
@@ -65,6 +66,7 @@ import {
   threadVmProjectVariable,
   threadVmSourceVariable,
 } from "./ThreadVmRequest.ts";
+import { removeTransfer } from "./transfer.ts";
 import { connect, noAnswer } from "./VmClient.ts";
 
 /** Covers a VM whose T3 Code never comes up. The server on a VM moves it on while there is work. */
@@ -124,6 +126,15 @@ export interface BoatVmSession {
   readonly run: (command: string) => Effect.Effect<BoatApi.BoatCommandResult, BoatThreadVmError>;
 }
 
+export interface TransferVm {
+  readonly address: string;
+  readonly ready: Effect.Effect<void, BoatThreadVmError>;
+  /** Null after a wake. The caller registers again before continuing. */
+  readonly run: (
+    command: string,
+  ) => Effect.Effect<BoatApi.BoatCommandResult | null, BoatThreadVmError>;
+}
+
 export interface ThreadVmsOnBoat {
   /** When Boat was asked. */
   readonly at: number;
@@ -152,6 +163,14 @@ export class BoatThreadVms extends Context.Service<
     ) => Effect.Effect<BoatPairThreadVmResult, BoatThreadVmError>;
     /** Like `start`, but waits until the VM has the project. */
     readonly ready: (input: BoatStartThreadVmInput) => Effect.Effect<void, BoatThreadVmError>;
+    readonly transferVm: (
+      input: BoatStartThreadVmInput,
+    ) => Effect.Effect<TransferVm, BoatThreadVmError>;
+    readonly clearTransfer: (
+      environmentId: EnvironmentId,
+      tryId: string,
+      keepArrived?: boolean,
+    ) => Effect.Effect<void>;
     /** Every VM of a thread that is not deleted. Asks Boat only, so it wakes none. */
     readonly read: Effect.Effect<BoatReadThreadVmsResult, BoatThreadVmError>;
     /** Returns once T3 Code answers on the VM. Calls for one VM join. */
@@ -380,7 +399,10 @@ const make = Effect.gen(function* () {
       ),
     );
 
-  type StartedVm = BoatThreadVm & { readonly sourceKey: string | undefined };
+  type StartedVm = BoatThreadVm & {
+    readonly sourceKey: string | undefined;
+    readonly sandboxId?: string;
+  };
   const vms = yield* SubscriptionRef.make<ReadonlyMap<EnvironmentId, StartedVm>>(new Map());
   /** Apart for a wake that may repair, which must not get the failure of one that may not. */
   const wakes = new Map<string, Fiber.Fiber<void, BoatThreadVmError>>();
@@ -881,12 +903,20 @@ const make = Effect.gen(function* () {
   const report = (
     { environmentId, projectId, sourceKey }: Omit<StartedVm, "state">,
     state: BoatThreadVm["state"],
+    sandboxId?: string,
   ) =>
     Effect.flatMap(isForgotten(environmentId), (isGone) =>
       isGone
         ? Effect.void
         : SubscriptionRef.update(vms, (current) =>
-            new Map(current).set(environmentId, { environmentId, projectId, sourceKey, state }),
+            new Map(current).set(environmentId, {
+              ...current.get(environmentId),
+              environmentId,
+              projectId,
+              sourceKey,
+              state,
+              ...(sandboxId && { sandboxId }),
+            }),
           ),
     );
 
@@ -902,7 +932,7 @@ const make = Effect.gen(function* () {
       if (yield* isForgotten(environmentId)) return;
       // Goes on when the thread is deleted meanwhile, so that `remove` finds the new VM.
       const sandboxId = existing?.id ?? (yield* fork(input, source));
-      yield* report(input, { phase: "booting" });
+      yield* report(input, { phase: "booting" }, sandboxId);
       const existed = existing !== undefined;
       yield* unlessForgotten(
         environmentId,
@@ -1132,6 +1162,74 @@ const make = Effect.gen(function* () {
     }
   });
 
+  const transferVm = Effect.fn("BoatThreadVms.transferVm")(function* (
+    input: BoatStartThreadVmInput,
+  ) {
+    const { environmentId } = input;
+    yield* start(input);
+    const sourceKey = input.project && (yield* sourceVariable(input.project));
+    const needsClone = !input.project || input.project.source === "github";
+    const wait = (addressOnly: boolean) =>
+      SubscriptionRef.changes(vms).pipe(
+        Stream.map((all) => all.get(environmentId)),
+        Stream.filter(
+          (vm) =>
+            !vm ||
+            (vm.state.phase !== "starting" &&
+              (addressOnly ||
+                (vm.state.phase !== "booting" && (!needsClone || vm.state.phase !== "cloning")))),
+        ),
+        Stream.runHead,
+        Effect.map(Option.getOrUndefined),
+        Effect.flatMap((vm) => {
+          if (!vm || vm.projectId !== input.projectId || vm.sourceKey !== sourceKey) {
+            return Effect.fail(failed("vm-failed"));
+          }
+          if (vm.state.phase === "failed") {
+            return Effect.fail(new BoatThreadVmError({ failure: vm.state.failure }));
+          }
+          if (!vm.sandboxId) return Effect.fail(failed("vm-failed"));
+          return Effect.succeed(vm.sandboxId);
+        }),
+      );
+    const sandboxId = yield* wait(true);
+    const wake = reach({ sandboxId, environmentId, existed: true, repairs: false });
+    // Boat can assign the address a second after the fork, well before T3 answers.
+    const address = yield* boat.getSandbox(sandboxId).pipe(
+      Effect.mapError(fromBoat),
+      Effect.map(({ url, subdomain }) => {
+        const base = url ?? (subdomain && `https://${subdomain}.on.boat.dev`);
+        return base && portAddress(base, DEFAULT_PORT);
+      }),
+      Effect.repeat({
+        while: (address) => !address,
+        schedule: Schedule.spaced(POLL_INTERVAL),
+        times: 15,
+      }),
+    );
+    if (!address) return yield* failed("timed-out");
+    return {
+      address,
+      ready: Effect.asVoid(wait(false)),
+      run: (command: string) =>
+        run(sandboxId, command).pipe(
+          Effect.catchTags({ BoatConflictError: () => Effect.as(wake, null) }),
+          Effect.mapError((error) =>
+            error._tag === "BoatThreadVmError" ? error : fromBoat(error),
+          ),
+        ),
+    };
+  });
+
+  const clearTransfer = Effect.fn("BoatThreadVms.clearTransfer")(
+    function* (environmentId: EnvironmentId, tryId: string, keepArrived = false) {
+      const sandbox = yield* find(environmentId);
+      if (sandbox && ACCEPTS_COMMANDS.has(sandbox.state))
+        yield* run(sandbox.id, removeTransfer(tryId, keepArrived));
+    },
+    Effect.ignore({ log: true }),
+  );
+
   const signIn = Effect.fn("BoatThreadVms.signIn")(function* (input: SignInInput) {
     const scope = yield* Scope.Scope;
     return yield* withVm(
@@ -1223,7 +1321,9 @@ const make = Effect.gen(function* () {
 
   return BoatThreadVms.of({
     changes: SubscriptionRef.changes(vms).pipe(
-      Stream.map((current) => [...current.values()].map(({ sourceKey: _sourceKey, ...vm }) => vm)),
+      Stream.map((current) =>
+        [...current.values()].map(({ sourceKey: _sourceKey, sandboxId: _sandboxId, ...vm }) => vm),
+      ),
     ),
     start,
     pair,
@@ -1231,6 +1331,8 @@ const make = Effect.gen(function* () {
     onBoat: SubscriptionRef.changes(onBoat),
     wake,
     ready,
+    transferVm,
+    clearTransfer,
     signIn,
     remove,
     forget,

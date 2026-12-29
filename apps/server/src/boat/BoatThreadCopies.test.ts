@@ -326,6 +326,8 @@ const makeWorld = Effect.gen(function* () {
     start: () => wakesOrChanges,
     pair: () => wakesOrChanges,
     ready: () => wakesOrChanges,
+    transferVm: () => wakesOrChanges,
+    clearTransfer: () => wakesOrChanges,
     signIn: () => wakesOrChanges,
     remove: () => wakesOrChanges,
     forget: (environmentId, options) =>
@@ -368,6 +370,7 @@ const makeWorld = Effect.gen(function* () {
       Layer.succeed(BoatThreadSends.BoatThreadSends, {
         changes: Stream.never,
         send: () => wakesOrChanges,
+        readTransfer: () => wakesOrChanges,
         retry: () => wakesOrChanges,
         discard: () => wakesOrChanges,
         deliver: () => wakesOrChanges,

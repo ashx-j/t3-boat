@@ -136,6 +136,7 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   boat: Schema.optionalKey(Schema.Boolean),
   /** Can start cloud threads for GitHub projects on other machines and for No project. */
   boatThreadProjects: Schema.optionalKey(Schema.Boolean),
+  boatTransfers: Schema.optionalKey(Schema.Boolean),
   projectWorktreeCleanup: Schema.optionalKey(Schema.Boolean),
   settledWorktreeCleanup: Schema.optionalKey(Schema.Boolean),
   worktreesDirectory: Schema.optionalKey(Schema.Boolean),

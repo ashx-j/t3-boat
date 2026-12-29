@@ -47,3 +47,4 @@ export const layer = Layer.mergeAll(
   Layer.provideMerge(Layer.merge(BoatThreadSends.layer, BoatThreadCopies.layer)),
   Layer.provideMerge(Layer.merge(BoatThreadVms.layer, BoatLocalWork.layer)),
 );
+export { layerRoute as layerTransferRoute } from "./threadVmTransfers.ts";

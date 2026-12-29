@@ -8,6 +8,7 @@ import {
   type BoatDiscardSendInput,
   type BoatDiscardSendResult,
   type BoatKeptLaunch,
+  type BoatReadTransferResult,
   type BoatRetrySendInput,
   type BoatThreadSend,
   type BoatThreadSendFailure,
@@ -46,6 +47,7 @@ import * as SubscriptionRef from "effect/SubscriptionRef";
 import * as Digest from "effect/crypto/Digest";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Hex from "effect/encoding/Hex";
+import type * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as HttpClient from "effect/http/HttpClient";
 
 import {
@@ -60,8 +62,10 @@ import { forkParked } from "../serverActivation.ts";
 import * as AgentFiles from "./AgentFiles.ts";
 import * as BoatThreadVms from "./BoatThreadVms.ts";
 import * as LocalWork from "./LocalWork.ts";
+import * as ThreadTransfer from "./ThreadTransfer.ts";
+import { TRANSFER_PATH } from "./transfer.ts";
 import * as ThreadDelivery from "./ThreadDelivery.ts";
-import { ThreadDeliveryError } from "./VmClient.ts";
+import { isPassing, ThreadDeliveryError } from "./VmClient.ts";
 import {
   decodeThreadSendRecord,
   encodeKeptLaunch,
@@ -75,6 +79,7 @@ import {
 
 const RECORD_FILE = "send.json";
 const ATTACHMENTS = "attachments";
+const PUSH_FOLDER = "local-work.git";
 const BUNDLE_FILE = "local-work.bundle";
 
 /** How many sent ones clients see. */
@@ -108,6 +113,7 @@ interface Send {
   readonly record: ThreadSendRecord;
   /** The VM is ready, or this server only waits for it to wake. */
   readonly delivering: boolean;
+  readonly ticket?: BoatReadTransferResult;
 }
 
 interface Packing {
@@ -126,6 +132,7 @@ export class BoatThreadSends extends Context.Service<
      * restart. `changes` has the progress.
      */
     readonly send: (input: SendInput) => Effect.Effect<void, BoatThreadSendError>;
+    readonly readTransfer: (threadId: ThreadId) => Effect.Effect<BoatReadTransferResult>;
     readonly retry: (input: BoatRetrySendInput) => Effect.Effect<void, BoatThreadSendError>;
     readonly discard: (
       input: BoatDiscardSendInput,
@@ -158,13 +165,6 @@ type PlainReason =
   | "other-send"
   | "sent";
 const failed = (reason: PlainReason) => new BoatThreadSendError({ failure: { reason } });
-
-/** Whether the same call can work a little later, without the user doing something. */
-const isPassing = (failure: BoatThreadSendFailure) =>
-  failure.reason === "no-answer" ||
-  failure.reason === "timed-out" ||
-  (failure.reason === "boat" &&
-    ["unreachable", "unexpected-answer", "limit-reached"].includes(failure.problem.reason));
 
 /** For a client that may read threads but not see files. */
 export const withoutFileNames = (sends: ReadonlyArray<BoatThreadSend>) =>
@@ -273,7 +273,10 @@ const make = Effect.gen(function* () {
   const digest = yield* Digest.Digest;
   const random = yield* SecureRandom.SecureRandom;
   const context = yield* Effect.context<
-    HttpClient.HttpClient | FileSystem.FileSystem | Path.Path
+    | HttpClient.HttpClient
+    | FileSystem.FileSystem
+    | Path.Path
+    | ChildProcessSpawner.ChildProcessSpawner
   >();
   const scope = yield* Scope.Scope;
   const locks = yield* KeyedLock.make<ThreadId>();
@@ -342,9 +345,19 @@ const make = Effect.gen(function* () {
       .pipe(Effect.ignore({ log: true }));
   }, Effect.uninterruptible);
 
+  const cleanTransfer = Effect.fn("BoatThreadSends.cleanTransfer")(function* (
+    record: ThreadSendRecord,
+  ) {
+    if (!record.transfer) return;
+    yield* vms.clearTransfer(record.environmentId, record.transfer.tryId);
+    const previous = record.payload?.transfer?.previous;
+    if (previous) yield* vms.clearTransfer(record.environmentId, previous);
+  });
+
   const markSent = (record: ThreadSendRecord) =>
     Clock.currentTimeMillis.pipe(
       Effect.flatMap((at) => forgetMessage({ ...record, state: { phase: "sent", at } })),
+      Effect.andThen(cleanTransfer(record)),
     );
 
   const current = (threadId: ThreadId) =>
@@ -415,11 +428,99 @@ const make = Effect.gen(function* () {
       ),
     );
 
+  const newTransfer = Effect.fn("BoatThreadSends.newTransfer")(function* (from?: EnvironmentId) {
+    return {
+      transfer: {
+        tryId: yield* random.uuidV4(),
+        phase: "waiting" as const,
+        bytes: 0,
+        ...(from && { from }),
+      },
+      token: Hex.encode(yield* random.randomBytes(32)),
+    };
+  });
+
+  const receive = Effect.fn("BoatThreadSends.receive")(function* (
+    record: ThreadSendRecord,
+    payload: Payload,
+  ) {
+    const { threadId, environmentId, projectId, transfer } = record;
+    const saved = payload.transfer;
+    if (!transfer || !saved || !payload.localWork || transfer.phase === "arrived")
+      return { record, payload };
+    const vm = yield* vms.transferVm({
+      environmentId,
+      projectId,
+      ...(payload.project && { project: payload.project }),
+    });
+    const ticket = {
+      url: `${vm.address}${TRANSFER_PATH}/${transfer.tryId}`,
+      token: saved.token,
+      tryId: transfer.tryId,
+      ready: false,
+      maxBytes: null,
+    };
+    if (!saved.previous) yield* put(threadId, (send) => ({ ...send, ticket }));
+    const { previous, ...rest } = saved;
+    const pinned = payload.localWork.start?.transfer;
+    const folder = yield* folderOf(threadId);
+    const persist = (next: ThreadSendRecord) =>
+      save(next).pipe(
+        Effect.tapError((cause) =>
+          Effect.logError("Could not save transfer progress", { error: cause._tag }),
+        ),
+        Effect.mapError(() => new ThreadDeliveryError({ failure: { reason: "no-answer" } })),
+      );
+    const { tryId, start, head, branch, bytes } = yield* ThreadTransfer.receive({
+      vm,
+      ticket,
+      hash: yield* hash(ticket.token),
+      bytes: transfer.bytes,
+      ...(previous && {
+        previous,
+        pinnedHead: previous === pinned?.tryId ? pinned.head : undefined,
+      }),
+      ...(saved.lastActivity !== undefined && { lastActivity: saved.lastActivity }),
+      ...(saved.local && {
+        local: { ...saved.local, repository: path.join(folder, ATTACHMENTS, PUSH_FOLDER) },
+      }),
+      progress: (ready, received, lastActivity) =>
+        persist({
+          ...record,
+          transfer: { ...transfer, bytes: received, phase: received > 0 ? "receiving" : "waiting" },
+          payload: { ...payload, transfer: { ...rest, lastActivity } },
+        }).pipe(Effect.andThen(put(threadId, (send) => ({ ...send, ticket: ready })))),
+    });
+    const updated = {
+      ...payload,
+      transfer: rest,
+      localWork: {
+        ...payload.localWork,
+        branch: saved.local ? payload.localWork.branch : branch,
+        start: {
+          commit: start,
+          parents: [],
+          hasBundle: false,
+          hasUncommitted: start !== head,
+          transfer: { tryId, head },
+        },
+      },
+    };
+    const next = {
+      ...record,
+      transfer: { ...transfer, tryId, phase: "arrived" as const, bytes },
+      payload: updated,
+    };
+    yield* persist(next);
+    return { record: next, payload: updated };
+  });
+
   const attempt = Effect.fn("BoatThreadSends.attempt")(function* (
     record: ThreadSendRecord,
     payload: Payload,
     asked: boolean,
   ) {
+    ({ record, payload } = yield* receive(record, payload));
     const { environmentId, projectId, threadId } = record;
     const { driver, launch, launched } = payload;
     // A VM that may have the message is only woken. A start could fork a second one.
@@ -514,6 +615,11 @@ const make = Effect.gen(function* () {
             },
           }
         : record.payload;
+    if (record.transfer && record.transfer.phase !== "arrived") {
+      const keepArrived =
+        failure.reason !== "refused" || failure.transferProblem !== "invalid-report";
+      yield* vms.clearTransfer(record.environmentId, record.transfer.tryId, keepArrived);
+    }
     const next = { ...record, payload, state: { phase: "failed" as const, failure } };
     yield* save(next).pipe(
       Effect.catch((cause) =>
@@ -592,7 +698,7 @@ const make = Effect.gen(function* () {
   const store = Effect.fn("BoatThreadSends.store")(function* (
     record: ThreadSendRecord,
     files: ReadonlyArray<string>,
-    bundle: string | null,
+    packed: PackedLocalWork | null,
   ) {
     const folder = path.join(root, `${UNFINISHED_PREFIX}${yield* random.uuidV4()}`);
     yield* Effect.gen(function* () {
@@ -604,7 +710,10 @@ const make = Effect.gen(function* () {
           yield* syncFile(copy);
         }),
       );
-      if (bundle !== null) {
+      if (packed?.push) {
+        yield* fs.rename(packed.push.repository, path.join(folder, ATTACHMENTS, PUSH_FOLDER));
+      } else if (packed?.start?.hasBundle) {
+        const bundle = packed.bundlePath;
         yield* syncFile(bundle);
         yield* fs.rename(bundle, path.join(folder, ATTACHMENTS, BUNDLE_FILE));
       }
@@ -733,6 +842,7 @@ const make = Effect.gen(function* () {
         if (project) parts.push(project);
         const { localWork } = input;
         if (localWork !== undefined) parts.push(`local-work:${localWork.includeUncommitted}`);
+        if (localWork?.transferFrom) parts.push(`transfer:${localWork.transferFrom}`);
         return hash(parts.join("\n"));
       }),
       Effect.mapError(() => failed("not-saved")),
@@ -746,7 +856,12 @@ const make = Effect.gen(function* () {
       return yield* failed("invalid-workspace");
     }
     // Can take a minute, so other threads' sends do not wait for it.
-    const packed = input.localWork === undefined ? null : yield* pack(input, input.localWork);
+    const from = input.localWork?.transferFrom;
+    if (from && (input.project?.source !== "github" || input.project.environmentId !== from)) {
+      return yield* failed("invalid-workspace");
+    }
+    const packed =
+      input.localWork === undefined || from ? null : yield* pack(input, input.localWork);
     yield* accepting.withPermit(finishAccept(input, fingerprint, packed));
   }, Effect.scoped);
 
@@ -781,8 +896,10 @@ const make = Effect.gen(function* () {
     const leftBranches = [...(yield* SubscriptionRef.get(sends)).values()].flatMap(({ record }) =>
       record.environmentId === environmentId ? (record.leftBranches ?? []) : [],
     );
+    const from = input.localWork?.transferFrom;
+    const pending = from || packed?.push ? yield* newTransfer(from) : undefined;
     const record: ThreadSendRecord = {
-      version: 1,
+      version: pending ? 2 : 1,
       fingerprint,
       environmentId,
       projectId,
@@ -799,22 +916,32 @@ const make = Effect.gen(function* () {
       runtimeMode: launch.runtimeMode,
       group: launch.group ?? null,
       localWork: packed?.sent ?? null,
+      ...(pending && { transfer: pending.transfer }),
       state: { phase: "pending" },
       payload: {
         ...(input.project && { project: input.project }),
         launch,
         driver,
         launched: false,
-        ...(packed &&
-          input.localWork && {
-            localWork: { ...input.localWork, branch: packed.branch, start: packed.start },
-          }),
+        ...(input.localWork && {
+          localWork: {
+            ...input.localWork,
+            branch: packed?.branch ?? null,
+            start: packed?.start ?? null,
+          },
+        }),
+        ...(pending && {
+          transfer: {
+            token: pending.token,
+            ...(packed?.push && { local: { head: packed.push.head, bytes: packed.push.bytes } }),
+          },
+        }),
         ...((isRepeat || leftBranches.length > 0) && {
           followsDiscarded: { branches: [...new Set(leftBranches)] },
         }),
       },
     };
-    yield* store(record, files, packed?.start?.hasBundle ? packed.bundlePath : null).pipe(
+    yield* store(record, files, packed).pipe(
       Effect.tapError((cause) =>
         Effect.logError("Could not save a cloud thread's message", { cause }),
       ),
@@ -892,11 +1019,30 @@ const make = Effect.gen(function* () {
             return yield* failed("other-send");
           }
         }
-        yield* put(record.threadId, (send) => ({ ...send, delivering: payload.launched }));
+        const currentTry = record.transfer;
+        const next =
+          currentTry && !payload.launched ? yield* newTransfer(currentTry.from) : undefined;
+        yield* put(record.threadId, (send) => ({
+          ...send,
+          ticket: null,
+          delivering: payload.launched,
+        }));
         yield* save({
           ...record,
           environmentId,
           ...(replacedVms.length > 0 && { replacedVms }),
+          ...(next &&
+            currentTry && {
+              transfer: next.transfer,
+              payload: {
+                ...payload,
+                transfer: {
+                  token: next.token,
+                  ...(payload.transfer?.local && { local: payload.transfer.local }),
+                  ...(!isMoved && { previous: payload.transfer?.previous ?? currentTry.tryId }),
+                },
+              },
+            }),
           state: { phase: "pending" },
         }).pipe(Effect.mapError(() => failed("not-saved")));
         yield* deliverInBackground(record.threadId, asked);
@@ -996,6 +1142,14 @@ const make = Effect.gen(function* () {
           yield* putBack(threadId, launch, discarded).pipe(
             Effect.mapError(() => failed("not-saved")),
           );
+          yield* cleanTransfer(record);
+          if (payload.transfer?.local)
+            yield* fs
+              .remove(path.join(yield* folderOf(threadId), ATTACHMENTS, PUSH_FOLDER), {
+                recursive: true,
+                force: true,
+              })
+              .pipe(Effect.ignore);
           yield* removeReplacedVmsLater(threadId);
           return {
             launch,
@@ -1177,6 +1331,24 @@ const make = Effect.gen(function* () {
       ),
     ),
     send,
+    readTransfer: Effect.fn("BoatThreadSends.readTransfer")(function* (threadId) {
+      yield* Deferred.await(loaded);
+      const ticket = yield* SubscriptionRef.changes(sends).pipe(
+        Stream.map((all) => {
+          const send = all.get(threadId);
+          if (
+            !send?.record.transfer?.from ||
+            send.record.state.phase !== "pending" ||
+            send.record.transfer.phase === "arrived"
+          )
+            return null;
+          return send.ticket ?? undefined;
+        }),
+        Stream.filter((value) => value !== undefined),
+        Stream.runHead,
+      );
+      return Option.getOrNull(ticket);
+    }),
     retry,
     discard,
     deliver,
