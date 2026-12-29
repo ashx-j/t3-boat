@@ -4,6 +4,7 @@ import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as PubSub from "effect/PubSub";
 import * as Schema from "effect/Schema";
+import * as Stream from "effect/Stream";
 
 import { isJson, isJsonObject } from "../pluginJson.ts";
 import type * as PluginSettingsStore from "../PluginSettingsStore.ts";
@@ -54,12 +55,14 @@ export const makeCoreApi = (
     rootDir,
     log: { debug: log("Debug"), info: log("Info"), warn: log("Warn"), error: log("Error") },
     settings: {
-      get: () => call(settings.get(id, settingsSchema)),
+      get: () =>
+        call(settings.get(id, settingsSchema).pipe(Effect.map((value) => structuredClone(value)))),
       update: (patch) =>
         isJsonObject(patch)
-          ? call(settings.update(id, settingsSchema, patch).pipe(Effect.asVoid))
+          ? call(settings.update(id, settingsSchema, structuredClone(patch)).pipe(Effect.asVoid))
           : refused(new TypeError("Settings must be a JSON object.")),
-      changes: () => facade.iterate(settings.changes(id)),
+      changes: () =>
+        facade.iterate(settings.changes(id).pipe(Stream.map((value) => structuredClone(value)))),
     },
     storage: {
       get: (key) => call(storage.get(id, key).pipe(Effect.map(Option.getOrUndefined))),

@@ -39,7 +39,10 @@ const setup = Effect.gen(function* () {
       rootDir: "/example",
       settingsSchema: {
         type: "object",
-        properties: { greeting: { type: "string", default: "hello" } },
+        properties: {
+          greeting: { type: "string", default: "hello" },
+          tags: { type: "array", items: { type: "string" } },
+        },
       },
     },
   );
@@ -58,8 +61,18 @@ it.layer(layer)("plugin core API", (it) => {
           code: "PluginSettingsValidationError",
         });
         await expect(api.settings.update({ greeting: NaN })).rejects.toThrow(TypeError);
-        assert.isUndefined(await api.settings.update({ greeting: "hey" }));
-        assert.deepStrictEqual(await next, { done: false, value: { greeting: "hey" } });
+        const tags = ["saved"];
+        assert.isUndefined(await api.settings.update({ greeting: "hey", tags }));
+        tags.push("unsaved");
+        const changed = await next;
+        assert.deepStrictEqual(changed, {
+          done: false,
+          value: { greeting: "hey", tags: ["saved"] },
+        });
+        if (!changed.done && Array.isArray(changed.value.tags)) changed.value.tags.push("unsaved");
+        const saved = await api.settings.get();
+        assert.deepStrictEqual(saved.tags, ["saved"]);
+        assert.notStrictEqual(saved.tags, (await api.settings.get()).tags);
         activation.controller.abort();
         assert.isTrue((await changes.next()).done);
       });
