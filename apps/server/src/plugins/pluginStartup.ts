@@ -54,16 +54,15 @@ export const makePluginStartup = Effect.fn("PluginStartup.make")(function* (
       ),
     );
   const unmark = (id: PluginId) =>
-    fs.remove(marker(id), { force: true }).pipe(
-      Effect.tap(() => Effect.sync(() => starting.delete(id))),
-      Effect.ignore,
-    );
+    fs
+      .remove(marker(id), { force: true })
+      .pipe(Effect.tap(() => Effect.sync(() => starting.delete(id))));
 
   const withStarting = <A, E, R>(id: PluginId, start: Effect.Effect<A, E, R>) =>
     Effect.acquireUseRelease(
       mark(id),
       () => start,
-      (marked) => (marked ? unmark(id) : Effect.void),
+      (marked) => (marked ? unmark(id).pipe(Effect.ignore) : Effect.void),
     );
 
   const recoverStarting = Effect.fn("PluginStartup.recoverStarting")(function* (

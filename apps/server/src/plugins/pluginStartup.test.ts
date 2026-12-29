@@ -236,6 +236,8 @@ it.layer(Layer.merge(NodeServices.layer, NodeCrypto.layerSecureRandom))("plugin 
         }),
       );
       yield* startup.withStarting(id, Effect.void);
+      yield* Effect.flip(startup.recoverStarting(new Set()));
+      assert.isFalse((yield* config.reread(false)).plugins?.[id]?.enabled);
       assert.deepStrictEqual(yield* fs.readDirectory(directory), [id]);
       startup.recordCrash(PluginId.make("other"), "failed");
       assert.deepStrictEqual(yield* fs.readDirectory(directory), []);
