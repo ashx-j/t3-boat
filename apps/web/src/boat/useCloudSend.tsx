@@ -36,11 +36,12 @@ import { stackedThreadToast, toastManager } from "../components/ui/toast";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { boatEnvironment } from "../state/boat";
 import { useEnvironmentLabel } from "../state/environments";
-import { cancelMove, isCancellingAtom } from "./cloudMove";
+import { cancelMove, isCancellingAtom, moveAgain } from "./cloudMove";
 import { sendProjectFiles } from "./localWork";
 import { serverEnvironment } from "../state/server";
 import { sentThreads } from "../state/threads";
 import { waitForAtomValue } from "../state/waitForAtomValue";
+import { buildThreadRouteParams } from "../threadRoutes";
 import type { ChatMessage } from "../types";
 import { isTakingBackAtom, takeBack } from "./takeBack";
 import { isCopyOnlyAtom, threadSends } from "./threadSends";
@@ -149,11 +150,14 @@ export function useSendProgress(entry: CloudThreadSend | null) {
           {m(msg("Use GitHub branch"))}
         </Button>
       ) : null}
-      {lostSnapshot(failure) ? null : (
-        <Button size="xs" variant="outline" disabled={isRetrying} onClick={() => void retry()}>
-          {m(msg("Try again"))}
-        </Button>
-      )}
+      <Button
+        size="xs"
+        variant="outline"
+        disabled={isRetrying}
+        onClick={() => void (lostSnapshot(failure) ? moveAgain(entry) : retry())}
+      >
+        {lostSnapshot(failure) ? m(msg("Move again")) : m(msg("Try again"))}
+      </Button>
     </>
   ) : null;
   const title = failure && threadSendFailureTitle(failure, m, isMove);
@@ -212,6 +216,27 @@ export function useCloudSend(threadRef: ScopedThreadRef) {
   );
   const progress = useSendProgress(entry);
   const isUnsent = standsIn && entry?.send.state.phase !== "sent";
+  const original = entry?.send.original;
+  const bannerItem =
+    progress && original
+      ? {
+          ...progress.item,
+          actions: (
+            <>
+              <Button
+                size="xs"
+                variant="ghost"
+                render={
+                  <Link to="/$environmentId/$threadId" params={buildThreadRouteParams(original)} />
+                }
+              >
+                {m(msg("Open original thread"))}
+              </Button>
+              {progress.item.actions}
+            </>
+          ),
+        }
+      : (progress?.item ?? null);
 
   const message: ChatMessage | null =
     start?.threadId === threadId
@@ -242,7 +267,7 @@ export function useCloudSend(threadRef: ScopedThreadRef) {
     isCopyOnly,
     /** The message, for a page that did not send it itself. */
     message,
-    bannerItem: isUnsent ? (progress?.item ?? null) : null,
+    bannerItem: isUnsent ? bannerItem : null,
     /** Null once the VM lists the thread. Until then a second message stays in the composer. */
     sendBlockReason:
       !standsIn || hasCopy ? null : (progress?.summary ?? m(msg("Connecting to Cloud"))),

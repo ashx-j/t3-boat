@@ -41,9 +41,8 @@ import { assetEnvironment } from "../state/assets";
 import { boatEnvironment } from "../state/boat";
 import { readProject } from "../state/entities";
 import { environmentPresentations } from "../state/presentation";
-import { waitForAtomValue } from "../state/waitForAtomValue";
 import { buildThreadRouteParams, isThreadRoutePathname } from "../threadRoutes";
-import { endVm } from "./draftVms";
+import { endVm, isUnlisted } from "./draftVms";
 import { isDeletedThread, leaveThread, listsSends, threadSends } from "./threadSends";
 
 const QUIET = { reportFailure: false, reportDefect: false };
@@ -304,14 +303,7 @@ async function finishTakeBack(entry: TakeBack, router: AppRouter) {
     if (!(await putInDraft(entry, result.value, router))) return;
     // The agent can be at work on a VM that may have the message.
     if (!entry.keepsVm && !result.value.mayHaveArrived) {
-      // While the message is listed, it counts as a use of the VM.
-      const isUnlisted = await waitForAtomValue({
-        registry: appAtomRegistry,
-        atom: threadSends.sendAtom(environmentId),
-        predicate: (next) => next?.send.threadId !== threadId,
-        timeoutMs: 5_000,
-      });
-      if (!isUnlisted && !isConnected(hostId)) return;
+      if (!(await isUnlisted(entry)) && !isConnected(hostId)) return;
       // Last, because this also removes the message and its attachments from the machine.
       endVm({ hostId, environmentId, threadId });
     }

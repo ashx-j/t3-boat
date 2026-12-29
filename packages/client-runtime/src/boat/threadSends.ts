@@ -692,7 +692,7 @@ export const threadSendFailureTitle = (
       ? resolve(msg("Thread not moved"))
       : resolve(msg("Message not sent"));
 
-/** Whether only a new move can help, because the project's machine lost the files of this one. */
+/** Whether only a new move can help, because the files of this one are not on its VM. */
 export const lostSnapshot = (failure: BoatThreadSendFailure) =>
   failure.reason === "refused" && failure.transferProblem === "snapshot-lost";
 
@@ -760,11 +760,7 @@ export function threadSendFailureText(
         case undefined:
           return failure.message;
         case "snapshot-lost":
-          return resolve(
-            msg(
-              "The files for this move are gone from the project machine. Cancel it and move again.",
-            ),
-          );
+          return resolve(msg("The files for this move did not reach Cloud."));
         case "disconnected":
           return resolve(msg("Reconnect the project machine."));
         case "permission":

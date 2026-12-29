@@ -37,6 +37,7 @@ import { environmentSession, sessionHasScope } from "../state/session";
 import { openThreadHandoffDialog, readCanMoveThreads } from "../state/threadHandoff";
 import { environmentThreadShells } from "../state/threads";
 import { waitForAtomValue } from "../state/waitForAtomValue";
+import { endVm, isUnlisted } from "./draftVms";
 import { sendProjectFiles } from "./localWork";
 import { cloudHostsAtom } from "./pickCloud";
 import { cloudOfHostAtom, isOnThreadVm, threadSends } from "./threadSends";
@@ -204,10 +205,10 @@ export const isCancellingAtom = Atom.family((environmentId: EnvironmentId | null
   Atom.make((get) => get(cancellingAtom).some((id) => id === environmentId)),
 );
 
-/** Leaves the original as it is, and does not bring back what Cloud already has. */
-export async function cancelMove({ hostId, send }: CloudThreadSend) {
+/** Leaves the original as it is. False if Cloud already has the thread, or without an answer. */
+export async function cancelMove({ hostId, send }: CloudThreadSend): Promise<boolean> {
   const { environmentId, threadId, original } = send;
-  if (!original || appAtomRegistry.get(cancellingAtom).includes(environmentId)) return;
+  if (!original || appAtomRegistry.get(cancellingAtom).includes(environmentId)) return false;
   const others = () => appAtomRegistry.get(cancellingAtom).filter((id) => id !== environmentId);
   appAtomRegistry.set(cancellingAtom, [...others(), environmentId]);
   const result = await run(boatEnvironment.discardMove, {
@@ -217,7 +218,12 @@ export async function cancelMove({ hostId, send }: CloudThreadSend) {
   appAtomRegistry.set(cancellingAtom, others());
   const m = await getMessages();
   if (result._tag === "Success") {
-    if (!result.value.mayHaveArrived) return;
+    if (!result.value.mayHaveArrived) {
+      const vm = { hostId, environmentId, threadId };
+      await isUnlisted(vm);
+      endVm(vm);
+      return true;
+    }
     setUncertain(original, true);
     toastManager.add(
       stackedThreadToast({
@@ -225,9 +231,9 @@ export async function cancelMove({ hostId, send }: CloudThreadSend) {
         title: m(msg("The thread may still start in Cloud")),
       }),
     );
-    return;
+    return true;
   }
-  if (isAtomCommandInterrupted(result)) return;
+  if (isAtomCommandInterrupted(result)) return false;
   const error = squashAtomCommandFailure(result);
   const hasArrived = isSendError(error) && error.failure.reason === "sent";
   toastManager.add(
@@ -241,6 +247,13 @@ export async function cancelMove({ hostId, send }: CloudThreadSend) {
           },
     ),
   );
+  return false;
+}
+
+/** Asks again what to take along, because the snapshot of this move is lost. */
+export async function moveAgain(entry: CloudThreadSend) {
+  const { original } = entry.send;
+  if (original && (await cancelMove(entry))) openThreadHandoffDialog(original);
 }
 
 /** Settles the originals of delivered moves, unless they went on. */
@@ -263,14 +276,18 @@ export function remindWhenReady(thread: EnvironmentThreadShell) {
     stopWaiting?.();
     stopWaiting = null;
     void getMessages().then((m) => {
-      toastManager.add(
+      const toastId = toastManager.add(
         stackedThreadToast({
           type: "success",
+          timeout: 0,
           title: m(msg("Cloud is ready")),
           description: thread.title,
           actionProps: {
             children: m(msg("Move thread")),
-            onClick: () => openThreadHandoffDialog(scopeThreadRef(environmentId, thread.id)),
+            onClick: () => {
+              toastManager.close(toastId);
+              openThreadHandoffDialog(scopeThreadRef(environmentId, thread.id));
+            },
           },
         }),
       );

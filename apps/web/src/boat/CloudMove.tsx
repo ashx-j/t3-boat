@@ -118,13 +118,10 @@ export function useCloudMove(threadRef: ScopedThreadRef) {
   );
   const setup = useHostSetup(host, step);
   const { branch, commits, work } = useThreadWork(thread, project);
-  const driver = useAtomValue(
-    environmentPresentations.providersByEnvironmentAtom,
-    (providers) =>
-      providers
-        .get(environmentId)
-        ?.find(({ instanceId }) => instanceId === thread?.modelSelection.instanceId)?.driver ??
-      null,
+  const agent = useAtomValue(environmentPresentations.providersByEnvironmentAtom, (providers) =>
+    providers
+      .get(environmentId)
+      ?.find(({ instanceId }) => instanceId === thread?.modelSelection.instanceId),
   );
   const [takesChanges, setTakesChanges] = useState(true);
   const [picked, setPicked] = useState<ModelSelection | null>(null);
@@ -133,7 +130,9 @@ export function useCloudMove(threadRef: ScopedThreadRef) {
 
   const isOnGitHub = describeCloudProject(project).source === "github";
   const isIdle = threadCanMoveNow(thread);
-  const own = host && cloudMoveModel(host.agents, thread.modelSelection, driver);
+  const own = host && cloudMoveModel(host.agents, thread.modelSelection, agent?.driver ?? null);
+  const { model } = thread.modelSelection;
+  const modelName = agent?.models.find(({ slug }) => slug === model)?.name ?? model;
   const selection = own ?? picked ?? host?.model ?? null;
   const staysHere = work !== null && keepsChangesHere(work);
   const includeUncommitted = takesChanges && !staysHere;
@@ -178,8 +177,9 @@ export function useCloudMove(threadRef: ScopedThreadRef) {
       ) : null}
       {own === null && host && selection ? (
         <Section title={gt`Model`}>
-          <p>{gt`${{ model: thread.modelSelection.model }} is not available in Cloud`}</p>
+          <p>{gt`${{ model: modelName }} is not available in Cloud`}</p>
           <ProviderModelPicker
+            triggerClassName="self-start border-input bg-background text-foreground dark:bg-input/32"
             environmentId={host.environmentId}
             activeInstanceId={selection.instanceId}
             model={selection.model}
@@ -283,8 +283,9 @@ export function useCloudMoveBanner(threadRef: ScopedThreadRef): ComposerBannerSt
     id: "cloud-move",
     variant: "info",
     icon: <CloudIcon />,
-    title: gt`This thread continues in Cloud`,
-    description: wentOn ? gt`It also went on here, so both threads stay open.` : undefined,
+    title: wentOn
+      ? gt`This thread continues here and in Cloud`
+      : gt`This thread continues in Cloud`,
     actions: open,
   };
 }

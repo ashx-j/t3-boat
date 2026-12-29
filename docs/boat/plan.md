@@ -384,13 +384,13 @@ a started thread" and "Results". It comes in 3 parts, and each one is useful wit
         Another try leaves one thread and one copy of the message. A refusal that T3 recorded still
         leaves the move undelivered.
 
-- [ ] **6.13 Moving a thread in the app, for GitHub projects.** The move menu offers Cloud with no linked
+- [x] **6.13 Moving a thread in the app, for GitHub projects.** The move menu offers Cloud with no linked
       machines and without permission to use them. The app links the 2 threads.
-  - [ ] A move takes one snapshot of the conversation and files, also across retries. Keep at most
+  - [x] A move takes one snapshot of the conversation and files, also across retries. Keep at most
         2,000 messages and 4 MiB in all. Cut each message at 200,000 characters.
-  - [ ] After delivery, also after a reload, compare the original's last position with the snapshot
+  - [x] After delivery, also after a reload, compare the original's last position with the snapshot
         right before `thread.settle`. If it went on, leave both threads open and say so.
-  - [ ] Start a turn or queue a user message on another device after the last look. Settlement fails
+  - [x] Start a turn or queue a user message on another device after the last look. Settlement fails
         without interrupting the turn or cancelling that message. A new message reopens a settled original.
 
 - [ ] **6.14 Moving a "No project" thread.** Its folder is a plain folder with files in it. The VM accepts
