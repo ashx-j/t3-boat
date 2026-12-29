@@ -17,9 +17,11 @@ export const failure = (transferProblem: string, bytes?: number, maxBytes?: numb
       reason: "refused",
       transferProblem,
       message:
-        bytes !== undefined && maxBytes !== undefined
-          ? `The files need ${bytes} bytes. The cloud VM can take ${maxBytes} bytes.`
-          : "The files did not arrive on the cloud VM.",
+        transferProblem === "snapshot-lost"
+          ? "The original file snapshot is gone. Take this move back and start a new one."
+          : bytes !== undefined && maxBytes !== undefined
+            ? `The files need ${bytes} bytes. The cloud VM can take ${maxBytes} bytes.`
+            : "The files did not arrive on the cloud VM.",
       ...(bytes !== undefined && { bytes }),
       ...(maxBytes !== undefined && { maxBytes }),
     },
@@ -153,6 +155,7 @@ export const receive = Effect.fn("ThreadTransfer.receive")(function* (input: {
   readonly ticket: Ticket;
   readonly hash: string;
   readonly previous?: string;
+  readonly fixed?: boolean;
   readonly pinnedHead?: string | undefined;
   readonly lastActivity?: number;
   readonly bytes: number;
@@ -198,6 +201,7 @@ export const receive = Effect.fn("ThreadTransfer.receive")(function* (input: {
       return { ...status.arrived, tryId, bytes: status.bytes };
     }
     if (previous) {
+      if (input.fixed) return yield* failure("snapshot-lost");
       previous = undefined;
       continue;
     }

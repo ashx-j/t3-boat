@@ -2,6 +2,7 @@
 import * as NodeFSP from "node:fs/promises";
 import type { ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { BoatLocalWork, BoatReadLocalWorkInput } from "@t3tools/contracts/boat/localWork";
+import type { BoatConversation } from "@t3tools/contracts/boat/threadMove";
 import { BoatThreadSendError } from "@t3tools/contracts/boat/threadSend";
 import { PROVIDER_SEND_TURN_MAX_FILE_BYTES } from "@t3tools/contracts/chatAttachment";
 import type { RepositoryIdentity } from "@t3tools/contracts/environment";
@@ -13,6 +14,8 @@ import * as Path from "effect/Path";
 import type * as Scope from "effect/Scope";
 
 import * as ServerConfig from "../config.ts";
+import { ServerEnvironment } from "../environment/ServerEnvironment.ts";
+import { ThreadManagementService } from "../orchestration-v2/ThreadManagementService.ts";
 import * as ProjectEnrichmentService from "../project/ProjectEnrichmentService.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import { gitHubRepository, quote } from "./BoatThreadVms.ts";
@@ -47,7 +50,10 @@ export class LocalWork extends Context.Service<
       input: BoatReadLocalWorkInput,
     ) => Effect.Effect<BoatLocalWork, BoatThreadSendError>;
     readonly pack: (
-      input: BoatReadLocalWorkInput & { readonly includeUncommitted: boolean },
+      input: BoatReadLocalWorkInput & {
+        readonly includeUncommitted: boolean;
+        readonly original?: BoatConversation["source"];
+      },
     ) => Effect.Effect<PackedLocalWork, BoatThreadSendError, Scope.Scope>;
   }
 >()("t3/boat/LocalWork") {}
@@ -200,6 +206,8 @@ export const cloneRemotes = ({ locator, origin }: RepositoryIdentity) => [
 const make = Effect.gen(function* () {
   const { execute, find, makeStore, read, ...work } = yield* CheckoutWork.make;
   const projects = yield* ProjectService.ProjectService;
+  const threads = yield* ThreadManagementService;
+  const environment = yield* ServerEnvironment;
   const enrichment = yield* ProjectEnrichmentService.ProjectEnrichmentService;
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -281,8 +289,23 @@ const make = Effect.gen(function* () {
   const inspect = Effect.fn("BoatLocalWork.inspect")(function* ({
     projectId,
     baseRef,
-  }: BoatReadLocalWorkInput) {
-    const { cwd, remotes } = yield* readProject(projectId);
+    original,
+  }: BoatReadLocalWorkInput & { readonly original?: BoatConversation["source"] }) {
+    const { cwd: root, remotes } = yield* readProject(projectId);
+    let cwd = root;
+    if (original) {
+      if (original.environmentId !== (yield* environment.getEnvironmentId)) {
+        return yield* failed({ reason: "invalid-workspace" });
+      }
+      const thread = yield* threads
+        .getThreadShell(original.threadId)
+        .pipe(Effect.mapError(() => failed({ reason: "invalid-workspace" })));
+      if (!thread || thread.projectId !== projectId || thread.deletedAt !== null) {
+        return yield* failed({ reason: "invalid-workspace" });
+      }
+      cwd = thread.worktreePath ?? root;
+      baseRef = null;
+    }
     const folder = yield* makeFolder;
     const base = yield* findBase(cwd, baseRef);
     if (base === null) {
@@ -419,6 +442,7 @@ const make = Effect.gen(function* () {
   const packFound = Effect.fn("BoatLocalWork.packFound")(function* (
     found: Effect.Success<ReturnType<typeof inspect>>,
     includeUncommitted: boolean,
+    pinStart = false,
   ) {
     const { base, branch, folder, status } = found;
     const bundlePath = path.join(folder, "bundle");
@@ -478,7 +502,7 @@ const make = Effect.gen(function* () {
       sent: describe(found, { hasUncommitted, lfsPaths }),
       branch,
       start:
-        hasObjects || !isOnGitHub
+        pinStart || hasObjects || !isOnGitHub
           ? {
               commit: base.commit,
               parents: commits.parents,
@@ -493,7 +517,7 @@ const make = Effect.gen(function* () {
 
   const pack: LocalWork["Service"]["pack"] = Effect.fn("BoatLocalWork.pack")(function* (input) {
     const found = yield* inspect(input).pipe(asSendError);
-    return yield* packFound(found, input.includeUncommitted).pipe(
+    return yield* packFound(found, input.includeUncommitted, !!input.original).pipe(
       asSendError,
       namesGitHubBranch(found.githubBranch),
     );

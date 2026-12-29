@@ -117,6 +117,11 @@ export function createBoatEnvironmentAtoms<R, E>(
       tag: BOAT_WS_METHODS.retrySend,
       execute: (input) => sendRequest(requestGuarded(BOAT_WS_METHODS.retrySend, input)),
     }),
+    discardMove: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:boat:discard-move",
+      tag: BOAT_WS_METHODS.discardMove,
+      execute: (input) => sendRequest(requestGuarded(BOAT_WS_METHODS.discardMove, input)),
+    }),
     discardSend: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:boat:discard-send",
       tag: BOAT_WS_METHODS.discardSend,

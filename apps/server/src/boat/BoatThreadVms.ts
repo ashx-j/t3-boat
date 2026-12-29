@@ -117,6 +117,7 @@ export const quote = (value: string) => `'${value.replaceAll("'", `'\\''`)}'`;
 
 /** A short sign-in of this server on a VM, as an ordinary client. */
 export interface BoatVmSession {
+  readonly sessionId: string;
   readonly sandboxId: string;
   readonly address: string;
   readonly token: Redacted.Redacted;

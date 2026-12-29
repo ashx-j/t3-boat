@@ -1,4 +1,5 @@
 import type { ThreadId } from "@t3tools/contracts/baseSchemas";
+import { threadMoveMessageId } from "@t3tools/contracts/orchestratorMcp";
 import type { BoatThreadPresence } from "@t3tools/contracts/boat/threadDelete";
 import {
   isListedThreadLineage,
@@ -24,10 +25,19 @@ export const readThreadPresence = Effect.fn("ThreadVmThreads.readThreadPresence"
     getThreadRecords,
   }: Pick<ThreadManagement.ThreadManagementService["Service"], "getThreadRecords">,
   threadId: ThreadId,
+  checkMove = false,
 ) {
-  return yield* getThreadRecords(threadId, []).pipe(
-    Effect.map(({ thread }): BoatThreadPresence => ({
+  const messageId = checkMove ? threadMoveMessageId(threadId) : undefined;
+  return yield* getThreadRecords(
+    threadId,
+    messageId ? ["messages"] : [],
+    messageId ? { messageIds: [messageId] } : undefined,
+  ).pipe(
+    Effect.map(({ thread, messages }): BoatThreadPresence => ({
       state: thread.deletedAt === null ? "here" : "deleted",
+      ...(messageId && {
+        continuation: messages?.find((message) => message.id === messageId)?.id ?? null,
+      }),
     })),
     Effect.catchTags({
       OrchestratorProjectionError: (error) =>

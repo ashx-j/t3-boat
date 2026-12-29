@@ -695,13 +695,13 @@ Proposed:
 - The ids of the thread, the command and the message are fixed when the send is accepted. A new thread
   carries its first message from its creation, so a VM that has the new thread has the message. For a
   [move](#moving-a-started-thread) the message comes later. Every delivery checks first for what the VM
-  already has, also when the machine died right after the launch left. A launch that the VM refused
-  gets a new command id, because the VM repeats its refusal for the old one.
+  already has, also when the machine died right after the launch left. A refused first message
+  gets a new command id. A move keeps the command id and the refusal.
 - The same send again joins the first. Another message for the same thread or the same VM is
   refused. A delivered send leaves its manifest without the message for 30 days, so a client that
   repeats a call late does not start a second VM.
-- Sends with a transfer use a newer manifest version so an older starter cannot deliver them without
-  the files. Other sends keep the original version.
+- A first message uses manifest version 1, or 2 with a transfer. A move uses version 3 even without
+  files, so an older starter cannot deliver it without the conversation.
 - The manifest records that the launch is about to leave. From then on the machine only wakes that VM
   and never starts another, and "Try again" cannot move the send to a new one. Before that it can,
   for a VM that is broken or deleted.
@@ -711,7 +711,9 @@ Proposed:
 - A send that waits for files from another machine is in a state of its own, and the VM says how much has
   arrived. A lost reply from Boat leaves the push running. The send fails after 10 minutes without
   progress and keeps the message. Before launch, "Try again" checks for the pinned commit on the VM.
-  If the files are gone, a new thread needs another snapshot from that machine. A move keeps its first one.
+  Before the first transfer ticket is available, a move can try again on the same VM or another.
+  Once the starter issues a ticket, a move stays on that VM. If its files are gone, it reports
+  `snapshot-lost` so the user can take it back. A new thread can take a fresh snapshot.
 - A VM that sleeps cannot take a push, and Boat does not wake it for one. So the user's machine wakes it
   before it registers the token.
 - A delivery does not repair a VM that Boat reports as broken when the VM may have the thread. A repair
@@ -851,31 +853,42 @@ Proposed:
 
 Decided:
 
-- The original stays usable until the cloud thread has everything.
-
-Proposed:
-
-- A move is a send with the conversation in place of a message. Only an idle thread moves. The app
-  takes one snapshot of the conversation and files. It sends the conversation to the starter and the
-  files go as for a new thread. Taking a move back only ends it, because the original is still there.
-- On the VM a call in `apps/server/src/boat/` lets only the starter's delivery session import the
-  conversation into the prepared checkout through `ThreadImportService` directly. `t3_thread_import`
-  takes only linked machines and refuses a prepared checkout for "No project".
+- The original stays usable until the cloud thread has everything. Only an idle thread moves.
+- A starter with `boatThreadMoves` accepts a `conversation` in place of `launch` in `boat.sendThread`.
+  It saves the snapshot before answering. For local work the starter looks up the original thread's
+  checkout, including a detached one. On another machine the transfer runs in the thread's folder.
+- `boat.discardMove` leaves the original alone. If delivery lost its reply, the starter asks the VM for
+  the continuation id. A confirmed move returns the error `sent` and keeps its link. After launch,
+  any other result says `mayHaveArrived` because the VM may still be starting the continuation.
+- On the VM `boat.importThread` requires `orchestration:operate` and the session id that the starter
+  wrote through Boat for this delivery. It prepares the checkout in the workspace callback of
+  `ThreadImportService`. An occupied branch stays with its checkout and the move lands detached.
+  A free branch can advance to the starting commit. A divergent one stays put and the move gets a
+  new branch. `t3_thread_import` takes only linked machines and refuses a prepared checkout for "No project".
+- The VM marks the checkout before Git creates it and clears the marker once the thread exists.
+  Another try can rebuild only a checkout still marked for that unfinished import. The VM uses the
+  project's submodule settings and leaves setup pending in the requested folder of the restored checkout.
 - The import writes the thread first and can report success even when the message that continues it
   failed. The move counts as delivered only when the VM confirms that message by its fixed id.
 - The id of the cloud thread comes from the original and the move. A repeat finds that thread, keeps
   the first snapshot and tries the same command again without a second copy. If T3 recorded a refusal,
   it repeats the refusal and the original stays open.
+- The starter publishes the original environment, thread, move id and last position with the send.
+  After delivery, `moves` in `boat.subscribe` keeps that link until the cloud thread is deleted, even
+  when the send is too old to list.
+- The app keeps the newest 2,000 messages within 4 MiB, cutting each at 200,000 characters. The
+  starter checks these limits. A notice in the cloud thread says that attachments, tool outputs and
+  subagent reports stayed behind. The continuation tells the agent that it is now on a cloud VM.
+
+Proposed:
+
 - After delivery the app looks at the original's last position again, right before settling it, also
   after a reload. If the original went on since the snapshot, both threads stay open and the app says so.
 - Otherwise the app settles the original. `thread.settle` refuses to settle a thread if a turn is
   running or a message from the user is in the queue. It can cancel messages that T3 queued by itself.
 - A new message brings the original back by itself. It is the way back when the VM is gone, so the
   question before a delete names it.
-- The starter remembers which cloud thread continues which original. The app links the 2 on every device
-  that is connected to that machine.
-- T3 takes at most 2,000 messages and 4 MiB in all, cutting each message at 200,000 characters.
-  Attachments, the output of tools and the reports of subagents stay behind. The cloud thread says so.
+- The app links the 2 threads on every device connected to the starter.
 - An agent asks for a move with `t3_thread_handoff`. The user can pick Cloud on the card also on an
   official server. The app waits for the agent's turn to end and takes its text for the remaining work along.
 - Right before it starts the move, the app checks that the request is still open. If the app closes

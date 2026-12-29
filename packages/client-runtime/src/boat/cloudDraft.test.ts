@@ -9,6 +9,7 @@ import type { BoatLocalWork } from "@t3tools/contracts/boat/localWork";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { v2Project } from "../state/orchestrationV2TestFixtures.ts";
 import { describe, expect, it } from "vite-plus/test";
+import { cloudConversationMessages } from "./threadMove.ts";
 
 import {
   askedLocalWork,
@@ -208,4 +209,17 @@ describe("the local work of a cloud draft", () => {
     });
     expect(send({ cloud: withLocalWork(none, "all") })).toEqual(all);
   });
+});
+
+it("keeps the newest conversation within the import limits, counting escaped UTF-8 bytes", () => {
+  const message = { role: "user" as const, text: "old", createdAt: "2026-01-01T00:00:00Z" };
+  const last = { ...message, text: "latest" };
+  const small = cloudConversationMessages([...Array.from({ length: 2000 }, () => message), last]);
+  expect(small).toHaveLength(2000);
+  expect(small.at(-1)).toEqual(last);
+  const large = { ...message, text: '界"'.repeat(100_001) };
+  const recent = cloudConversationMessages([...Array.from({ length: 10 }, () => large), last]);
+  expect(recent).toHaveLength(9);
+  expect(recent[0]?.text).toHaveLength(200_000);
+  expect(recent.at(-1)).toEqual(last);
 });

@@ -1,4 +1,5 @@
 import { AttachmentCreateUploadUrlInput } from "@t3tools/contracts/assets";
+import { BoatConversation } from "@t3tools/contracts/boat/threadMove";
 import { BoatLocalWorkInput } from "@t3tools/contracts/boat/localWork";
 import {
   BoatKeptLaunch,
@@ -25,8 +26,8 @@ export const UNFINISHED_PREFIX = "new-";
  * attachment `n`, and `attachments/local-work.bundle` the local work if `start` has a bundle.
  */
 export const ThreadSendRecord = Schema.Struct({
-  // Older starters must leave a transfer alone instead of launching without its files.
-  version: Schema.Literals([1, 2]),
+  // Older starters cannot deliver a transfer or a move as a plain first message.
+  version: Schema.Literals([1, 2, 3]),
   ...ListedFields,
   /** A hash of the first call, which tells a repeated one from another message. */
   fingerprint: Schema.String,
@@ -51,6 +52,7 @@ export const ThreadSendRecord = Schema.Struct({
   payload: Schema.NullOr(
     Schema.Struct({
       launch: BoatKeptLaunch,
+      conversation: Schema.optionalKey(BoatConversation),
       project: BoatStartThreadVmInput.fields.project,
       /** The kind of agent behind the launch's model on this server, or null when it is unknown. */
       driver: Schema.NullOr(Schema.String),
@@ -59,6 +61,7 @@ export const ThreadSendRecord = Schema.Struct({
       transfer: Schema.optionalKey(
         Schema.Struct({
           token: Schema.String,
+          issued: Schema.optionalKey(Schema.Boolean),
           lastActivity: Schema.optionalKey(Schema.Number),
           local: Schema.optionalKey(Schema.Struct({ bytes: Schema.Number, head: Schema.String })),
           previous: Schema.optionalKey(Schema.String.check(Schema.isPattern(TransferIdPattern))),
@@ -82,12 +85,18 @@ export const ThreadSendRecord = Schema.Struct({
       ),
     }),
   ),
-});
+}).check(
+  Schema.makeFilter(({ version, original, payload }) => {
+    const move = version === 3;
+    return move === !!original && (payload === null || move === !!payload.conversation);
+  }),
+);
 export type ThreadSendRecord = typeof ThreadSendRecord.Type;
 
 const RecordJson = Schema.fromJsonString(ThreadSendRecord);
 export const decodeThreadSendRecord = Schema.decodeUnknownEffect(RecordJson);
 export const encodeThreadSendRecord = Schema.encodeEffect(RecordJson);
+export const encodeConversation = Schema.encodeEffect(Schema.fromJsonString(BoatConversation));
 export const encodeProject = Schema.encodeEffect(Schema.fromJsonString(BoatThreadProject));
 export const encodeKeptLaunch = Schema.encodeEffect(Schema.fromJsonString(BoatKeptLaunch));
 
