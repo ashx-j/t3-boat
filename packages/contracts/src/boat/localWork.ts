@@ -73,5 +73,7 @@ export const BoatLocalWorkInput = Schema.Struct({
    * that the message takes that part along once the merge is done.
    */
   wantsUncommitted: Schema.optionalKey(Schema.Boolean),
+  /** GitHub has no such branch, so a failed transfer cannot go on from there. */
+  notOnGitHub: Schema.optionalKey(Schema.Boolean),
 });
 export type BoatLocalWorkInput = typeof BoatLocalWorkInput.Type;

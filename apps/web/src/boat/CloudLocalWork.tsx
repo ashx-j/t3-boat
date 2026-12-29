@@ -6,13 +6,11 @@ import {
 } from "@t3tools/client-runtime/boat/cloud-draft";
 import {
   countTaken,
+  goesAlong,
   hasLocalWork,
   keepsChangesHere,
   localWorkCount,
   localWorkText,
-  projectLocalWork,
-  projectBase,
-  githubRemote,
   type ProjectWork,
   takesLikelySecret,
   takesUncommitted,
@@ -45,8 +43,9 @@ import { useEnvironmentQuery, useEnvironmentQueryRefresh } from "../state/query"
 import { serverEnvironment } from "../state/server";
 import { useEnvironmentScopeDenied } from "../state/session";
 import { vcsEnvironment } from "../state/vcs";
-import { localWorkQuery, projectStatus } from "./localWork";
+import { localWorkQuery } from "./localWork";
 import { chooseLocalWork } from "./localWorkChoice";
+import { useProjectWork } from "./useProjectWork";
 
 const MAX_NAMES = 5;
 /** The user often goes back and forth between 2 windows, and a read can take seconds. */
@@ -271,7 +270,7 @@ function DraftLocalWork({
   const m = useMessages();
   const { commits, githubBranch } = work;
   const staysHere = keepsChangesHere(work);
-  const goesAlong = takesUncommitted(work, choice);
+  const takesChanges = takesUncommitted(work, choice);
   return (
     <div className="flex flex-col gap-4 text-sm">
       {hasLocalWork(work) ? (
@@ -306,7 +305,7 @@ function DraftLocalWork({
                 <ChangesTitle work={work} />
                 <Switch
                   size="sm"
-                  checked={goesAlong}
+                  checked={takesChanges}
                   disabled={staysHere}
                   onCheckedChange={(checked) => onChoice(checked ? "all" : "commits")}
                 />
@@ -321,7 +320,7 @@ function DraftLocalWork({
                         ),
                       )}
                 </p>
-              ) : goesAlong ? (
+              ) : takesChanges ? (
                 <ChangedFiles work={work} />
               ) : (
                 <p className="text-muted-foreground text-xs">{m(msg("Stays on your machine."))}</p>
@@ -395,28 +394,12 @@ function LocalWorkControl({
   const isDenied = useEnvironmentScopeDenied(hostId, AuthFilesystemReadScope);
   const machine = useEnvironmentLabel(hostId) ?? "";
   const remote = cloud.starterId !== hostId;
-  const project = useProject(cloud.source);
-  const cwd = project?.workspaceRoot;
-  const remoteName = githubRemote(project?.repositoryIdentity);
-  const branch = projectBase(baseRef, remoteName);
-  const refs = useEnvironmentQuery(
-    remote && isConnected && cwd && !isDenied
-      ? vcsEnvironment.listRefs({
-          environmentId: hostId,
-          input: { cwd, includeMatchingRemoteRefs: true, ...(branch && { query: branch }) },
-        })
-      : null,
-  );
+  const { status, cwd, branch, remoteName, ...onMachine } = useProjectWork(cloud, baseRef);
   const query = !remote && isServed && !isDenied ? localWorkQuery(cloud, baseRef) : null;
   const local = useEnvironmentQuery(query);
-  const status = useEnvironmentQuery(
-    remote && isConnected && cwd && !isDenied ? projectStatus(hostId, cwd) : null,
-  );
-  const work: ProjectWork | null = remote
-    ? projectLocalWork(status.data, baseRef, cwd ?? "", refs.data, remoteName)
-    : local.data;
+  const work: ProjectWork | null = remote ? onMachine.work : local.data;
   const { dataUpdatedAt, error } = remote ? status : local;
-  const elsewhere = useChangesElsewhere(cloud.source, !remote && isServed ? baseRef : null);
+  const elsewhere = useChangesElsewhere(cloud.source, remote ? branch : isServed ? baseRef : null);
   const { isPending, refresh } = useEnvironmentQueryRefresh(query);
   const readAgain = useEffectEvent(() => {
     if (query !== null && !isPending()) refresh();
@@ -435,14 +418,14 @@ function LocalWorkControl({
   const headSha = status.data === null ? null : status.data.headSha;
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- counting unpushed commits can wait for a fetch on the project's machine, which has to be over before the send
   useEffect(() => {
-    if (!remote || !isConnected || !cwd || isDenied || headSha === null) return;
+    if (!cwd || headSha === null) return;
     void runAtomCommand(
       appAtomRegistry,
       boatEnvironment.prepareProjectWork,
       { source: hostId, cwd, base: baseRef, remote: remoteName },
       { reportFailure: false, reportDefect: false },
     );
-  }, [remote, isConnected, cwd, isDenied, hostId, baseRef, remoteName, headSha]);
+  }, [cwd, hostId, baseRef, remoteName, headSha]);
 
   const failure = !isConnected
     ? remote
@@ -480,8 +463,8 @@ function LocalWorkControl({
         mayTakeSecret: takesLikelySecret(found, choice),
       };
     }
-    if (remote && !hasLocalWork(found)) {
-      return found.githubBranch
+    if (remote && !elsewhere && !hasLocalWork(found)) {
+      return !goesAlong(found, choice) && found.githubBranch
         ? {
             Icon: CloudOffIcon,
             count: "0",
@@ -572,13 +555,20 @@ function LocalWorkControl({
             )}
           </div>
         ) : remote && !hasLocalWork(found) && !found.leftBehind.ignoredFiles ? (
-          <p className="text-sm">
-            {found.detachedHead
-              ? label
-              : found.githubBranch
-                ? m(msg("The thread starts from what GitHub has of this branch."))
-                : m(msg("Unpushed commits go along."))}
-          </p>
+          <div className="flex flex-col gap-4 text-sm">
+            <p>
+              {found.detachedHead
+                ? label
+                : !goesAlong(found, choice) && found.githubBranch
+                  ? m(msg("The thread starts from what GitHub has of this branch."))
+                  : m(msg("Unpushed commits go along."))}
+            </p>
+            <LeftBehind
+              work={found}
+              elsewhere={elsewhere}
+              title={m(msg("Stays on your machine"))}
+            />
+          </div>
         ) : (
           <DraftLocalWork
             choice={choice}

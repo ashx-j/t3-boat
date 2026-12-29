@@ -100,6 +100,8 @@ export const BoatThreadSend = Schema.Struct({
       tryId: Schema.String,
       from: Schema.optionalKey(EnvironmentId),
       started: Schema.optionalKey(Schema.Boolean),
+      /** Whether a failed one can start from GitHub's branch instead. */
+      canUseGitHub: Schema.optionalKey(Schema.Boolean),
       phase: Schema.Literals(["waiting", "receiving", "arrived"]),
       bytes: NonNegativeInt,
     }),

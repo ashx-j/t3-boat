@@ -92,8 +92,8 @@ export function useCloudSend(threadRef: ScopedThreadRef) {
   const machine = useEnvironmentLabel(source ?? null) ?? entry?.send.projectTitle ?? "";
   const transferring = source && transfer?.phase !== "arrived";
   const canUseGitHub =
-    transferring ||
-    (source && failure?.reason === "refused" && failure.transferProblem !== undefined);
+    transfer?.canUseGitHub &&
+    (transferring || (failure?.reason === "refused" && failure.transferProblem !== undefined));
   const isUnsent = standsIn && state?.phase !== "sent";
 
   const showError = (title: string, result: AtomCommandResult<unknown, unknown>) => {

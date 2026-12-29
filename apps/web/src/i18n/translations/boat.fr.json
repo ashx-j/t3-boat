@@ -229,6 +229,7 @@
   "e67a00d535f6dbbb": ["Configuration de Cloud en cours. ", ["step"]],
   "cbfa19e3ff2869d0": "Choisissez Claude Code ou Codex pour Cloud.",
   "4dd0ee6dfdf759be": "Changer de modèle",
+  "c142a733e4a97c7e": ["Cloud envoie les commits non poussés depuis ", ["machine"], ". Les modifications sur d’autres branches y restent."],
   "dda791cc616e2b9c": ["Cloud envoie le travail local depuis ", ["machine"], ". Les fichiers ignorés et les modifications des fichiers .env y restent."],
   "b1852c8c023388a5": "Aucune de vos machines connectées n’a ce projet",
   "dd156571ace669f4": "La machine Cloud a perdu ce fil",

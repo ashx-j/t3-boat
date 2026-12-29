@@ -229,6 +229,7 @@
   "e67a00d535f6dbbb": ["Configurando o Cloud. ", ["step"]],
   "cbfa19e3ff2869d0": "Escolha Claude Code ou Codex para o Cloud.",
   "4dd0ee6dfdf759be": "Trocar de modelo",
+  "c142a733e4a97c7e": ["O Cloud envia os commits não enviados de ", ["machine"], ". As alterações em outras branches ficam lá."],
   "dda791cc616e2b9c": ["O Cloud envia o trabalho local de ", ["machine"], ". Os arquivos ignorados e as alterações nos arquivos .env ficam lá."],
   "b1852c8c023388a5": "Nenhuma das suas máquinas conectadas tem este projeto",
   "dd156571ace669f4": "A máquina do Cloud perdeu esta thread",

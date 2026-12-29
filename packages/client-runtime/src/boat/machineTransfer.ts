@@ -105,15 +105,17 @@ const readProjectWork = Effect.fn("Boat.readProjectWork")(function* (input: {
   const commit = commitOf(local);
   if (!commit) return null;
   const checkout = `${source} ${cwd}`;
-  const of = `${commit} ${upstream}`;
+  // A fetch can move the upstream under the same commit.
+  const countedFor = ({ refsDigest = "" }: { readonly refsDigest?: string | undefined }) =>
+    `${commit} ${refsDigest} ${upstream}`;
   const known = counts.get(checkout);
-  if (known?.of === of)
+  if (known?.of === countedFor(local))
     return projectLocalWork({ ...local, ...known.count }, base, cwd, refs, remote);
   // Only this one counts again. The live and the quick status can have the count of an older commit.
   const full = yield* runEnvironmentRpcCommand(source, WS_METHODS.vcsRefreshStatus, { cwd });
   if ("omitted" in full || commitOf(full) !== commit) return null;
   const count = { hasUpstream: full.hasUpstream, aheadCount: full.aheadCount };
-  counts.set(checkout, { of, count });
+  counts.set(checkout, { of: countedFor(full), count });
   return projectLocalWork({ ...local, ...count }, base, cwd, refs, remote);
 });
 

@@ -17,7 +17,7 @@ import { PrimaryConnectionTarget } from "../connection/model.ts";
 import * as EnvironmentRegistry from "../connection/registry.ts";
 import * as EnvironmentSupervisor from "../connection/supervisor.ts";
 import * as EnvironmentSessions from "../state/environmentSessions.ts";
-import { projectLocalWork, takesLikelySecret } from "./localWork.ts";
+import { goesAlong, projectLocalWork, takesLikelySecret } from "./localWork.ts";
 import { prepareProjectWork, refreshProjectWork } from "./machineTransfer.ts";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { v2Project } from "../state/orchestrationV2TestFixtures.ts";
@@ -236,6 +236,22 @@ describe("the local work of a cloud draft", () => {
       commits: 0,
       changedFiles: 0,
     });
+    const idle = {
+      ...refs,
+      refs: [
+        { ...main, current: false },
+        { ...main, name: "origin/main", isRemote: true, current: false },
+      ],
+    };
+    const elsewhere = projectLocalWork(
+      { ...status, refName: "feature" },
+      "origin/main",
+      "/app",
+      idle,
+      "origin",
+    );
+    expect(elsewhere).toMatchObject({ onlyCommits: true, githubBranch: "main", changedFiles: 0 });
+    expect(goesAlong(elsewhere, "all")).toBe(true);
     const detached = projectLocalWork(
       {
         ...status,
@@ -253,6 +269,7 @@ describe("the local work of a cloud draft", () => {
     );
     expect(detached).toMatchObject({
       detachedHead: "abc1234",
+      notOnGitHub: true,
       githubBranch: null,
       changedPaths: ["credentials.json"],
     });
@@ -266,12 +283,14 @@ describe("the local work of a cloud draft", () => {
         const source = EnvironmentId.make(`told-by-${told}`);
         const input = { source, cwd: "/app", base: "main", remote: "origin" };
         let at = "a";
+        let fetched = "1";
         let files: string[] = [];
         let count: Effect.Effect<number> = Effect.succeed(0);
         const status = (aheadCount: number) => ({
           isRepo: true,
           refName: "main",
-          ...(told && { [told]: at }),
+          refsDigest: told ? at + fetched : undefined,
+          headSha: told === "headSha" ? at : undefined,
           hasUpstream: true,
           aheadCount,
           hasWorkingTreeChanges: files.length > 0,
@@ -330,6 +349,9 @@ describe("the local work of a cloud draft", () => {
         if (told) expect(yield* read).toMatchObject(known);
         else expect(yield* read).toBeNull();
 
+        // Someone replaced the branch on GitHub.
+        fetched = "2";
+        expect(yield* read).toBeNull();
         at = "b";
         expect(yield* read).toBeNull();
         count = Effect.succeed(1);
@@ -371,6 +393,7 @@ describe("the local work of a cloud draft", () => {
     });
     const clean = { ...work, commits: 0, changedFiles: 0 };
     expect(send({ cloud: remote, work: clean }).localWork).toBeUndefined();
+    expect(send({ cloud: remote, work: { ...clean, onlyCommits: true } }).localWork).toBeDefined();
     expect(
       send({ cloud: remote, work: { ...clean, githubBranch: null, detachedHead: "abc1234" } }),
     ).toMatchObject({

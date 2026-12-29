@@ -26,6 +26,7 @@ import { useEnvironment, useEnvironmentLabel } from "../state/environments";
 import { useEnvironmentQuery } from "../state/query";
 import { resolveServerSelfUpdateCapability, supportsDesktopAppUpdate } from "../versionSkew";
 import { cloudHostsAtom, pickCloudModel } from "./pickCloud";
+import { useProjectWork } from "./useProjectWork";
 
 function SetupButton({ environmentId, label }: { environmentId: EnvironmentId; label: string }) {
   const { button, setUp, requestProblem } = useTemplateSetup(environmentId);
@@ -64,6 +65,10 @@ export function useCloudSetup(
   });
   const machine = useEnvironment(host?.environmentId ?? null);
   const source = useEnvironmentLabel(cloud?.source.environmentId ?? null);
+  const baseRef = useComposerDraftStore((store) =>
+    draftId ? (store.getDraftSession(draftId)?.branch ?? null) : null,
+  );
+  const onlyCommits = useProjectWork(cloud, baseRef).work?.onlyCommits;
   const { refresh, error, isPending } = useEnvironmentQuery(
     host?.loadFailed || host?.template?.status === "unavailable"
       ? boatEnvironment.cloud({ environmentId: host.environmentId, input: {} })
@@ -192,7 +197,9 @@ export function useCloudSetup(
       if (remote) {
         return {
           ...notice(
-            gt`Cloud sends local work from ${{ machine: source ?? cloud.project.title }}. Ignored files and changes to .env files stay there.`,
+            onlyCommits
+              ? gt`Cloud sends unpushed commits from ${{ machine: source ?? cloud.project.title }}. Changes on other branches stay there.`
+              : gt`Cloud sends local work from ${{ machine: source ?? cloud.project.title }}. Ignored files and changes to .env files stay there.`,
           ),
           reason: null,
         };

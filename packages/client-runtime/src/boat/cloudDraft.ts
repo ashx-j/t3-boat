@@ -21,7 +21,7 @@ import type { EnvironmentProject } from "../state/models.ts";
 import type { StartThreadTurnInput } from "../operations/commands.ts";
 import { sourceControlClients } from "../sourceControlClients.ts";
 import { normalizeThreadPullRequestKey } from "../threadPullRequests.ts";
-import { countTaken, keepsChangesHere, projectBase, type ProjectWork } from "./localWork.ts";
+import { goesAlong, keepsChangesHere, projectBase, type ProjectWork } from "./localWork.ts";
 
 /** What an unsent draft remembers about the VM it will run on. */
 export const CloudDraft = Schema.Struct({
@@ -290,7 +290,7 @@ export function cloudThreadSend(input: {
   const { cloud, draft, turn, work } = input;
   const choice = localWorkChoice(cloud, work);
   const remote = cloud.starterId !== cloud.source.environmentId;
-  const needsSnapshot = !remote || !work?.githubBranch || countTaken(work, choice) > 0;
+  const needsSnapshot = !remote || !work?.githubBranch || goesAlong(work, choice);
   // With `origin/` the machine finds no local work, and without it the local branch of that name.
   const baseRef = remote
     ? work?.detachedHead
@@ -320,6 +320,7 @@ export function cloudThreadSend(input: {
             ...(remote && { transferFrom: cloud.source.environmentId }),
             includeUncommitted: choice === "all" && !isHeldBack,
             ...(isHeldBack ? { wantsUncommitted: true } : {}),
+            ...(remote && work?.notOnGitHub && { notOnGitHub: true }),
           },
         }),
     launch: {

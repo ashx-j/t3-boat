@@ -239,6 +239,7 @@
   "e67a00d535f6dbbb": ["Trwa konfiguracja Cloud. ", ["step"]],
   "cbfa19e3ff2869d0": "Wybierz Claude Code lub Codex do pracy w Cloud.",
   "4dd0ee6dfdf759be": "Zmień model",
+  "c142a733e4a97c7e": ["Cloud wysyła niewypchnięte commity z maszyny ", ["machine"], ". Zmiany na innych gałęziach zostają na niej."],
   "dda791cc616e2b9c": ["Cloud wysyła lokalne zmiany z komputera ", ["machine"], ". Ignorowane pliki i zmiany w plikach .env pozostają na nim."],
   "b1852c8c023388a5": "Żaden z połączonych komputerów nie ma tego projektu",
   "dd156571ace669f4": "Maszyna Cloud utraciła ten wątek",

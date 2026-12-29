@@ -221,6 +221,13 @@ function askedLocalWork({ localWork, localWorkChoice }: Payload) {
   return { ...preference, localWork: asked };
 }
 
+/** A move continues from the very commit that its conversation is about. */
+const startsFromGitHub = ({ original, payload }: ThreadSendRecord) =>
+  payload?.project?.source === "github" && !original;
+
+const canUseGitHub = (record: ThreadSendRecord) =>
+  startsFromGitHub(record) && !!record.transfer?.from && !record.payload?.localWork?.notOnGitHub;
+
 /** Starts from GitHub instead. `localWork` is what the user gets to read about it. */
 function withoutTransfer(
   { transfer: _transfer, ...record }: ThreadSendRecord & { readonly payload: Payload },
@@ -271,6 +278,8 @@ function listed(
     case "discarded":
       return undefined;
     case "failed":
+      if (send.transfer && canUseGitHub(record))
+        send.transfer = { ...send.transfer, canUseGitHub: true };
       return { ...send, state };
     case "sent":
       return {
@@ -525,8 +534,7 @@ const make = Effect.gen(function* () {
           baseRef: payload.launch.workspaceStrategy.baseRef,
         }),
       includeUncommitted: payload.localWork.includeUncommitted,
-      // A move continues from the very commit that its conversation is about.
-      ...(payload.project?.source === "github" && !record.original && { canUseGitHub: true }),
+      ...(startsFromGitHub(record) && { canUseGitHub: true }),
       ready: false,
       maxBytes: null,
     };
@@ -1183,7 +1191,8 @@ const make = Effect.gen(function* () {
         const currentTry = record.transfer;
         if (input.githubInsteadOf !== undefined) {
           if (
-            !currentTry?.from ||
+            !currentTry ||
+            !canUseGitHub(record) ||
             payload.launched ||
             (currentTry.phase === "arrived" &&
               (state.failure.reason !== "refused" || !state.failure.transferProblem)) ||

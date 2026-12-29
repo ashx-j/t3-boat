@@ -229,6 +229,7 @@
   "e67a00d535f6dbbb": ["Konfigurerar Cloud. ", ["step"]],
   "cbfa19e3ff2869d0": "Välj Claude Code eller Codex för Cloud.",
   "4dd0ee6dfdf759be": "Byt modell",
+  "c142a733e4a97c7e": ["Cloud skickar commits som inte har pushats från ", ["machine"], ". Ändringar på andra grenar stannar där."],
   "dda791cc616e2b9c": ["Cloud skickar lokalt arbete från ", ["machine"], ". Ignorerade filer och ändringar i .env-filer stannar där."],
   "b1852c8c023388a5": "Ingen av dina anslutna datorer har det här projektet",
   "dd156571ace669f4": "Cloud-maskinen har förlorat den här tråden",

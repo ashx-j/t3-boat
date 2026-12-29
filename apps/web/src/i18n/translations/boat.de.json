@@ -229,6 +229,7 @@
   "e67a00d535f6dbbb": ["Cloud wird eingerichtet. ", ["step"]],
   "cbfa19e3ff2869d0": "Wähle Claude Code oder Codex für Cloud.",
   "4dd0ee6dfdf759be": "Modell wechseln",
+  "c142a733e4a97c7e": ["Cloud sendet nicht gepushte Commits von ", ["machine"], ". Änderungen auf anderen Branches bleiben dort."],
   "dda791cc616e2b9c": ["Cloud sendet lokale Arbeit von ", ["machine"], ". Ignorierte Dateien und Änderungen an .env-Dateien bleiben dort."],
   "b1852c8c023388a5": "Keiner deiner verbundenen Rechner hat dieses Projekt",
   "dd156571ace669f4": "Der Cloud-Rechner hat diesen Thread verloren",

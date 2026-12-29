@@ -392,7 +392,8 @@ Proposed:
 - For a GitHub project on another machine the app skips the transfer when it knows that GitHub has
   everything. The files come from the quick local status at the send. The unpushed commits come from the
   last full status, but only while the same commit is checked out. The draft asks for that one early,
-  because it can wait for a fetch. The send waits at most 2.5 seconds for all of it. When in doubt the
+  because it can wait for a fetch. If no folder has the base checked out, the draft says that only commits
+  can go and names the changes on the other branch. The send waits at most 2.5 seconds for all of it. When in doubt the
   app asks for a snapshot.
 - The script then decides. It answers `nothing` when no change would travel and GitHub's branch of the same
   name has every commit, or when the branch exists only on GitHub. The starter goes on as if nobody had
@@ -425,6 +426,7 @@ Proposed:
   one can report a failure through `boat.failTransfer`, or a window that comes back late would end a
   transfer that works. The starter keeps the claim on its disk, so a restart changes none of this.
   The user can retry with a fresh snapshot or explicitly switch the failed send to the GitHub branch.
+  The starter refuses that switch for a move and when the app knew that GitHub has no such branch.
   The script runs `git ls-remote "$T3B_URL/limit" 'refs/t3b-limit/*'`
   until it sees the limit in bytes. This lists a single name without granting access to fetch files.
 - The script pushes `refs/t3b/start` first and `refs/t3b/head` second. The blob at `refs/t3b/answer`

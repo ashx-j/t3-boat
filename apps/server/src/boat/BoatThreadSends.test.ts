@@ -727,6 +727,7 @@ it.effect("can drop the failed transfer for GitHub only for the try the user saw
         claimId: ticket!.claimId!,
         problem: "disconnected",
       });
+      assert.isTrue((yield* awaitSend("failed"))?.transfer?.canUseGitHub);
       assert.equal(
         yield* reasonOf(
           sends.retry({ threadId: THREAD, environmentId: ENVIRONMENT, githubInsteadOf: "stale" }),
@@ -1154,6 +1155,12 @@ it.effect("issues the first ticket on retry when a move failed before reaching t
       const { project, projectId, localWork } = fromAnotherMachine;
       yield* sends.send({ ...move, project, projectId, localWork });
       const send = (yield* awaitSend("failed"))!;
+      assert.isUndefined(send.transfer?.canUseGitHub);
+      const githubInsteadOf = send.transfer!.tryId;
+      assert.equal(
+        yield* reasonOf(sends.retry({ environmentId: ENVIRONMENT, githubInsteadOf })),
+        "other-send",
+      );
       yield* sends.retry({ environmentId: ENVIRONMENT });
       const ticket = yield* sends.readTransfer(send.threadId);
       assert.isNotNull(ticket);

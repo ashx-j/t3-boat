@@ -229,6 +229,7 @@
   "e67a00d535f6dbbb": ["正在设置 Cloud。", ["step"]],
   "cbfa19e3ff2869d0": "请为 Cloud 选择 Claude Code 或 Codex。",
   "4dd0ee6dfdf759be": "切换模型",
+  "c142a733e4a97c7e": ["Cloud 会从 ", ["machine"], " 发送未推送的提交。其他分支上的更改会留在原处。"],
   "dda791cc616e2b9c": ["Cloud 会从 ", ["machine"], " 发送本地工作。已忽略的文件和对 .env 文件的更改会留在原处。"],
   "b1852c8c023388a5": "已连接的机器都没有此项目",
   "dd156571ace669f4": "Cloud 机器丢失了此会话",

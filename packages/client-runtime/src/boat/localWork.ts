@@ -17,6 +17,9 @@ import type { LocalWorkChoice } from "./cloudDraft.ts";
 export type ProjectWork = BoatLocalWork & {
   readonly changedPaths?: ReadonlyArray<string>;
   readonly detachedHead?: string;
+  /** No folder has the base checked out. Nothing tells how many commits GitHub lacks. */
+  readonly onlyCommits?: boolean;
+  readonly notOnGitHub?: boolean;
 };
 
 export const githubRemote = (identity: RepositoryIdentity | null | undefined) =>
@@ -41,23 +44,22 @@ export function projectLocalWork(
   if (!status?.isRepo) return null;
   const branch = projectBase(base, remote) ?? status.refName;
   const local = refs?.refs.find((ref) => !ref.isRemote && ref.name === branch);
+  const upstreamIsGitHub = local?.upstreamRef === "refs/remotes/" + remote + "/" + branch;
+  const listsGitHub = refs?.refs.some((ref) => ref.isRemote && ref.name === remote + "/" + branch);
   const remoteOnly =
-    branch &&
-    branch !== status.refName &&
-    !local &&
-    refs?.nextCursor === null &&
-    refs.refs.some((ref) => ref.isRemote && ref.name === remote + "/" + branch);
-  if (!remoteOnly && branch !== status.refName) return null;
-  const tracksGitHub =
-    status.hasUpstream &&
-    local?.current &&
-    local.upstreamRef === "refs/remotes/" + remote + "/" + branch;
+    branch && branch !== status.refName && !local && refs?.nextCursor === null && listsGitHub;
+  const onlyCommits = !!local && branch !== status.refName && local.worktreePath === null;
+  if (!remoteOnly && !onlyCommits && branch !== status.refName) return null;
+  const tracksGitHub = status.hasUpstream && local?.current && upstreamIsGitHub;
+  const notOnGitHub =
+    branch === null || (refs?.nextCursor === null && !upstreamIsGitHub && !listsGitHub);
+  const elsewhere = remoteOnly || onlyCommits;
   const { workingTree, hasWorkingTreeChanges } = status;
-  const count = remoteOnly ? 0 : (workingTree.fileCount ?? workingTree.files.length);
-  if (!remoteOnly && hasWorkingTreeChanges && !count) return null;
+  const count = elsewhere ? 0 : (workingTree.fileCount ?? workingTree.files.length);
+  if (!elsewhere && hasWorkingTreeChanges && !count) return null;
   const excluded: string[] = [];
   const included: string[] = [];
-  for (const { path } of remoteOnly ? [] : workingTree.files) {
+  for (const { path } of elsewhere ? [] : workingTree.files) {
     if (/(^|\/)\.env(\.[^/]*)?(\/|$)/i.test(path)) excluded.push(path);
     else included.push(path);
   }
@@ -67,9 +69,11 @@ export function projectLocalWork(
     .slice(0, BOAT_LOCAL_WORK_MAX_PATHS);
   return {
     ...(branch === null && status.headSha && { detachedHead: status.headSha }),
-    checkout: remoteOnly ? null : (workingTree.rootPath ?? cwd),
+    ...(onlyCommits && { onlyCommits }),
+    ...(notOnGitHub && { notOnGitHub }),
+    checkout: elsewhere ? null : (workingTree.rootPath ?? cwd),
     commits: tracksGitHub ? status.aheadCount : 0,
-    githubBranch: remoteOnly || tracksGitHub ? branch : null,
+    githubBranch: remoteOnly || tracksGitHub || (onlyCommits && listsGitHub) ? branch : null,
     changedFiles: Math.max(0, count - excluded.length),
     changedPaths,
     untrackedFiles: 0,
@@ -102,6 +106,10 @@ export const takesUncommitted = (work: BoatLocalWork, choice: LocalWorkChoice) =
 export const countTaken = (work: BoatLocalWork, choice: LocalWorkChoice) =>
   (choice === "none" ? 0 : work.commits) +
   (takesUncommitted(work, choice) ? uncommittedFiles(work) : 0);
+
+/** Whether a message takes something along, as far as the checkout tells. */
+export const goesAlong = (work: ProjectWork | null, choice: LocalWorkChoice) =>
+  choice !== "none" && (!work || !!work.onlyCommits || countTaken(work, choice) > 0);
 
 /** How much goes along, and of how much if something stays behind. */
 export function localWorkCount(work: BoatLocalWork, choice: LocalWorkChoice): string {

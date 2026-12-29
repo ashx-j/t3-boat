@@ -229,6 +229,7 @@
   "e67a00d535f6dbbb": ["Setting up Cloud. ", ["step"]],
   "cbfa19e3ff2869d0": "Choose Claude Code or Codex for Cloud.",
   "4dd0ee6dfdf759be": "Switch model",
+  "c142a733e4a97c7e": ["Cloud sends unpushed commits from ", ["machine"], ". Changes on other branches stay there."],
   "dda791cc616e2b9c": ["Cloud sends local work from ", ["machine"], ". Ignored files and changes to .env files stay there."],
   "b1852c8c023388a5": "None of your connected machines has this project",
   "dd156571ace669f4": "The cloud machine lost this thread",
