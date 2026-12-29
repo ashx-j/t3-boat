@@ -47,7 +47,10 @@ export class LocalWork extends Context.Service<
       input: BoatReadLocalWorkInput,
     ) => Effect.Effect<BoatLocalWork, BoatThreadSendError>;
     readonly pack: (
-      input: BoatReadLocalWorkInput & { readonly includeUncommitted: boolean },
+      input: BoatReadLocalWorkInput & {
+        readonly includeUncommitted: boolean;
+        readonly pinStart?: boolean;
+      },
     ) => Effect.Effect<PackedLocalWork, BoatThreadSendError, Scope.Scope>;
   }
 >()("t3/boat/LocalWork") {}
@@ -419,6 +422,7 @@ const make = Effect.gen(function* () {
   const packFound = Effect.fn("BoatLocalWork.packFound")(function* (
     found: Effect.Success<ReturnType<typeof inspect>>,
     includeUncommitted: boolean,
+    pinStart = false,
   ) {
     const { base, branch, folder, status } = found;
     const bundlePath = path.join(folder, "bundle");
@@ -478,7 +482,7 @@ const make = Effect.gen(function* () {
       sent: describe(found, { hasUncommitted, lfsPaths }),
       branch,
       start:
-        hasObjects || !isOnGitHub
+        pinStart || hasObjects || !isOnGitHub
           ? {
               commit: base.commit,
               parents: commits.parents,
@@ -493,7 +497,7 @@ const make = Effect.gen(function* () {
 
   const pack: LocalWork["Service"]["pack"] = Effect.fn("BoatLocalWork.pack")(function* (input) {
     const found = yield* inspect(input).pipe(asSendError);
-    return yield* packFound(found, input.includeUncommitted).pipe(
+    return yield* packFound(found, input.includeUncommitted, input.pinStart).pipe(
       asSendError,
       namesGitHubBranch(found.githubBranch),
     );

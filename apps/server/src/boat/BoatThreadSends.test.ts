@@ -9,6 +9,7 @@ import {
   ThreadId,
 } from "@t3tools/contracts/baseSchemas";
 import type { BoatLocalWork } from "@t3tools/contracts/boat/localWork";
+import { BoatSendConversationInput } from "@t3tools/contracts/boat/threadMove";
 import { BoatDeleteThreadError } from "@t3tools/contracts/boat/threadDelete";
 import type { BoatThreadSend, BoatThreadSendError } from "@t3tools/contracts/boat/threadSend";
 import { BoatThreadVmError } from "@t3tools/contracts/boat/threadVm";
@@ -21,6 +22,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Queue from "effect/Queue";
+import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as TestClock from "effect/testing/TestClock";
@@ -33,6 +35,7 @@ import * as AgentFiles from "./AgentFiles.ts";
 import * as BoatThreadSends from "./BoatThreadSends.ts";
 import * as BoatThreadVms from "./BoatThreadVms.ts";
 import * as LocalWork from "./LocalWork.ts";
+import { decodeThreadSendRecord, encodeThreadSendRecord } from "./ThreadSendRecord.ts";
 
 const ENVIRONMENT = EnvironmentId.make("cloud-1");
 const THREAD = ThreadId.make("thread-1");
@@ -776,6 +779,148 @@ it.effect("asks for another push when a retry finds that the pinned repository i
       assert.isTrue(next?.ready);
       assert.notEqual(next?.tryId, old?.tryId);
       assert.notEqual(next?.token, old?.token);
+    }).pipe(Effect.provide(vm));
+  }).pipe(Effect.provide(layerServerDisk)),
+);
+
+const conversation = {
+  source: { environmentId: source, threadId: THREAD, handoffId: "move-1" },
+  lastPosition: 17,
+  title: "Moving notes",
+  modelSelection: input().launch.modelSelection,
+  runtimeMode: "full-access" as const,
+  interactionMode: "default" as const,
+  messages: [
+    { role: "user" as const, text: "The first snapshot", createdAt: "2026-01-01T00:00:00Z" },
+  ],
+};
+const move = {
+  environmentId: ENVIRONMENT,
+  projectId: ProjectId.make("scratch"),
+  project: { source: "empty" as const, title: "No project", environmentId: source },
+  conversation,
+};
+
+it("rejects oversized conversations at the RPC boundary without trimming them", () => {
+  const valid = Schema.is(BoatSendConversationInput);
+  const message = conversation.messages[0]!;
+  const accepts = (count: number, text: string) =>
+    valid({
+      ...move,
+      conversation: {
+        ...conversation,
+        messages: Array.from({ length: count }, () => ({ ...message, text })),
+      },
+    });
+  assert.isTrue(accepts(2000, "a"));
+  assert.isFalse(accepts(2001, "a"));
+  assert.isFalse(accepts(1, "a".repeat(200_001)));
+  assert.isFalse(accepts(7, "界".repeat(200_000)));
+});
+
+it.effect("keeps a move on disk through restart and takes it back without restoring a draft", () =>
+  Effect.gen(function* () {
+    const { server, calls } = yield* fakeVms;
+    const fs = yield* FileSystem.FileSystem;
+    yield* Effect.gen(function* () {
+      const sends = yield* BoatThreadSends.BoatThreadSends;
+      yield* sends.send(move);
+      yield* Queue.take(calls);
+      const file = (yield* folder) + "/send.json";
+      const stored = yield* fs.readFileString(file);
+      assert.include(stored, '"version":3');
+      assert.include(stored, "The first snapshot");
+    }).pipe(Effect.provide(server(Effect.never)));
+    yield* Effect.gen(function* () {
+      const sends = yield* BoatThreadSends.BoatThreadSends;
+      const send = (yield* awaitSend("failed"))!;
+      assert.deepStrictEqual(send.original, { ...conversation.source, lastPosition: 17 });
+      assert.notInclude(JSON.stringify(send), "The first snapshot");
+      yield* sends.send(move);
+      assert.equal(
+        yield* reasonOf(sends.send({ ...move, conversation: { ...conversation, messages: [] } })),
+        "other-send",
+      );
+      yield* sends.retry(move);
+      yield* awaitSend("failed");
+      const target = { environmentId: ENVIRONMENT, threadId: send.threadId };
+      yield* sends.discardMove(target);
+      yield* sends.discardMove(target);
+      assert.equal(yield* reasonOf(sends.send(move)), "discarded");
+      assert.notInclude(
+        yield* fs.readFileString((yield* folder) + "/send.json"),
+        "The first snapshot",
+      );
+    }).pipe(Effect.provide(server(templateMissing)));
+  }).pipe(Effect.provide(layerServerDisk)),
+);
+
+it.effect("publishes the original after the send expires until the cloud thread is deleted", () =>
+  Effect.gen(function* () {
+    const { server, calls } = yield* fakeVms;
+    const fs = yield* FileSystem.FileSystem;
+    yield* Effect.gen(function* () {
+      const sends = yield* BoatThreadSends.BoatThreadSends;
+      yield* sends.send(move);
+      yield* Queue.take(calls);
+    }).pipe(Effect.provide(server(Effect.never)));
+    const file = (yield* folder) + "/send.json";
+    const record = yield* decodeThreadSendRecord(yield* fs.readFileString(file));
+    yield* fs.writeFileString(
+      file,
+      yield* encodeThreadSendRecord({
+        ...record,
+        payload: null,
+        state: { phase: "sent", at: 0 },
+      }),
+    );
+    yield* TestClock.adjust("31 days");
+    yield* Effect.gen(function* () {
+      const sends = yield* BoatThreadSends.BoatThreadSends;
+      const read = Stream.runHead(sends.changes).pipe(Effect.map(Option.getOrThrow));
+      const target = { environmentId: ENVIRONMENT, threadId: record.threadId };
+      const state = yield* read;
+      assert.deepStrictEqual(state.sends, []);
+      assert.deepStrictEqual(state.moves, [
+        { ...target, original: { ...conversation.source, lastPosition: 17 } },
+      ]);
+      yield* sends.end(target, Effect.void);
+      assert.deepStrictEqual((yield* read).moves, []);
+    }).pipe(Effect.provide(server(Effect.never)));
+  }).pipe(Effect.provide(layerServerDisk)),
+);
+
+it.effect("refuses a second snapshot when a moved thread's completed transfer is gone", () =>
+  Effect.gen(function* () {
+    const { server } = yield* fakeVms;
+    const replies = yield* Queue.unbounded<string>();
+    const vm = server(templateMissing, {
+      transferVm: () =>
+        Effect.succeed({
+          address: "https://vm.example",
+          ready: Effect.void,
+          run: () => Queue.take(replies).pipe(Effect.map(reply)),
+        }),
+    });
+    yield* Effect.gen(function* () {
+      const sends = yield* BoatThreadSends.BoatThreadSends;
+      const { project, projectId, localWork } = fromAnotherMachine;
+      yield* sends.send({ ...move, project, projectId, localWork });
+      const head = "b".repeat(40);
+      yield* Queue.offer(
+        replies,
+        `complete\n${head}\n${head}\nnone\nbranch=main\nstart=${head}\nhead=${head}\ndone`,
+      );
+      const first = (yield* awaitSend("failed"))!;
+      assert.equal(first.transfer?.phase, "arrived");
+      yield* Queue.offer(replies, "retired");
+      yield* sends.retry({ environmentId: ENVIRONMENT });
+      const next = (yield* awaitSend("failed"))!;
+      assert.deepInclude(next.state.phase === "failed" && next.state.failure, {
+        reason: "refused",
+        transferProblem: "snapshot-lost",
+      });
+      assert.isNull(yield* sends.readTransfer(first.threadId));
     }).pipe(Effect.provide(vm));
   }).pipe(Effect.provide(layerServerDisk)),
 );

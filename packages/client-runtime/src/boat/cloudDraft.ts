@@ -6,7 +6,7 @@ import {
 } from "@t3tools/contracts/baseSchemas";
 import type { BoatLocalWork, BoatLocalWorkInput } from "@t3tools/contracts/boat/localWork";
 import type { BoatTemplate } from "@t3tools/contracts/boat/template";
-import type { BoatSendThreadInput } from "@t3tools/contracts/boat/threadSend";
+import type { BoatSendMessageInput } from "@t3tools/contracts/boat/threadSend";
 import { BoatThreadProject, type BoatStartThreadVmInput } from "@t3tools/contracts/boat/threadVm";
 import type { ChatAttachment } from "@t3tools/contracts/chatAttachment";
 import {
@@ -278,7 +278,7 @@ export function cloudThreadSend(input: {
   readonly pullRequestUrl: string | null;
   readonly commandId: CommandId;
   readonly turn: CloudTurn;
-}): BoatSendThreadInput {
+}): BoatSendMessageInput {
   const { cloud, draft, turn, work } = input;
   const choice = localWorkChoice(cloud, work);
   // With `origin/` the machine finds no local work, and without it the local branch of that name.

@@ -376,10 +376,10 @@ a started thread" and "Results". It comes in 3 parts, and each one is useful wit
       the push in the send's folder, with all the objects it needs. Restart before the push and finish it
       without the checkout.
 
-- [ ] **6.12 A send with a conversation.** The starter remembers which original the thread continues. A
+- [x] **6.12 A send with a conversation.** The starter remembers which original the thread continues. A
       call in `apps/server/src/boat/` on the VM accepts only the starter's delivery session and uses
       `ThreadImportService` directly with the prepared checkout.
-  - [ ] Interrupt delivery after the import writes the thread and before the dispatch. Even with a
+  - [x] Interrupt delivery after the import writes the thread and before the dispatch. Even with a
         successful import, delivery waits for the VM to confirm `threadMoveMessageId(threadId)`.
         Another try leaves one thread and one copy of the message. A refusal that T3 recorded still
         leaves the move undelivered.

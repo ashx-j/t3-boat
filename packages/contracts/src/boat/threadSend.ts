@@ -15,6 +15,7 @@ import { OrchestrationV2ThreadLaunchInput, ThreadGroup } from "../orchestrationV
 import { RuntimeMode } from "../providerPolicy.ts";
 import { ThreadPullRequestKey } from "../threadPullRequest.ts";
 import { BoatLocalWork, BoatLocalWorkInput } from "./localWork.ts";
+import { BoatOriginal, BoatSendConversationInput } from "./threadMove.ts";
 import { BoatStartThreadVmInput, KnownBoatThreadVmFailure } from "./threadVm.ts";
 import { readUnknownAs } from "./unknown.ts";
 
@@ -68,6 +69,7 @@ export const BoatThreadSend = Schema.Struct({
   /** The VM's environment. */
   environmentId: EnvironmentId,
   projectId: ProjectId,
+  original: Schema.optionalKey(BoatOriginal),
   projectEnvironmentId: Schema.optionalKey(EnvironmentId),
   source: Schema.optionalKey(Schema.Literals(["github", "empty", "files"])),
   projectTitle: Schema.optionalKey(Schema.String),
@@ -154,7 +156,7 @@ export const BoatThreadLaunch = Schema.Struct({
 });
 export type BoatThreadLaunch = typeof BoatThreadLaunch.Type;
 
-export const BoatSendThreadInput = Schema.Struct({
+export const BoatSendMessageInput = Schema.Struct({
   ...BoatStartThreadVmInput.fields,
   /**
    * Takes along what GitHub lacks of the launch's `baseRef`, or without one of what the project's
@@ -168,6 +170,8 @@ export const BoatSendThreadInput = Schema.Struct({
    */
   launch: BoatThreadLaunch,
 });
+export type BoatSendMessageInput = typeof BoatSendMessageInput.Type;
+export const BoatSendThreadInput = Schema.Union([BoatSendMessageInput, BoatSendConversationInput]);
 export type BoatSendThreadInput = typeof BoatSendThreadInput.Type;
 
 /**

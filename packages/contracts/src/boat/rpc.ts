@@ -12,10 +12,11 @@ import {
   AuthStandardClientScopes,
   EnvironmentAuthorizationError,
 } from "../auth.ts";
-import { ThreadId } from "../baseSchemas.ts";
+import { MessageId, ThreadId } from "../baseSchemas.ts";
 import { OrchestrationV2GetShellSnapshotError } from "../orchestrationV2.ts";
 import { BoatAccountInput, BoatAccountStatus } from "./account.ts";
 import { BoatAgentFiles, BoatSetAgentSourceInput } from "./agentFiles.ts";
+import { BoatImportThreadError, BoatImportThreadInput, BoatMoveTarget } from "./threadMove.ts";
 import { BoatCloudState } from "./cloudState.ts";
 import { BoatLocalWork, BoatReadLocalWorkInput } from "./localWork.ts";
 import { BoatSetUpTemplateInput } from "./template.ts";
@@ -62,6 +63,8 @@ export const BOAT_WS_METHODS = {
   startThreadVm: "boat.startThreadVm",
   pairThreadVm: "boat.pairThreadVm",
   sendThread: "boat.sendThread",
+  importThread: "boat.importThread",
+  discardMove: "boat.discardMove",
   readTransfer: "boat.readTransfer",
   retrySend: "boat.retrySend",
   discardSend: "boat.discardSend",
@@ -241,6 +244,15 @@ export const BoatRpcGroup = RpcGroup.make(
   BoatStartThreadVmRpc,
   BoatPairThreadVmRpc,
   BoatSendThreadRpc,
+  Rpc.make(BOAT_WS_METHODS.importThread, {
+    payload: BoatImportThreadInput,
+    success: Schema.NullOr(MessageId),
+    error: Schema.Union([BoatImportThreadError, EnvironmentAuthorizationError]),
+  }),
+  Rpc.make(BOAT_WS_METHODS.discardMove, {
+    payload: BoatMoveTarget,
+    error: Schema.Union([BoatThreadSendError, EnvironmentAuthorizationError]),
+  }),
   BoatReadTransferRpc,
   BoatRetrySendRpc,
   BoatReadLocalWorkRpc,
@@ -266,6 +278,8 @@ export const BOAT_CLIENT_GUARDED_RPC_SCOPES = {
   [BOAT_WS_METHODS.setAgentSource]: AuthSettingsWriteScope,
   [BOAT_WS_METHODS.startThreadVm]: AuthOrchestrationOperateScope,
   [BOAT_WS_METHODS.sendThread]: AuthOrchestrationOperateScope,
+  [BOAT_WS_METHODS.importThread]: AuthOrchestrationOperateScope,
+  [BOAT_WS_METHODS.discardMove]: AuthOrchestrationOperateScope,
   [BOAT_WS_METHODS.readTransfer]: AuthOrchestrationOperateScope,
   [BOAT_WS_METHODS.retrySend]: AuthOrchestrationOperateScope,
   [BOAT_WS_METHODS.discardSend]: AuthOrchestrationOperateScope,

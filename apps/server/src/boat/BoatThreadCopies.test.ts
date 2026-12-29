@@ -373,6 +373,7 @@ const makeWorld = Effect.gen(function* () {
         readTransfer: () => wakesOrChanges,
         retry: () => wakesOrChanges,
         discard: () => wakesOrChanges,
+        discardMove: () => wakesOrChanges,
         deliver: () => wakesOrChanges,
         localWorkOf: () => wakesOrChanges,
         threadOf: () => Effect.succeed(THREAD),
