@@ -200,6 +200,17 @@ it.effect("runs hooks on edits and paths but never invokes a command while rewri
       "/provider:review",
     );
     assert.strictEqual(yield* hooks.beforeRewrite("/deploy now", queued, fresh), "/deploy now");
+    const attachments = [
+      { type: "file", name: "notes.txt", mimeType: "text/plain", sizeBytes: 4 },
+    ] as const;
+    for (const text of ["/deploy now", "/logout", "/provider:review"]) {
+      const attached = { ...message(text), attachments };
+      assert.strictEqual(yield* hooks.beforeDispatch(attached, fresh, target), text.toUpperCase());
+      assert.strictEqual(
+        yield* hooks.beforeRewrite(text, Effect.succeed({ ...attached, projectId }), fresh),
+        text.toUpperCase(),
+      );
+    }
     assert.strictEqual(
       yield* hooks.beforeDispatch(message("/src/file.ts"), fresh, target),
       "/SRC/FILE.TS",
@@ -236,10 +247,15 @@ it.effect(
       const providers = [
         {
           ...codex,
-          slashCommands: [ownCommand],
+          slashCommands: [ownCommand, { name: "goal" }],
           skills: [ownSkill],
           workspaceSnapshots: [
-            { cwd: "/repo", checkedAt: codex.checkedAt, slashCommands: [], skills: [] },
+            {
+              cwd: "/repo",
+              checkedAt: codex.checkedAt,
+              slashCommands: [{ name: "goal" }],
+              skills: [],
+            },
           ],
         },
         provider("claudeAgent"),
@@ -256,19 +272,29 @@ it.effect(
             name: "notes",
             path: "/plugin/skills/release.notes/SKILL.md",
           },
+          {
+            pluginId: late,
+            pluginName: "Release",
+            folder: "Goal",
+            path: "/plugin/skills/Goal/SKILL.md",
+          },
         ],
       );
       const listed = PluginHooks.withPluginItems(
         providers,
         yield* SubscriptionRef.get(hooks.catalog),
       );
-      assert.deepStrictEqual(listed[0]?.slashCommands, [ownCommand]);
+      assert.deepStrictEqual(listed[0]?.slashCommands, [ownCommand, { name: "goal" }]);
       assert.deepStrictEqual(listed[0]?.skills, [ownSkill]);
       const snapshot = listed[0]?.workspaceSnapshots?.[0];
       assert.deepStrictEqual(snapshot?.slashCommands, [
+        { name: "goal" },
         { name: "deploy", input: { hint: "environment" } },
       ]);
-      assert.strictEqual(snapshot?.skills[0]?.name, "notes");
+      assert.deepStrictEqual(
+        snapshot?.skills.map((skill) => skill.name),
+        ["notes"],
+      );
       assert.strictEqual(listed[1]?.skills[0]?.name, "late:release-notes");
       assert.deepStrictEqual(listed[2]?.skills, []);
     }).pipe(Effect.provide(PluginHooks.layer)),

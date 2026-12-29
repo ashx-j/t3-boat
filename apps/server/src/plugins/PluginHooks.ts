@@ -143,6 +143,9 @@ const isReserved = (name: string) => {
 // Providers also use names like /plugin:cmd and /mcp__server__prompt.
 const SLASH_COMMAND = /^\/([^\s/]+)(?:\s+([\s\S]*))?$/;
 
+const commandMatch = (text: string, message: PluginDispatchedMessage) =>
+  message.attachments.length === 0 ? SLASH_COMMAND.exec(text.trimStart()) : null;
+
 interface PluginCatalog {
   readonly commands: ReadonlyArray<PluginSlashCommand>;
   readonly skills: ReadonlyArray<PluginSkill>;
@@ -175,6 +178,9 @@ const skillsFor = (
   }));
 };
 
+// Match the composer's skill comparison so a plugin skill cannot hide a provider command.
+const skillNameKey = (name: string) => name.trim().toLowerCase().normalize("NFC");
+
 export const withPluginItems = <P extends ServerProvider>(
   providers: ReadonlyArray<P>,
   { commands, skills }: PluginCatalog,
@@ -188,10 +194,16 @@ export const withPluginItems = <P extends ServerProvider>(
   return providers.map((provider) => {
     const listedSkills = skillsFor(provider.driver, skills);
     if (listed.length === 0 && listedSkills.length === 0) return provider;
-    const merge = (items: Pick<ServerProvider, "slashCommands" | "skills">) => ({
-      slashCommands: mergeByName(items.slashCommands, listed),
-      skills: mergeByName(items.skills, listedSkills),
-    });
+    const merge = (items: Pick<ServerProvider, "slashCommands" | "skills">) => {
+      const nativeCommands = new Set(items.slashCommands.map(({ name }) => skillNameKey(name)));
+      return {
+        slashCommands: mergeByName(items.slashCommands, listed),
+        skills: mergeByName(
+          items.skills,
+          listedSkills.filter(({ name }) => !nativeCommands.has(skillNameKey(name))),
+        ),
+      };
+    };
     return {
       ...provider,
       ...merge(provider),
@@ -422,7 +434,7 @@ const make = Effect.gen(function* () {
     setProviderSlashCommands: (names) => Ref.set(providerCommands, names),
     addSlashCommand,
     beforeDispatch: Effect.fnUntraced(function* (message, alreadyAccepted, target) {
-      const match = SLASH_COMMAND.exec(message.text.trimStart());
+      const match = commandMatch(message.text, message);
       const name = match?.[1];
       if (name === undefined) {
         return yield* runHooks(
@@ -454,10 +466,10 @@ const make = Effect.gen(function* () {
     }),
     beforeRewrite: Effect.fnUntraced(function* (text, message, alreadyAccepted) {
       if ((yield* Ref.get(hooks)).length === 0) return text;
-      const name = SLASH_COMMAND.exec(text.trimStart())?.[1];
-      if (name !== undefined && (isReserved(name) || winningCommands.has(name))) return text;
       const read = yield* message;
       if (read === undefined) return text;
+      const name = commandMatch(text, read)?.[1];
+      if (name !== undefined && (isReserved(name) || winningCommands.has(name))) return text;
       // Without a provider, a delegated prompt's /name could be a provider command.
       if (
         name !== undefined &&
