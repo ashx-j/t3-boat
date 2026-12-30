@@ -10912,6 +10912,62 @@ describe("ClaudeAdapter background tasks, wakes, ScheduleWakeup, Monitor, Stop &
           }),
         );
 
+        const emptyWakeResult = () =>
+          F.result({
+            result: "",
+            numTurns: 0,
+            origin: { kind: "task-notification" },
+            terminalReason: null,
+          });
+        // Older CLIs report no run ID when the wake finishes ahead of a queued prompt.
+        for (const wake of [
+          "reply",
+          "empty",
+          "later notice",
+          ...(isCommand ? [] : ["later stop"]),
+        ]) {
+          yield* Effect.scoped(
+            Effect.gen(function* () {
+              const h = yield* makeClaudeHarness();
+              yield* h.startTurn("Run sleep in the background.");
+              yield* h.claude.emitAll([
+                firstStarted,
+                F.result({ userMessageUuid: h.claude.promptUuid(0) }),
+              ]);
+              yield* h.awaitTerminal(1);
+              yield* h.startTurn("Check the build.");
+              const later = wake === "later notice" || wake === "later stop";
+              const notice =
+                wake === "later stop"
+                  ? F.taskNotification({
+                      taskId: WAKE_TASK_ID,
+                      toolUseId: WAKE_TOOL_USE_ID,
+                      status: "stopped",
+                    })
+                  : wakeNotification;
+              yield* h.claude.emitAll(later ? [wakeTurnInit, notice] : [notice, wakeTurnInit]);
+              if (wake !== "empty") yield* h.claude.emitAndWait(wakeAssistant);
+              yield* h.claude.emitAndWait(wake === "empty" ? emptyWakeResult() : wakeResult);
+              assert.lengthOf(h.harness.terminals(), 1);
+              yield* h.claude.emitAll([
+                F.init(),
+                F.result({ result: "Build passed.", userMessageUuid: h.claude.promptUuid(1) }),
+              ]);
+              yield* h.awaitTerminal(2);
+              if (later) {
+                yield* assertPluginChangeBlocked(h);
+                return;
+              }
+              assert.isTrue(yield* h.runtime.releaseOnNetworkChange!);
+              yield* h.startTurn("Continue.", {
+                plugins: { instructions: ["Use pnpm."], skillFolders: [] },
+              });
+              assert.equal(h.claude.closeCount(), 1);
+              yield* h.finishTurn();
+            }),
+          );
+        }
+
         // Claude does not mark a workflow as background work, but wakes up for it all the same
         yield* Effect.scoped(
           Effect.gen(function* () {
@@ -10956,12 +11012,7 @@ describe("ClaudeAdapter background tasks, wakes, ScheduleWakeup, Monitor, Stop &
             const endOnEmptyNotice = Effect.fnUntraced(function* (run: number) {
               yield* h.claude.emitAll([
                 ...(run === 4 && isCommand ? [] : [F.init()]),
-                F.result({
-                  result: "",
-                  numTurns: 0,
-                  origin: { kind: "task-notification" },
-                  terminalReason: null,
-                }),
+                emptyWakeResult(),
               ]);
               yield* h.awaitContinuation(run - 1);
               yield* h.startWakeTurn("Background task completed.", { providerTurnOrdinal: run });

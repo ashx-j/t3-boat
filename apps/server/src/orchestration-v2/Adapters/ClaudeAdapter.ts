@@ -6111,6 +6111,7 @@ function trackClaudeReplyProgress(
   progress: ClaudeReplyProgress,
   message: SDKMessage,
   idle = false,
+  backgroundAgent?: ActiveClaudeSubagent,
 ) {
   // A wake can skip init. Once its first root frame arrives, later notices need another reply.
   if (progress.notice === "awaitingResult" && isClaudeRootTurnFrame(message))
@@ -6120,7 +6121,7 @@ function trackClaudeReplyProgress(
     if (progress.notice !== undefined) progress.notice = "awaitingResult";
   } else if (message.type === "system" && message.subtype === "task_notification") {
     // An idle task's reply can arrive without either init or a result origin.
-    if (wakesClaude(message))
+    if (wakesClaude(message, backgroundAgent))
       progress.notice = idle && !progress.inTurn ? "awaitingResult" : "waiting";
   } else if (message.type === "result") {
     if (
@@ -9018,12 +9019,20 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
 
         // A queued prompt can own the notice even when Claude answers its run first.
         const settleWakeDuringPrompt = Effect.fnUntraced(function* (
-          nativeThreadId: string,
+          live: ClaudeLiveQueryContext,
           result: SDKResultMessage,
         ) {
           if (!isClaudeTaskNotificationOriginResult(result)) return;
           if (result.num_turns === 0 && !isClaudeEmptyTaskNotificationSuccess(result)) return;
-          if (result.origin.runId !== undefined) {
+          const { nativeThreadId } = live;
+          // Older CLIs omit run IDs. A later notice still needs a reply, and Monitor events look identical.
+          const unnamedWake =
+            result.origin.runId === undefined &&
+            result.origin.subkind === undefined &&
+            live.replyProgress.notice !== "awaitingResult" &&
+            !(yield* hasRunningClaudeMonitor(nativeThreadId));
+          if (unnamedWake && live.lastTurn !== null) live.lastTurn.owesSubagentWake = false;
+          if (unnamedWake || result.origin.runId !== undefined) {
             yield* releaseHeldTurnNotifications(nativeThreadId, result);
           }
           if (result.num_turns !== 0) yield* clearWakeReports(nativeThreadId);
@@ -15822,7 +15831,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             isClaudeTaskNotificationOriginResult(message) &&
             !isClaudeProviderContinuationTurn(context.input)
           ) {
-            yield* settleWakeDuringPrompt(liveQuery.nativeThreadId, message);
+            yield* settleWakeDuringPrompt(liveQuery, message);
             if (message.num_turns === 0) {
               yield* Effect.logDebug("orchestration-v2.claude-task-notification-result-dropped", {
                 providerTurnId: context.providerTurnId,
@@ -16288,7 +16297,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             const held = context.heldRootFrames.splice(0);
             context.gatedFramesBeforeEcho = 0;
             if (message.num_turns === 0) {
-              yield* settleWakeDuringPrompt(liveQuery.nativeThreadId, message);
+              yield* settleWakeDuringPrompt(liveQuery, message);
               context.heldRootFrames.push(...held);
               yield* Effect.logDebug("orchestration-v2.claude-result-for-other-turn-dropped", {
                 providerTurnId: context.providerTurnId,
@@ -16317,7 +16326,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               return;
             }
             // Foreign output already streamed; exclude its result so only the prompt's own echoing result settles the turn.
-            yield* settleWakeDuringPrompt(liveQuery.nativeThreadId, message);
+            yield* settleWakeDuringPrompt(liveQuery, message);
             yield* Effect.logInfo("orchestration-v2.claude-result-for-other-turn", {
               providerTurnId: context.providerTurnId,
               origin: message.origin?.kind,
@@ -17961,9 +17970,11 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                   if (message.type === "system" && message.subtype === "task_notification") {
                     // A foreground skill returns its answer in the current turn unless moved to the background.
                     const foreground = foregroundLaunchedSubagentTaskIds.delete(message.task_id);
+                    const backgrounded = (yield* Ref.get(backgroundedSubagentTaskIds)).has(
+                      message.task_id,
+                    );
                     if (
-                      (!foreground ||
-                        (yield* Ref.get(backgroundedSubagentTaskIds)).has(message.task_id)) &&
+                      (!foreground || backgrounded) &&
                       !(yield* isNestedSubagentTask(message.task_id))
                     ) {
                       const idle = (yield* Ref.get(activeTurn)) === null;
@@ -17977,7 +17988,16 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                         // An unclaimed notice still holds compaction, but no continuation owes it a reply.
                         if (wakesClaude(message)) context.replyProgress.notice ??= "unanswered";
                       } else {
-                        trackClaudeReplyProgress(context.replyProgress, message, idle);
+                        const stoppedAgent =
+                          message.status === "stopped" && backgrounded
+                            ? (yield* Ref.get(sessionSubagentsByTaskId)).get(message.task_id)
+                            : undefined;
+                        trackClaudeReplyProgress(
+                          context.replyProgress,
+                          message,
+                          idle,
+                          stoppedAgent,
+                        );
                       }
                     }
                   } else {
