@@ -958,7 +958,7 @@ describe("CodexAdapter session lifecycle & initialize", () => {
       Effect.gen(function* () {
         const sent = yield* Deferred.make<void>();
         let configReadCount = 0;
-        const { thread } = yield* openCodexHarness({
+        const { thread, harness, controller } = yield* openCodexHarness({
           scenario: `turn-start-unanswered-${hungMethod}`,
           client: {
             onRequest: (method, _params, _ctrl, fallback) => {
@@ -968,7 +968,11 @@ describe("CodexAdapter session lifecycle & initialize", () => {
                   return Deferred.succeed(sent, undefined).pipe(Effect.andThen(Effect.never));
                 }
               }
-              if (method === "turn/start" && hungMethod === "turn/start") {
+              if (
+                method === "turn/start" &&
+                hungMethod === "turn/start" &&
+                !Deferred.isDoneUnsafe(sent)
+              ) {
                 return Deferred.succeed(sent, undefined).pipe(Effect.andThen(Effect.never));
               }
               return fallback();
@@ -983,7 +987,35 @@ describe("CodexAdapter session lifecycle & initialize", () => {
             Effect.forkChild({ startImmediately: true }),
           );
         yield* Deferred.await(sent);
-        yield* TestClock.adjust("5 minutes");
+        if (hungMethod === "turn/start") {
+          const other = yield* harness.ensureThread({
+            threadId: ThreadId.make("waiting-for-roots"),
+          });
+          const offered = yield* Deferred.make<void>();
+          const waiting = yield* other
+            .startTurn("Take notes.", {
+              plugins: {
+                instructions: [],
+                skillFolders: [{ plugin: "/plugins/notes", skills: "/plugins/notes/skills" }],
+              },
+              onPromptOffer: Deferred.succeed(offered, undefined).pipe(Effect.asVoid),
+            })
+            .pipe(Effect.exit, Effect.forkChild);
+          yield* Deferred.await(offered);
+          yield* TestClock.adjust("5 minutes");
+          const result = yield* Fiber.join(waiting);
+          assert.lengthOf(
+            controller.requests().filter(({ method }) => method === "turn/start"),
+            1,
+          );
+          const error = Exit.isFailure(result) ? Cause.squash(result.cause) : undefined;
+          assert.isTrue(
+            Predicate.hasProperty(error, "cause") &&
+              Predicate.isTagged(error.cause, "CodexAppServerRetiredError"),
+          );
+        } else {
+          yield* TestClock.adjust("5 minutes");
+        }
         const settled = yield* Fiber.join(outcome);
         assert.isTrue(Option.isSome(settled) && failedOnDeadline(settled.value));
       }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),

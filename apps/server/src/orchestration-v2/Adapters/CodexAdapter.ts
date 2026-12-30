@@ -9729,6 +9729,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                 );
                 // A root change can wait behind other starts. Recheck before marking this one sent.
                 yield* checkRetry;
+                yield* rejectIfRetired;
                 if (orphanTurns.has(threadId) || restartGoal()?.objective !== restartObjective)
                   return;
                 pendingTurn.hasPrompt = input.length > 0;
