@@ -12431,6 +12431,12 @@ describe("ClaudeAdapter background tasks, wakes, ScheduleWakeup, Monitor, Stop &
       assert.equal((yield* h.awaitTerminal(1)).status, "completed");
       assert.isTrue(hasText(recoveryText));
       assert.isFalse(hasText(staleText));
+
+      yield* h.startTurn("Continue.", {
+        plugins: { instructions: ["Use pnpm."], skillFolders: [] },
+      });
+      assert.equal(h.claude.processCount(), 2);
+      yield* h.finishTurn();
     }).pipe(Effect.provide(layerAdapterTest)),
   );
 

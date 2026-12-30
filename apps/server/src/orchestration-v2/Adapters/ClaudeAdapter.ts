@@ -6091,12 +6091,16 @@ interface ClaudeReplyProgress {
   notice: "waiting" | "inTurn" | undefined;
 }
 
+function wakesClaude(message: Extract<SDKMessage, { subtype: "task_notification" }>) {
+  return message.status !== "stopped" && Reflect.get(message, "owned_by_subagent") !== true;
+}
+
 function trackClaudeReplyProgress(progress: ClaudeReplyProgress, message: SDKMessage) {
   if (isClaudeTurnStartMessage(message)) {
     progress.inTurn = true;
     if (progress.notice === "waiting") progress.notice = "inTurn";
   } else if (message.type === "system" && message.subtype === "task_notification") {
-    if (Reflect.get(message, "owned_by_subagent") !== true) progress.notice = "waiting";
+    if (wakesClaude(message)) progress.notice = "waiting";
   } else if (message.type === "result") {
     progress.inTurn = false;
     // Tasks that report together get an empty result first, then one wake for all of them.
@@ -13686,10 +13690,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                 providerTurnId: turn.providerTurnId,
                 // Claude wakes for work that ended by itself, so the thread stays open until then. It
                 // does not wake for a stopped task or one whose notice went to a subagent.
-                task:
-                  message.status === "stopped" || Reflect.get(message, "owned_by_subagent") === true
-                    ? notifiedTask
-                    : { ...notifiedTask, awaited: true },
+                task: wakesClaude(message) ? { ...notifiedTask, awaited: true } : notifiedTask,
                 ...(message.run_id === undefined ? {} : { runId: message.run_id }),
               });
             }
@@ -15327,6 +15328,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             // A wake replays the notice that it answers.
             if (
               !bufferedWakeSources.has(message) &&
+              wakesClaude(message) &&
               (yield* Ref.get(backgroundedSubagentTaskIds)).has(message.task_id)
             )
               context.owesSubagentWake = true;
