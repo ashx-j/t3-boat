@@ -239,33 +239,29 @@ const readInstanceSecrets = Effect.fn("ProviderInstanceRegistry.readInstanceSecr
   return { secrets, unreadable };
 });
 
-// Replaces only the checked reference's value in the secrets a live instance already holds, so
-// another reference whose read failed earlier is not read again and does not park the instance.
-const carryCheckedSecret = <R>(
+// Keep live values for references added after a reload began, or outside a single Settings check.
+const mergeLiveSecrets = <R>(
   driver: AnyProviderDriver<R> | undefined,
   entry: ProviderInstanceConfig,
   current: InstanceSecrets,
-  { reference: checked, value }: CheckedSecret,
+  resolve: ResolvedSecret,
 ): InstanceSecrets => {
-  const matches = (reference: SecretReference) => sameReference(reference, checked);
   // A live instance resolved every variable in order, so slots line up with the entry's variables
   // by position; names may repeat.
   const variables = entry.environment ?? [];
-  const replacedSlots = configSecretReferences(driver, entry).filter(({ reference }) =>
-    matches(reference),
-  );
+  const fields = configSecretReferences(driver, entry);
   return {
     environment: current.environment.map((variable, index) => {
       const source = variables[index]?.value;
-      return source !== undefined && typeof source !== "string" && matches(source)
-        ? { ...variable, value }
-        : variable;
+      const value =
+        source !== undefined && typeof source !== "string" ? resolve(source) : undefined;
+      return value === undefined ? variable : { ...variable, value };
     }),
-    config: current.config.map((slot) =>
-      replacedSlots.some(({ field, key }) => field === slot.field && key === slot.key)
-        ? { ...slot, value }
-        : slot,
-    ),
+    config: current.config.map((slot) => {
+      const source = fields.find(({ field, key }) => field === slot.field && key === slot.key);
+      const value = source && resolve(source.reference);
+      return value === undefined ? slot : { ...slot, value };
+    }),
   };
 };
 
@@ -931,6 +927,10 @@ export const makeProviderInstanceRegistry = Effect.fn(
           checked && sameReference(ref, checked.reference)
             ? checked.value
             : values[references.findIndex((other) => sameReference(ref, other))];
+        const inBatch = (ref: SecretReference) =>
+          references.some((other) => sameReference(ref, other));
+        const refreshed = (ref: SecretReference) =>
+          checked ? sameReference(ref, checked.reference) : inBatch(ref);
         const ids: ProviderInstanceId[] = [];
         const retry = new Set<ProviderInstanceId>();
         const carried = new Map<ProviderInstanceId, InstanceSecrets>();
@@ -938,38 +938,37 @@ export const makeProviderInstanceRegistry = Effect.fn(
           const id = ProviderInstanceId.make(rawInstanceId);
           const entry = latest[id];
           const current = currentEntries.get(id);
-          // A catalog edit can replace the instance using cached secrets before invalidation runs.
           if (
             !entry ||
             entry.driver !== original.driver ||
             driverScopes.get(entry.driver) !== registrations.get(entry.driver) ||
             input.blockedReason?.(entry.driver) !== undefined ||
-            (entry !== original &&
-              (!Equal.equals(
-                secretReferencesOf(driversById, entry),
-                secretReferencesOf(driversById, original),
-              ) ||
-                !(yield* isEntryEnabled(driversById, entry))))
+            (entry !== original && !(yield* isEntryEnabled(driversById, entry)))
           )
             continue;
-          // A check skipped companion reads for live instances, so it cannot rebuild a parked one.
-          if (checked && !current && live.has(id)) continue;
-          ids.push(id);
+          // A settings edit can rebuild from the cache before invalidation and change the slots.
+          const needed = secretReferencesOf(driversById, entry);
+          const updates = needed.filter(refreshed);
+          if (updates.length === 0) continue;
           if (!current) {
+            // A parked instance has no live values to fill in missing references.
+            if (
+              !needed.every(
+                (ref) => inBatch(ref) || (checked && sameReference(ref, checked.reference)),
+              )
+            )
+              continue;
             retry.add(id);
-            continue;
+          } else if (updates.every((ref) => resolved(ref)?.trim())) {
+            const secrets = mergeLiveSecrets(
+              driversById.get(entry.driver),
+              entry,
+              current.secrets,
+              (ref) => (refreshed(ref) ? resolved(ref) : undefined),
+            );
+            if (!Equal.equals(secrets, current.secrets)) carried.set(id, secrets);
           }
-          const driver = driversById.get(entry.driver);
-          const { secrets, unreadable } = checked
-            ? {
-                secrets: carryCheckedSecret(driver, entry, current.secrets, checked),
-                unreadable: [],
-              }
-            : yield* readInstanceSecrets(driver, entry, resolved);
-          // A failed re-read keeps the working instance and the value it already holds.
-          if (unreadable.length === 0 && !Equal.equals(secrets, current.secrets)) {
-            carried.set(id, secrets);
-          }
+          ids.push(id);
         }
         if (retry.size > 0 || carried.size > 0) {
           yield* reconcileEntries({
