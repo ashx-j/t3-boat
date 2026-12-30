@@ -678,24 +678,24 @@ function machineCatalogNames(provider: Pick<ServerProvider, "slashCommands" | "s
 // It covers the full entries: a changed description or input hint must reach the client too.
 const machineCatalogDigests = new WeakMap<
   ServerProvider["slashCommands"],
-  WeakMap<ServerProvider["skills"], string>
+  WeakMap<ServerProvider["skills"], { pluginKey: string; digest: string }>
 >();
-function machineCatalogDigest({
-  slashCommands,
-  skills,
-}: Pick<ServerProvider, "slashCommands" | "skills">) {
+function machineCatalogDigest(provider: ServerProvider, plugins: PluginHooks.PluginCatalog) {
+  const { slashCommands, skills } = provider;
+  const pluginKey = PluginHooks.workspaceCatalogKey(provider.driver, plugins);
   let bySkills = machineCatalogDigests.get(slashCommands);
   if (bySkills === undefined) {
     bySkills = new WeakMap();
     machineCatalogDigests.set(slashCommands, bySkills);
   }
   const cached = bySkills.get(skills);
-  if (cached !== undefined) return cached;
+  if (cached?.pluginKey === pluginKey) return cached.digest;
   const digest = NodeCrypto.createHash("sha256")
     .update(JSON.stringify([slashCommands, skills]))
+    .update(pluginKey)
     .digest("hex")
     .slice(0, 16);
-  bySkills.set(skills, digest);
+  bySkills.set(skills, { pluginKey, digest });
   return digest;
 }
 
@@ -703,6 +703,7 @@ function machineCatalogDigest({
 // does, so the client refetches its cwd snapshot.
 function withoutWorkspaceSnapshots(
   providers: ReadonlyArray<ServerProvider>,
+  plugins: PluginHooks.PluginCatalog,
   catalogsPerCwd: ReadonlySet<string> = new Set(),
   catalogDigests = false,
 ): ServerProvider[] {
@@ -716,7 +717,7 @@ function withoutWorkspaceSnapshots(
             .filter(({ name }) => name === "compact")
             .map(({ name }) => ({ name })),
           skills: [],
-          catalogDigest: machineCatalogDigest(provider),
+          catalogDigest: machineCatalogDigest(provider, plugins),
         }
       : { ...provider, ...machineCatalogNames(provider) };
   });
@@ -2397,16 +2398,15 @@ export const layerServerConfigWsRpc = (options: {
           },
           { concurrency: "unbounded" },
         );
-        const currentProviders = PluginHooks.withPluginItems(
-          baseProviders,
-          yield* SubscriptionRef.get(pluginHooks.catalog),
-        );
+        const plugins = yield* SubscriptionRef.get(pluginHooks.catalog);
+        const currentProviders = PluginHooks.withPluginItems(baseProviders, plugins);
         const commandProviders = loadOptions.usageLimitsCommand
           ? withUsageLimitsCommands(currentProviders, yield* usageLimitSources.current)
           : currentProviders;
         const providers = loadOptions.workspaceSnapshotsOnDemand
           ? withoutWorkspaceSnapshots(
               commandProviders,
+              plugins,
               loadOptions.catalogsPerCwd,
               loadOptions.catalogDigests,
             )
@@ -2651,17 +2651,15 @@ export const layerServerConfigWsRpc = (options: {
             if (input.omitProviders === true && (instanceId === undefined || cwd === undefined)) {
               return { providers: [] };
             }
-            providers = PluginHooks.withPluginItems(
-              providers,
-              yield* SubscriptionRef.get(pluginHooks.catalog),
-            );
+            const plugins = yield* SubscriptionRef.get(pluginHooks.catalog);
+            providers = PluginHooks.withPluginItems(providers, plugins);
             if (input.workspaceSnapshotsOnDemand !== true) return { providers };
             const commandProviders =
               input.usageLimitsCommand === true
                 ? withUsageLimitsCommands(providers, yield* usageLimitSources.current)
                 : providers;
             if (instanceId === undefined || cwd === undefined) {
-              return { providers: withoutWorkspaceSnapshots(commandProviders) };
+              return { providers: withoutWorkspaceSnapshots(commandProviders, plugins) };
             }
             const catalogOnDemand =
               input.providerCatalogsOnDemand === true &&
@@ -2682,7 +2680,7 @@ export const layerServerConfigWsRpc = (options: {
                     skills: catalog?.skills ?? [],
                     ...(catalog === undefined
                       ? {}
-                      : { catalogDigest: machineCatalogDigest(provider) }),
+                      : { catalogDigest: machineCatalogDigest(provider, plugins) }),
                     workspaceSnapshots: workspaceSnapshotOrCatalog(provider, cwd, catalogOnDemand),
                   };
                 }),
@@ -2752,46 +2750,42 @@ export const layerServerConfigWsRpc = (options: {
                   },
                 })),
               );
-              const providerStatuses = Stream.zipLatestWith(
-                // Seed the changes-only stream so early source refreshes pair with current providers.
-                Stream.zipLatestWith(
-                  Stream.concat(
-                    Stream.fromEffect(providerRegistry.getProviders),
-                    providerRegistry.streamChanges,
-                  ),
-                  SubscriptionRef.changes(pluginHooks.catalog),
-                  PluginHooks.withPluginItems,
-                ),
+              // Seed the changes-only stream so early source refreshes pair with current providers.
+              const providerUpdates = Stream.concat(
+                Stream.fromEffect(providerRegistry.getProviders),
+                providerRegistry.streamChanges,
+              );
+              const providerStatuses = Stream.zipLatestAll(
+                canManageProviders
+                  ? Stream.zipLatestWith(
+                      providerUpdates,
+                      mcpSessions.startupFailureChanges,
+                      withMcpFailures,
+                    )
+                  : providerUpdates,
+                SubscriptionRef.changes(pluginHooks.catalog),
                 usageLimitSources.streamChanges.pipe(
                   Stream.changesWith(
                     usageLimitsCommand ? sameUsageLimitCommandCoverage : () => true,
                   ),
                 ),
-                (providers, sources) =>
-                  usageLimitsCommand ? withUsageLimitsCommands(providers, sources) : providers,
               ).pipe(
-                (updates) =>
-                  canManageProviders
-                    ? Stream.zipLatestWith(
-                        updates,
-                        mcpSessions.startupFailureChanges,
-                        withMcpFailures,
-                      )
-                    : updates,
                 // Stripped before the de-dupe below, so snapshot-only changes send nothing.
-                Stream.mapEffect((commandProviders) =>
-                  workspaceSnapshotsOnDemand
-                    ? currentCatalogsPerCwd.pipe(
-                        Effect.map((catalogsPerCwd) =>
-                          withoutWorkspaceSnapshots(
-                            commandProviders,
-                            catalogsPerCwd,
-                            catalogDigests,
-                          ),
-                        ),
-                      )
-                    : Effect.succeed(commandProviders),
-                ),
+                Stream.mapEffect(([providers, plugins, sources]) => {
+                  const listed = PluginHooks.withPluginItems(providers, plugins);
+                  const commandProviders = usageLimitsCommand
+                    ? withUsageLimitsCommands(listed, sources)
+                    : listed;
+                  if (!workspaceSnapshotsOnDemand) return Effect.succeed(commandProviders);
+                  return Effect.map(currentCatalogsPerCwd, (catalogsPerCwd) =>
+                    withoutWorkspaceSnapshots(
+                      commandProviders,
+                      plugins,
+                      catalogsPerCwd,
+                      catalogDigests,
+                    ),
+                  );
+                }),
                 // Compare initial paired values with the snapshot; blindly dropping them loses changes between snapshot and subscription.
                 (updates) => Stream.concat(rpcInitialItems([serverConfig.providers]), updates),
                 Stream.changesWith((previous, next) => sameJsonValue(previous, next)),

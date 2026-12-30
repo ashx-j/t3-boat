@@ -148,7 +148,7 @@ const SLASH_COMMAND = /^\/([^\s/]+)(?:\s+([\s\S]*))?$/;
 const commandMatch = (text: string, message: PluginDispatchedMessage) =>
   message.attachments.length === 0 ? SLASH_COMMAND.exec(text.trimStart()) : null;
 
-interface PluginCatalog {
+export interface PluginCatalog {
   readonly commands: ReadonlyArray<PluginSlashCommand>;
   readonly skills: ReadonlyArray<PluginSkill>;
 }
@@ -178,6 +178,14 @@ const skillsFor = (
     displayName: `${skill.pluginName}: ${skill.name ?? skill.folder}`,
     ...(skill.description === undefined ? {} : { description: skill.description }),
   }));
+};
+
+// A native machine entry can hide a plugin entry that a workspace still lists.
+export const workspaceCatalogKey = (driver: ServerProvider["driver"], catalog: PluginCatalog) => {
+  const skills = skillsFor(driver, catalog.skills);
+  return catalog.commands.length === 0 && skills.length === 0
+    ? ""
+    : JSON.stringify([catalog.commands, skills]);
 };
 
 // Match the composer's skill comparison so a plugin skill cannot hide a provider command.

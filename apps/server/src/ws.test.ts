@@ -2502,13 +2502,17 @@ it.effect("on-demand clients get provider config without workspace snapshots", (
           description: "d".repeat(400),
         })),
         { name: "compact", description: "Compact the conversation" },
+        { name: "deploy", description: "Machine deploy" },
       ],
-      skills: Array.from({ length: 200 }, (_, index) => ({
-        name: `skill-${index}`,
-        description: "d".repeat(500),
-        path: `/home/user/.claude/skills/skill-${index}/SKILL.md`,
-        enabled: true,
-      })),
+      skills: [
+        ...Array.from({ length: 200 }, (_, index) => ({
+          name: `skill-${index}`,
+          description: "d".repeat(500),
+          path: `/home/user/.claude/skills/skill-${index}/SKILL.md`,
+          enabled: true,
+        })),
+        { name: "release:notes", path: "/machine/notes/SKILL.md", enabled: true },
+      ],
     };
     registryProviders = [heavy];
     const hooks = yield* PluginHooks.PluginHooks;
@@ -2546,8 +2550,14 @@ it.effect("on-demand clients get provider config without workspace snapshots", (
     assert.isBelow(JSON.stringify(light.config.providers).length, 1024);
     yield* server.write(0, { _tag: "Ack", requestId: lightRequest });
 
-    // A probe that only restamps checkedAt sends nothing: the next push is the 00:10 one below.
-    yield* Queue.offer(providerChanges, [{ ...heavy, checkedAt: "2026-10-25T00:01:00.000Z" }]);
+    // A workspace scan and a fresh checkedAt leave the digest unchanged.
+    yield* Queue.offer(providerChanges, [
+      {
+        ...heavy,
+        checkedAt: "2026-10-25T00:01:00.000Z",
+        workspaceSnapshots: [snapshotFor("/c", "2026-10-25T00:01:00.000Z")],
+      },
+    ]);
     yield* Queue.take(pulled);
     yield* TestClock.adjust("1 second");
 
@@ -2636,28 +2646,31 @@ it.effect("on-demand clients get provider config without workspace snapshots", (
     });
     assert.lengthOf(loaded.providers[0]?.workspaceSnapshots ?? [], 1);
     assert.deepEqual(loaded.providers[0]?.slashCommands.at(-1), { name: "deploy" });
-    assert.equal(loaded.providers[0]?.skills.at(-1)?.name, "release:notes");
+    assert.equal(loaded.providers[0]?.skills.at(-1)?.path, "/machine/notes/SKILL.md");
     const workspace = loaded.providers[0]?.workspaceSnapshots?.[0];
     assert.deepEqual(workspace?.slashCommands, [
       { name: "b-command" },
       { name: "deploy", input: { hint: "environment" } },
     ]);
     assert.equal(workspace?.skills[0]?.name, "release:notes");
+    assert.equal(workspace?.skills[0]?.path, "/plugin/skills/notes/SKILL.md");
 
-    // Removing a plugin invalidates the client's catalog without a provider refresh.
+    // Both plugin entries are hidden on the machine but visible in /b.
     yield* Queue.clear(catalogReads);
-    yield* unregister;
-    yield* Queue.take(catalogReads);
-    yield* hooks.setSkillFolders([], []);
-    yield* Queue.take(catalogReads);
-    yield* TestClock.adjust("1 second");
-    const removed = (yield* Queue.take(responses)) as ServerConfigStreamEvent;
-    if (removed.type !== "providerStatusDeltas") return yield* Effect.die("Expected catalog delta");
-    assert.isString(removed.payload.providers[0]?.catalogDigest);
-    assert.notEqual(
-      removed.payload.providers[0]?.catalogDigest,
-      redescribed.payload.providers[0]?.catalogDigest,
-    );
+    let previousDigest = redescribed.payload.providers[0]?.catalogDigest;
+    for (const remove of [unregister, hooks.setSkillFolders([], [])]) {
+      yield* remove;
+      yield* Queue.take(catalogReads);
+      yield* TestClock.adjust("1 second");
+      const removed = (yield* Queue.take(responses)) as ServerConfigStreamEvent;
+      if (removed.type !== "providerStatusDeltas")
+        return yield* Effect.die("Expected catalog delta");
+      const nextDigest = removed.payload.providers[0]?.catalogDigest;
+      assert.isString(nextDigest);
+      assert.notEqual(nextDigest, previousDigest);
+      previousDigest = nextDigest;
+      yield* server.write(0, { _tag: "Ack", requestId: lightRequest });
+    }
     yield* server.write(0, { _tag: "Interrupt", requestId: lightRequest, interruptors: [] });
 
     // A client that never reads keybindings and takes capability profiles gets neither the
