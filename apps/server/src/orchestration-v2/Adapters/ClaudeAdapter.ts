@@ -15827,6 +15827,9 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             isClaudeTaskNotificationOriginResult(message) &&
             !isClaudeProviderContinuationTurn(context.input)
           ) {
+            if (message.origin.runId !== undefined) {
+              yield* releaseHeldTurnNotifications(liveQuery.nativeThreadId, message);
+            }
             yield* clearWakeReports(liveQuery.nativeThreadId);
             yield* Effect.logInfo("orchestration-v2.claude-task-notification-result-accepted", {
               providerTurnId: context.providerTurnId,
@@ -16309,6 +16312,9 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             }
             // Foreign output already streamed; exclude its result so only the prompt's own echoing result settles the turn.
             if (isClaudeTaskNotificationOriginResult(message)) {
+              if (message.origin.runId !== undefined) {
+                yield* releaseHeldTurnNotifications(liveQuery.nativeThreadId, message);
+              }
               yield* clearWakeReports(liveQuery.nativeThreadId);
             }
             yield* Effect.logInfo("orchestration-v2.claude-result-for-other-turn", {

@@ -11313,6 +11313,8 @@ describe("ClaudeAdapter background tasks, wakes, ScheduleWakeup, Monitor, Stop &
   );
 
   it.effect.each([
+    { timing: "queued prompt", first: "local_agent", second: "local_agent" },
+    { timing: "queued prompt without echo", first: "local_agent", second: "local_agent" },
     { timing: "during wake", first: "local_bash", second: "local_bash" },
     { timing: "before tool round", first: "local_bash", second: "local_bash" },
     { timing: "buffered", first: "local_bash", second: "local_bash" },
@@ -11346,10 +11348,14 @@ describe("ClaudeAdapter background tasks, wakes, ScheduleWakeup, Monitor, Stop &
           }),
         ),
         ...(timing === "active" || timing === "buffered" ? notices : []),
-        turnOneResult,
+        timing === "queued prompt"
+          ? F.result({ userMessageUuid: h.claude.promptUuid(0) })
+          : turnOneResult,
       ]);
       yield* h.awaitTerminal(1);
-      if (timing === "idle") yield* h.claude.emitAll(notices);
+      const queued = timing === "queued prompt" || timing === "queued prompt without echo";
+      if (queued) yield* h.startTurn("Check the build.");
+      if (timing === "idle" || queued) yield* h.claude.emitAll(notices);
       const duringWake = timing === "during wake" || timing === "before tool round";
       if (duringWake) yield* h.claude.emitAndWait(notices[0]!);
 
@@ -11369,9 +11375,17 @@ describe("ClaudeAdapter background tasks, wakes, ScheduleWakeup, Monitor, Stop &
         }),
       );
       if (timing !== "buffered") {
-        yield* h.awaitContinuation(1);
-        yield* h.startWakeTurn();
-        yield* h.awaitTerminal(2);
+        if (timing === "queued prompt") {
+          assert.lengthOf(h.harness.terminals(), 1);
+          yield* h.claude.emitAll([
+            F.init(),
+            F.result({ result: "Build passed.", userMessageUuid: h.claude.promptUuid(1) }),
+          ]);
+        } else if (!queued) {
+          yield* h.awaitContinuation(1);
+          yield* h.startWakeTurn();
+        }
+        assert.equal((yield* h.awaitTerminal(2)).status, "completed");
         if (timing === "before tool round") {
           assert.deepEqual(h.publishedRoster(), []);
           assert.isFalse(yield* h.hasPendingBackgroundWork);
@@ -11390,7 +11404,7 @@ describe("ClaudeAdapter background tasks, wakes, ScheduleWakeup, Monitor, Stop &
       }
       yield* h.claude.emitAndWait(F.init());
       yield* h.claude.emitAndWait(F.assistantText("Second is being handled."));
-      yield* h.awaitContinuation(timing === "buffered" ? 1 : 2);
+      yield* h.awaitContinuation(timing === "buffered" || queued ? 1 : 2);
       const wake = yield* h.startWakeTurn();
       yield* h.claude.emitAndWait(F.assistantText("Second done."));
       yield* h.claude.emitAndWait(
