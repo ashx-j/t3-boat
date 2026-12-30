@@ -410,6 +410,25 @@ it.effect("counts a plugin command as user activity without leaving a turn queue
     assert.deepEqual(memory.latestUserAuthoredMessageAt, now);
     assert.deepEqual(shell?.latestUserAuthoredMessageAt, now);
     assert.deepEqual(candidate?.latestResumingMessageAt, now);
+    const settlement = {
+      thread: candidate!,
+      pullRequest: null,
+      autoSettleAfterDays: 7,
+      autoSettleOnMerge: false,
+    };
+    assert.isNull(
+      ThreadSettlementService.resolveAutoSettlementAt({
+        ...settlement,
+        nowMs: DateTime.toEpochMillis(now),
+      }),
+    );
+    assert.deepEqual(
+      ThreadSettlementService.resolveAutoSettlementAt({
+        ...settlement,
+        nowMs: DateTime.toEpochMillis(DateTime.add(now, { days: 8 })),
+      }),
+      now,
+    );
   }).pipe(Effect.provide(layerSql)),
 );
 

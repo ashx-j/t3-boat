@@ -211,6 +211,36 @@ function recordRun(input: {
   });
 }
 
+function recordCommandReply(threadId: ThreadId, ordinal: number) {
+  return Effect.gen(function* () {
+    const sink = yield* EventSink.EventSinkV2;
+    const now = yield* DateTime.now;
+    const runId = RunId.make(`${threadId}:reply`);
+    const run = makeRun(threadId, runId, now, { ordinal, commandReply: true });
+    yield* sink.write({
+      events: [
+        runEvent(`${runId}:created`, "run.created", run),
+        messageUpdatedEvent(
+          `${runId}:user`,
+          makeMessage(threadId, run.userMessageId, now, {
+            runId,
+            role: "user",
+            text: "/plugin",
+          }),
+        ),
+        messageUpdatedEvent(
+          `${runId}:assistant`,
+          makeMessage(threadId, MessageId.make(`${runId}:reply`), now, {
+            runId,
+            role: "assistant",
+            text: "Private plugin output",
+          }),
+        ),
+      ],
+    });
+  });
+}
+
 function armRegeneration(input: { readonly command: string; readonly threadId: ThreadId }) {
   return Effect.gen(function* () {
     const threads = yield* ThreadManagement.ThreadManagementService;
@@ -225,7 +255,7 @@ function armRegeneration(input: { readonly command: string; readonly threadId: T
   });
 }
 
-/** Forks a source thread at its middle run, between a rolled-back run and later work. */
+/** Forks after a rolled-back run and a command reply, before later work. */
 function forkSeededSource(prefix: string, sideChat = false, rollbackPriorRun = true) {
   return Effect.gen(function* () {
     const threads = yield* ThreadManagement.ThreadManagementService;
@@ -242,18 +272,19 @@ function forkSeededSource(prefix: string, sideChat = false, rollbackPriorRun = t
       status: rollbackPriorRun ? "rolled_back" : "completed",
     });
     yield* TestClock.adjust(1);
+    yield* recordCommandReply(sourceThreadId, 2);
     const forkRunId = RunId.make(`${prefix}:run:1`);
     yield* recordRun({
       threadId: sourceThreadId,
       runId: forkRunId,
-      ordinal: 2,
+      ordinal: 3,
       user: "Move session storage from Redis to Postgres",
       assistant: "Sessions now persist in the Postgres sessions table.",
     });
     yield* recordRun({
       threadId: sourceThreadId,
       runId: RunId.make(`${prefix}:run:2`),
-      ordinal: 3,
+      ordinal: 4,
       user: "Later work the fork never saw",
       assistant: "Done.",
     });
@@ -423,6 +454,7 @@ describe("ThreadTitleRegenerationService", () => {
             threadId,
             text: "Investigate the flaky login test",
           });
+          yield* recordCommandReply(threadId, 2);
           const requestId = yield* armRegeneration({
             command: `command:title:landing:${testCase.name}:1`,
             threadId,
@@ -433,7 +465,7 @@ describe("ThreadTitleRegenerationService", () => {
           const call = harness.generateThreadTitle.mock.calls[index]?.[0];
           assert.equal(call?.previousTitle, "Seed title");
           assert.equal(call?.cwd, testCase.cwd);
-          assert.include(call?.message, "USER:\nInvestigate the flaky login test");
+          assert.equal(call?.message, "USER:\nInvestigate the flaky login test");
           const projection = yield* threads.getThreadProjection(threadId);
           assert.equal(projection.thread.title, "Fresh title");
           assert.isNotOk(projection.thread.titleRegeneration);
@@ -488,6 +520,8 @@ describe("ThreadTitleRegenerationService", () => {
           assert.include(call?.forkSource?.history, "Sessions now persist in the Postgres");
           assert.notInclude(call?.forkSource?.history, "Later work the fork never saw");
           assert.notInclude(call?.forkSource?.history, "Rolled back attempt");
+          assert.notInclude(call?.forkSource?.history, "/plugin");
+          assert.notInclude(call?.forkSource?.history, "Private plugin output");
           const fork = yield* threads.getThreadRecords(forkThreadId, []);
           assert.equal(fork.thread.title, "Generated title");
         }).pipe(Effect.provide(harness.layer));
