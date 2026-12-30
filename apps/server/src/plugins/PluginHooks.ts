@@ -62,7 +62,7 @@ export class PluginSlashCommandTakenError extends Schema.TaggedError<PluginSlash
   { command: Schema.String, pluginName: Schema.String },
 ) {
   override get message(): string {
-    return isReserved(this.command)
+    return isReservedSlashCommand(this.command)
       ? `T3 Code already handles /${this.command}.`
       : `${this.pluginName} already handles /${this.command}.`;
   }
@@ -135,7 +135,7 @@ const T3_SLASH_COMMAND_NAMES = new Set([
   USAGE_LIMITS_COMMAND.name,
 ]);
 
-const isReserved = (name: string) => {
+export const isReservedSlashCommand = (name: string) => {
   const lower = name.toLowerCase();
   return T3_SLASH_COMMAND_NAMES.has(lower) || lower.startsWith("skill:");
 };
@@ -370,7 +370,10 @@ const make = Effect.gen(function* () {
     yield* SubscriptionRef.updateSomeEffect(catalog, (current) => {
       const { name, pluginId, pluginName } = command;
       const same = commands.filter((other) => other.command.name === name);
-      if (isReserved(name) || same.some((other) => other.command.pluginId === pluginId)) {
+      if (
+        isReservedSlashCommand(name) ||
+        same.some((other) => other.command.pluginId === pluginId)
+      ) {
         return Effect.fail(new PluginSlashCommandTakenError({ command: name, pluginName }));
       }
       const previous = winningCommands.get(name)?.command.pluginId;
@@ -443,7 +446,7 @@ const make = Effect.gen(function* () {
           alreadyAccepted,
         );
       }
-      if (isReserved(name)) return message.text;
+      if (isReservedSlashCommand(name)) return message.text;
       const entry = winningCommands.get(name);
       if (entry === undefined && (yield* Ref.get(hooks)).length === 0) return message.text;
       const read = yield* target;
@@ -469,7 +472,8 @@ const make = Effect.gen(function* () {
       const read = yield* message;
       if (read === undefined) return text;
       const name = commandMatch(text, read)?.[1];
-      if (name !== undefined && (isReserved(name) || winningCommands.has(name))) return text;
+      if (name !== undefined && (isReservedSlashCommand(name) || winningCommands.has(name)))
+        return text;
       // Without a provider, a delegated prompt's /name could be a provider command.
       if (
         name !== undefined &&
