@@ -111,6 +111,16 @@ export type ReviewGuideGenerationResult = Omit<
   "headSha" | "generatedAt" | "modelSelection"
 >;
 
+export interface TextGenerationInput {
+  readonly cwd: string;
+  readonly prompt: string;
+  readonly modelSelection: ModelSelection;
+}
+
+export interface TextGenerationResult {
+  readonly text: string;
+}
+
 export interface TranscriptionPostProcessingInput {
   cwd: string;
   prompt: string;
@@ -121,7 +131,11 @@ export interface TranscriptionPostProcessingResult {
   transcription: string;
 }
 
-export interface ProviderTextGeneration {
+export interface ProviderTextGeneration<FreeFormError = never> {
+  readonly generateText?: (
+    input: TextGenerationInput,
+  ) => Effect.Effect<TextGenerationResult, TextGenerationError | FreeFormError>;
+
   readonly generateTranscriptionPostProcessing: (
     input: TranscriptionPostProcessingInput,
   ) => Effect.Effect<TranscriptionPostProcessingResult, TextGenerationError>;

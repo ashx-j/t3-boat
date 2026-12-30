@@ -190,6 +190,18 @@ function records(
   };
 }
 
+function commandReply(ordinal: number) {
+  return {
+    ...records().runs[0]!,
+    id: RunId.make("run-reply"),
+    ordinal,
+    userMessageId: MessageId.make("message-reply"),
+    providerThreadId: null,
+    rootNodeId: null,
+    commandReply: true,
+  };
+}
+
 function seedEventsFromRecords(
   data: IdleCompactionRecords,
   prefix: string,
@@ -372,6 +384,9 @@ describe("idleCompactionWindow", () => {
     const cache = { cacheExpiresInMs: 60 * MINUTE_MS };
     expect(idleCompactionWindow(records({ ...cache, usedTokens: 199_999 }), NOW_MS)).toBeNull();
     expect(idleCompactionWindow(records(), NOW_MS)).toBeNull();
+    const replied = records(cache);
+    replied.runs = [...replied.runs, commandReply(2)];
+    expect(idleCompactionWindow(replied, NOW_MS)?.runId).toBe(runId);
     const codex = records(cache);
     codex.providerThreads = [
       { ...codex.providerThreads[0]!, driver: ProviderDriverKind.make("codex") },
@@ -552,7 +567,7 @@ describe("IdleCompactionService", () => {
       };
       const data: IdleCompactionRecords = {
         ...base,
-        runs: [earlierRun, laterRun, cancelledRun],
+        runs: [earlierRun, laterRun, cancelledRun, commandReply(4)],
         messages: [
           ...base.messages,
           { ...base.messages[0]!, id: laterMessageId, runId: laterRunId, text: "Keep going" },
@@ -983,6 +998,7 @@ describe("IdleCompactionService", () => {
   // syncs. A /compact that failed reports no usage, so the conversation is still large and cold.
   it.effect.each([
     { label: "another device kept the cache warm", usage: {}, compacts: false },
+    { label: "a plugin replied while the cache was warm", usage: {}, reply: true, compacts: false },
     { label: "a run is under way", usage: { idleMs: 80 * MINUTE_MS }, busy: true, compacts: false },
     {
       label: "another device already compacted",
@@ -1035,7 +1051,7 @@ describe("IdleCompactionService", () => {
         const turn = { ...data.providerTurns[0]!, runAttemptId: attemptId };
         const seed = {
           ...data,
-          runs: [run],
+          runs: "reply" in test ? [run, commandReply(2)] : [run],
           messages: [{ ...data.messages[0]!, text: "text" in test ? test.text : "Explain" }],
           providerTurns: [
             test.usage === null
@@ -1089,7 +1105,7 @@ describe("IdleCompactionService", () => {
           dispatchMode: { type: "queue_after_active" },
         });
         const after = yield* projections.getThreadProjection(threadId);
-        expect(after.runs).toHaveLength(test.compacts ? 2 : 1);
+        expect(after.runs).toHaveLength(seed.runs.length + Number(test.compacts));
       }).pipe(Effect.provide(runtimeLayer));
     }),
   );

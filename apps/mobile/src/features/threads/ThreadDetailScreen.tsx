@@ -43,6 +43,7 @@ import {
 import type { WorktreeSetupCardProps } from "./worktree-setup-card";
 import type { ComposerTextPaste } from "../../native/T3ComposerEditor.types";
 import { type EnvironmentConnectionPhase } from "@t3tools/client-runtime/connection";
+import { hasCompactableMessage } from "@t3tools/client-runtime/state/context-window";
 import type { ThreadStructureVisibleTurnItem } from "@t3tools/client-runtime/state/models";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import type { HandoffEndpoints } from "@t3tools/client-runtime/handoff";
@@ -220,6 +221,7 @@ import { acknowledgedThreadMessagesAtom } from "../../state/acknowledged-thread-
 import { pendingThreadCreationMessage } from "../../state/pending-thread-creation";
 import {
   useQuietThreadStructure,
+  useThreadStructureValue,
   useQuietVisibleTurnItemsValue,
   useTimelineVisibleTurnItems,
 } from "../../state/use-thread-detail";
@@ -476,13 +478,6 @@ const NO_RUN_STOP_ATOM = Atom.make<RunStopPresentation | null>(null).pipe(
 const EMPTY_TIMELINE_SEQUENCE_ATOM = Atom.make(0).pipe(
   Atom.withLabel("mobile-thread-timeline-sequence:empty"),
 );
-
-const selectHasCompactableMessage = (rows: ReadonlyArray<ThreadStructureVisibleTurnItem>) =>
-  rows.some(
-    ({ item }) =>
-      item.type === "user_message" &&
-      ((item.attachments?.length ?? 0) > 0 || item.text.trim().toLowerCase() !== "/compact"),
-  );
 
 /**
  * Isolated sibling that owns `isolatedTimelineVisibleTurnItemsAtom` and `buildThreadFeed` so
@@ -1224,10 +1219,7 @@ function ThreadDetailBody(
     canRunThreadCommand &&
     props.selectedThread.latestRun != null &&
     props.serverConfig?.environment.capabilities.freshContext === true;
-  const rowsHaveCompactableMessage = useQuietVisibleTurnItemsValue(
-    rowsRef,
-    selectHasCompactableMessage,
-  );
+  const rowsHaveCompactableMessage = useThreadStructureValue(rowsRef, hasCompactableMessage);
   const hasCompactableConversation =
     (selectedThreadFeed !== undefined
       ? selectedThreadFeed.some(

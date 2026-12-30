@@ -629,17 +629,21 @@ export function makeQueueWorkflowSelector() {
 
 /** @public */
 export function makeRunStopSelector() {
-  let previous: Pick<ThreadStructure, "runs" | "turnItems"> | null = null;
+  type Projection = Parameters<typeof presentRunStop>[0];
+  let previous: Projection | null = null;
   let stop: RunStopPresentation | null = null;
-  return (
-    projection: Pick<ThreadStructure, "runs" | "turnItems"> | null,
-  ): RunStopPresentation | null => {
+  return (projection: Projection | null): RunStopPresentation | null => {
     if (projection === null) {
       previous = null;
       stop = null;
-    } else if (projection.runs !== previous?.runs || projection.turnItems !== previous?.turnItems) {
-      const { runs, turnItems } = projection;
-      previous = { runs, turnItems };
+    } else if (
+      projection.runs !== previous?.runs ||
+      projection.turnItems !== previous.turnItems ||
+      projection.providerThreads !== previous.providerThreads ||
+      projection.thread.activeProviderThreadId !== previous.thread.activeProviderThreadId
+    ) {
+      const { thread, runs, turnItems, providerThreads } = projection;
+      previous = { thread, runs, turnItems, providerThreads };
       const next = presentRunStop(previous);
       if (
         next?.state !== stop?.state ||
@@ -923,7 +927,10 @@ export function createEnvironmentThreadDetailAtoms<E>(
       const activeRun = current ? resolveActiveThreadRun(current) : null;
       if (activeRun && !canForkFromRun(activeRun)) return null;
       const projectedItem = get(quietVisibleTurnItemsAtomFamily(key)).findLast(
-        ({ item }) => item.type === "assistant_message" && item.status === "completed",
+        (row) =>
+          row.item.type === "assistant_message" &&
+          row.item.status === "completed" &&
+          (row.item.runId === null || canForkProjectedAssistantItem({ projectedItem: row })),
       );
       // A jump can leave an older reply on screen with newer history still missing above the seam.
       const history = get(historyAtomFamily(key));

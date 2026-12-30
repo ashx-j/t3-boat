@@ -29,6 +29,7 @@ import {
 } from "./ChatView.logic";
 import {
   deriveProactiveSubagentsKey,
+  projectionToTimingSource,
   reconcileProjectedSubagent,
 } from "./chat/threadSubagentsPanel.logic";
 import {
@@ -130,6 +131,32 @@ const readySession = {
 };
 
 describe("hasServerAcknowledgedLocalDispatch", () => {
+  it("acknowledges an idle send only when its own command reply lands", () => {
+    const messageId = MessageId.make("command");
+    const input = {
+      localDispatch: createLocalDispatchSnapshot(undefined, { messageId }),
+      phase: "disconnected" as const,
+      latestRun: null,
+      runtime: null,
+      latestUserMessageId: messageId,
+      hasPendingApproval: false,
+      hasPendingUserInput: false,
+      threadError: null,
+    };
+    const reply = { userMessageId: messageId, status: "completed" as const, commandReply: true };
+    expect(hasServerAcknowledgedLocalDispatch(input)).toBe(false);
+    expect(
+      hasServerAcknowledgedLocalDispatch({
+        ...input,
+        serverRuns: [
+          { ...reply, userMessageId: MessageId.make("previous") },
+          { userMessageId: messageId, status: "queued" },
+        ],
+      }),
+    ).toBe(false);
+    expect(hasServerAcknowledgedLocalDispatch({ ...input, serverRuns: [reply] })).toBe(true);
+  });
+
   it("acknowledges a settled newer background turn", () => {
     const localDispatch = createLocalDispatchSnapshot(
       makeThread({ latestRun: completedTurn, runtime: readySession }),
@@ -1270,6 +1297,35 @@ describe("reconcileProjectedSubagent", () => {
     completedAt: "2026-03-29T00:00:10.000Z",
     updatedAt: "2026-03-29T00:00:10.000Z",
   };
+  it("keeps a failed child turn visible after a command reply when no shell is loaded", () => {
+    const projection = makeThreadProjectionFixture();
+    const turn = {
+      id: RunId.make("failed"),
+      threadId: projection.thread.id,
+      ordinal: 1,
+      providerInstanceId: projection.thread.providerInstanceId,
+      modelSelection: projection.thread.modelSelection,
+      providerThreadId: null,
+      userMessageId: MessageId.make("prompt"),
+      rootNodeId: null,
+      activeAttemptId: null,
+      status: "failed" as const,
+      requestedAt: projection.updatedAt,
+      startedAt: projection.updatedAt,
+      completedAt: projection.updatedAt,
+      checkpointId: null,
+      contextHandoffId: null,
+    };
+    expect(
+      projectionToTimingSource({
+        runs: [
+          turn,
+          { ...turn, id: RunId.make("reply"), ordinal: 2, status: "completed", commandReply: true },
+        ],
+      })?.status,
+    ).toBe("failed");
+  });
+
   it("keeps same-run results and reconciles queued follow-up runs", () => {
     expect(
       reconcileProjectedSubagent(settledAgent, {

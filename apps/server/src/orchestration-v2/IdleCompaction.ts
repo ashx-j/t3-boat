@@ -9,7 +9,7 @@ import {
   resumeCompactionAvailableAtMs,
 } from "@t3tools/shared/claudeCompaction";
 import { derivePendingBackgroundWork } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
-import { runRanAfter } from "@t3tools/shared/orchestrationV2ThreadError";
+import { isCommandReplyRun, runRanAfter } from "@t3tools/shared/orchestrationV2ThreadError";
 import * as DateTime from "effect/DateTime";
 
 import { isActiveRun } from "./CommandPolicy.ts";
@@ -76,6 +76,16 @@ export type IdleCompactionRecords = Pick<
   | "contextTransfers"
 >;
 
+// Mirrors includeLatestRun: a removed or steered queue entry never started a turn.
+export function latestIdleCompactionRun(runs: IdleCompactionRecords["runs"]) {
+  let latest: (typeof runs)[number] | null = null;
+  for (const run of runs) {
+    if (isCommandReplyRun(run) || (run.status === "cancelled" && run.startedAt === null)) continue;
+    if (latest === null || run.ordinal > latest.ordinal) latest = run;
+  }
+  return latest;
+}
+
 /**
  * When an idle Claude thread should compact, or null when it should not. The
  * window ends when the prompt cache of Claude's last request expires (1h on
@@ -105,13 +115,7 @@ export function idleCompactionWindow(
   if (thread.snoozedUntil != null && DateTime.toEpochMillis(thread.snoozedUntil) > nowMs)
     return null;
   if (!isListedThreadLineage(thread.lineage)) return null;
-  // A removed or steered queued message leaves a cancelled run that never started.
-  const latestRun = runs
-    .filter((run) => run.status !== "cancelled" || run.startedAt !== null)
-    .reduce<(typeof runs)[number] | null>(
-      (latest, run) => (latest === null || run.ordinal > latest.ordinal ? run : latest),
-      null,
-    );
+  const latestRun = latestIdleCompactionRun(runs);
   // A completed run that lost awaited background work waits for its restart-continuation note.
   if (latestRun === null || runOutcome(latestRun) !== "completed" || latestRun.completedAt === null)
     return null;
@@ -180,7 +184,7 @@ export function isStaleReturnCompaction(
 ): boolean {
   if (runs.some((run) => run.status === "queued" || isActiveRun(run))) return true;
   const latestRun = runs
-    .filter((run) => run.startedAt !== null)
+    .filter((run) => run.startedAt !== null && !isCommandReplyRun(run))
     .reduce<(typeof runs)[number] | null>(
       (latest, run) => (latest === null || runRanAfter(run, latest) ? run : latest),
       null,

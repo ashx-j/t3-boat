@@ -676,13 +676,56 @@ describe("MuseAdapter", () => {
           .eventsOf("runtime_request.updated")
           .some((event) => event.runtimeRequest.status === "resolved"),
       );
+      const beforeSettlement = harness.eventsOf("runtime_request.updated").length;
+      yield* fake.emit("approval/updated", {
+        ...approval(nativeId),
+        currentRequirementId: decision.params.requirementId,
+        change: { kind: "stageResolved" },
+      });
       yield* fake.emit("approval/resolved", { approvalId: "approval-1", turnId: nativeId });
       const resolved = yield* harness.awaitEventOf(
         "runtime_request.updated",
         (event) => event.runtimeRequest.status === "resolved",
       );
       assert.strictEqual(resolved.runtimeRequest.id, first.id);
+      assert.strictEqual(resolved.runtimeRequest.decision, "accept");
+      assert.lengthOf(harness.eventsOf("runtime_request.updated"), beforeSettlement + 1);
       yield* assertFails(turn.respond({ requestId: first.id, decision: "accept" }));
+    }).pipe(Effect.scoped, Effect.provide(MUSE_TEST_LAYER)),
+  );
+
+  it.effect("rejects stale approvals when Muse replaces the command under the same native id", () =>
+    Effect.gen(function* () {
+      const fake = yield* makeMuse();
+      const { harness, thread } = yield* openMuse(fake);
+      const { turn, nativeId } = yield* startTurn(thread, fake);
+      yield* fake.emit("approval/requested", approval(nativeId));
+      const first = yield* turn.awaitRequest();
+      const seen = new Set(harness.eventsOf("runtime_request.updated"));
+      yield* fake.emit("approval/updated", {
+        ...approval(nativeId),
+        currentRequirementId: { approvalId: "approval-1", sourceIndex: 1 },
+        subject: { kind: "shell", command: "touch other.txt" },
+      });
+      const next = yield* awaitNext(
+        harness,
+        "runtime_request.updated",
+        seen,
+        (event) => event.runtimeRequest.status === "pending",
+      );
+      assert.notStrictEqual(next.runtimeRequest.id, first.id);
+      assert.isTrue(
+        harness
+          .eventsOf("runtime_request.updated")
+          .some(
+            ({ runtimeRequest }) =>
+              runtimeRequest.id === first.id && runtimeRequest.status === "cancelled",
+          ),
+      );
+      yield* assertFails(turn.respond({ requestId: first.id, decision: "accept" }));
+      yield* turn.respond({ requestId: next.runtimeRequest.id, decision: "decline" });
+      const decision = yield* fake.takeCall("approval/decide");
+      assert.strictEqual(decision.params.choiceId, "deny");
     }).pipe(Effect.scoped, Effect.provide(MUSE_TEST_LAYER)),
   );
 
@@ -818,20 +861,41 @@ describe("MuseAdapter", () => {
             options: [{ label: "Small" }, { label: "Large" }],
             selection: { mode: "single" },
           },
+          {
+            id: "areas",
+            header: "Areas",
+            question: "Which areas?",
+            options: [{ label: "Web" }, { label: "Server" }, { label: "Mobile" }],
+            selection: { mode: "multiple", minSelections: 2, maxSelections: 2 },
+          },
         ],
       });
       const pending = yield* turn.awaitRequest((request) => request.kind === "user_input");
+      const { turnItem } = yield* harness.awaitEventOf(
+        "turn_item.updated",
+        (event) =>
+          event.turnItem.type === "user_input_request" && event.turnItem.requestId === pending.id,
+      );
+      assert.strictEqual(turnItem.type, "user_input_request");
+      if (turnItem.type !== "user_input_request") return;
+      assert.deepInclude(turnItem.questions[1], {
+        answerLimits: { minSelections: 2, maxSelections: 2, maxTextLength: 500 },
+      });
       yield* assertFails(
-        turn.respond({ requestId: pending.id, answers: { approach: ["Small", "Large"] } }),
+        turn.respond({
+          requestId: pending.id,
+          answers: { approach: ["Small", "Large"], areas: "Other" },
+        }),
       );
       assert.isFalse(fake.calls.some((call) => call.method === "userInput/answer"));
       yield* turn.respond({
         requestId: pending.id,
-        answers: { approach: ["Small", "Keep tests focused"] },
+        answers: { approach: ["Small", "Keep tests focused"], areas: "Other" },
       });
       const response = yield* fake.takeCall("userInput/answer");
       assert.deepStrictEqual(response.params.answers, [
         { questionId: "approach", selectedLabel: "Small", note: "Keep tests focused" },
+        { questionId: "areas", freeText: "Other" },
       ]);
       yield* fake.emit("userInput/settled", {
         userInputId: "question-1",

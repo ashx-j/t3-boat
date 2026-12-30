@@ -10,16 +10,25 @@ rules for working here. Where it disagrees with [AGENTS.md](../../AGENTS.md), th
   upstream, and a merge of the build branch that the maintainer asked for.
 - `cloud-threads` is the build branch. Every step of the plan is a pull request against it.
 - Open pull requests in this repository only. In a fork, `gh pr create` targets upstream unless
-  told otherwise, so always pass `--repo` with the repository of `origin` and
+  told otherwise, so always pass `--repo` with the repository of `origin`. For Boat work, pass
   `--base cloud-threads`.
-- Merge your own pull request into `cloud-threads` once CI passes and a review by a second agent
+- Merge your Boat pull request into `cloud-threads` once CI passes and a review by a second agent
   has no finding that matters. Squash it.
 - Nothing reaches upstream's repository without the maintainer's word: no pull request, issue,
   discussion or comment.
 
+## Ports
+
+The `ports` branch runs in parallel with `cloud-threads`. Keep the two branches separate.
+For a sync, merge `upstream/main` into `main`, then merge `main` into `ports`. Use merge commits
+for both steps. Open each port's pull request in the fork with `--repo` set to the repository
+of `origin` and `--base ports`.
+Squash into `ports` only after CI passes and an independent reviewer clears the change.
+Leave the integration pull request from `ports` into `main` to the maintainer.
+
 ## Staying close to upstream
 
-- Sync before each step. Merge `upstream/main` into `main`, push, then merge `main` into
+- Sync before each Boat step. Merge `upstream/main` into `main`, push, then merge `main` into
   `cloud-threads`. Use a merge commit. A squash or a rebase of a sync turns upstream's history
   into one commit and breaks every later sync.
 - After a sync, check that CI names no runner the fork lacks. This command must print no

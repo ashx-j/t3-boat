@@ -490,13 +490,35 @@ describe("Antigravity permissions and questions", () => {
     },
   };
   const otherField = { type: "string", title: "Other", description: "Optional free-form answer" };
-  const askQuestion = (properties: Record<string, unknown>) =>
+  const askQuestion = (properties: Record<string, unknown>, required: string[] = []) =>
     extractAntigravityElicitationForm({
       sessionId: "session-1",
       mode: "form",
       message: "The agent has 3 questions.",
-      requestedSchema: { type: "object", properties },
+      requestedSchema: { type: "object", properties, required },
     } as EffectAcpSchema.CreateElicitationRequest);
+
+  it("keeps the required parts of a multi-select with an Other field", () => {
+    const form = askQuestion(
+      {
+        q1: { ...multiChoiceField, minItems: 1, maxItems: 1 },
+        q1_other: otherField,
+        q2: multiChoiceField,
+        q2_other: otherField,
+      },
+      ["q1", "q2_other"],
+    );
+    expect(form?.respond({ q1: "Other", q2: "Notes" })).toEqual({ action: "cancel" });
+    expect(form?.respond({ q1: ["2"], q2: ["1"] })).toEqual({ action: "cancel" });
+    expect(form?.respond({ q1: ["2"], q2: "Notes" })).toEqual({
+      action: "accept",
+      content: { q1: ["2"], q2_other: "Notes" },
+    });
+    expect(form?.questions.map((question) => question.answerLimits)).toEqual([
+      { maxSelections: 1, requiresSelection: true },
+      { requiresText: true },
+    ]);
+  });
 
   it("asks each ask_question question once, in numeric order, with typed text to qN_other", () => {
     const form = askQuestion({

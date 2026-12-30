@@ -616,6 +616,24 @@ function clearRun(id: RunId, threadId: ThreadId, ordinal: number, freshContext?:
   };
 }
 
+it("keeps plugin replies out of provider history and its covered range", () => {
+  const prior = clearRun(RunId.make("prior"), clearSourceId, 1);
+  const reply = { ...clearRun(RunId.make("reply"), clearSourceId, 2), commandReply: true };
+  assert.deepEqual(ContextHandoffService.providerHandoffHistory([prior, reply], 0), {
+    runIds: [prior.id, null],
+    coveredRunOrdinals: { from: 1, to: 1 },
+  });
+  const active = {
+    ...clearRun(RunId.make("active"), clearSourceId, 3),
+    status: "running" as const,
+  };
+  const rewound = { ...reply, status: "rolled_back" as const };
+  assert.deepEqual(
+    ContextHandoffService.providerHandoffHistory([prior, rewound, active], 1).runIds,
+    [prior.id, active.id],
+  );
+});
+
 function clearUserItem(
   id: string,
   threadId: ThreadId,
@@ -683,11 +701,11 @@ const readClearFork = Effect.fn(function* (
       Effect.succeed(
         threadId === clearSourceId ? [clearAncestorRunId] : sourceRuns.map((run) => run.id),
       ),
-    getBoundedHandoffItems: (threadId: ThreadId) =>
+    getBoundedHandoffItems: (threadId: ThreadId, runIds: ReadonlyArray<RunId | null>) =>
       Effect.succeed(
         threadId === clearAncestorId
           ? [clearUserItem("anc", clearAncestorId, clearAncestorRunId, "ancestor history", 1)]
-          : sourceItems,
+          : sourceItems.filter((item) => runIds.includes(item.runId)),
       ),
     getThreadRecords: (threadId: ThreadId) =>
       Effect.succeed(
@@ -711,6 +729,21 @@ const readClearFork = Effect.fn(function* (
   );
   return items.map((item) => ("type" in item && item.type === "user_message" ? item.text : ""));
 });
+
+it.effect("portable fork history keeps inherited messages across a plugin reply", () =>
+  Effect.gen(function* () {
+    const reply = { ...clearRun(RunId.make("reply"), clearSourceId, 1), commandReply: true };
+    const source = clearRun(RunId.make("source"), clearSourceId, 2);
+    const texts = yield* readClearFork(
+      [reply, source],
+      [
+        clearUserItem("plugin", clearSourceId, reply.id, "/command", 1),
+        clearUserItem("source", clearSourceId, source.id, "source history", 2),
+      ],
+    );
+    assert.deepEqual(texts, ["ancestor history", "source history"]);
+  }),
+);
 
 it.effect("portable fork history stops at /clear (freshContext) and drops ancestor history", () =>
   Effect.gen(function* () {

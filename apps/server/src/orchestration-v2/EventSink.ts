@@ -127,6 +127,7 @@ export interface EventSinkV2Shape {
   ) => Effect.Effect<A, E | EventSinkV2Error, R>;
 
   readonly write: (input: {
+    readonly keepStoredBackgroundTasks?: boolean;
     readonly skipUnchangedNode?: boolean;
     /** Every event was just decoded with the domain schema, so the store may skip encoding it again. */
     readonly decoded?: boolean;
@@ -897,7 +898,11 @@ const layerBase: Layer.Layer<
       input: Parameters<EventSinkV2Shape["writeWithEffects"]>[0] &
         Pick<
           Parameters<EventSinkV2Shape["write"]>[0],
-          "moveTurnItemToEnd" | "skipUnchangedNode" | "decoded" | "replaceProviderSessionSequences"
+          | "keepStoredBackgroundTasks"
+          | "moveTurnItemToEnd"
+          | "skipUnchangedNode"
+          | "decoded"
+          | "replaceProviderSessionSequences"
         >,
     ) {
       yield* Effect.annotateCurrentSpan({
@@ -1000,7 +1005,11 @@ const layerBase: Layer.Layer<
           // Merge in this transaction so the event log and projection keep that completion.
           const events = input.updateDelegatedCompletionOnly
             ? yield* updateDelegatedCompletionOnly(input.events, () => true)
-            : input.events;
+            : input.keepStoredBackgroundTasks
+              ? yield* Effect.forEach(input.events, (event) =>
+                  keepStoredBackgroundTasks(event, undefined),
+                )
+              : input.events;
           const normalized = yield* normalizeEvents(
             input.guardPendingRequestCancellations === true
               ? yield* guardRequestCancellations(events)
@@ -1237,10 +1246,12 @@ const layerBase: Layer.Layer<
           const rows = yield* sql<{
             readonly active_attempt_id: string | null;
             readonly last_run_ordinal: number | null;
+            readonly kept_work: number | null;
           }>`
             SELECT
               json_extract(r.payload_json, '$.activeAttemptId') AS active_attempt_id,
-              p.last_run_ordinal
+              p.last_run_ordinal,
+              json_extract(p.payload_json, '$.rollbackKeptBackgroundWork') AS kept_work
             FROM orchestration_v2_projection_provider_threads p
             JOIN orchestration_v2_projection_runs r
               ON r.run_id = ${input.runId}
@@ -1254,7 +1265,23 @@ const layerBase: Layer.Layer<
           const events = !owned
             ? []
             : current.last_run_ordinal === input.expectedLastRunOrdinal
-              ? input.events
+              ? input.events.map((event) => {
+                  // A provider can resend its pre-rewind snapshot when a background task ends.
+                  if (
+                    event.type !== "provider-thread.updated" ||
+                    event.payload.id !== input.providerThreadId
+                  )
+                    return event;
+                  const kept = current.kept_work === 1;
+                  if (kept === (event.payload.rollbackKeptBackgroundWork === true)) return event;
+                  const { rollbackKeptBackgroundWork: _previous, ...payload } = event.payload;
+                  return {
+                    ...event,
+                    payload: kept
+                      ? { ...payload, rollbackKeptBackgroundWork: true as const }
+                      : payload,
+                  };
+                })
               : yield* rosterBeforeNewerTurn(input);
           if (events.length === 0) {
             return {

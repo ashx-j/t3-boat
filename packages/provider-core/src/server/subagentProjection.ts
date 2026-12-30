@@ -25,7 +25,7 @@ import {
 } from "@t3tools/contracts/orchestrationV2";
 import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
-import { runRanAfter } from "@t3tools/shared/orchestrationV2ThreadError";
+import { isCommandReplyRun, runRanAfter } from "@t3tools/shared/orchestrationV2ThreadError";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Struct from "effect/Struct";
@@ -308,6 +308,7 @@ export function delegatedTaskReportRuns(
         candidate.id !== run.id &&
         candidate.startedAt !== null &&
         candidate.status !== "rolled_back" &&
+        !isCommandReplyRun(candidate) &&
         !monitorRuns.has(candidate.id) &&
         runRanAfter(run, candidate),
     )
@@ -462,7 +463,7 @@ export function delegatedTaskProgress(
       : projection.runs,
   );
   const workRuns = projection.runs.filter(
-    (run) => !monitorRuns.has(run.id) && run.status !== "rolled_back",
+    (run) => !monitorRuns.has(run.id) && run.status !== "rolled_back" && !isCommandReplyRun(run),
   );
   const held = (run: OrchestrationV2Run) => run.status === "queued" && run.queueHeld === true;
   const active = workRuns.some((run) => !terminal(run.status) && !held(run));

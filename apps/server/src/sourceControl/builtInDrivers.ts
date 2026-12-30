@@ -12,10 +12,11 @@ import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
 import * as Scope from "effect/Scope";
 
+import * as PluginDrivers from "../plugins/SourceControlPluginDrivers.ts";
 import * as ServerSourceControlHost from "./ServerSourceControlHost.ts";
-import { sourceControlDefinitions } from "./sourceControlDefinitions.ts";
+import { builtInDefinitions } from "./sourceControlDefinitions.ts";
 
-/** Every host's driver, built on first use. Everything that reads a host reads it here. */
+/** Built-in drivers, built on first use. */
 export class SourceControlDrivers extends Context.Service<
   SourceControlDrivers,
   {
@@ -95,7 +96,7 @@ export const make = Effect.gen(function* () {
   );
 
   const drivers = new Map(
-    sourceControlDefinitions.definitions.flatMap(({ kind }) => {
+    builtInDefinitions.flatMap(({ kind }) => {
       const load = driverLoaders[kind];
       return load === undefined ? [] : [[kind, { kind, load }] as const];
     }),
@@ -112,7 +113,26 @@ export const make = Effect.gen(function* () {
   });
 });
 
-export const layer = Layer.effect(SourceControlDrivers, make).pipe(
+// Only source control and pull request lookups accept plugin hosts.
+export const withPlugins = Effect.gen(function* () {
+  const builtIns = yield* SourceControlDrivers;
+  const { instances } = yield* PluginDrivers.SourceControlPluginDrivers;
+  return SourceControlDrivers.of({
+    get kinds() {
+      return [...builtIns.kinds, ...instances.keys()];
+    },
+    // The built-in lookup already traces every request.
+    get: Effect.fnUntraced(function* (kind) {
+      return (yield* builtIns.get(kind)) ?? instances.get(kind) ?? null;
+    }),
+    loaded: () => [...builtIns.loaded(), ...instances.values()],
+  });
+});
+
+export const layer = Layer.merge(
+  Layer.effect(SourceControlDrivers, make),
+  PluginDrivers.layer,
+).pipe(
   Layer.provideMerge(ServerSourceControlHost.layer),
   Layer.provideMerge(SourceControlRateLimit.layer),
 );

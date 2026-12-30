@@ -1,4 +1,5 @@
 import type { OrchestrationV2ProjectedTurnItem } from "@t3tools/contracts/orchestrationV2";
+import { latestHandoffRun } from "@t3tools/client-runtime/handoff";
 import type {
   ThreadStructure,
   ThreadStructureVisibleTurnItem,
@@ -88,7 +89,7 @@ export const selectThreadStartCheckpointInPagedHistory = (structure: ThreadStruc
  */
 export const selectPendingHandoffSource = (structure: ThreadStructure | null) => {
   if (structure === null) return null;
-  const latest = structure.runs.findLast((run) => run.status !== "rolled_back");
+  const latest = latestHandoffRun(structure.runs);
   const scheduled =
     latest?.freshContext === true && latest.startedAt === null
       ? structure.visibleTurnItems.filter(

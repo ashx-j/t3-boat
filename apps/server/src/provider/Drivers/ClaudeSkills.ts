@@ -13,6 +13,7 @@ import { fromLenientJson } from "@t3tools/shared/schemaJson";
 import { SKILL_MENTION_PATTERN } from "@t3tools/shared/composerInlineTokens";
 
 import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
+import type { ProviderAdapterTurnInput } from "@t3tools/provider-core/server/ProviderAdapter";
 
 import { claudeAccountConfigPath, readClaudeOauthAccount } from "../claudeResetCredits.ts";
 import { parseGitfileTarget } from "../../project/worktreeContainer.ts";
@@ -112,6 +113,15 @@ function parseSkillFrontmatter(
       : {}),
   };
 }
+
+// Skill discovery already traces the scan, so avoid a span per file.
+export const parseClaudeSkillFrontmatter = Effect.fnUntraced(function* (
+  contents: string,
+): Effect.fn.Return<SkillFrontmatter> {
+  const match = FRONTMATTER_PATTERN.exec(contents);
+  if (!match) return { kind: "missing" };
+  return parseSkillFrontmatter(match[1] ?? "", (yield* Effect.promise(() => import("yaml"))).parse);
+});
 
 // A caller-supplied environment is a plain object, without Windows' case-insensitive keys.
 function windowsEnvironmentValue(environment: NodeJS.ProcessEnv, name: string) {
@@ -1049,8 +1059,13 @@ export const readClaudeLaunchArgSettings = Effect.fn("ClaudeAdapter.readLaunchAr
   },
 );
 
+type PluginSkillFolders = NonNullable<ProviderAdapterTurnInput["plugins"]>["skillFolders"];
+
 // Claude's --plugin-dir is repeatable; parseCliArgs keeps only the last one.
-export function claudeLaunchArgPluginDirectories(launchArgs?: string): ReadonlyArray<string> {
+export function claudeLaunchArgPluginDirectories(
+  launchArgs?: string,
+  skillFolders: PluginSkillFolders = [],
+): ReadonlyArray<string> {
   const tokens = tokenizeCliArgs(launchArgs);
   const directories: string[] = [];
   for (let index = 0; index < tokens.length && tokens[index] !== "--"; index++) {
@@ -1067,6 +1082,7 @@ export function claudeLaunchArgPluginDirectories(launchArgs?: string): ReadonlyA
     if (token === "--plugin-dir") directories.push(next);
     index++;
   }
+  for (const folder of skillFolders) directories.push(folder.plugin);
   return directories;
 }
 
@@ -1080,6 +1096,7 @@ export const discoverClaudeSkills = Effect.fn("discoverClaudeSkills")(function* 
   config: Pick<ClaudeSettings, "homePath"> & Partial<Pick<ClaudeSettings, "launchArgs">>,
   cwd?: string,
   environment?: NodeJS.ProcessEnv,
+  skillFolders?: PluginSkillFolders,
 ): Effect.fn.Return<ReadonlyArray<ClaudeSkill>, never, FileSystem.FileSystem | Path.Path> {
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -1108,7 +1125,7 @@ export const discoverClaudeSkills = Effect.fn("discoverClaudeSkills")(function* 
     (yield* readClaudeSettingsEnv(config, cwd, env)).CLAUDE_CODE_PLUGIN_DIRS ??
     env.CLAUDE_CODE_PLUGIN_DIRS;
   const inlinePlugins = yield* discoverInlinePluginSkillRoots(
-    claudeLaunchArgPluginDirectories(config.launchArgs),
+    claudeLaunchArgPluginDirectories(config.launchArgs, skillFolders),
     inlinePluginDirectories,
     cwd,
     enabledPlugins,
@@ -1167,13 +1184,7 @@ export const discoverClaudeSkills = Effect.fn("discoverClaudeSkills")(function* 
         continue;
       }
 
-      const frontmatterMatch = FRONTMATTER_PATTERN.exec(contents);
-      const frontmatter: SkillFrontmatter = frontmatterMatch
-        ? parseSkillFrontmatter(
-            frontmatterMatch[1] ?? "",
-            (yield* Effect.promise(() => import("yaml"))).parse,
-          )
-        : { kind: "missing" };
+      const frontmatter = yield* parseClaudeSkillFrontmatter(contents);
       if (frontmatter.kind === "malformed") {
         continue;
       }

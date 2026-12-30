@@ -1,4 +1,4 @@
-import { runRanAfter } from "@t3tools/shared/orchestrationV2ThreadError";
+import { isCommandReplyRun, runRanAfter } from "@t3tools/shared/orchestrationV2ThreadError";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import { CommandId, MessageId, type RunId, type ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
@@ -144,6 +144,7 @@ export function restartContinuationRun(
     (latest, candidate) =>
       candidate.status !== "queued" &&
       !neverStarted(candidate) &&
+      !isCommandReplyRun(candidate) &&
       (!latest || runRanAfter(candidate, latest))
         ? candidate
         : latest,
@@ -242,6 +243,7 @@ export const continueRestartedRun = Effect.fn("RestartContinuation.continueResta
           run.id !== source.id &&
           run.status !== "queued" &&
           !cancelledBeforeStart(run) &&
+          !isCommandReplyRun(run) &&
           runRanAfter(run, source),
       )
     )

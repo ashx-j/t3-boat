@@ -9,6 +9,7 @@ import {
   type OrchestrationV2TurnItemStatus,
 } from "@t3tools/contracts/orchestrationV2";
 import { copySorted } from "@t3tools/shared/Array";
+import { isCommandReplyRun } from "@t3tools/shared/orchestrationV2ThreadError";
 
 import { resolveLinkedThreadOpen } from "../linkedThread.ts";
 import { sideThreadKindOf } from "../sideThread.ts";
@@ -108,6 +109,7 @@ export function deriveThreadTurnSubagents(
   const latestStartedRun = projection.runs.reduce<Projection["runs"][number] | null>(
     (latest, run) =>
       run.startedAt !== null &&
+      !isCommandReplyRun(run) &&
       !rolledBackRunIds.has(run.id) &&
       (latest === null || run.ordinal > latest.ordinal)
         ? run

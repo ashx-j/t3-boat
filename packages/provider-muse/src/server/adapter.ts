@@ -28,6 +28,7 @@ import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Equal from "effect/Equal";
 import * as FileSystem from "effect/FileSystem";
 import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
@@ -101,6 +102,7 @@ import { turnScopedSelectionTransition } from "@t3tools/provider-core/server/sel
 import { isMuseCommand, museItemStatus, museToolPresentation } from "./itemPresentation.ts";
 
 const MUSE_PROVIDER = ProviderDriverKind.make("muse");
+const MAX_CUSTOM_ANSWER_LENGTH = 500;
 import { MuseProviderCapabilities } from "./capabilities.ts";
 
 const isOpenSessionError = Schema.is(ProviderAdapter.ProviderAdapterOpenSessionError);
@@ -1144,11 +1146,31 @@ export const makeMuseAdapter = Effect.fn("makeMuseAdapter")(function* (
         const nativeId =
           native.type === "approval" ? native.value.approvalId : native.value.userInputId;
         if (turn?.settledRequests.has(`${native.type}:${nativeId}`)) return;
-        const previous = [...pending.values()].find(
+        let previous = [...pending.values()].find(
           (entry) =>
             entry.native.type === native.type &&
             entry.request.nativeRequestRef?.nativeId === nativeId,
         );
+        // A stage update can echo an answered request just before its resolution arrives.
+        if (previous?.response !== undefined && Equal.equals(previous.native.value, native.value))
+          return;
+        // A decision for an old prompt must never apply to a replacement under the same native ID.
+        if (
+          previous !== undefined &&
+          !Equal.equals(
+            previous.native.value,
+            previous.native.type === "approval" && native.type === "approval"
+              ? {
+                  ...native.value,
+                  currentRequirementId: previous.native.value.currentRequirementId,
+                }
+              : native.value,
+          )
+        ) {
+          if (previous.shown) yield* resolvePending(previous, "cancelled");
+          else pending.delete(previous.request.id);
+          previous = undefined;
+        }
         const providerTurnId = turn?.providerTurn.id ?? null;
         const threadId = turn?.input.threadId ?? thread.appThreadId ?? input.threadId;
         const requestId =
@@ -1252,6 +1274,15 @@ export const makeMuseAdapter = Effect.fn("makeMuseAdapter")(function* (
                     description: option.description || option.label,
                   })),
                   multiSelect: question.selection.mode === "multiple",
+                  answerLimits: {
+                    minSelections: Math.max(0, question.selection.minSelections ?? 0),
+                    ...(question.selection.maxSelections === undefined
+                      ? {}
+                      : {
+                          maxSelections: Math.max(0, question.selection.maxSelections),
+                        }),
+                    maxTextLength: MAX_CUSTOM_ANSWER_LENGTH,
+                  },
                   allowCustomAnswer: true,
                   required: true,
                 })),
@@ -1285,17 +1316,21 @@ export const makeMuseAdapter = Effect.fn("makeMuseAdapter")(function* (
         turn: ActiveTurn | undefined,
       ) {
         switch (method) {
+          case "approval/updated": {
+            const previous = [...pending.values()].find(
+              (entry) =>
+                entry.native.type === "approval" &&
+                entry.native.value.approvalId === params.approvalId,
+            );
+            if (previous?.native.type !== "approval") return;
+            // Stage updates omit the original tool arguments, turn and permission flags.
+            const update = yield* decode(MuseApproval, params);
+            return yield* publishRequest({
+              type: "approval",
+              value: { ...previous.native.value, ...update },
+            });
+          }
           case "approval/requested":
-          case "approval/updated":
-            if (
-              method === "approval/updated" &&
-              ![...pending.values()].some(
-                (entry) =>
-                  entry.native.type === "approval" &&
-                  entry.native.value.approvalId === params.approvalId,
-              )
-            )
-              return;
             return yield* publishRequest({
               type: "approval",
               value: yield* decode(MuseApproval, params),
@@ -2438,9 +2473,9 @@ export const makeMuseAdapter = Effect.fn("makeMuseAdapter")(function* (
                   question.options.some((option) => option.label === value),
                 );
                 const freeText = values.filter((value) => !selected.includes(value)).join("\n");
-                if (freeText.length > 500 || (!freeText && !selected.length))
+                if (freeText.length > MAX_CUSTOM_ANSWER_LENGTH || (!freeText && !selected.length))
                   return yield* protocolError(
-                    "Muse needs a nonempty answer with at most 500 custom characters",
+                    `Muse needs a nonempty answer with at most ${MAX_CUSTOM_ANSWER_LENGTH} custom characters`,
                   );
                 if (
                   (question.selection.mode === "single" && selected.length > 1) ||

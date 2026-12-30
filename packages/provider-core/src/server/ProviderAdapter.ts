@@ -720,6 +720,11 @@ export interface ProviderAdapterTurnInput {
     /** ISO time the note was last set, so a resent note reads as earlier state, not news. */
     readonly updatedAt?: string;
   }>;
+  readonly plugins?: {
+    readonly instructions: ReadonlyArray<string>;
+    /** Each plugin folder contains only a manifest and its skills directory. */
+    readonly skillFolders: ReadonlyArray<{ readonly plugin: string; readonly skills: string }>;
+  };
   /** The highest stored turn ordinal of a provider thread in an app thread, or 0. */
   readonly readLatestProviderTurnOrdinal?: (input: {
     readonly threadId: ThreadId;

@@ -103,7 +103,7 @@ import {
 import { foldSearchText } from "@t3tools/shared/path";
 import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
-import { runRanAfter } from "@t3tools/shared/orchestrationV2ThreadError";
+import { isCommandReplyRun, runRanAfter } from "@t3tools/shared/orchestrationV2ThreadError";
 import { replaceHiddenModel } from "@t3tools/shared/listedModels";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import { resolveModelFavoriteSlug } from "@t3tools/shared/serverSettings";
@@ -731,7 +731,9 @@ function delegatedTaskRun(
   childProjection: Pick<OrchestrationV2ThreadProjection, "runs" | "contextTransfers">,
   task: OrchestrationV2Subagent,
 ): OrchestrationV2Run | undefined {
-  const taskRun = childProjection.runs.find((run) => run.delegatedTaskId === task.id);
+  const taskRun = childProjection.runs.find(
+    (run) => run.delegatedTaskId === task.id && !isCommandReplyRun(run),
+  );
   if (taskRun !== undefined) return taskRun;
   const spawnTransfer = childProjection.contextTransfers.find(
     (transfer) =>
@@ -740,7 +742,7 @@ function delegatedTaskRun(
       transfer.targetThreadId === task.childThreadId,
   );
   if (spawnTransfer === undefined) {
-    return childProjection.runs[0];
+    return childProjection.runs.find((run) => !isCommandReplyRun(run));
   }
   return spawnTransfer.targetRunId === null
     ? undefined
@@ -988,6 +990,7 @@ function latestTerminalResultRun(
     .filter(
       (run) =>
         ThreadManagementService.isTerminalRunStatus(run.status) &&
+        !isCommandReplyRun(run) &&
         !monitorRunIds.has(run.id) &&
         !supersededRunIds.has(run.id) &&
         run.status !== "rolled_back" &&
@@ -2032,6 +2035,7 @@ const make = Effect.gen(function* () {
       }
       const { runs } = yield* loadThreadRecords(threadId, ["runs"], {
         runIds: [shell.latestRunId],
+        ...(shell.status === "rolled_back" ? { resolveBackgroundWorkOwner: true } : {}),
       });
       return runs[0];
     },
@@ -2084,6 +2088,7 @@ const make = Effect.gen(function* () {
     const [records, runCount] = yield* Effect.all([
       threadManagement.getProjectThreadRecords(input, ["runs", "runtimeRequests"], {
         latestRunLimit: runLimit,
+        excludeCommandReplies: true,
         runStatuses: ThreadManagementService.ACTIVE_RUN_STATUSES,
         runtimeRequestStatuses: ["pending"],
       }),
@@ -4543,6 +4548,7 @@ const make = Effect.gen(function* () {
         effectiveRunLimit === 0
           ? []
           : target.runs
+              .filter((run) => !isCommandReplyRun(run))
               .toSorted((left, right) => right.ordinal - left.ordinal)
               .slice(0, effectiveRunLimit)
               .map((run) => threadRun(target, run));

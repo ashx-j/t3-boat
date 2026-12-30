@@ -35,6 +35,7 @@ function sendInput(
     readonly heldQueue?: boolean;
     readonly pendingRequest?: boolean;
     readonly onlyCompactMessages?: boolean;
+    readonly commandReply?: boolean;
     readonly promptOutsideWindow?: boolean;
     readonly text?: string;
     readonly threadIdle?: boolean;
@@ -112,6 +113,7 @@ function sendInput(
         ordinal: 1,
         providerInstanceId: source,
         modelSelection: sourceSelection,
+        commandReply: overrides.commandReply,
         status: overrides.rewound === true ? "rolled_back" : "completed",
         startedAt: "2026-10-30T14:20:00.000Z",
         contextHandoffId: null,
@@ -182,6 +184,13 @@ function sendInput(
 describe("compactBeforeSendTokens", () => {
   it.each([
     { name: "a stale Claude thread over 200K", expected: true },
+    { name: "only a plugin reply", commandReply: true, expected: false },
+    {
+      name: "only a paged plugin reply",
+      commandReply: true,
+      promptOutsideWindow: true,
+      expected: false,
+    },
     { name: "within the fallback TTL", now: "2026-10-30T15:23:02.000Z", expected: false },
     { name: "under 200K", usedTokens: 150_000, expected: false },
     { name: "with idle compaction off", settings: { idleCompaction: "off" }, expected: false },

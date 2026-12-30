@@ -26,7 +26,7 @@ export function fromProviders(
 
 /** @public */
 export const make = Effect.gen(function* () {
-  const drivers = yield* BuiltInDrivers.SourceControlDrivers;
+  const drivers = yield* BuiltInDrivers.withPlugins;
   return PullRequestProviderRegistry.of({
     get: Effect.fn("PullRequestProviderRegistry.get")((kind) =>
       drivers.get(kind).pipe(Effect.map((instance) => instance?.pullRequests ?? null)),

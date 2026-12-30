@@ -420,6 +420,35 @@ export const writesEnvironment = <P, A, E, R>(
 
 type CheckServices = Effect.Services<typeof orchestratingCaller>;
 
+// Plugin tools have no static toolkit. A write can use all of the plugin's authority.
+export const pluginTool = <P, A, E, R>(
+  access: "read" | "write",
+  handle: (params: P) => Effect.Effect<A, E, R>,
+) => {
+  if (access === "read") return checkedHandler(reads(handle));
+  return (params: P) =>
+    orchestratingCaller.pipe(
+      Effect.tap((caller) => assertNotLinked(caller, "use plugin tools that change things")),
+      Effect.tap(({ scope }) =>
+        scope.runtimeModeCeiling !== undefined && scope.runtimeModeCeiling !== "full-access"
+          ? Effect.fail(
+              new OrchestratorMcpFailure({
+                code: "capability_denied",
+                message: "Managed policy prevents Full access for plugin writes.",
+              }),
+            )
+          : Effect.void,
+      ),
+      Effect.tap((caller) =>
+        assertFullAccess(
+          caller,
+          "Plugin tools that change things need a live full-access/default calling thread or a full-access client.",
+        ),
+      ),
+      Effect.flatMap(() => handle(params)),
+    );
+};
+
 type Declarations<Handlers> = {
   readonly [Name in keyof Handlers]: Declaration<Handlers[Name]> & NotCallable;
 };

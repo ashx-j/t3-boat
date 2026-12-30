@@ -1013,7 +1013,7 @@ export const make = Effect.gen(function* () {
   const readThreadContext = Effect.fnUntraced(
     function* (threadId: ThreadId | undefined) {
       if (threadId === undefined) return NO_THREAD_CONTEXT;
-      const { thread, runs, visibleItems, history, unreadItems } =
+      const { thread, runs, hasCommandReplies, history, unreadItems } =
         yield* threads.getPullRequestThreadContext(threadId);
       const selected = selectHistory({
         messages: history.flatMap((item) => historicalMessage(limitCommandOutput(item)) ?? []),
@@ -1021,36 +1021,25 @@ export const make = Effect.gen(function* () {
         omittedItems: unreadItems,
         budget: PR_THREAD_CONTEXT_BYTES,
       });
-      // A thread can switch models mid-way, and a fork inherits its ancestors' history; credit
-      // every model behind a turn still visible here. Ancestor runs are best-effort.
-      const visibleRunIds = new Set(visibleItems.flatMap((item) => item.runId ?? []));
-      const ancestorRuns = yield* Effect.forEach(
-        new Set(visibleItems.flatMap((item) => (item.threadId === threadId ? [] : item.threadId))),
-        (ancestorId) =>
-          threads.getThreadRecords(ancestorId, ["runs"]).pipe(
-            Effect.map((records) => records.runs),
-            Effect.orElseSucceed(() => []),
-          ),
-      );
-      // Visibility already hides local rollbacks; an ancestor's later rollback leaves the fork's
-      // inherited work in place. A queued run shows its message before it starts.
-      const runSelections = [...runs, ...ancestorRuns.flat()]
-        .filter((run) => visibleRunIds.has(run.id) && run.startedAt !== null)
+      // A queued run shows its message before it starts. A command has no provider to credit.
+      const runSelections = runs
+        .filter((run) => run.startedAt !== null)
         .map((run) => run.modelSelection);
+      if (runSelections.length === 0 && !hasCommandReplies) {
+        runSelections.push(thread.modelSelection);
+      }
       const providers = yield* providerRegistry.getProviders;
       const producedBy = Arr.dedupeWith(
-        (runSelections.length > 0 ? runSelections : [thread.modelSelection]).map(
-          ({ instanceId, model }) => {
-            // The instance's displayName is a user label (often an account), not the harness.
-            // Default instances are named after their driver; a removed custom one names nothing.
-            const harness =
-              PROVIDER_DISPLAY_NAMES[
-                providers.find((provider) => provider.instanceId === instanceId)?.driver ??
-                  ProviderDriverKind.make(instanceId)
-              ];
-            return harness === undefined ? { model } : { model, harness };
-          },
-        ),
+        runSelections.map(({ instanceId, model }) => {
+          // The instance's displayName is a user label (often an account), not the harness.
+          // Default instances are named after their driver; a removed custom one names nothing.
+          const harness =
+            PROVIDER_DISPLAY_NAMES[
+              providers.find((provider) => provider.instanceId === instanceId)?.driver ??
+                ProviderDriverKind.make(instanceId)
+            ];
+          return harness === undefined ? { model } : { model, harness };
+        }),
         (left, right) => left.model === right.model && left.harness === right.harness,
       );
       return {

@@ -2515,7 +2515,7 @@ it.layer(
                       reconcile: () => Effect.void,
                       reloadSecrets: () => Effect.void,
                       rebuild: (ids) => Effect.sync(() => void rebuilt.push(ids)),
-                      applySecret: () => Effect.succeed([]),
+                      prepareSecretUpdate: () => Effect.succeed(() => Effect.succeed([])),
                     }),
                   ),
                 ),

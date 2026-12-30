@@ -1,5 +1,6 @@
 import type { EnvironmentId, MessageId, RuntimeRequestId } from "@t3tools/contracts/baseSchemas";
 import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { ThreadOutline } from "@t3tools/client-runtime/state/shell";
 import { useState } from "react";
 import { type ComposerSubmissionIntent } from "../../composer-logic";
 import { type SessionPhase, type Thread } from "../../types";
@@ -16,6 +17,7 @@ export function useLocalDispatchState(input: {
   activeThread: Thread | undefined;
   activeLatestRun: Thread["latestRun"] | null;
   latestUserMessageId: MessageId | null;
+  serverRuns: ThreadOutline["runs"] | undefined;
   phase: SessionPhase;
   activePendingApproval: RuntimeRequestId | null;
   activePendingUserInput: RuntimeRequestId | null;
@@ -36,6 +38,7 @@ export function useLocalDispatchState(input: {
     localDispatch,
     phase: input.phase,
     latestRun: input.activeLatestRun,
+    serverRuns: input.serverRuns,
     latestUserMessageId: input.latestUserMessageId,
     runtime: input.activeThread?.runtime ?? null,
     hasPendingApproval: input.activePendingApproval !== null,
@@ -44,6 +47,7 @@ export function useLocalDispatchState(input: {
   });
   const activeLocalDispatch = serverAcknowledgedLocalDispatch ? null : localDispatch;
   const beginLocalDispatch = (options?: {
+    messageId?: MessageId;
     preparingWorktree?: boolean;
     submissionIntent?: ComposerSubmissionIntent;
     providerInstanceId?: ProviderInstanceId;

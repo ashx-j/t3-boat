@@ -1,4 +1,5 @@
 import { builtInSourceControlDefinitions } from "@t3tools/source-control-definitions/registry";
+export const builtInDefinitions = builtInSourceControlDefinitions.definitions;
 export const sourceControlDefinitions = builtInSourceControlDefinitions;
 
 /** A host CLI command that merges or closes a change request, such as `gh pr merge`. */

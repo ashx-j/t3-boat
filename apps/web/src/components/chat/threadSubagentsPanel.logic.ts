@@ -16,6 +16,7 @@ import {
   type OrchestrationV2ThreadShell,
   type OrchestrationV2TurnItemStatus,
 } from "@t3tools/contracts/orchestrationV2";
+import { isCommandReplyRun } from "@t3tools/shared/orchestrationV2ThreadError";
 import * as DateTime from "effect/DateTime";
 
 export type PanelSubagentStopTarget = OverviewSubagentStopTarget;
@@ -38,7 +39,8 @@ export function projectionToTimingSource(
   if (projection == null) return null;
   const liveRun = resolveActiveThreadRun(projection);
   const latestRun = projection.runs.reduce<OrchestrationV2Run | null>(
-    (best, run) => (best === null || run.ordinal >= best.ordinal ? run : best),
+    (best, run) =>
+      !isCommandReplyRun(run) && (best === null || run.ordinal >= best.ordinal) ? run : best,
     null,
   );
   return {

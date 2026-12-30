@@ -6,6 +6,7 @@ import {
 } from "@t3tools/contracts/orchestrationV2";
 import { copySorted } from "@t3tools/shared/Array";
 import { isSlashCommand } from "@t3tools/shared/composerTrigger";
+import { isCommandReplyRun } from "@t3tools/shared/orchestrationV2ThreadError";
 import { mSource, msg } from "gt-i18n";
 import type { M } from "gt-i18n";
 
@@ -73,7 +74,9 @@ export function resolveActiveThreadRun(projection: Pick<Projection, "runs">): Ru
 export function resolveLatestMergeBackRun(projection: Pick<Projection, "runs">): Run | null {
   const latestProviderFinishedRun = projection.runs.reduce<Run | null>(
     (latest, run) =>
-      MERGE_BACK_RUN_STATUSES.has(run.status) && (latest === null || run.ordinal > latest.ordinal)
+      MERGE_BACK_RUN_STATUSES.has(run.status) &&
+      !isCommandReplyRun(run) &&
+      (latest === null || run.ordinal > latest.ordinal)
         ? run
         : latest,
     null,
@@ -215,7 +218,8 @@ export function threadSupportsProviderHandoff(
     return session.capabilities.sessions.supportsProviderSwitchingViaHandoff;
   }
   if (resolveActiveThreadRun(projection) !== null) return false;
-  if (projection.thread.historyOrigin === "v1_import" || projection.runs.length === 0) return true;
+  if (projection.thread.historyOrigin === "v1_import" || projection.runs.every(isCommandReplyRun))
+    return true;
 
   // Detaching a stopped session removes it from the projection. The server still
   // hands off from saved app history, which needs the source provider thread but
@@ -321,8 +325,8 @@ export function queuedRunMoves(
   ] as const;
 }
 
-export function canForkFromRun(run: Pick<Run, "status">): boolean {
-  return FORKABLE_RUN_STATUSES.has(run.status);
+export function canForkFromRun(run: Pick<Run, "status" | "commandReply">): boolean {
+  return FORKABLE_RUN_STATUSES.has(run.status) && !isCommandReplyRun(run);
 }
 
 export function canForkProjectedAssistantItem(input: {
@@ -330,7 +334,12 @@ export function canForkProjectedAssistantItem(input: {
   readonly capabilities?: OrchestrationV2ProviderCapabilities | undefined;
 }): boolean {
   const item = input.projectedItem.item;
-  if (item.type !== "assistant_message" || item.runId === null || item.status !== "completed") {
+  if (
+    item.type !== "assistant_message" ||
+    item.runId === null ||
+    item.status !== "completed" ||
+    item.commandReply
+  ) {
     return false;
   }
   if (input.capabilities === undefined) {

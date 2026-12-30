@@ -20,7 +20,11 @@ import type { ThreadPullRequestLink } from "@t3tools/contracts/threadPullRequest
 import { subagentHoldsCompletion } from "@t3tools/provider-core/server/subagentProjection";
 import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import * as DateTime from "effect/DateTime";
-import { latestRootProviderFailure, runRanAfter } from "@t3tools/shared/orchestrationV2ThreadError";
+import {
+  isCommandReplyRun,
+  latestRootProviderFailure,
+  runRanAfter,
+} from "@t3tools/shared/orchestrationV2ThreadError";
 
 type Work = OrchestrationV2RestartCancelledBackgroundWork;
 type Attempt = Pick<OrchestrationV2RunAttempt, "id" | "runId">;
@@ -522,7 +526,7 @@ export function delegatedTaskRuns(
       grew = true;
     }
   }
-  return projection.runs.filter((run) => owned.has(run.id));
+  return projection.runs.filter((run) => owned.has(run.id) && !isCommandReplyRun(run));
 }
 
 /**

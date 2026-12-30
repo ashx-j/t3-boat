@@ -48,6 +48,23 @@ describe("pending context handoff", () => {
     expect(resolvePendingHandoff(projection, { instanceId: from, model: "other" }, [])).toBeNull();
   });
 
+  it("ignores command replies as a source and while a fresh session starts", () => {
+    const source = projection.runs[0]!;
+    const reply = { ...source, ...run("reply", 3, from, "plugin"), commandReply: true };
+    const selection = { instanceId: to, model: "target" };
+    expect(resolvePendingHandoff({ ...projection, runs: [reply] }, selection, [])).toBeNull();
+    const fresh = {
+      ...source,
+      ...run("fresh", 2, to, "target"),
+      freshContext: true,
+      status: "starting" as const,
+      startedAt: null,
+    };
+    expect(
+      resolvePendingHandoff({ ...projection, runs: [source, fresh, reply] }, selection, []),
+    ).toBeNull();
+  });
+
   it("is none for a fresh session until its run starts", () => {
     const selection = { instanceId: to, model: "first" };
     // Armed by /clear, before the send.
