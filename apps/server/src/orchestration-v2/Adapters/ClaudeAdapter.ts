@@ -13045,6 +13045,23 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
           });
         });
 
+        const hasPendingSubagent = Effect.fnUntraced(function* (
+          nativeThreadId: string,
+          taskId: string,
+        ) {
+          return (
+            (yield* Ref.get(sessionSubagentsByTaskId)).get(taskId)?.task.status === "running" ||
+            (yield* Ref.get(wakeBuffers))
+              .get(nativeThreadId)
+              ?.messages.some(
+                (entry) =>
+                  entry.type === "system" &&
+                  entry.subtype === "task_started" &&
+                  entry.task_id === taskId,
+              ) === true
+          );
+        });
+
         const bufferWakeMessage = Effect.fnUntraced(function* (wakeInput: {
           readonly nativeThreadId: string;
           readonly source: ClaudeAgentSdkQuerySession;
@@ -13079,14 +13096,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             isNotification &&
             !isPendingTaskNotification &&
             !isNestedSubagentNotification &&
-            ((yield* Ref.get(sessionSubagentsByTaskId)).get(message.task_id)?.task.status ===
-              "running" ||
-              bufferedMessages.some(
-                (entry) =>
-                  entry.type === "system" &&
-                  entry.subtype === "task_started" &&
-                  entry.task_id === message.task_id,
-              ));
+            (yield* hasPendingSubagent(wakeInput.nativeThreadId, message.task_id));
           // Idle-wake task_started must reach the continuation drain before child frames can find their owner.
           const isNewSubagentTaskStarted =
             message.type === "system" &&
@@ -17863,11 +17873,20 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                           ?.nativeTaskType === CLAUDE_WORKFLOW_TASK_TYPE) &&
                       !(yield* isNestedSubagentTask(message.task_id))
                     ) {
-                      trackClaudeReplyProgress(
-                        context.replyProgress,
-                        message,
-                        (yield* Ref.get(activeTurn)) === null,
-                      );
+                      const idle = (yield* Ref.get(activeTurn)) === null;
+                      if (
+                        idle &&
+                        !(yield* isWakeEligibleOpaqueBackgroundTaskOnNativeThread(
+                          context.nativeThreadId,
+                          message.task_id,
+                        )) &&
+                        !(yield* hasPendingSubagent(context.nativeThreadId, message.task_id))
+                      ) {
+                        // An unclaimed notice still holds compaction, but no continuation owes it a reply.
+                        if (wakesClaude(message)) context.replyProgress.notice ??= "unanswered";
+                      } else {
+                        trackClaudeReplyProgress(context.replyProgress, message, idle);
+                      }
                     }
                   } else {
                     trackClaudeReplyProgress(context.replyProgress, message);
@@ -18518,6 +18537,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                             },
                           );
                           settleUnstartedClaudeWake(querySession);
+                          yield* releaseHeldTurnNotifications(context.nativeThreadId);
                           const completedAt = yield* DateTime.now;
                           yield* finalizeActiveTurn({ context, status: "completed", completedAt });
                         }),

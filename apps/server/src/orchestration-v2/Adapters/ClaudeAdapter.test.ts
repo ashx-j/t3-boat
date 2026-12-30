@@ -12079,6 +12079,17 @@ describe("ClaudeAdapter background tasks, wakes, ScheduleWakeup, Monitor, Stop &
         );
         assert.equal(yield* h.runtime.releaseOnNetworkChange!, emptyLevel !== "sibling");
 
+        if (emptyLevel === "none") {
+          yield* h.claude.emitAndWait({ ...wakeNotification });
+          assert.lengthOf(h.continuationRequests, 1);
+          yield* h.startTurn("Continue.", {
+            providerTurnOrdinal: 3,
+            plugins: { instructions: ["Use pnpm."], skillFolders: [] },
+          });
+          assert.equal(h.claude.closeCount(), 1);
+          yield* h.finishTurn();
+        }
+
         if (emptyLevel === "sibling") {
           assert.isTrue(rosters.at(-1)?.pendingWork);
           yield* h.claude.emitAndWait(
@@ -12903,7 +12914,7 @@ describe("ClaudeAdapter subagents, workflows & native goals", () => {
       }).pipe(Effect.provide(layerAdapterTest)),
   );
 
-  it.effect.each(["result", "retirement", "timeout", "timeout with another notice"] as const)(
+  it.effect.each(["result", "retirement", "timeout", "agent timeout", "command timeout"] as const)(
     "applies changed plugins after a subagent wake settles by %s without init",
     (end) =>
       Effect.gen(function* () {
@@ -12912,8 +12923,8 @@ describe("ClaudeAdapter subagents, workflows & native goals", () => {
         yield* h.startTurn("Audit in the background.");
         yield* h.claude.emitAndWait(subagentStarted(task));
         const second = { taskId: "task-second", toolUseId: "toolu-second" };
-        if (end === "timeout with another notice")
-          yield* h.claude.emitAndWait(subagentStarted(second));
+        if (end === "agent timeout") yield* h.claude.emitAndWait(subagentStarted(second));
+        if (end === "command timeout") yield* h.claude.emitAndWait(wakeTaskStarted);
         if (end !== "result") yield* h.finishTurn();
         yield* h.claude.emitAndWait(F.taskNotification({ ...task, summary: "Done." }));
         if (end === "result") {
@@ -12925,12 +12936,15 @@ describe("ClaudeAdapter subagents, workflows & native goals", () => {
           yield* wake.onRunEndedWithoutStarting!();
         } else {
           yield* h.startWakeTurn("Background task completed.", { providerTurnOrdinal: 2 });
-          if (end === "timeout with another notice") {
+          if (end === "agent timeout") {
             yield* h.claude.emitAndWait(F.taskNotification({ ...second, summary: "Done too." }));
           }
+          if (end === "command timeout") yield* h.claude.emitAndWait(wakeNotification);
           if (end !== "result") yield* TestClock.adjust("2 minutes");
           yield* h.awaitTerminal(2);
+          assert.deepEqual(h.publishedRoster(), []);
         }
+        assert.isFalse(yield* h.runtime.owesBackgroundWake!(h.lastProviderThread()));
         yield* h.startTurn("Continue.", {
           providerTurnOrdinal: 3,
           plugins: { instructions: ["Use pnpm."], skillFolders: [] },
