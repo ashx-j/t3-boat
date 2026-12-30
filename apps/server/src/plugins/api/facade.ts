@@ -35,7 +35,7 @@ export class PluginApiCallError extends Error {
   }
 }
 
-const errorText = (cause: unknown) => {
+export const errorText = (cause: unknown) => {
   try {
     const message = cause instanceof Error ? cause.message : cause;
     return String(message).slice(0, 500);

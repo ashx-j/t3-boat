@@ -1,0 +1,208 @@
+import { TextGenerationError } from "@t3tools/contracts/git";
+import { isProviderDriverKind } from "@t3tools/contracts/providerInstance";
+import type { PluginApi } from "@t3tools/plugin-sdk/server";
+import type { PluginProviderRuntime } from "@t3tools/plugin-sdk/server/providers";
+import {
+  defaultProviderContinuationIdentity,
+  type ProviderDriver,
+  type ProviderDriverMetadata,
+} from "@t3tools/provider-core/server/driver";
+import { ProviderDriverError } from "@t3tools/provider-core/server/errors";
+import { withInstanceIdentity } from "@t3tools/provider-core/server/instanceIdentity";
+import { makeManualOnlyProviderMaintenanceCapabilities } from "@t3tools/provider-core/server/maintenanceResolver";
+import { makeManagedServerProvider } from "@t3tools/provider-core/server/managedProvider";
+import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
+import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
+import { buildServerProvider } from "@t3tools/provider-core/server/snapshotProbe";
+import * as Cause from "effect/Cause";
+import * as Context from "effect/Context";
+import * as SecureRandom from "effect/crypto/SecureRandom";
+import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
+import * as Duration from "effect/Duration";
+import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
+import * as Fiber from "effect/Fiber";
+import * as FileSystem from "effect/FileSystem";
+import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+import * as Path from "effect/Path";
+import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
+import * as PubSub from "effect/PubSub";
+import * as Queue from "effect/Queue";
+import * as Ref from "effect/Ref";
+import * as Schema from "effect/Schema";
+import * as Scope from "effect/Scope";
+import * as Stream from "effect/Stream";
+
+import type * as ProviderDriverRegistration from "../../provider/ProviderDriverRegistration.ts";
+import { type AcpAgentDriverEnv, makeAcpAgentDriver } from "../acpAgentDriver.ts";
+import { errorText, type FacadeContext, refused } from "./facade.ts";
+
+const PROVIDER_RUNTIME: PluginProviderRuntime = {
+  Effect,
+  Stream,
+  Schema,
+  Scope,
+  Context,
+  Layer,
+  Ref,
+  PubSub,
+  Queue,
+  Deferred,
+  Option,
+  Exit,
+  Cause,
+  Duration,
+  DateTime,
+  Fiber,
+  FileSystem: FileSystem.FileSystem,
+  Path: Path.Path,
+  SecureRandom: SecureRandom.SecureRandom,
+  ChildProcessSpawner: ChildProcessSpawner.ChildProcessSpawner,
+  ProviderHost: ProviderHost.ProviderHost,
+  ProviderAdapterV2: ProviderAdapter.ProviderAdapter,
+  ProviderDriverError,
+  TextGenerationError,
+  defaultProviderContinuationIdentity,
+  buildServerProvider,
+  withInstanceIdentity,
+  makeManagedServerProvider,
+  makeManualOnlyProviderMaintenanceCapabilities,
+};
+
+// The registry holds its lock while creating each instance.
+const CREATE_DEADLINE = Duration.seconds(20);
+
+const guardedDriver = <Config>(
+  driver: ProviderDriver<Config, AcpAgentDriverEnv>,
+  client: ProviderDriverMetadata["client"],
+): ProviderDriver<Config, AcpAgentDriverEnv> => {
+  const { driverKind } = driver;
+  return {
+    driverKind,
+    metadata: { ...driver.metadata, ...(client === undefined ? {} : { client }) },
+    configSchema: driver.configSchema,
+    defaultConfig: () => driver.defaultConfig(),
+    create: (input) => {
+      const identity = { driver: driverKind, instanceId: input.instanceId };
+      return Effect.suspend(() => {
+        const created = driver.create(input);
+        return Effect.isEffect(created)
+          ? created
+          : Effect.fail(
+              new ProviderDriverError({
+                ...identity,
+                detail: "The plugin's create did not return an Effect from runtime.Effect.",
+              }),
+            );
+      }).pipe(
+        Effect.catchDefect((cause) =>
+          Effect.fail(
+            new ProviderDriverError({
+              ...identity,
+              detail: `The plugin's driver failed: ${errorText(cause)}`,
+              cause,
+            }),
+          ),
+        ),
+        Effect.timeoutOrElse({
+          duration: CREATE_DEADLINE,
+          orElse: () =>
+            Effect.fail(
+              new ProviderDriverError({
+                ...identity,
+                detail: `The plugin's create did not finish within ${Duration.toSeconds(CREATE_DEADLINE)} seconds.`,
+              }),
+            ),
+        }),
+      );
+    },
+  };
+};
+
+const isStringList = Schema.is(Schema.Array(Schema.String));
+const isStringRecord = Schema.is(Schema.Record(Schema.String, Schema.String));
+const isModelList = Schema.is(
+  Schema.Array(Schema.Struct({ id: Schema.String, name: Schema.String })),
+);
+
+const acpAgentSettingsSchema = (command: string): Schema.JsonObject => ({
+  type: "object",
+  properties: {
+    command: {
+      type: "string",
+      title: "Command",
+      description: `Leave empty to run ${command}.`,
+    },
+    args: {
+      type: "array",
+      items: { type: "string" },
+      title: "Arguments",
+      description: "Leave empty for the plugin's arguments.",
+    },
+  },
+});
+
+export const makeProvidersApi = (
+  facade: FacadeContext,
+  services: {
+    readonly providerDrivers: {
+      readonly add: ProviderDriverRegistration.AddDriver<AcpAgentDriverEnv>;
+    };
+  },
+): PluginApi["providers"] => {
+  const register = <Config>(
+    driver: ProviderDriver<Config, AcpAgentDriverEnv>,
+    client: ProviderDriverMetadata["client"],
+  ) =>
+    facade.addUntilStop(
+      services.providerDrivers.add(guardedDriver(driver, client)),
+      Effect.logInfo("plugin provider driver removed", {
+        pluginId: facade.pluginId,
+        driverKind: driver.driverKind,
+      }),
+    );
+
+  return {
+    runtime: PROVIDER_RUNTIME,
+    registerDriver: (driver) => {
+      if (
+        !isProviderDriverKind(driver?.driverKind) ||
+        typeof driver.metadata?.displayName !== "string" ||
+        !Schema.isSchema(driver.configSchema) ||
+        typeof driver.defaultConfig !== "function" ||
+        typeof driver.create !== "function"
+      ) {
+        return refused(
+          new TypeError(
+            "A provider driver needs a driverKind, metadata.displayName, a configSchema from runtime.Schema, defaultConfig and create.",
+          ),
+        );
+      }
+      return register(driver, driver.client);
+    },
+    registerAcpAgent: (agent) => {
+      const kind = agent?.kind;
+      if (
+        !isProviderDriverKind(kind) ||
+        typeof agent.label !== "string" ||
+        typeof agent.command !== "string" ||
+        agent.command.trim() === "" ||
+        (agent.args !== undefined && !isStringList(agent.args)) ||
+        (agent.env !== undefined && !isStringRecord(agent.env)) ||
+        (agent.models !== undefined && !isModelList(agent.models))
+      ) {
+        return refused(
+          new TypeError(
+            "An ACP agent needs a kind, a label and a command, with string arguments, environment and models.",
+          ),
+        );
+      }
+      return register(makeAcpAgentDriver({ ...agent, kind }), {
+        settingsSchema: acpAgentSettingsSchema(agent.command),
+        ...(agent.iconUrl === undefined ? {} : { iconUrl: agent.iconUrl }),
+      });
+    },
+  };
+};

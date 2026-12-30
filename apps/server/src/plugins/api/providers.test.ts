@@ -1,0 +1,132 @@
+import { assert, expect, it } from "@effect/vitest";
+import { PluginId } from "@t3tools/contracts/plugins";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { ProviderDriverCreateInput } from "@t3tools/plugin-sdk/server/providers";
+import * as AdapterHarness from "@t3tools/provider-testing/adapterHarness";
+import * as SecretResolver from "@t3tools/secret-provider-core/server/SecretResolver";
+import * as Deferred from "effect/Deferred";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as PubSub from "effect/PubSub";
+import * as TestClock from "effect/testing/TestClock";
+
+import { makeProviderInstanceRegistry } from "../../provider/ProviderInstanceRegistry.ts";
+import type { AcpAgentDriverEnv } from "../acpAgentDriver.ts";
+import { makePluginActivation, type PluginPublication } from "../PluginApi.ts";
+import { makeFacadeContext } from "./facade.ts";
+import { makeProvidersApi } from "./providers.ts";
+
+const kind = ProviderDriverKind.make("example");
+const iconUrl = "https://example.test/agent.svg";
+const layer = SecretResolver.layer({ drivers: [], secretProviders: Effect.succeed({}) }).pipe(
+  Layer.provideMerge(AdapterHarness.testLayer()),
+);
+const setup = Effect.gen(function* () {
+  const { registry, addDriver } = yield* makeProviderInstanceRegistry<AcpAgentDriverEnv>({
+    drivers: [],
+    configMap: {},
+  });
+  const activation = makePluginActivation(yield* PubSub.sliding<PluginPublication>(1));
+  const facade = makeFacadeContext({
+    pluginId: PluginId.make("example"),
+    activation,
+    context: yield* Effect.context<never>(),
+  });
+  const api = makeProvidersApi(facade, { providerDrivers: { add: addDriver } });
+  return { activation, api, registry };
+});
+
+it.layer(layer)("plugin providers", (it) => {
+  it.effect("keeps a class driver's receiver and isolates failures to the instance", () =>
+    Effect.gen(function* () {
+      const { api, registry, activation } = yield* setup;
+      class Driver {
+        readonly driverKind = kind;
+        readonly metadata = { displayName: "Example" };
+        readonly client = { iconUrl };
+        readonly configSchema = api.runtime.Schema.Struct({ model: api.runtime.Schema.String });
+        readonly #model = "local";
+
+        defaultConfig() {
+          return { model: this.#model };
+        }
+
+        create({ config }: ProviderDriverCreateInput<{ model: string }>): never {
+          throw new Error(`Cannot run ${config.model} on ${this.#model}`);
+        }
+      }
+      yield* Effect.promise(() => api.registerDriver(new Driver()));
+      yield* Effect.promise(() =>
+        api.registerDriver({
+          driverKind: ProviderDriverKind.make("broken"),
+          metadata: { displayName: "Broken" },
+          configSchema: api.runtime.Schema.Struct({}),
+          defaultConfig: () => ({}),
+          // @ts-expect-error JavaScript plugins can return a plain value instead of an Effect.
+          create: () => ({}),
+        }),
+      );
+      expect(yield* registry.listUnavailable).toMatchObject([
+        { iconUrl, unavailableReason: expect.stringContaining("Cannot run local on local") },
+        { unavailableReason: expect.stringContaining("did not return an Effect") },
+      ]);
+      activation.controller.abort();
+    }),
+  );
+
+  it.effect.each(["deadline", "stop"] as const)(
+    "releases the registry and instance resources on %s during creation",
+    (reason) =>
+      Effect.gen(function* () {
+        const { api, registry, activation } = yield* setup;
+        const started = yield* Deferred.make<void>();
+        const released = yield* Deferred.make<void>();
+        const registration = api.registerDriver({
+          driverKind: kind,
+          metadata: { displayName: "Example" },
+          configSchema: api.runtime.Schema.Struct({}),
+          defaultConfig: () => ({}),
+          create: () =>
+            api.runtime.Effect.acquireRelease(Deferred.succeed(started, undefined), () =>
+              Deferred.succeed(released, undefined),
+            ).pipe(Effect.andThen(Effect.never)),
+        });
+        yield* Deferred.await(started);
+        if (reason === "stop") {
+          activation.controller.abort();
+          yield* Effect.promise(() => expect(registration).rejects.toThrow());
+          assert.isEmpty(yield* registry.listUnavailable);
+        } else {
+          yield* TestClock.adjust("20 seconds");
+          yield* Effect.promise(() => registration);
+          expect(yield* registry.listUnavailable).toMatchObject([
+            { unavailableReason: expect.stringContaining("did not finish within 20 seconds") },
+          ]);
+          activation.controller.abort();
+        }
+        yield* Deferred.await(released);
+      }),
+  );
+
+  it.effect("registers an ACP agent with its form only for this activation", () =>
+    Effect.gen(function* () {
+      const { api, registry, activation } = yield* setup;
+      const agent = { kind, label: "Example", command: "example-acp", iconUrl };
+      yield* Effect.promise(() => api.registerAcpAgent(agent));
+      const instance = yield* registry.getInstance(ProviderInstanceId.make(kind));
+      assert.isDefined(instance);
+      expect(yield* instance.snapshot.getSnapshot).toMatchObject({
+        iconUrl,
+        settingsSchema: {
+          properties: { command: { type: "string" }, args: { type: "array" } },
+        },
+        supportsTextGeneration: false,
+      });
+      const changes = yield* registry.subscribeChanges;
+      activation.controller.abort();
+      yield* PubSub.take(changes);
+      assert.isEmpty(yield* registry.listInstances);
+      yield* Effect.promise(() => expect(api.registerAcpAgent(agent)).rejects.toThrow("ended"));
+    }),
+  );
+});
