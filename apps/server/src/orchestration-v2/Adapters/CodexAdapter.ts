@@ -2717,7 +2717,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
           environment: resolvedRuntime?.environment ?? adapterOptions.environment,
         });
         const pluginSkillsReady = yield* makeCodexPluginSkillsReady(client);
-        const applyPluginSkillRoots = yield* makeCodexPluginSkillRoots(client);
+        const reservePluginSkillRoots = yield* makeCodexPluginSkillRoots(client);
         const backgroundCompactionEnabled = input.backgroundCompaction ?? Effect.succeed(false);
         const codexZone = codexTimeZone(resolvedRuntime?.environment ?? adapterOptions.environment);
         const additionalContextByThread = yield* Ref.make(
@@ -9637,7 +9637,6 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
               ...(turnInput.appContext === undefined ? {} : { appContext: turnInput.appContext }),
               ...(configuredReasoningSummary === undefined ? {} : { configuredReasoningSummary }),
             });
-            yield* applyPluginSkillRoots(turnInput.plugins?.skillFolders ?? []);
             const pendingTurn = { turnInput, hasPrompt: codexInput.length > 0, startSent: false };
             yield* Ref.update(pendingRootTurns, (current) => {
               const updated = new Map(current);
@@ -9675,18 +9674,22 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
               codexInput,
             );
             const continuation = turnContinuations.get(threadId);
-            // An orphan turn can start, and the goal can end or change, at any point before the
-            // request. So this reads both again after each wait and marks the request sent in the
-            // same step as the last read.
+            const checkRetry = Effect.gen(function* () {
+              if (continuation === undefined) return;
+              if (retryRemainingMs(continuation.retry, yield* DateTime.now) === 0)
+                return yield* retryExpired();
+              if (Deferred.isDoneUnsafe(continuation.stop)) return yield* retryStopped;
+            });
+            const restartGoal = () => {
+              const goal = continuesRestartGoal ? goalsByNativeThread.get(threadId) : undefined;
+              return goal?.status === "active" ? goal : undefined;
+            };
             let input = codexInput;
             let restartObjective: string | undefined;
             let offered = false;
-            while (true) {
-              if (continuation !== undefined) {
-                if (retryRemainingMs(continuation.retry, yield* DateTime.now) === 0)
-                  return yield* retryExpired();
-                if (Deferred.isDoneUnsafe(continuation.stop)) return yield* retryStopped;
-              }
+            let started: CodexSchema.V2TurnStartResponse | undefined;
+            while (started === undefined) {
+              yield* checkRetry;
               const orphan = orphanTurns.get(threadId);
               if (orphan !== undefined) {
                 // A turn that never ends fails this start: its prompt would join that turn. Only
@@ -9702,41 +9705,52 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                 }
                 continue;
               }
-              const goal = continuesRestartGoal ? goalsByNativeThread.get(threadId) : undefined;
-              const activeGoal = goal?.status === "active" ? goal : undefined;
-              if (activeGoal?.objective === restartObjective) {
-                if (offered || turnInput.onPromptOffer === undefined) break;
+              const activeGoal = restartGoal();
+              if (activeGoal?.objective !== restartObjective) {
+                restartObjective = activeGoal?.objective;
+                input =
+                  activeGoal === undefined
+                    ? codexInput
+                    : yield* toCodexInput(
+                        withRestartGoalContext(turnInput.message, activeGoal),
+                        turnInput.modelSelection.model,
+                      );
+                continue;
+              }
+              if (!offered && turnInput.onPromptOffer !== undefined) {
                 offered = true;
                 yield* turnInput.onPromptOffer;
                 continue;
               }
-              restartObjective = activeGoal?.objective;
-              input =
-                activeGoal === undefined
-                  ? codexInput
-                  : yield* toCodexInput(
-                      withRestartGoalContext(turnInput.message, activeGoal),
-                      turnInput.modelSelection.model,
-                    );
+              started = yield* Effect.gen(function* () {
+                yield* withRetryDeadline(
+                  reservePluginSkillRoots(turnInput.plugins?.skillFolders ?? []),
+                  threadId,
+                );
+                // A root change can wait behind other starts. Recheck before marking this one sent.
+                yield* checkRetry;
+                if (orphanTurns.has(threadId) || restartGoal()?.objective !== restartObjective)
+                  return;
+                pendingTurn.hasPrompt = input.length > 0;
+                pendingTurn.startSent = true;
+                const turnTrigger = pendingTurn.hasPrompt ? codexTurnTrigger(turnInput) : undefined;
+                return yield* client
+                  .request("turn/start", {
+                    ...turnStartParams,
+                    input,
+                    ...(turnTrigger === undefined ? {} : { turnTrigger }),
+                    // Retries and continuations resend no prompt, so they carry no steers to confirm.
+                    ...(turnInput.message.carriedSteerMessageIds === undefined || input.length === 0
+                      ? {}
+                      : { clientUserMessageId: turnInput.message.messageId }),
+                  })
+                  .pipe(withAppServerDeadline("turn/start"), (request) =>
+                    continuation === undefined
+                      ? request
+                      : Effect.raceFirst(request, Deferred.await(continuation.unloaded)),
+                  );
+              }).pipe(Effect.scoped);
             }
-            pendingTurn.hasPrompt = input.length > 0;
-            pendingTurn.startSent = true;
-            const turnTrigger = pendingTurn.hasPrompt ? codexTurnTrigger(turnInput) : undefined;
-            const started = yield* client
-              .request("turn/start", {
-                ...turnStartParams,
-                input,
-                ...(turnTrigger === undefined ? {} : { turnTrigger }),
-                // Retries and continuations resend no prompt, so they carry no steers to confirm.
-                ...(turnInput.message.carriedSteerMessageIds === undefined || input.length === 0
-                  ? {}
-                  : { clientUserMessageId: turnInput.message.messageId }),
-              })
-              .pipe(withAppServerDeadline("turn/start"), (request) =>
-                continuation === undefined
-                  ? request
-                  : Effect.raceFirst(request, Deferred.await(continuation.unloaded)),
-              );
             const previousTurn =
               previousTurns.get(started.turn.id) ??
               (yield* Ref.get(activeTurns)).get(started.turn.id);

@@ -50,6 +50,7 @@ import * as Option from "effect/Option";
 import * as Predicate from "effect/Predicate";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
+import * as Scheduler from "effect/Scheduler";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
@@ -1033,6 +1034,79 @@ describe("CodexAdapter model, approvals, MCP & steering", () => {
           { extraRoots: [] },
           undefined,
           undefined,
+        ]);
+      }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
+  );
+
+  it.effect("sets plugin skill roots after another thread starts during the prompt offer", () =>
+    Effect.gen(function* () {
+      const { harness, thread, controller } = yield* openCodexHarness();
+      const other = yield* harness.ensureThread({ threadId: ThreadId.make("without-plugin") });
+      const folder = { plugin: "/plugins/notes", skills: "/plugins/notes/skills" };
+      yield* thread.turn("Take notes.", {
+        plugins: { instructions: [], skillFolders: [folder] },
+        onPromptOffer: other.turn("Without notes.").pipe(Effect.orDie, Effect.asVoid),
+      });
+      assert.deepEqual(
+        controller
+          .requests()
+          .filter(({ method }) => method === "turn/start" || method === "skills/extraRoots/set")
+          .map(({ method, params }) => (method === "turn/start" ? method : params)),
+        ["turn/start", { extraRoots: [folder.skills] }, "turn/start"],
+      );
+    }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
+  );
+
+  it.effect(
+    "overlaps matching plugin skill starts but waits for outstanding starts before clearing",
+    () =>
+      Effect.gen(function* () {
+        const sent = yield* Deferred.make<void>();
+        const release = yield* Deferred.make<void>();
+        const events: string[] = [];
+        const { harness, thread } = yield* openCodexHarness({
+          client: {
+            onRequest: (method, _params, _ctrl, fallback) => {
+              if (method === "skills/extraRoots/set") events.push("set roots");
+              if (method === "turn/start" && !Deferred.isDoneUnsafe(sent)) {
+                return Deferred.succeed(sent, undefined).pipe(
+                  Effect.andThen(Deferred.await(release)),
+                  Effect.andThen(fallback()),
+                  Effect.tap(() => Effect.sync(() => events.push("first accepted"))),
+                );
+              }
+              return fallback();
+            },
+          },
+        });
+        const other = yield* harness.ensureThread({ threadId: ThreadId.make("other") });
+        const plugins = {
+          instructions: [],
+          skillFolders: [{ plugin: "/plugins/notes", skills: "/plugins/notes/skills" }],
+        };
+        const first = yield* thread.turn("First.", { plugins }).pipe(Effect.forkChild);
+        yield* Deferred.await(sent);
+        yield* other.turn("Matching.", { plugins });
+        events.push("matching completed");
+        // Drain the clear and its RPC fibers while the first turn/start is still unanswered.
+        const dispatcher = new Scheduler.MixedScheduler().makeDispatcher();
+        const clearing = yield* other.turn("After disable.").pipe(
+          Effect.provideService(Scheduler.Scheduler, {
+            executionMode: "async",
+            makeDispatcher: () => dispatcher,
+            shouldYield: () => false,
+          }),
+          Effect.forkChild({ startImmediately: true }),
+        );
+        dispatcher.flush();
+        yield* Deferred.succeed(release, undefined);
+        yield* Fiber.join(first);
+        yield* Fiber.join(clearing);
+        assert.deepEqual(events, [
+          "set roots",
+          "matching completed",
+          "first accepted",
+          "set roots",
         ]);
       }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
   );
