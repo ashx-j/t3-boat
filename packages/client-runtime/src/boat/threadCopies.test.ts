@@ -92,7 +92,13 @@ it("reads a copy from one machine while that is connected, and believes the one 
 
   const work = { state: "saved", savedAt: "2026-01-01T01:00:00.000Z" } as BoatThreadCopy["work"];
   registry.set(kept(desktop), keptAt("2026-01-01T02:04:00.000Z", { disk: "not-found", work }));
-  expect(entry()?.copy).toMatchObject({ disk: "not-found", work });
+  const unread = { ...work, state: "unreadable" as const, savedAt: null };
+  registry.set(kept(laptop), keptAt("2026-01-01T02:00:00.000Z", { savedAt, work: unread }));
+  expect(entry()?.copy).toMatchObject({
+    disk: "not-found",
+    savedAt,
+    work: { state: "unreadable", savedAt: work.savedAt },
+  });
 
   registry.set(connection(laptop), AsyncResult.success(AVAILABLE_CONNECTION_STATE));
   expect(entry()?.hostId).toBe(desktop);

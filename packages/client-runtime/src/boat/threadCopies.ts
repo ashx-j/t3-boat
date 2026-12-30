@@ -82,10 +82,19 @@ export function createThreadCopyAtoms<E>(input: {
       const hostIds = same.map(({ hostId }) => hostId);
       // The first one asked Boat last, so it knows best whether the VM went on.
       const { disk, freshness, unknownBecause } = same[0]!.copy;
-      const hasWork = ({ copy }: CloudThreadCopy) => copy.work.savedAt !== null;
-      // Once the VM is gone, only what came home counts.
-      const saved = disk === "kept" ? newest : (newestOf(same.filter(hasWork)) ?? newest);
-      const copy = { ...saved.copy, disk, freshness, unknownBecause };
+      const { work } = newest.copy;
+      // As on one machine, an earlier version counts as at home when the last one did not arrive.
+      const savedAt =
+        work.savedAt ??
+        newestOf(entries.filter(({ copy }) => copy.work.savedAt !== null))?.copy.work.savedAt ??
+        null;
+      const copy = {
+        ...newest.copy,
+        disk,
+        freshness,
+        unknownBecause,
+        work: savedAt === work.savedAt ? work : { ...work, savedAt },
+      };
       const before = previous.get(environmentId);
       const connected = hostIds.filter((hostId) => get(isConnectedAtom(hostId)));
       const usable = connected.length > 0 ? connected : hostIds;
