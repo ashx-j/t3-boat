@@ -7177,6 +7177,14 @@ const decodeClaudeForkedSkillResult = Schema.decodeUnknownOption(
     result: Schema.String,
   }),
 );
+const decodeClaudeBackgroundSkillLaunch = Schema.decodeUnknownOption(
+  Schema.Struct({
+    status: Schema.Literal("forked"),
+    background: Schema.Literal(true),
+    success: Schema.Literal(true),
+    agentId: Schema.String,
+  }),
+);
 const decodeClaudeTaskFile = Schema.decodeUnknownOption(
   Schema.fromJsonString(
     Schema.Struct({
@@ -7969,6 +7977,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               // A notice received during a turn must wait for a later turn to answer it.
               readonly providerTurnId: OrchestrationV2ProviderTurn["id"] | null;
               readonly task: OrchestrationV2PendingBackgroundTask;
+              readonly stopped?: true;
               // The notice's run id, which the wake turn answering it names as its origin.runId.
               readonly runId?: string;
             }
@@ -9016,7 +9025,10 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
         });
 
         // Untraced with roster emission: this runs for each streamed roster update.
-        const owedWakeTasksForNativeThread = Effect.fnUntraced(function* (nativeThreadId: string) {
+        const owedWakeTasksForNativeThread = Effect.fnUntraced(function* (
+          nativeThreadId: string,
+          options?: { readonly forRoster: boolean },
+        ) {
           const previous = (yield* Ref.get(lastProviderThreadByNativeThread)).get(nativeThreadId);
           const roster = rosterForNativeThread(
             yield* Ref.get(pendingBackgroundTasksByNativeThread),
@@ -9026,6 +9038,8 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
           const notices = heldTurnNotificationsByNativeThread.get(nativeThreadId);
           const held = Array.from(notices?.values() ?? [], (entry) => entry.task);
           for (const task of [...held, ...(previous?.pendingBackgroundTasks ?? [])]) {
+            // A stopped agent's final report keeps the query alive after the task leaves the roster.
+            if (options?.forRoster && notices?.get(task.taskId)?.stopped) continue;
             if (
               !tasks.some((owed) => owed.taskId === task.taskId) &&
               !roster.has(task.taskId) &&
@@ -9070,7 +9084,9 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             yield* Ref.get(userActionBackgroundTasksByNativeThread),
             input.nativeThreadId,
           );
-          const owedWakeTasks = yield* owedWakeTasksForNativeThread(input.nativeThreadId);
+          const owedWakeTasks = yield* owedWakeTasksForNativeThread(input.nativeThreadId, {
+            forRoster: true,
+          });
           const now = yield* DateTime.now;
           const providerThread: OrchestrationV2ProviderThread = {
             ...input.providerThread,
@@ -12761,7 +12777,9 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                   yield* Ref.get(userActionBackgroundTasksByNativeThread),
                   nativeThreadId,
                 );
-                const owedWakeTasks = yield* owedWakeTasksForNativeThread(nativeThreadId);
+                const owedWakeTasks = yield* owedWakeTasksForNativeThread(nativeThreadId, {
+                  forRoster: true,
+                });
                 // A stopped turn that wrote to the transcript moved past the pinned head.
                 const clearConversationHead =
                   (input.status === "completed" || input.context.nativeMessageCursor !== null) &&
@@ -13763,6 +13781,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               held.set(notifiedTask.taskId, {
                 providerTurnId: replayed ? null : turn.providerTurnId,
                 task: { ...notifiedTask, awaited: true },
+                ...(message.status === "stopped" ? { stopped: true } : {}),
                 ...(message.run_id === undefined ? {} : { runId: message.run_id }),
               });
             }
@@ -15608,6 +15627,22 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               parentToolUseId === null &&
               !isClaudeToolResultError(toolResult)
             ) {
+              if (
+                subagent?.task.status === "running" &&
+                subagent.runToolUseId === toolResult.tool_use_id &&
+                output.type === "structured_tool_use_result"
+              ) {
+                const launch = decodeClaudeBackgroundSkillLaunch(output.value);
+                if (
+                  Option.isSome(launch) &&
+                  launch.value.agentId === subagent.task.nativeTaskRef?.nativeId &&
+                  !(yield* isNestedSubagentTask(launch.value.agentId))
+                ) {
+                  yield* Ref.update(backgroundedSubagentTaskIds, (current) =>
+                    new Set(current).add(launch.value.agentId),
+                  );
+                }
+              }
               const skill = inputRecordValue(toolCall.input, "skill");
               if (typeof skill === "string" && hookSkills.has(skill.replace(/^\//u, "")))
                 liveQuery.hasSkillHooks = true;
@@ -18045,7 +18080,9 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               return updated;
             });
             // A queued turn's snapshot can predate another task's exit.
-            const owedWakeTasks = yield* owedWakeTasksForNativeThread(nativeThreadId);
+            const owedWakeTasks = yield* owedWakeTasksForNativeThread(nativeThreadId, {
+              forRoster: true,
+            });
             yield* rememberProviderThread(
               owedWakeTasks.length === 0
                 ? turnInput.providerThread

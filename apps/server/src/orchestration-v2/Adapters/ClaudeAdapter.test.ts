@@ -473,6 +473,14 @@ const makeClaudeHarness = Effect.fn("ClaudeAdapter.test.makeHarness")(function* 
 
 type ClaudeHarness = Effect.Success<ReturnType<typeof makeClaudeHarness>>;
 
+const assertPluginChangeBlocked = Effect.fnUntraced(function* (h: ClaudeHarness) {
+  const blocked = yield* h
+    .startTurn("Continue", { plugins: { instructions: ["Use pnpm."], skillFolders: [] } })
+    .pipe(Effect.flip);
+  assert.instanceOf(blocked.cause, ClaudeAdapter.ClaudeBackgroundWorkBlocksQueryReplacementError);
+  assert.equal(h.claude.closeCount(), 0);
+});
+
 const yieldTicks = (ticks: number): Effect.Effect<void> =>
   Effect.gen(function* () {
     for (let tick = 0; tick < ticks; tick++) yield* Effect.yieldNow;
@@ -10855,14 +10863,6 @@ describe("ClaudeAdapter background tasks, wakes, ScheduleWakeup, Monitor, Stop &
       }).pipe(Effect.provide(layerAdapterTest)),
   );
 
-  const assertPluginChangeBlocked = Effect.fnUntraced(function* (h: ClaudeHarness) {
-    const blocked = yield* h
-      .startTurn("Continue", { plugins: { instructions: ["Use pnpm."], skillFolders: [] } })
-      .pipe(Effect.flip);
-    assert.instanceOf(blocked.cause, ClaudeAdapter.ClaudeBackgroundWorkBlocksQueryReplacementError);
-    assert.equal(h.claude.closeCount(), 0);
-  });
-
   it.effect.each(["local_bash", "local_agent"] as const)(
     "owes a wake turn when a %s task finishes during the last model request, not before the next tool round",
     (taskType) =>
@@ -11294,6 +11294,8 @@ describe("ClaudeAdapter background tasks, wakes, ScheduleWakeup, Monitor, Stop &
           });
         }
         yield* h.finishTurn("B_STOPPED");
+        assert.deepEqual(h.publishedRoster(), []);
+        assert.isFalse(yield* h.runtime.releaseOnNetworkChange!);
         yield* assertPluginChangeBlocked(h);
         yield* h.claude.emitAndWait(F.init());
         yield* h.awaitContinuation(1);
@@ -13729,6 +13731,7 @@ describe("ClaudeAdapter subagents, workflows & native goals", () => {
           ["b", false, "completed", false],
           ["c", true, "stopped", false],
           ["d", false, "completed", true],
+          ["e", true, "completed", true],
         ] as const) {
           yield* Effect.scoped(
             Effect.gen(function* () {
@@ -13791,6 +13794,24 @@ describe("ClaudeAdapter subagents, workflows & native goals", () => {
                 subagents().at(-1)?.status,
                 outcome === "stopped" ? "cancelled" : outcome,
               );
+              yield* h.finishTurn();
+              if (background && !notificationFirst) {
+                assert.isTrue(yield* h.runtime.preparedCompactionBlocked!(h.lastProviderThread()));
+                yield* assertPluginChangeBlocked(h);
+                yield* h.claude.emitAndWait(F.init());
+                yield* h.awaitContinuation(1);
+                yield* h.startWakeTurn();
+                yield* h.claude.emitAndWait(
+                  F.result({ result: "No findings.", origin: { kind: "task-notification" } }),
+                );
+                yield* h.awaitTerminal(2);
+              }
+              assert.isFalse(yield* h.runtime.preparedCompactionBlocked!(h.lastProviderThread()));
+              yield* h.startTurn("Continue.", {
+                plugins: { instructions: ["Use pnpm."], skillFolders: [] },
+              });
+              assert.equal(h.claude.closeCount(), 1);
+              yield* h.finishTurn();
             }),
           );
         }
