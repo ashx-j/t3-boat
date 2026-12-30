@@ -1019,9 +1019,11 @@ describe("ProviderInstanceRegistry secret environment", () => {
           }),
         ),
       invalidate: (references = []) =>
-        Effect.sync(() => {
-          invalidated.push(references.map((reference) => reference.reference));
-        }),
+        semaphore.withPermits(1)(
+          Effect.sync(() => {
+            invalidated.push(references.map((reference) => reference.reference));
+          }),
+        ),
     });
     const configMap: ProviderInstanceConfigMap = {
       [instanceId]: {
@@ -1277,20 +1279,35 @@ describe("ProviderInstanceRegistry secret environment", () => {
       expect(waiting).toMatchObject([
         { instanceId, ...presentation, unavailableReason: "Reading secrets…" },
       ]);
+      yield* mutator.reconcile({ [instanceId]: { ...entry, enabled: false } });
+      expect((yield* registry.getInstance(instanceId))?.enabled).toBe(false);
+      const addedId = ProviderInstanceId.make("added");
+      yield* mutator.reconcile({
+        [addedId]: entry,
+        [instanceId]: { ...entry, ...presentation, config },
+      });
+      expect(yield* registry.listUnavailable).toMatchObject([
+        { instanceId: addedId, unavailableReason: "Reading secrets…" },
+        { instanceId, ...presentation, unavailableReason: "Reading secrets…" },
+      ]);
+
+      const reload = yield* mutator
+        .reloadSecrets(instanceId)
+        .pipe(Effect.forkChild({ startImmediately: true }));
       const removeOther = yield* addDriver({
         ...fixture.driver,
         driverKind: ProviderDriverKind.make("other"),
       });
       yield* removeOther;
-      expect((yield* registry.listUnavailable)[0]).toBe(waiting[0]);
+      expect(reload.pollUnsafe()).toBeUndefined();
 
-      const changes = yield* registry.subscribeChanges;
       yield* Deferred.succeed(fixture.gate, undefined);
-      yield* PubSub.take(changes);
+      yield* Fiber.join(reload);
       expect(yield* registry.getInstance(instanceId)).toMatchObject(presentation);
       expect(fixture.configs.at(-1)).toEqual(config);
+      expect(yield* registry.getInstance(addedId)).toBeDefined();
       expect(yield* registry.getInstance(removedId)).toBeUndefined();
-      expect(fixture.invalidated).toEqual([]);
+      expect(fixture.invalidated).toEqual([[secret.reference]]);
       fixture.vault.set(secret.reference, "second");
       yield* mutator.reloadSecrets(instanceId);
       expect(fixture.created.at(-1)?.[0]?.value).toBe("second");

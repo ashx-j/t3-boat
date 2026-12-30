@@ -20,6 +20,7 @@ import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Equal from "effect/Equal";
 import * as Exit from "effect/Exit";
+import * as FiberSet from "effect/FiberSet";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as PubSub from "effect/PubSub";
@@ -849,12 +850,15 @@ export const makeProviderInstanceRegistry = Effect.fn(
     parentScope,
   });
   const semaphore = yield* Semaphore.make(1);
+  // A driver-scoped vault prompt can outlive every instance that requested it.
+  const driverReads = yield* FiberSet.make<void>();
   const reconcileWithR = Effect.fn("ProviderInstanceRegistry.reconcile")(function* (
     options?: ReconcileOptions,
   ) {
-    const batches = yield* reconcileEntries(options);
+    const waiting = (yield* FiberSet.size(driverReads)) > 0;
+    const batches = yield* reconcileEntries(waiting ? { ...options, deferSecrets: true } : options);
     for (const [scope, references] of batches) {
-      yield* Effect.gen(function* () {
+      const read = yield* Effect.gen(function* () {
         const values = yield* (yield* SecretResolver.SecretResolver).read(references);
         yield* semaphore.withPermits(1)(
           Effect.gen(function* () {
@@ -872,6 +876,7 @@ export const makeProviderInstanceRegistry = Effect.fn(
           }),
         );
       }).pipe(Effect.forkIn(scope));
+      if (scope !== parentScope || waiting) yield* FiberSet.add(driverReads, read);
     }
   });
   const reconcile: ProviderInstanceRegistryMutator.ProviderInstanceRegistryMutatorShape["reconcile"] =
@@ -901,13 +906,25 @@ export const makeProviderInstanceRegistry = Effect.fn(
           : Effect.succeed(false),
       );
       if (targets.length === 0) return [];
+      const live = yield* Ref.get(entries);
+      if (
+        (yield* FiberSet.size(driverReads)) > 0 &&
+        (!checked ||
+          targets.some(
+            ([id, entry]) =>
+              !live.has(ProviderInstanceId.make(id)) &&
+              secretReferencesOf(driversById, entry).some(
+                (ref) => !sameReference(ref, checked.reference),
+              ),
+          ))
+      )
+        return undefined;
       if (checked === undefined) {
         const resolver = yield* SecretResolver.SecretResolver;
         const references = targets.flatMap(([, entry]) => secretReferencesOf(driversById, entry));
         yield* resolver.invalidate(references);
         yield* resolver.read(references);
       }
-      const live = yield* Ref.get(entries);
       const rebuild = new Set<ProviderInstanceId>();
       const carried = new Map<ProviderInstanceId, InstanceSecrets>();
       for (const [rawInstanceId, entry] of targets) {
@@ -950,7 +967,16 @@ export const makeProviderInstanceRegistry = Effect.fn(
       yield* reconcileWithR({ rebuild, carried });
       return targets.map(([rawInstanceId]) => ProviderInstanceId.make(rawInstanceId));
     },
-    (effect) => semaphore.withPermits(1)(effect),
+    (effect) =>
+      Effect.gen(function* () {
+        const attempt = semaphore.withPermits(1)(effect);
+        // Invalidation queues behind every provider's read. Wait unlocked and reselect current targets.
+        while (true) {
+          const ids = yield* attempt;
+          if (ids !== undefined) return ids;
+          yield* FiberSet.awaitEmpty(driverReads);
+        }
+      }),
     Effect.provideContext(driverContext),
   );
   const reloadSecrets: ProviderInstanceRegistryMutator.ProviderInstanceRegistryMutatorShape["reloadSecrets"] =
