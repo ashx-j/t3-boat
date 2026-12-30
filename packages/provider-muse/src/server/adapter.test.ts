@@ -676,12 +676,20 @@ describe("MuseAdapter", () => {
           .eventsOf("runtime_request.updated")
           .some((event) => event.runtimeRequest.status === "resolved"),
       );
+      const beforeSettlement = harness.eventsOf("runtime_request.updated").length;
+      yield* fake.emit("approval/updated", {
+        ...approval(nativeId),
+        currentRequirementId: decision.params.requirementId,
+        change: { kind: "stageResolved" },
+      });
       yield* fake.emit("approval/resolved", { approvalId: "approval-1", turnId: nativeId });
       const resolved = yield* harness.awaitEventOf(
         "runtime_request.updated",
         (event) => event.runtimeRequest.status === "resolved",
       );
       assert.strictEqual(resolved.runtimeRequest.id, first.id);
+      assert.strictEqual(resolved.runtimeRequest.decision, "accept");
+      assert.lengthOf(harness.eventsOf("runtime_request.updated"), beforeSettlement + 1);
       yield* assertFails(turn.respond({ requestId: first.id, decision: "accept" }));
     }).pipe(Effect.scoped, Effect.provide(MUSE_TEST_LAYER)),
   );

@@ -1151,6 +1151,9 @@ export const makeMuseAdapter = Effect.fn("makeMuseAdapter")(function* (
             entry.native.type === native.type &&
             entry.request.nativeRequestRef?.nativeId === nativeId,
         );
+        // A stage update can echo an answered request just before its resolution arrives.
+        if (previous?.response !== undefined && Equal.equals(previous.native.value, native.value))
+          return;
         // A decision for an old prompt must never apply to a replacement under the same native ID.
         if (
           previous !== undefined &&
