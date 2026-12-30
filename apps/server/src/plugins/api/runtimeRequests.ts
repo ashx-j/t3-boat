@@ -128,6 +128,8 @@ const questionResponse = (
     }
     const limits = question.answerLimits;
     if (typeof answer === "string" && !options.has(answer)) {
+      // Providers can interpret custom text matching a hidden value as a selection.
+      if (question.options.some((option) => option.value === answer)) return undefined;
       if (limits?.requiresSelection) return undefined;
       if (limits?.maxTextLength !== undefined && answer.length > limits.maxTextLength)
         return undefined;

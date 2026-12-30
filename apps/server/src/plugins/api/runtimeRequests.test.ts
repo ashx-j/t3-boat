@@ -314,6 +314,7 @@ it.layer(NodeCrypto.layer)("runtime request hooks", (it) => {
       hook("d-invalid", async () => ({ answers: { ...answers, targets: ["Staging", "Other"] } }));
       hook("e-short", async () => ({ answers: { ...answers, targets: ["Test"] } }));
       hook("f-ambiguous", async () => ({ answers: { ...answers, region: "East" } }));
+      hook("f-hidden", async () => ({ answers: { ...answers, region: "us-east-1" } }));
       hook("g-ambiguous", async () => ({
         answers: { ...answers, targets: ["Test", "Production"] },
       }));
@@ -337,6 +338,7 @@ it.layer(NodeCrypto.layer)("runtime request hooks", (it) => {
         "d-invalid",
         "e-short",
         "f-ambiguous",
+        "f-hidden",
         "g-ambiguous",
         "h-answers",
       ]);
