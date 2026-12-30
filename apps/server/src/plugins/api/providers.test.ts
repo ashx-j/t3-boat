@@ -6,6 +6,7 @@ import * as AdapterHarness from "@t3tools/provider-testing/adapterHarness";
 import * as SecretResolver from "@t3tools/secret-provider-core/server/SecretResolver";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as PubSub from "effect/PubSub";
@@ -162,6 +163,7 @@ it.layer(layer)("plugin providers", (it) => {
       );
       let reads = 0;
       let refreshes = 0;
+      let checks = 0;
       const closed: string[] = [];
       yield* Effect.promise(() =>
         api.registerDriver({
@@ -186,6 +188,12 @@ it.layer(layer)("plugin providers", (it) => {
                     if (refreshes === 2) return Promise.reject("refresh failed");
                     return base.snapshot.refresh;
                   },
+                  get isAwaitingFirstCheck() {
+                    if (++checks === 1) return Effect.never;
+                    if (checks === 2) throw new Error("first check failed");
+                    if (checks === 3) return Effect.interrupt;
+                    return Effect.succeed(true);
+                  },
                 },
               };
             }),
@@ -193,7 +201,17 @@ it.layer(layer)("plugin providers", (it) => {
       );
       const instance = yield* registry.getInstance(instanceId);
       assert.isDefined(instance);
-      assert.strictEqual(reads + refreshes, 0);
+      assert.strictEqual(reads + refreshes + checks, 0);
+      const check = instance.snapshot.isAwaitingFirstCheck;
+      assert.isDefined(check);
+      const checking = yield* check.pipe(Effect.forkChild({ startImmediately: true }));
+      yield* TestClock.adjust("20 seconds");
+      const checked = checking.pollUnsafe();
+      assert.isDefined(checked);
+      assert.isFalse(yield* checked);
+      assert.isFalse(yield* check);
+      assert.isTrue(Exit.hasInterrupts(yield* Effect.exit(check)));
+      assert.isTrue(yield* check);
       for (const read of [instance.snapshot.getSnapshot, instance.snapshot.refresh]) {
         const pending = yield* read.pipe(Effect.forkChild({ startImmediately: true }));
         yield* TestClock.adjust("20 seconds");
@@ -220,6 +238,29 @@ it.layer(layer)("plugin providers", (it) => {
       activation.controller.abort();
       yield* PubSub.take(changes);
       assert.deepStrictEqual(closed, ["second", "first"]);
+    }),
+  );
+
+  it.effect("observes eager promise rejections even if no one reads the snapshot", () =>
+    Effect.gen(function* () {
+      const { api, registry, activation } = yield* setup;
+      const { driver, instanceId, base } = yield* exampleInstance;
+      const create = () =>
+        Effect.succeed({
+          ...base,
+          snapshot: {
+            ...base.snapshot,
+            getSnapshot: Promise.reject("snapshot failed"),
+            refresh: Promise.reject("refresh failed"),
+            isAwaitingFirstCheck: Promise.reject("first check failed"),
+          },
+        });
+      yield* Effect.promise(() =>
+        // @ts-expect-error JavaScript drivers can initialize snapshot fields with promises.
+        api.registerDriver({ ...driver, create }),
+      );
+      assert.isDefined(yield* registry.getInstance(instanceId));
+      activation.controller.abort();
     }),
   );
 

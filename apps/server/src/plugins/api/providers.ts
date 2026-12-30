@@ -80,7 +80,7 @@ const CREATE_DEADLINE = Duration.seconds(20);
 const SNAPSHOT_DEADLINE = Duration.seconds(20);
 
 const runPluginEffect = <A, E, R>(
-  run: () => Effect.Effect<A, E, R>,
+  run: () => Effect.Effect<A, E, R> | undefined,
   invalid: () => Effect.Effect<A, E>,
 ) =>
   Effect.suspend(() => {
@@ -98,24 +98,35 @@ const runPluginEffect = <A, E, R>(
     );
   });
 
+const guardedRead = <A>(
+  read: () => Effect.Effect<A> | undefined,
+  failed: () => Effect.Effect<A>,
+  timedOut = failed,
+) =>
+  runPluginEffect(read, failed).pipe(
+    Effect.catchCauseIf((cause) => !Cause.hasInterruptsOnly(cause), failed),
+    Effect.timeoutOrElse({ duration: SNAPSHOT_DEADLINE, orElse: timedOut }),
+  );
+
 const guardedInstance = (instance: ProviderInstance): ProviderInstance => {
   const { snapshot, driverKind, instanceId, displayName, accentColor } = instance;
+  // A stored Promise can reject before the first read. Leave getters for the read itself.
+  for (const field of ["getSnapshot", "refresh", "isAwaitingFirstCheck"]) {
+    const value: unknown = Object.getOwnPropertyDescriptor(snapshot, field)?.value;
+    if (NodeUtil.types.isPromise(value)) value.catch(() => undefined);
+  }
   const unavailable = (reason: string) =>
     buildUnavailableProviderSnapshot({ driverKind, instanceId, displayName, accentColor, reason });
-  const failed = () => unavailable("The plugin's provider could not report its status.");
   const read = (method: "getSnapshot" | "refresh") =>
-    runPluginEffect(() => snapshot[method], failed).pipe(
-      Effect.catchCauseIf((cause) => !Cause.hasInterruptsOnly(cause), failed),
-      Effect.timeoutOrElse({
-        duration: SNAPSHOT_DEADLINE,
-        orElse: () =>
-          unavailable(
-            `The plugin's provider did not report its status within ${Duration.toSeconds(SNAPSHOT_DEADLINE)} seconds.`,
-          ),
-      }),
+    guardedRead(
+      () => snapshot[method],
+      () => unavailable("The plugin's provider could not report its status."),
+      () =>
+        unavailable(
+          `The plugin's provider did not report its status within ${Duration.toSeconds(SNAPSHOT_DEADLINE)} seconds.`,
+        ),
     );
-  // Spreading the plugin's snapshot here would invoke its getters during registration.
-  const { isAwaitingFirstCheck, refreshUsage } = snapshot;
+  const { refreshUsage } = snapshot;
   return {
     ...instance,
     snapshot: {
@@ -124,7 +135,12 @@ const guardedInstance = (instance: ProviderInstance): ProviderInstance => {
       streamChanges: Stream.suspend(() => snapshot.streamChanges),
       resolveMaintenance: (options) => snapshot.resolveMaintenance(options),
       applyUsageLimits: (update) => snapshot.applyUsageLimits(update),
-      ...(isAwaitingFirstCheck && { isAwaitingFirstCheck }),
+      ...("isAwaitingFirstCheck" in snapshot && {
+        isAwaitingFirstCheck: guardedRead(
+          () => snapshot.isAwaitingFirstCheck,
+          () => Effect.succeed(false),
+        ),
+      }),
       ...(refreshUsage && { refreshUsage: refreshUsage.bind(snapshot) }),
     },
   };
