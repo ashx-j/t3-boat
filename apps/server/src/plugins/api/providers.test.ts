@@ -6,6 +6,7 @@ import * as AdapterHarness from "@t3tools/provider-testing/adapterHarness";
 import * as SecretResolver from "@t3tools/secret-provider-core/server/SecretResolver";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as PubSub from "effect/PubSub";
 import * as TestClock from "effect/testing/TestClock";
@@ -79,9 +80,19 @@ it.layer(layer)("plugin providers", (it) => {
           create: () => Promise.reject("creation failed"),
         }),
       );
+      yield* Effect.promise(() =>
+        api.registerDriver({
+          driverKind: ProviderDriverKind.make("asyncConfig"),
+          metadata: { displayName: "Async config" },
+          configSchema: api.runtime.Schema.Unknown,
+          defaultConfig: () => Promise.reject("config failed"),
+          create: () => Effect.die("unexpected creation"),
+        }),
+      );
       expect(yield* registry.listUnavailable).toMatchObject([
         { iconUrl, unavailableReason: expect.stringContaining("Cannot run local on local") },
         { unavailableReason: expect.stringContaining("did not return an Effect") },
+        { unavailableReason: expect.stringContaining("defaultConfig must be synchronous") },
       ]);
       activation.controller.abort();
     }),
@@ -98,16 +109,24 @@ it.layer(layer)("plugin providers", (it) => {
         yield* Effect.addFinalizer(() => Deferred.succeed(finish, undefined));
         const released = yield* Deferred.make<void>();
         const interrupted = yield* Deferred.make<void>();
+        const cleaned = yield* Deferred.make<void>();
         const registration = api.registerDriver({
           ...driver,
           create: () =>
-            api.runtime.Effect.acquireRelease(
-              Deferred.succeed(started, undefined).pipe(
-                Effect.andThen(Deferred.await(finish)),
-                Effect.as(base),
-              ),
-              () => Deferred.succeed(released, undefined),
-            ).pipe(Effect.onInterrupt(() => Deferred.succeed(interrupted, undefined))),
+            Effect.gen(function* () {
+              yield* Effect.addFinalizer(() => Deferred.succeed(cleaned, undefined));
+              const worker = yield* Deferred.await(finish).pipe(
+                Effect.uninterruptible,
+                Effect.forkScoped({ startImmediately: true }),
+              );
+              return yield* api.runtime.Effect.acquireRelease(
+                Deferred.succeed(started, undefined).pipe(
+                  Effect.andThen(Fiber.await(worker)),
+                  Effect.as(base),
+                ),
+                () => Deferred.succeed(released, undefined),
+              ).pipe(Effect.onInterrupt(() => Deferred.succeed(interrupted, undefined)));
+            }),
         });
         yield* Deferred.await(started);
         if (reason === "stop") {
@@ -124,6 +143,7 @@ it.layer(layer)("plugin providers", (it) => {
         yield* Deferred.succeed(finish, undefined);
         yield* Deferred.await(interrupted);
         yield* Deferred.await(released);
+        yield* Deferred.await(cleaned);
         assert.isEmpty(yield* registry.listInstances);
         activation.controller.abort();
       }),
@@ -142,27 +162,32 @@ it.layer(layer)("plugin providers", (it) => {
       );
       let reads = 0;
       let refreshes = 0;
+      const closed: string[] = [];
       yield* Effect.promise(() =>
         api.registerDriver({
           ...driver,
           client,
           create: () =>
-            Effect.succeed({
-              ...base,
-              snapshot: {
-                ...base.snapshot,
-                get getSnapshot() {
-                  if (++reads === 1) return stalled;
-                  if (reads === 2) throw new Error("snapshot getter failed");
-                  return base.snapshot.getSnapshot;
+            Effect.gen(function* () {
+              yield* Effect.addFinalizer(() => Effect.sync(() => closed.push("first")));
+              yield* Effect.addFinalizer(() => Effect.sync(() => closed.push("second")));
+              return {
+                ...base,
+                snapshot: {
+                  ...base.snapshot,
+                  get getSnapshot() {
+                    if (++reads === 1) return stalled;
+                    if (reads === 2) throw new Error("snapshot getter failed");
+                    return base.snapshot.getSnapshot;
+                  },
+                  get refresh(): typeof base.snapshot.refresh {
+                    if (++refreshes === 1) return stalled;
+                    // @ts-expect-error A JavaScript plugin can return a rejected Promise.
+                    if (refreshes === 2) return Promise.reject("refresh failed");
+                    return base.snapshot.refresh;
+                  },
                 },
-                get refresh(): typeof base.snapshot.refresh {
-                  if (++refreshes === 1) return stalled;
-                  // @ts-expect-error A JavaScript plugin can return a rejected Promise.
-                  if (refreshes === 2) return Promise.reject("refresh failed");
-                  return base.snapshot.refresh;
-                },
-              },
+              };
             }),
         }),
       );
@@ -190,7 +215,11 @@ it.layer(layer)("plugin providers", (it) => {
         });
         expect(yield* read).toMatchObject({ ...client, status: "ready" });
       }
+      assert.isEmpty(closed);
+      const changes = yield* registry.subscribeChanges;
       activation.controller.abort();
+      yield* PubSub.take(changes);
+      assert.deepStrictEqual(closed, ["second", "first"]);
     }),
   );
 

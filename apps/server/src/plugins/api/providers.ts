@@ -90,7 +90,7 @@ const runPluginEffect = <A, E, R>(
       return invalid();
     }
     if (!Effect.isEffect(result)) return invalid();
-    // Interrupt without waiting for uninterruptible acquisition. Late finalizers run on the closed instance scope.
+    // Interrupt without waiting for uninterruptible plugin work.
     return Effect.acquireUseRelease(
       Effect.forkDetach(result, { startImmediately: true }),
       Fiber.join,
@@ -130,6 +130,17 @@ const guardedInstance = (instance: ProviderInstance): ProviderInstance => {
   };
 };
 
+// Only successful creations join the instance scope. Failed cleanup can outlive the registry lock.
+const withCreationScope = <A, E, R>(create: Effect.Effect<A, E, R>) =>
+  Effect.acquireUseRelease(
+    Scope.make(),
+    (scope) => Scope.provide(create, scope),
+    (scope, exit) =>
+      Exit.isSuccess(exit)
+        ? Effect.addFinalizer((instanceExit) => Scope.close(scope, instanceExit))
+        : Scope.close(scope, exit).pipe(Effect.forkDetach, Effect.asVoid),
+  );
+
 const guardedDriver = <Config>(
   driver: ProviderDriver<Config, AcpAgentDriverEnv>,
   client: ProviderDriverMetadata["client"],
@@ -139,7 +150,14 @@ const guardedDriver = <Config>(
     driverKind,
     metadata: { ...driver.metadata, ...(client === undefined ? {} : { client }) },
     configSchema: driver.configSchema,
-    defaultConfig: () => driver.defaultConfig(),
+    defaultConfig: () => {
+      const config = driver.defaultConfig();
+      if (NodeUtil.types.isPromise(config)) {
+        config.catch(() => undefined);
+        throw new TypeError("The plugin's defaultConfig must be synchronous.");
+      }
+      return config;
+    },
     create: (input) => {
       const identity = { driver: driverKind, instanceId: input.instanceId };
       return runPluginEffect(
@@ -172,6 +190,7 @@ const guardedDriver = <Config>(
               }),
             ),
         }),
+        withCreationScope,
       );
     },
   };
