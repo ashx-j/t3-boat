@@ -260,6 +260,7 @@ import {
   userFacingDatabaseErrorMessage,
   userFacingDispatchErrorMessage,
 } from "./orchestration-v2/UserFacingErrors.ts";
+import * as PluginHooks from "./plugins/PluginHooks.ts";
 import * as ProviderRegistry from "./provider/ProviderRegistry.ts";
 import * as SecretCheck from "./secrets/SecretCheck.ts";
 import * as AcpRegistrySessions from "./provider/AcpRegistrySessions.ts";
@@ -2314,6 +2315,7 @@ export const layerServerConfigWsRpc = (options: {
       const remoteOpenTargets = yield* RemoteOpenTargets.RemoteOpenTargets;
       const directEndpoints = yield* DirectEndpoints.DirectEndpoints;
       const providerRegistry = yield* ProviderRegistry.ProviderRegistry;
+      const pluginHooks = yield* PluginHooks.PluginHooks;
       const providerInstances = yield* ProviderInstanceRegistry.ProviderInstanceRegistry;
       const usageLimitSources = yield* UsageLimitSources.UsageLimitSources;
       const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
@@ -2367,7 +2369,7 @@ export const layerServerConfigWsRpc = (options: {
       }) {
         const {
           keybindingsConfig,
-          currentProviders,
+          currentProviders: baseProviders,
           currentSettings,
           environment,
           auth,
@@ -2394,6 +2396,10 @@ export const layerServerConfigWsRpc = (options: {
             refusedUpdates: SubscriptionRef.get(refusedUpdatesRef),
           },
           { concurrency: "unbounded" },
+        );
+        const currentProviders = PluginHooks.withPluginItems(
+          baseProviders,
+          yield* SubscriptionRef.get(pluginHooks.catalog),
         );
         const commandProviders = loadOptions.usageLimitsCommand
           ? withUsageLimitsCommands(currentProviders, yield* usageLimitSources.current)
@@ -2645,6 +2651,10 @@ export const layerServerConfigWsRpc = (options: {
             if (input.omitProviders === true && (instanceId === undefined || cwd === undefined)) {
               return { providers: [] };
             }
+            providers = PluginHooks.withPluginItems(
+              providers,
+              yield* SubscriptionRef.get(pluginHooks.catalog),
+            );
             if (input.workspaceSnapshotsOnDemand !== true) return { providers };
             const commandProviders =
               input.usageLimitsCommand === true
@@ -2744,9 +2754,13 @@ export const layerServerConfigWsRpc = (options: {
               );
               const providerStatuses = Stream.zipLatestWith(
                 // Seed the changes-only stream so early source refreshes pair with current providers.
-                Stream.concat(
-                  Stream.fromEffect(providerRegistry.getProviders),
-                  providerRegistry.streamChanges,
+                Stream.zipLatestWith(
+                  Stream.concat(
+                    Stream.fromEffect(providerRegistry.getProviders),
+                    providerRegistry.streamChanges,
+                  ),
+                  SubscriptionRef.changes(pluginHooks.catalog),
+                  PluginHooks.withPluginItems,
                 ),
                 usageLimitSources.streamChanges.pipe(
                   Stream.changesWith(
