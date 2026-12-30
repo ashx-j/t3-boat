@@ -524,6 +524,8 @@ it.live("publishes only complete folders, without Git, ignored files or links", 
     assert.equal(yield* fs.readFileString(home + "/result/sub/note"), "cloud\r\n");
     assert.deepEqual((yield* fs.readDirectory(home + "/result")).toSorted(), [".gitignore", "sub"]);
     yield* git(vm, "init", "-q");
+    yield* write(vm, { ".git/info/exclude": "private", private: "excluded" });
+    assert.equal((yield* summary).work.fingerprint, before.fingerprint);
     yield* write(vm, { "sub/note": "newer\r\n" });
     assert.notEqual((yield* summary).work.fingerprint, before.fingerprint);
     assert.equal((yield* Effect.flip(fetch("original"))).failure.reason, "folder-exists");

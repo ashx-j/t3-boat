@@ -564,10 +564,19 @@ const makeWith = Effect.fnUntraced(function* (
     yield* git.execute(scratch, ["init", "--quiet", "--bare", "--template=", store]);
     yield* fs.makeDirectory(path.join(store, "info"), { recursive: true });
     yield* fs.writeFileString(path.join(store, "info", "attributes"), plainFolderAttributes + "\n");
-    yield* fs.writeFileString(
-      path.join(store, "info", "exclude"),
-      "node_modules/\n.ssh/\n.aws/\n.gnupg/\n.kube/\n",
-    );
+    const exclude = path.join(store, "info", "exclude");
+    if (yield* fs.exists(path.join(cwd, ".git"))) {
+      const local = yield* find(cwd, [
+        "rev-parse",
+        "--path-format=absolute",
+        "--git-path",
+        "info/exclude",
+      ]);
+      if (local && (yield* fs.exists(local))) yield* fs.copyFile(local, exclude);
+    }
+    yield* fs.writeFileString(exclude, "\nnode_modules/\n.ssh/\n.aws/\n.gnupg/\n.kube/\n", {
+      flag: "a",
+    });
     const config = [`--git-dir=${store}`, `--work-tree=${cwd}`, ...CheckoutWork.BIG_FILES];
     const status = yield* git.readStatus(cwd, config);
     const ignored = [...status.ignoredFiles, ...status.ignoredFolders];
