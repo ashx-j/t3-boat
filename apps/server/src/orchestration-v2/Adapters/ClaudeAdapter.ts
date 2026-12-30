@@ -17350,6 +17350,8 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             }
           }
 
+          const pluginsChanged =
+            existing !== null && !Equal.equals(existing.plugins, turnInput.plugins);
           // Replacing this thread's process kills its background work, even with a new native identity.
           if (
             existing !== null &&
@@ -17358,9 +17360,15 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               existing.lastTurn?.input.threadId === turnInput.threadId) &&
             !hasClaudeQueryEnded(existing) &&
             ((yield* liveProcessRunsBackgroundWork(existing)) ||
-              ((existing.query.lostStdioRoute?.() ||
-                existing.mcpToolsFingerprint !== mcpSession?.tools?.fingerprint ||
-                !Equal.equals(existing.plugins, turnInput.plugins)) &&
+              (pluginsChanged &&
+                (openAppToolCalls.size > 0 ||
+                  (yield* holdsBufferedWake(
+                    existing.nativeThreadId,
+                    (yield* Ref.get(wakeBuffers)).get(existing.nativeThreadId)?.messages ?? [],
+                  )))) ||
+              ((pluginsChanged ||
+                existing.query.lostStdioRoute?.() ||
+                existing.mcpToolsFingerprint !== mcpSession?.tools?.fingerprint) &&
                 (yield* holdsScheduledWork(existing.nativeThreadId))))
           ) {
             return yield* new ClaudeBackgroundWorkBlocksQueryReplacementError();

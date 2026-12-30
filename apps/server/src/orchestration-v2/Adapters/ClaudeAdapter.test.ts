@@ -6332,6 +6332,14 @@ describe("ClaudeAdapter MCP apps, startup status & elicitations", () => {
       assert.deepInclude(card.turnItem, { runId: null, prompt: "Refresh now?" });
       assert.isTrue(yield* h.runtime.hasPendingBackgroundWork!);
       assert.isTrue(yield* h.runtime.preparedCompactionBlocked!(h.lastProviderThread()));
+      const blocked = yield* h
+        .startTurn("Continue", { plugins: { instructions: ["Use pnpm."], skillFolders: [] } })
+        .pipe(Effect.flip);
+      assert.instanceOf(
+        blocked.cause,
+        ClaudeAdapter.ClaudeBackgroundWorkBlocksQueryReplacementError,
+      );
+      assert.equal(h.claude.closeCount(), 0);
       yield* h.runtime.respondToRuntimeRequest({ requestId: request.id, decision: "accept" });
       assert.deepEqual(yield* Fiber.join(asked), { action: "accept", content: {} });
       yield* Deferred.succeed(finishCall, undefined);
@@ -10725,6 +10733,16 @@ describe("ClaudeAdapter background tasks, wakes, ScheduleWakeup, Monitor, Stop &
         yield* TestClock.adjust(firedAfter);
         yield* h.claude.emitAndWait(wakeTurnInit);
         yield* h.awaitContinuation(1);
+        if (change === "add plugin") {
+          const pending = yield* h
+            .startTurn("Before the wake attaches", { providerTurnOrdinal: 4, ...pluginChange })
+            .pipe(Effect.flip);
+          assert.instanceOf(
+            pending.cause,
+            ClaudeAdapter.ClaudeBackgroundWorkBlocksQueryReplacementError,
+          );
+          assert.equal(h.claude.closeCount(), 0);
+        }
         assert.isFalse(yield* h.runtime.releaseOnNetworkChange!);
         const now = yield* DateTime.now;
         yield* h.startWakeTurn("say WOKE", { providerTurnOrdinal: 4 });
