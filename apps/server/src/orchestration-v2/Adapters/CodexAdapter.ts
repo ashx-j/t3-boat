@@ -5,7 +5,11 @@ import {
   type CodexSteerUpdate,
 } from "./CodexSteerReceipts.ts";
 import * as DocumentText from "../../provider/DocumentText.ts";
-import { codexPluginContext, makeCodexPluginSkillRoots } from "../../plugins/codexPluginContext.ts";
+import {
+  codexPluginContext,
+  makeCodexPluginSkillRoots,
+  withCodexStartReservation,
+} from "../../plugins/codexPluginContext.ts";
 import { brokenRuntimeError } from "../../provider/providerCompatibility.ts";
 import {
   revertCodexThread,
@@ -2717,7 +2721,6 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
           environment: resolvedRuntime?.environment ?? adapterOptions.environment,
         });
         const pluginSkillsReady = yield* makeCodexPluginSkillsReady(client);
-        const reservePluginSkillRoots = yield* makeCodexPluginSkillRoots(client);
         const backgroundCompactionEnabled = input.backgroundCompaction ?? Effect.succeed(false);
         const codexZone = codexTimeZone(resolvedRuntime?.environment ?? adapterOptions.environment);
         const additionalContextByThread = yield* Ref.make(
@@ -2881,6 +2884,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
         const rejectIfRetired = Effect.suspend(() =>
           retired ? Effect.fail(new CodexAppServerRetiredError()) : Effect.void,
         );
+        const reservePluginSkillRoots = yield* makeCodexPluginSkillRoots(client, rejectIfRetired);
         yield* client.awaitTermination.pipe(Effect.catch(retireAppServer), Effect.forkScoped);
         // The outcome of an unanswered request is unknown, so it fails rather than retries.
         const withAppServerDeadline =
@@ -3033,6 +3037,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
               readonly turnInput: ProviderAdapter.ProviderAdapterTurnInput;
               readonly hasPrompt?: boolean;
               readonly startSent?: boolean;
+              readonly accepted?: Deferred.Deferred<void>;
             }
           >(),
         );
@@ -6699,6 +6704,8 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
             const pendingRootTurn = (yield* Ref.get(pendingRootTurns)).get(payload.threadId);
             // A turn that starts before the run's turn/start is sent is not the run's turn.
             if (pendingRootTurn !== undefined && pendingRootTurn.startSent !== false) {
+              if (pendingRootTurn.accepted)
+                yield* Deferred.succeed(pendingRootTurn.accepted, undefined);
               yield* registerRootTurn({
                 ...pendingRootTurn,
                 nativeTurnId: payload.turn.id,
@@ -9637,7 +9644,12 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
               ...(turnInput.appContext === undefined ? {} : { appContext: turnInput.appContext }),
               ...(configuredReasoningSummary === undefined ? {} : { configuredReasoningSummary }),
             });
-            const pendingTurn = { turnInput, hasPrompt: codexInput.length > 0, startSent: false };
+            const pendingTurn = {
+              turnInput,
+              hasPrompt: codexInput.length > 0,
+              startSent: false,
+              accepted: yield* Deferred.make<void>(),
+            };
             yield* Ref.update(pendingRootTurns, (current) => {
               const updated = new Map(current);
               updated.set(threadId, pendingTurn);
@@ -9750,7 +9762,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                       ? request
                       : Effect.raceFirst(request, Deferred.await(continuation.unloaded)),
                   );
-              }).pipe(Effect.scoped);
+              }).pipe(withCodexStartReservation(scope, pendingTurn));
             }
             const previousTurn =
               previousTurns.get(started.turn.id) ??

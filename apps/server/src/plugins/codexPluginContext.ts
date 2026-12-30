@@ -1,6 +1,8 @@
 import type * as CodexClient from "effect-codex-app-server/client";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
+import type * as Scope from "effect/Scope";
 import * as Semaphore from "effect/Semaphore";
 
 export function codexPluginContext(instructions: ReadonlyArray<string> | undefined) {
@@ -13,8 +15,9 @@ export function codexPluginContext(instructions: ReadonlyArray<string> | undefin
   );
 }
 
-export const makeCodexPluginSkillRoots = Effect.fn("makeCodexPluginSkillRoots")(function* (
+export const makeCodexPluginSkillRoots = Effect.fn("makeCodexPluginSkillRoots")(function* <E>(
   client: CodexClient.CodexAppServerClient["Service"],
+  rejectIfRetired: Effect.Effect<void, E>,
 ) {
   const lock = yield* Semaphore.make(1);
   // Matching starts can overlap, but changing the shared roots must wait for their acknowledgments.
@@ -32,6 +35,7 @@ export const makeCodexPluginSkillRoots = Effect.fn("makeCodexPluginSkillRoots")(
       knownRoots.some((root, i) => root !== folders[i]?.skills)
     ) {
       for (const done of starting) yield* Deferred.await(done);
+      yield* rejectIfRetired;
       const extraRoots = folders.map((folder) => folder.skills);
       // Interrupting the wait cannot retract a request already queued for Codex.
       knownRoots = undefined;
@@ -55,3 +59,31 @@ export const makeCodexPluginSkillRoots = Effect.fn("makeCodexPluginSkillRoots")(
     starting.add(yield* holdRoots);
   }, lock.withPermit);
 });
+
+// An interrupted caller cannot retract turn/start. The session owns the reservation until Codex answers.
+export const withCodexStartReservation =
+  (
+    scope: Scope.Scope,
+    pending: { readonly startSent: boolean; readonly accepted: Deferred.Deferred<void> },
+  ) =>
+  <A, E, R>(start: Effect.Effect<A, E, R>) =>
+    Effect.uninterruptibleMask((restore) =>
+      Effect.gen(function* () {
+        const dispatch = yield* start.pipe(
+          Effect.scoped,
+          Effect.forkIn(scope, { startImmediately: true }),
+        );
+        return yield* restore(Fiber.join(dispatch)).pipe(
+          Effect.onInterrupt(() => {
+            if (!pending.startSent) return Fiber.interrupt(dispatch);
+            // A late turn/started also confirms acceptance, even if the RPC never answers.
+            return Deferred.await(pending.accepted).pipe(
+              Effect.andThen(Fiber.interrupt(dispatch)),
+              Effect.raceFirst(Fiber.await(dispatch)),
+              Effect.forkIn(scope),
+              Effect.asVoid,
+            );
+          }),
+        );
+      }),
+    );

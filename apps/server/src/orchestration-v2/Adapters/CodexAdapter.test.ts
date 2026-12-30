@@ -1004,6 +1004,9 @@ describe("CodexAdapter session lifecycle & initialize", () => {
           yield* Deferred.await(offered);
           yield* TestClock.adjust("5 minutes");
           const result = yield* Fiber.join(waiting);
+          assert.isFalse(
+            controller.requests().some(({ method }) => method === "skills/extraRoots/set"),
+          );
           assert.lengthOf(
             controller.requests().filter(({ method }) => method === "turn/start"),
             1,
@@ -1089,9 +1092,9 @@ describe("CodexAdapter model, approvals, MCP & steering", () => {
     }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
   );
 
-  it.effect(
-    "overlaps matching plugin skill starts but waits for outstanding starts before clearing",
-    () =>
+  it.effect.each(["pending", "interrupted"] as const)(
+    "overlaps matching plugin skill starts but waits before clearing when the first is %s",
+    (state) =>
       Effect.gen(function* () {
         const sent = yield* Deferred.make<void>();
         const release = yield* Deferred.make<void>();
@@ -1120,6 +1123,7 @@ describe("CodexAdapter model, approvals, MCP & steering", () => {
         yield* Deferred.await(sent);
         yield* other.turn("Matching.", { plugins });
         events.push("matching completed");
+        if (state === "interrupted") yield* Fiber.interrupt(first);
         // Drain the clear and its RPC fibers while the first turn/start is still unanswered.
         const dispatcher = new Scheduler.MixedScheduler().makeDispatcher();
         const clearing = yield* other.turn("After disable.").pipe(
@@ -1132,7 +1136,7 @@ describe("CodexAdapter model, approvals, MCP & steering", () => {
         );
         dispatcher.flush();
         yield* Deferred.succeed(release, undefined);
-        yield* Fiber.join(first);
+        if (state === "pending") yield* Fiber.join(first);
         yield* Fiber.join(clearing);
         assert.deepEqual(events, [
           "set roots",
@@ -2457,29 +2461,12 @@ describe("CodexAdapter model, approvals, MCP & steering", () => {
   it.effect("keeps an accepted turn stoppable when Stop interrupts its start", () =>
     Effect.gen(function* () {
       const accepted = yield* Deferred.make<void>();
-      const release = yield* Deferred.make<void>();
       const { harness, thread, controller, nativeThreadId } = yield* openCodexHarness({
         scenario: "cancelled-accepted-start",
         client: {
           onRequest: (method, params, ctrl, fallback) => {
-            if (method === "turn/start") {
-              return Deferred.succeed(accepted, undefined).pipe(
-                Effect.andThen(Deferred.await(release)),
-                Effect.andThen(
-                  Effect.succeed({
-                    turn: {
-                      id: "cancelled-start-turn",
-                      items: [],
-                      itemsView: "notLoaded",
-                      status: "inProgress",
-                      error: null,
-                      startedAt: 1_782_622_440,
-                      completedAt: null,
-                      durationMs: null,
-                    },
-                  }),
-                ),
-              );
+            if (method === "turn/start" && !Deferred.isDoneUnsafe(accepted)) {
+              return Deferred.succeed(accepted, undefined).pipe(Effect.andThen(Effect.never));
             }
             if (method === "turn/interrupt") {
               const { threadId, turnId } = params as {
@@ -2497,7 +2484,6 @@ describe("CodexAdapter model, approvals, MCP & steering", () => {
       const starting = yield* thread.startTurn("Run a command.").pipe(Effect.forkScoped);
       yield* Deferred.await(accepted);
       yield* Fiber.interrupt(starting);
-      yield* Deferred.succeed(release, undefined);
       yield* controller.emitTurnStarted({
         threadId: nativeThreadId(),
         turnId: "cancelled-start-turn",
@@ -2509,6 +2495,13 @@ describe("CodexAdapter model, approvals, MCP & steering", () => {
       assert.isTrue(Exit.isSuccess(stopped), "Stop must reach the turn Codex accepted");
       const terminal = yield* harness.awaitEventOf("turn.terminal");
       assert.equal(terminal.status, "interrupted");
+      yield* TestClock.adjust("3 minutes");
+      yield* thread.turn("Use the new skill.", {
+        plugins: {
+          instructions: [],
+          skillFolders: [{ plugin: "/plugins/notes", skills: "/plugins/notes/skills" }],
+        },
+      });
     }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
   );
 
