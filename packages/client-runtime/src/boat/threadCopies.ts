@@ -64,27 +64,19 @@ export function createThreadCopyAtoms<E>(input: {
 
   const copiesAtom = Atom.make((get): CloudThreadCopies => {
     const previous = Option.getOrNull(get.self<CloudThreadCopies>()) ?? NO_COPIES;
-    const newest = new Map<
-      EnvironmentId,
-      { copy: BoatThreadCopy; readonly hostIds: Array<EnvironmentId> }
-    >();
-    for (const { hostId, copies } of get(keepersAtom)) {
-      for (const copy of copies) {
-        const best = newest.get(copy.environmentId);
-        if (best?.copy.copyId === copy.copyId) {
-          best.hostIds.push(hostId);
-          if (Date.parse(copy.savedAt) > Date.parse(best.copy.savedAt)) {
-            // The machine that asked Boat last knows best whether the VM went on.
-            const { disk, freshness, unknownBecause } = best.copy;
-            best.copy = { ...copy, disk, freshness, unknownBecause };
-          }
-        } else if (!best || Date.parse(copy.savedAt) > Date.parse(best.copy.savedAt)) {
-          newest.set(copy.environmentId, { copy, hostIds: [hostId] });
-        }
-      }
-    }
+    const kept = Map.groupBy(
+      get(keepersAtom).flatMap(({ hostId, copies }) => copies.map((copy) => ({ hostId, copy }))),
+      ({ copy }) => copy.environmentId,
+    );
     const next = new Map<EnvironmentId, CloudThreadCopy>();
-    for (const [environmentId, { copy, hostIds }] of newest) {
+    for (const [environmentId, entries] of kept) {
+      const newest = entries.reduce((best, entry) =>
+        Date.parse(entry.copy.savedAt) > Date.parse(best.copy.savedAt) ? entry : best,
+      );
+      const same = entries.filter(({ copy }) => copy.copyId === newest.copy.copyId);
+      const hostIds = same.map(({ hostId }) => hostId);
+      // Of those with the conversation, the machine that asked Boat last knows if the VM went on.
+      const { copy } = same[0]!;
       const before = previous.get(environmentId);
       const connected = hostIds.filter((hostId) => get(isConnectedAtom(hostId)));
       const usable = connected.length > 0 ? connected : hostIds;
@@ -115,14 +107,21 @@ export function createThreadCopyAtoms<E>(input: {
     }),
   );
 
-  /** The connected machines that have a copy of this VM's thread, with what each of them has. */
+  /**
+   * The connected machines that have a copy of this VM's thread, with what each of them has. What the VM
+   * did since comes from the machine that asked Boat last.
+   */
   const keptByAtom = Atom.family((environmentId: EnvironmentId) =>
-    Atom.make((get): ReadonlyArray<CloudThreadCopy> =>
-      get(keepersAtom).flatMap(({ copies, hostId }) => {
+    Atom.make((get): ReadonlyArray<CloudThreadCopy> => {
+      const newest = get(copiesAtom).get(environmentId)?.copy;
+      return get(keepersAtom).flatMap(({ copies, hostId }) => {
         const copy = copies.find((candidate) => candidate.environmentId === environmentId);
-        return copy !== undefined && get(isConnectedAtom(hostId)) ? [{ hostId, copy }] : [];
-      }),
-    ).pipe(Atom.withEquality(sameData)),
+        if (copy === undefined || !get(isConnectedAtom(hostId))) return [];
+        if (copy.copyId !== newest?.copyId) return [{ hostId, copy }];
+        const { disk, freshness, unknownBecause } = newest;
+        return [{ hostId, copy: { ...copy, disk, freshness, unknownBecause } }];
+      });
+    }).pipe(Atom.withEquality(sameData)),
   );
 
   return { copiesAtom, askedAtAtom, keptByAtom };
