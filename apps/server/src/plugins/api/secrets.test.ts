@@ -1,5 +1,5 @@
 import { assert, expect, it } from "@effect/vitest";
-import { NodeId, RunId, ThreadId, type TurnItemId } from "@t3tools/contracts/baseSchemas";
+import { EventId, NodeId, RunId, ThreadId, type TurnItemId } from "@t3tools/contracts/baseSchemas";
 import { PluginId } from "@t3tools/contracts/plugins";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
@@ -113,8 +113,6 @@ it.effect("honors a decline and refuses to open another card after the run ends"
     const request = api.request(input);
     const turnItemId = yield* Deferred.await(asked);
     yield* secretRequests.answer({ threadId, turnItemId, answer: { type: "decline" } });
-    yield* TestClock.adjust("1 second");
-    assert.deepStrictEqual(yield* Effect.promise(() => request), { status: "declined" });
     yield* sink.write({
       events: [
         runEvent("event:done", "run.updated", {
@@ -124,6 +122,8 @@ it.effect("honors a decline and refuses to open another card after the run ends"
         }),
       ],
     });
+    yield* TestClock.adjust("1 second");
+    assert.deepStrictEqual(yield* Effect.promise(() => request), { status: "declined" });
     yield* Effect.promise(() =>
       expect(api.request(input)).rejects.toMatchObject({
         code: "PluginSecretRequestNoRunError",
@@ -170,6 +170,42 @@ it.effect.each(["timeout", "stop", "signal", "restart"] as const)(
       assert.strictEqual(error.reason, "already_answered");
     }).pipe(Effect.provide(layer));
   },
+);
+
+it.effect.each(["completed", "deleted"] as const)(
+  "consumes an answer saved just before the thread is %s",
+  (action) =>
+    Effect.gen(function* () {
+      const { api, asked, secretRequests, run, sink } = yield* setup;
+      const request = api.request(input);
+      const turnItemId = yield* Deferred.await(asked);
+      const secret = "synthetic";
+      yield* secretRequests.answer({ threadId, turnItemId, answer: { type: "save", secret } });
+      const now = yield* DateTime.now;
+      yield* sink.write({
+        events: [
+          action === "completed"
+            ? runEvent("event:done", "run.updated", {
+                ...run,
+                status: "completed",
+                completedAt: now,
+              })
+            : {
+                id: EventId.make("event:deleted"),
+                type: "thread.deleted",
+                threadId,
+                occurredAt: now,
+                payload: { ...makeThread(threadId, now), deletedAt: now },
+              },
+        ],
+      });
+      yield* TestClock.adjust("1 second");
+      assert.deepStrictEqual(
+        yield* Effect.promise(() => request),
+        action === "completed" ? { status: "saved", value: secret } : { status: "cancelled" },
+      );
+      assert.isTrue(Option.isNone(yield* secretRequests.savedRef({ threadId, turnItemId })));
+    }).pipe(Effect.provide(layer)),
 );
 
 it.effect("discards a saved answer if the activation ends before delivery", () =>

@@ -87,18 +87,22 @@ export const makeSecretsApi = (
             Effect.map(({ runs, turnItems }) => {
               const current = runs.find((candidate) => candidate.id === runId);
               const card = turnItems.find((item) => item.id === turnItemId);
-              return {
-                active:
-                  current?.rootNodeId === nodeId && ThreadManagementService.isActiveRun(current),
-                status: card?.type === "secret_request" ? card.secretStatus : undefined,
-              };
+              // A save or decline may have committed just before the run ended.
+              if (card?.type === "secret_request" && card.secretStatus !== "pending") {
+                return card.secretStatus;
+              }
+              return current?.rootNodeId === nodeId && ThreadManagementService.isActiveRun(current)
+                ? ("pending" as const)
+                : ("stopped" as const);
+            }),
+            Effect.catchTags({
+              ThreadManagementThreadNotFoundError: () => Effect.succeed("unavailable" as const),
             }),
           );
         const wait = Effect.gen(function* () {
           while (true) {
-            const { active, status } = yield* read;
-            if (!active) return "stopped" as const;
-            if (status !== undefined && status !== "pending") return status;
+            const status = yield* read;
+            if (status !== "pending") return status;
             yield* Effect.sleep(Duration.millis(500));
           }
         });
@@ -127,19 +131,22 @@ export const makeSecretsApi = (
         // An answer can commit between the last read and closing the card.
         const closed = outcome === "timed_out" || outcome === "stopped" ? yield* read : undefined;
         const status =
-          closed?.status === "saved" || closed?.status === "declined" ? closed.status : outcome;
-        if (status !== "saved") {
-          if (status === "stopped" || closed?.active === false || cancel.aborted) {
-            return { status: "cancelled" as const };
-          }
+          closed === "saved" || closed === "declined" || closed === "unavailable"
+            ? closed
+            : outcome;
+        if (status !== "saved" && status !== "unavailable") {
+          if (status === "stopped" || cancel.aborted) return { status: "cancelled" as const };
           return { status };
         }
 
-        // Consume even when cancellation won so a concurrent save leaves no reusable value.
+        // A deleted thread can still have an unconsumed answer in its original project.
         const ref = yield* secretRequests.savedRef({ threadId, turnItemId });
-        if (Option.isNone(ref)) return yield* new SecretRequestError({ reason: "read_failed" });
+        if (Option.isNone(ref)) {
+          if (status === "unavailable") return { status: "cancelled" as const };
+          return yield* new SecretRequestError({ reason: "read_failed" });
+        }
         const value = yield* secretRequests.consume({ ref: ref.value, projectId });
-        if (outcome === "stopped" || closed?.active === false || cancel.aborted) {
+        if (status === "unavailable" || cancel.aborted) {
           return { status: "cancelled" as const };
         }
         return { status, value };
