@@ -17051,7 +17051,11 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
         });
 
         const holdsConversationWork = Effect.fnUntraced(function* (live: ClaudeLiveQueryContext) {
+          // Work can arrive while the ports are scanned.
+          const listening = yield* live.query.hasListeningServer;
+          if (hasClaudeQueryEnded(live) || (yield* Ref.get(queryContext)) !== live) return false;
           return (
+            listening ||
             live.lastTurn?.owesSubagentWake === true ||
             (yield* liveProcessRunsBackgroundWork(live)) ||
             (yield* holdsScheduledWork(live.nativeThreadId)) ||

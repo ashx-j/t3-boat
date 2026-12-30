@@ -8227,6 +8227,14 @@ describe("ClaudeAdapter streaming, thinking, tool outputs, errors, usage & compa
       yield* h.startTurn("Is it up?");
       yield* h.finishTurn();
       assert.equal(h.claude.closeCount(), 0);
+      const blocked = yield* h
+        .startTurn("Continue", { plugins: { instructions: ["Use pnpm."], skillFolders: [] } })
+        .pipe(Effect.flip);
+      assert.instanceOf(
+        blocked.cause,
+        ClaudeAdapter.ClaudeBackgroundWorkBlocksQueryReplacementError,
+      );
+      assert.equal(h.claude.closeCount(), 0);
       serverListening = false;
 
       yield* h.startTurn("Run the tests.");
