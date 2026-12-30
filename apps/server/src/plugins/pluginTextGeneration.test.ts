@@ -52,7 +52,7 @@ it.effect("aborts slow generators and skips unusable answers before formatting t
     api.register("branchName", (input) => {
       Object.assign(input, { message: "Other message" });
       if (input.naming) Object.assign(input.naming, { instructions: "Other prefix" });
-      return { branch: "" };
+      return { branch: "   " };
     });
     api.register("branchName", ({ message, naming }) => ({
       branch: `${naming?.instructions} ${message}`,
@@ -81,6 +81,11 @@ it.effect("asks active plugins in id order and falls back to T3 when none answer
       message: "Hi",
       modelSelection,
     });
+    writer.api.register("threadTitle", () => ({
+      get title(): string {
+        throw new Error("Unreadable title");
+      },
+    }));
     writer.api.register("threadTitle", () => ({ title: "Writer title" }));
     assert.deepStrictEqual(yield* title, { title: "T3 title" });
     markStarted(writer.activation);

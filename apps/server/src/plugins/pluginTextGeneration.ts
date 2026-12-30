@@ -1,3 +1,4 @@
+import { NonBlankString } from "@t3tools/contracts/baseSchemas";
 import { PullRequestReviewGuideStop } from "@t3tools/contracts/pullRequestReviewGuide";
 import type { ProviderTextGeneration } from "@t3tools/provider-core/server/textGeneration";
 import {
@@ -12,18 +13,18 @@ import * as Schema from "effect/Schema";
 
 import type * as PluginHooks from "./PluginHooks.ts";
 
-const decodeTitle = Schema.decodeUnknownOption(Schema.Struct({ title: Schema.NonEmptyString }));
+const decodeTitle = Schema.decodeUnknownOption(Schema.Struct({ title: NonBlankString }));
 const decodeCommit = Schema.decodeUnknownOption(
   Schema.Struct({
-    subject: Schema.NonEmptyString,
+    subject: NonBlankString,
     body: Schema.String,
-    branch: Schema.optional(Schema.NonEmptyString),
+    branch: Schema.optional(NonBlankString),
   }),
 );
 const decodePr = Schema.decodeUnknownOption(
-  Schema.Struct({ title: Schema.NonEmptyString, body: Schema.String }),
+  Schema.Struct({ title: NonBlankString, body: Schema.String }),
 );
-const decodeBranch = Schema.decodeUnknownOption(Schema.Struct({ branch: Schema.NonEmptyString }));
+const decodeBranch = Schema.decodeUnknownOption(Schema.Struct({ branch: NonBlankString }));
 const decodeGuide = Schema.decodeUnknownOption(
   Schema.toCodecJson(Schema.Struct({ stops: Schema.Array(PullRequestReviewGuideStop) })),
 );
@@ -47,8 +48,10 @@ export const withPluginTextGeneration = (
     const generators = yield* hooks.textGenerators(kind);
     if (generators.length === 0) return yield* fallback();
     const request = omitUndefined(input);
+    // A plugin can return an object whose getters throw during decoding.
+    const tryDecode = Option.liftThrowable(decode);
     for (const generate of generators) {
-      const answer = decode(yield* generate(structuredClone(request)));
+      const answer = Option.flatten(tryDecode(yield* generate(structuredClone(request))));
       if (Option.isSome(answer)) return answer.value;
     }
     return yield* fallback();
