@@ -7,9 +7,10 @@ interface TransferRemote {
 }
 
 export type TransferAction =
-  | { readonly mode: "count" }
+  | { readonly mode: "count"; readonly folder?: string | null }
   | (TransferRemote & {
       readonly mode: "send";
+      readonly folder?: string | null;
       readonly base: string | null;
       readonly remoteName?: string;
       readonly includeUncommitted: boolean;
@@ -29,6 +30,8 @@ export function transferEnvironment(action: TransferAction, windows: boolean) {
     HISTFILE: "",
     ENV: "",
     T3B_TMP: "",
+    T3B_PLAIN: "folder" in action ? "1" : "0",
+    T3B_FOLDER: "folder" in action ? (action.folder ?? "") : "",
     T3B_COMMON: commonScript,
     T3B_ACTION: isSend ? sendScript : takeScript,
     T3B_REST: isSend ? sendRestScript : "",

@@ -180,11 +180,16 @@ export function cloudMoveModel(
 
 /** The machine that starts the VM of a thread on `sourceId`, and what is still missing there. */
 export function selectMoveHost<
-  Host extends CloudHost & { readonly supportsMoves: boolean; readonly supportsTransfers: boolean },
->(hosts: ReadonlyArray<Host>, sourceId: EnvironmentId) {
+  Host extends CloudHost & {
+    readonly supportsMoves: boolean;
+    readonly supportsTransfers: boolean;
+    readonly supportsFolderMoves: boolean;
+  },
+>(hosts: ReadonlyArray<Host>, sourceId: EnvironmentId, scratch = false) {
   const able = hosts.map((host) => ({
     ...host,
-    supportsProjects: host.supportsProjects && host.supportsMoves,
+    supportsProjects:
+      host.supportsProjects && host.supportsMoves && (!scratch || host.supportsFolderMoves),
   }));
   const host = selectCloudHost(able, sourceId) ?? able[0] ?? null;
   const lacksTransfers = host?.environmentId !== sourceId && host?.supportsTransfers === false;
@@ -208,7 +213,10 @@ export function cloudMoveRequest(input: {
     environmentId: EnvironmentId.make(`cloud-${handoffId}-${projectId}`),
     projectId,
     ...(isRemote && { project: input.project }),
-    localWork: { includeUncommitted, ...(isRemote && { transferFrom: environmentId }) },
+    localWork: {
+      includeUncommitted: input.project.source === "empty" || includeUncommitted,
+      ...(isRemote && { transferFrom: environmentId }),
+    },
     conversation: {
       source: { environmentId, threadId: thread.id, handoffId },
       ...conversation,
@@ -252,7 +260,6 @@ export const offersCloudMove = (
   onVm: boolean,
 ) =>
   project !== null &&
-  project.isScratch !== true &&
   !onVm &&
   thread.archivedAt === null &&
   thread.lineage.sideChat !== true &&

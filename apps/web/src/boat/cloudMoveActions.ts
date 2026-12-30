@@ -7,7 +7,10 @@ import {
   selectMoveHost,
   type ThreadMove,
 } from "@t3tools/client-runtime/boat/thread-move";
-import type { CloudThreadSend } from "@t3tools/client-runtime/boat/thread-sends";
+import {
+  type CloudThreadSend,
+  threadSendFailureText,
+} from "@t3tools/client-runtime/boat/thread-sends";
 import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { thrownErrorMessage, translatableError } from "@t3tools/client-runtime/errors";
 import {
@@ -144,6 +147,21 @@ async function moveToCloud(input: {
   });
   if (result._tag === "Failure") {
     const error = squashAtomCommandFailure(result);
+    if (
+      project.isScratch &&
+      isSendError(error) &&
+      error.failure.reason === "local-work-unreadable"
+    ) {
+      const { message, transferProblem } = error.failure;
+      if (!transferProblem) return translatableError(msg("Git could not pack this folder."));
+      return new Error(
+        threadSendFailureText(
+          { reason: "refused", message, transferProblem },
+          await getMessages(),
+          true,
+        ),
+      );
+    }
     if (isSendError(error) && error.failure.reason === "other-send") {
       const running = await waitForAtomValue({
         registry: appAtomRegistry,
@@ -249,7 +267,11 @@ export function remindWhenReady(
   stopWaiting?.();
   const { environmentId, projectId } = thread;
   stopWaiting = appAtomRegistry.subscribe(cloudHostsAtom, (hostsFor) => {
-    const { step } = selectMoveHost(hostsFor({ environmentId, projectId }), environmentId);
+    const { step } = selectMoveHost(
+      hostsFor({ environmentId, projectId }),
+      environmentId,
+      readProject({ environmentId, projectId })?.isScratch,
+    );
     if (step !== "ready") return;
     stopWaiting?.();
     stopWaiting = null;

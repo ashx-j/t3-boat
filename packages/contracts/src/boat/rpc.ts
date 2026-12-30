@@ -152,6 +152,7 @@ const BoatReadTransferRpc = Rpc.make(BOAT_WS_METHODS.readTransfer, {
   payload: Schema.Struct({
     threadId: ThreadId,
     claim: Schema.optionalKey(Schema.Boolean),
+    acceptsFolder: Schema.optionalKey(Schema.Boolean),
     recoverTryId: Schema.optionalKey(Schema.String),
     startedTryId: Schema.optionalKey(Schema.String),
   }),

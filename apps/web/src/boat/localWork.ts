@@ -53,10 +53,13 @@ export function sendProjectFiles(
   const machine = projectMachine(
     // The project's own folder can have the files of another thread.
     project && thread !== null
-      ? { ...project, workspaceRoot: thread?.worktreePath ?? project.workspaceRoot }
+      ? project.isScratch
+        ? project
+        : { ...project, workspaceRoot: thread?.worktreePath ?? project.workspaceRoot }
       : null,
     host?.connection.phase === "connected" ? host.serverConfig?.environment : undefined,
     AsyncResult.isSuccess(session) ? session.value : null,
+    project?.isScratch ? thread?.worktreePath : undefined,
   );
   void runAtomCommand(appAtomRegistry, boatEnvironment.sendProjectFiles, {
     starter: hostId,

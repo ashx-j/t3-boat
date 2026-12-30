@@ -138,6 +138,7 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   boatMachineTransfers: Schema.optionalKey(Schema.Boolean),
   boatThreadProjects: Schema.optionalKey(Schema.Boolean),
   boatThreadMoves: Schema.optionalKey(Schema.Boolean),
+  boatFolderMoves: Schema.optionalKey(Schema.Boolean),
   /** A cloud VM that can hand over its thread's work while it runs. */
   boatThreadResults: Schema.optionalKey(Schema.Boolean),
   boatTransfers: Schema.optionalKey(Schema.Boolean),
