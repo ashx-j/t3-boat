@@ -144,6 +144,8 @@ async function moveToCloud(input: {
   });
   if (result._tag === "Failure") {
     const error = squashAtomCommandFailure(result);
+    if (project.isScratch && isSendError(error) && error.failure.reason === "local-work-unreadable")
+      return translatableError(msg("Git cannot read a file. Check file permissions."));
     if (isSendError(error) && error.failure.reason === "other-send") {
       const running = await waitForAtomValue({
         registry: appAtomRegistry,

@@ -304,12 +304,17 @@ it.effect("retries a folder move after the thread write without replacing the ag
     yield* fs.writeFileString(stateDir + "/boat-move-session", session);
     const repository = stateDir + "/boat-transfers/move.git";
     yield* git(mine, "clone", "--bare", "-q", mine, repository);
+    const unfinished = baseDir + "/scratch/unfinished";
+    yield* fs.makeDirectory(unfinished, { recursive: true });
+    yield* fs.writeFileString(stateDir + "/boat-import-" + id.slice(-32), unfinished);
+    yield* fs.writeFileString(repository + "/index.lock", "");
     const folder = { tryId: "move", head: yield* git(mine, "rev-parse", "HEAD") };
     const move = moves.importThread({ ...request, branch: null, projectId, folder }, session);
     const attempt = yield* move.pipe(Effect.forkChild);
     assert.isTrue(Exit.hasInterrupts(yield* Fiber.await(attempt)));
     const before = yield* threads.getThreadRecords(id, ["messages"]);
     const cwd = before.thread.worktreePath!;
+    assert.equal(cwd, unfinished);
     assert.equal(yield* fs.readFileString(cwd + "/in/a"), "1\n");
     assert.isFalse(yield* fs.exists(cwd + "/.git"));
     yield* fs.writeFileString(cwd + "/in/a", "continued");

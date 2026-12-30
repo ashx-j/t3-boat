@@ -96,6 +96,8 @@ const make = Effect.gen(function* () {
         if (folder) {
           const repository = path.join(stateDir, TRANSFERS_FOLDER, `${folder.tryId}.git`);
           const args = [`--git-dir=${repository}`, `--work-tree=${worktreePath}`];
+          // Only this import writes the transfer's index. A VM stop can interrupt read-tree.
+          if (resume) yield* fs.remove(path.join(repository, "index.lock"), { force: true });
           yield* writeFileStringAtomically({ filePath: marker, contents: worktreePath }).pipe(
             Effect.provide(context),
             Effect.andThen(execute(worktreePath, [...args, "read-tree", folder.head])),
