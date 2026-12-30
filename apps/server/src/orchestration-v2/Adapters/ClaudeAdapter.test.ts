@@ -11268,25 +11268,29 @@ describe("ClaudeAdapter background tasks, wakes, ScheduleWakeup, Monitor, Stop &
     }).pipe(Effect.provide(layerAdapterTest)),
   );
 
-  it.effect.each(["active", "idle"])("keeps both command wakes when %s", (timing) =>
+  it.effect.each([
+    { timing: "active", first: "local_bash", second: "local_bash" },
+    { timing: "idle", first: "local_bash", second: "local_bash" },
+    { timing: "idle", first: "local_agent", second: "local_agent" },
+    { timing: "idle", first: "local_bash", second: "local_agent" },
+    { timing: "idle", first: "local_agent", second: "local_bash" },
+  ] as const)("keeps both wakes when $timing ($first, $second)", ({ timing, first, second }) =>
     Effect.gen(function* () {
       const h = yield* makeClaudeHarness();
-      const commands = ["first", "second"].map((name) => ({
+      const tasks = ["first", "second"].map((name, index) => ({
+        taskType: index === 0 ? first : second,
         taskId: `task-${name}`,
         toolUseId: `toolu_${name}`,
         runId: `run-${name}`,
       }));
-      const notices = commands.map((command) =>
-        F.taskNotification({ ...command, summary: WAKE_SUMMARY }),
-      );
-      yield* h.startTurn("Run both commands in the background, then reply.");
+      const notices = tasks.map((task) => F.taskNotification({ ...task, summary: WAKE_SUMMARY }));
+      yield* h.startTurn("Run both tasks in the background, then reply.");
       yield* h.claude.emitAll([
-        ...commands.map((command) =>
+        ...tasks.map((task) =>
           F.taskStarted({
-            ...command,
+            ...task,
             description: WAKE_TASK_DESCRIPTION,
             isBackgrounded: true,
-            taskType: "local_bash",
           }),
         ),
         ...(timing === "active" ? notices : []),
@@ -11307,11 +11311,11 @@ describe("ClaudeAdapter background tasks, wakes, ScheduleWakeup, Monitor, Stop &
         yield* h.awaitContinuation(1);
         yield* h.startWakeTurn();
         yield* h.awaitTerminal(2);
+        yield* assertPluginChangeBlocked(h);
         assert.deepEqual(
           h.publishedRoster().map((task) => task.taskId),
           ["task-second"],
         );
-        yield* assertPluginChangeBlocked(h);
       }
       yield* h.claude.emitAndWait(F.init());
       yield* h.claude.emitAndWait(F.assistantText("Second is being handled."));
@@ -12936,12 +12940,12 @@ describe("ClaudeAdapter subagents, workflows & native goals", () => {
       }).pipe(Effect.provide(layerAdapterTest)),
   );
 
-  it.effect.each(["result", "retirement", "timeout", "agent timeout", "command timeout"] as const)(
+  it.effect.each(["result", "empty", "retirement", "timeout", "agent timeout", "command timeout"])(
     "applies changed plugins after a subagent wake settles by %s without init",
     (end) =>
       Effect.gen(function* () {
         const h = yield* makeClaudeHarness();
-        const task = { taskId: "task-no-init", toolUseId: "toolu-no-init" };
+        const task = { taskId: "task-no-init", toolUseId: "toolu-no-init", runId: "run-no-init" };
         yield* h.startTurn("Audit in the background.");
         yield* h.claude.emitAndWait(subagentStarted(task));
         const second = { taskId: "task-second", toolUseId: "toolu-second" };
@@ -12952,6 +12956,15 @@ describe("ClaudeAdapter subagents, workflows & native goals", () => {
         if (end === "result") {
           yield* h.finishTurn();
           yield* h.claude.emitAndWait(F.result({ result: "The audit finished." }));
+        } else if (end === "empty") {
+          yield* h.claude.emitAndWait(
+            F.result({
+              result: "",
+              numTurns: 0,
+              origin: { kind: "task-notification", runId: task.runId },
+              terminalReason: null,
+            }),
+          );
         }
         const wake = yield* h.awaitContinuation(1);
         if (end === "retirement") {
@@ -12962,7 +12975,7 @@ describe("ClaudeAdapter subagents, workflows & native goals", () => {
             yield* h.claude.emitAndWait(F.taskNotification({ ...second, summary: "Done too." }));
           }
           if (end === "command timeout") yield* h.claude.emitAndWait(wakeNotification);
-          if (end !== "result") yield* TestClock.adjust("2 minutes");
+          if (end !== "result" && end !== "empty") yield* TestClock.adjust("2 minutes");
           yield* h.awaitTerminal(2);
           assert.deepEqual(h.publishedRoster(), []);
         }

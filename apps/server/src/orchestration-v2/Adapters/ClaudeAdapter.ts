@@ -8998,6 +8998,16 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
           }
         });
 
+        // A finished subagent awaiting its report must not count as a running subagent.
+        const subagentWakeTask = (
+          taskId: string,
+          registered: ActiveClaudeSubagent,
+        ): OrchestrationV2PendingBackgroundTask => ({
+          taskId,
+          kind: "background_task",
+          ...(registered.task.title ? { description: registered.task.title } : {}),
+        });
+
         // Untraced with roster emission: this runs for each streamed roster update.
         const owedWakeTasksForNativeThread = Effect.fnUntraced(function* (nativeThreadId: string) {
           const previous = (yield* Ref.get(lastProviderThreadByNativeThread)).get(nativeThreadId);
@@ -9030,12 +9040,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               const registered = subagents.get(entry.task_id);
               if (registered === undefined || tasks.some((owed) => owed.taskId === entry.task_id))
                 continue;
-              // Not "subagent": the Agent has ended, so it must not count as running.
-              tasks.push({
-                taskId: entry.task_id,
-                kind: "background_task",
-                ...(registered.task.title ? { description: registered.task.title } : {}),
-              });
+              tasks.push(subagentWakeTask(entry.task_id, registered));
             }
           }
           return tasks;
@@ -13697,27 +13702,31 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               input.nativeThreadId,
               message.task_id,
             );
-            const replayed =
-              turn !== null &&
-              message.run_id !== undefined &&
-              bufferedWakeSources.has(message) &&
-              (yield* hasOpaqueBackgroundTaskReplayTombstoneOnNativeThread(
-                input.nativeThreadId,
-                message.task_id,
-              ));
-            const notifiedTask =
-              (eligible || replayed) &&
-              wakesClaude(message) &&
-              turn !== null &&
-              turn === (yield* Ref.get(activeTurn))
-                ? (rosterForNativeThread(
+            const replayed = message.run_id !== undefined && bufferedWakeSources.has(message);
+            let notifiedTask: OrchestrationV2PendingBackgroundTask | undefined;
+            if (turn !== null && turn === (yield* Ref.get(activeTurn)) && wakesClaude(message)) {
+              if (replayed && (yield* Ref.get(backgroundedSubagentTaskIds)).has(message.task_id)) {
+                const registered = (yield* Ref.get(sessionSubagentsByTaskId)).get(message.task_id);
+                if (registered !== undefined)
+                  notifiedTask = subagentWakeTask(message.task_id, registered);
+              } else if (
+                eligible ||
+                (replayed &&
+                  (yield* hasOpaqueBackgroundTaskReplayTombstoneOnNativeThread(
+                    input.nativeThreadId,
+                    message.task_id,
+                  )))
+              ) {
+                notifiedTask =
+                  rosterForNativeThread(
                     yield* Ref.get(pendingBackgroundTasksByNativeThread),
                     input.nativeThreadId,
                   ).get(message.task_id) ??
                   (yield* Ref.get(lastProviderThreadByNativeThread))
                     .get(input.nativeThreadId)
-                    ?.pendingBackgroundTasks?.find((task) => task.taskId === message.task_id))
-                : undefined;
+                    ?.pendingBackgroundTasks?.find((task) => task.taskId === message.task_id);
+              }
+            }
             const removed = yield* clearPendingBackgroundTask(
               input.nativeThreadId,
               message.task_id,
@@ -15371,23 +15380,22 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                 });
               }
             }
-            // A wake replays the notice that it answers.
             if (
               !bufferedWakeSources.has(message) &&
               wakesClaude(message) &&
               (yield* Ref.get(backgroundedSubagentTaskIds)).has(message.task_id)
             )
               context.owesSubagentWake = true;
+            yield* applyBackgroundTaskRosterMessage({
+              nativeThreadId: liveQuery.nativeThreadId,
+              message,
+              activeContext: context,
+            });
             yield* Ref.update(backgroundedSubagentTaskIds, (current) => {
               if (!current.has(message.task_id)) return current;
               const updated = new Set(current);
               updated.delete(message.task_id);
               return updated;
-            });
-            yield* applyBackgroundTaskRosterMessage({
-              nativeThreadId: liveQuery.nativeThreadId,
-              message,
-              activeContext: context,
             });
             if (
               !wasBackgroundTask &&
