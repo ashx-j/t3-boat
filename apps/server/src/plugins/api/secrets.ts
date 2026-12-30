@@ -119,7 +119,10 @@ export const makeSecretsApi = (
               Effect.raceFirst(abortEffect(cancel).pipe(Effect.as("stopped" as const))),
             ),
           (_, exit) =>
-            Exit.isSuccess(exit) && exit.value !== "stopped" && exit.value !== "timed_out"
+            Exit.isSuccess(exit) &&
+            exit.value !== "stopped" &&
+            exit.value !== "timed_out" &&
+            exit.value !== "unavailable"
               ? Effect.void
               : record("cancelled").pipe(
                   Effect.catch(() =>

@@ -32,6 +32,14 @@ const input = {
   placeholder: "Token",
 };
 
+const deleted = (now: DateTime.Utc) => ({
+  id: EventId.make("event:deleted"),
+  type: "thread.deleted" as const,
+  threadId,
+  occurredAt: now,
+  payload: { ...makeThread(threadId, now), deletedAt: now },
+});
+
 const setup = Effect.gen(function* () {
   const activation = makePluginActivation(yield* PubSub.sliding<PluginPublication>(1));
   const facade = makeFacadeContext({
@@ -133,7 +141,7 @@ it.effect("honors a decline and refuses to open another card after the run ends"
   }).pipe(Effect.provide(layer)),
 );
 
-it.effect.each(["timeout", "stop", "signal", "restart"] as const)(
+it.effect.each(["timeout", "stop", "signal", "restart", "deletion"] as const)(
   "closes the pending card on %s and refuses a late answer",
   (reason) => {
     const controller = new AbortController();
@@ -153,7 +161,8 @@ it.effect.each(["timeout", "stop", "signal", "restart"] as const)(
           ],
         });
       }
-      if (reason === "timeout" || reason === "restart") yield* TestClock.adjust("2 seconds");
+      if (reason === "deletion") yield* sink.write({ events: [deleted(yield* DateTime.now)] });
+      if (reason !== "stop" && reason !== "signal") yield* TestClock.adjust("2 seconds");
       assert.deepStrictEqual(yield* Effect.promise(() => request), {
         status: reason === "timeout" ? "timed_out" : "cancelled",
       });
@@ -190,13 +199,7 @@ it.effect.each(["completed", "deleted"] as const)(
                 status: "completed",
                 completedAt: now,
               })
-            : {
-                id: EventId.make("event:deleted"),
-                type: "thread.deleted",
-                threadId,
-                occurredAt: now,
-                payload: { ...makeThread(threadId, now), deletedAt: now },
-              },
+            : deleted(now),
         ],
       });
       yield* TestClock.adjust("1 second");
