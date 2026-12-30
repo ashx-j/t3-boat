@@ -11269,7 +11269,11 @@ describe("ClaudeAdapter background tasks, wakes, ScheduleWakeup, Monitor, Stop &
   );
 
   it.effect.each([
-    { timing: "active", first: "local_bash", second: "local_bash" },
+    { timing: "buffered", first: "local_bash", second: "local_bash" },
+    { timing: "buffered", first: "local_agent", second: "local_agent" },
+    { timing: "active", first: "local_agent", second: "local_agent" },
+    { timing: "active", first: "local_bash", second: "local_agent" },
+    { timing: "active", first: "local_agent", second: "local_bash" },
     { timing: "idle", first: "local_bash", second: "local_bash" },
     { timing: "idle", first: "local_agent", second: "local_agent" },
     { timing: "idle", first: "local_bash", second: "local_agent" },
@@ -11293,7 +11297,7 @@ describe("ClaudeAdapter background tasks, wakes, ScheduleWakeup, Monitor, Stop &
             isBackgrounded: true,
           }),
         ),
-        ...(timing === "active" ? notices : []),
+        ...(timing === "idle" ? [] : notices),
         turnOneResult,
       ]);
       yield* h.awaitTerminal(1);
@@ -11307,7 +11311,7 @@ describe("ClaudeAdapter background tasks, wakes, ScheduleWakeup, Monitor, Stop &
           origin: { kind: "task-notification", runId: "run-first" },
         }),
       );
-      if (timing === "idle") {
+      if (timing !== "buffered") {
         yield* h.awaitContinuation(1);
         yield* h.startWakeTurn();
         yield* h.awaitTerminal(2);
@@ -11319,7 +11323,7 @@ describe("ClaudeAdapter background tasks, wakes, ScheduleWakeup, Monitor, Stop &
       }
       yield* h.claude.emitAndWait(F.init());
       yield* h.claude.emitAndWait(F.assistantText("Second is being handled."));
-      yield* h.awaitContinuation(timing === "idle" ? 2 : 1);
+      yield* h.awaitContinuation(timing === "buffered" ? 1 : 2);
       const wake = yield* h.startWakeTurn();
       yield* h.claude.emitAndWait(F.assistantText("Second done."));
       yield* h.claude.emitAndWait(
@@ -11328,7 +11332,7 @@ describe("ClaudeAdapter background tasks, wakes, ScheduleWakeup, Monitor, Stop &
           origin: { kind: "task-notification", runId: "run-second" },
         }),
       );
-      yield* h.awaitTerminal(timing === "idle" ? 3 : 2);
+      yield* h.awaitTerminal(timing === "buffered" ? 2 : 3);
       assert.deepEqual(
         {
           texts: h.harness
@@ -11339,7 +11343,7 @@ describe("ClaudeAdapter background tasks, wakes, ScheduleWakeup, Monitor, Stop &
         },
         {
           texts: [
-            ...(timing === "idle" ? [] : ["First done."]),
+            ...(timing === "buffered" ? ["First done."] : []),
             "Second is being handled.",
             "Second done.",
           ],
@@ -12940,8 +12944,16 @@ describe("ClaudeAdapter subagents, workflows & native goals", () => {
       }).pipe(Effect.provide(layerAdapterTest)),
   );
 
-  it.effect.each(["result", "empty", "retirement", "timeout", "agent timeout", "command timeout"])(
-    "applies changed plugins after a subagent wake settles by %s without init",
+  it.effect.each([
+    "result",
+    "empty",
+    "retirement",
+    "timeout",
+    "agent timeout",
+    "command timeout",
+    "buffered command",
+  ])(
+    "applies changed plugins after a subagent wake settles without a root frame (end: %s)",
     (end) =>
       Effect.gen(function* () {
         const h = yield* makeClaudeHarness();
@@ -12950,7 +12962,8 @@ describe("ClaudeAdapter subagents, workflows & native goals", () => {
         yield* h.claude.emitAndWait(subagentStarted(task));
         const second = { taskId: "task-second", toolUseId: "toolu-second" };
         if (end === "agent timeout") yield* h.claude.emitAndWait(subagentStarted(second));
-        if (end === "command timeout") yield* h.claude.emitAndWait(wakeTaskStarted);
+        if (end === "command timeout" || end === "buffered command")
+          yield* h.claude.emitAndWait(wakeTaskStarted);
         if (end !== "result") yield* h.finishTurn();
         yield* h.claude.emitAndWait(F.taskNotification({ ...task, summary: "Done." }));
         if (end === "result") {
@@ -12970,12 +12983,13 @@ describe("ClaudeAdapter subagents, workflows & native goals", () => {
         if (end === "retirement") {
           yield* wake.onRunEndedWithoutStarting!();
         } else {
+          if (end === "buffered command") yield* h.claude.emitAndWait(wakeNotification);
           yield* h.startWakeTurn("Background task completed.", { providerTurnOrdinal: 2 });
           if (end === "agent timeout") {
             yield* h.claude.emitAndWait(F.taskNotification({ ...second, summary: "Done too." }));
           }
           if (end === "command timeout") yield* h.claude.emitAndWait(wakeNotification);
-          if (end !== "result" && end !== "empty") yield* TestClock.adjust("2 minutes");
+          if (end.endsWith("timeout")) yield* TestClock.adjust("2 minutes");
           yield* h.awaitTerminal(2);
           assert.deepEqual(h.publishedRoster(), []);
         }

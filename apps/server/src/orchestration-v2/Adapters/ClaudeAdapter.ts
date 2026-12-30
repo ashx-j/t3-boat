@@ -7959,7 +7959,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
           Map<
             string,
             {
-              // An idle notice can be answered by the turn replaying it.
+              // A notice received during a turn must wait for a later turn to answer it.
               readonly providerTurnId: OrchestrationV2ProviderTurn["id"] | null;
               readonly task: OrchestrationV2PendingBackgroundTask;
               // The notice's run id, which the wake turn answering it names as its origin.runId.
@@ -12707,17 +12707,22 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                 const liveQuery = yield* Ref.get(queryContext);
                 const held = heldTurnNotificationsByNativeThread.get(nativeThreadId);
                 if (held !== undefined) {
-                  const heldForTurn = [...held.entries()].flatMap(([taskId, entry]) =>
-                    entry.providerTurnId === input.context.providerTurnId ? [taskId] : [],
-                  );
                   yield* releaseHeldTurnNotifications(
                     nativeThreadId,
                     input.result,
                     input.context.providerTurnId,
                   );
-                  if (heldForTurn.length > 0) {
-                    yield* markWakeEligibleOpaqueBackgroundTasks(nativeThreadId, heldForTurn);
+                  const subagents = yield* Ref.get(sessionSubagentsByTaskId);
+                  const heldOpaqueTasks: string[] = [];
+                  for (const [taskId, entry] of held) {
+                    if (entry.providerTurnId !== input.context.providerTurnId) continue;
+                    if (subagents.has(taskId)) {
+                      held.set(taskId, { ...entry, providerTurnId: null });
+                    } else {
+                      heldOpaqueTasks.push(taskId);
+                    }
                   }
+                  yield* markWakeEligibleOpaqueBackgroundTasks(nativeThreadId, heldOpaqueTasks);
                 }
                 if (input.status !== "completed" && !processKeepsTasks) {
                   heldTurnNotificationsByNativeThread.delete(nativeThreadId);
@@ -13705,7 +13710,10 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             const replayed = message.run_id !== undefined && bufferedWakeSources.has(message);
             let notifiedTask: OrchestrationV2PendingBackgroundTask | undefined;
             if (turn !== null && turn === (yield* Ref.get(activeTurn)) && wakesClaude(message)) {
-              if (replayed && (yield* Ref.get(backgroundedSubagentTaskIds)).has(message.task_id)) {
+              if (
+                message.run_id !== undefined &&
+                (yield* Ref.get(backgroundedSubagentTaskIds)).has(message.task_id)
+              ) {
                 const registered = (yield* Ref.get(sessionSubagentsByTaskId)).get(message.task_id);
                 if (registered !== undefined)
                   notifiedTask = subagentWakeTask(message.task_id, registered);
@@ -15381,6 +15389,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               }
             }
             if (
+              message.run_id === undefined &&
               !bufferedWakeSources.has(message) &&
               wakesClaude(message) &&
               (yield* Ref.get(backgroundedSubagentTaskIds)).has(message.task_id)
@@ -18418,6 +18427,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                 if (!leavesLaterWake) yield* forgetAbsorbedWake(nativeThreadId);
                 if (drained.length === 0) {
                   if (turnInput.resume || context.nativeWakeStarted) return;
+                  settleUnstartedClaudeWake(querySession);
                   const completedAt = yield* DateTime.now;
                   yield* finalizeActiveTurn({ context, status: "completed", completedAt });
                   return;
@@ -18497,6 +18507,8 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                   (!context.nativeWakeStarted &&
                     (hasOpaqueTaskNotification || (querySession.streamEnded && !turnInput.resume)))
                 ) {
+                  if (!context.nativeWakeStarted && !leavesLaterWake)
+                    settleUnstartedClaudeWake(querySession);
                   const completedAt = yield* DateTime.now;
                   yield* finalizeActiveTurn({ context, status: "completed", completedAt });
                   if (leavesLaterWake) yield* offerBufferedWake(nativeThreadId);
