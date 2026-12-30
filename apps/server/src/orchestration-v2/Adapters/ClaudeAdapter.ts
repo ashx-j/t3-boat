@@ -17052,6 +17052,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
 
         const holdsConversationWork = Effect.fnUntraced(function* (live: ClaudeLiveQueryContext) {
           return (
+            live.lastTurn?.owesSubagentWake === true ||
             (yield* liveProcessRunsBackgroundWork(live)) ||
             (yield* holdsScheduledWork(live.nativeThreadId)) ||
             (yield* holdsBufferedWake(

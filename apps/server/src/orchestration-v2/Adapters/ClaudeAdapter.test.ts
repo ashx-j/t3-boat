@@ -10882,6 +10882,15 @@ describe("ClaudeAdapter background tasks, wakes, ScheduleWakeup, Monitor, Stop &
               isCommand ? [WAKE_TASK_ID] : [],
             );
 
+            const blocked = yield* h
+              .startTurn("Continue", { plugins: { instructions: ["Use pnpm."], skillFolders: [] } })
+              .pipe(Effect.flip);
+            assert.instanceOf(
+              blocked.cause,
+              ClaudeAdapter.ClaudeBackgroundWorkBlocksQueryReplacementError,
+            );
+            assert.equal(h.claude.closeCount(), 0);
+
             yield* h.claude.emitAndWait(wakeTurnInit);
             yield* h.claude.emitAndWait(wakeAssistant);
             yield* h.awaitContinuation(1);
