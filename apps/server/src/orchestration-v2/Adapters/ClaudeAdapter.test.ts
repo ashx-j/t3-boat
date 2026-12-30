@@ -12980,6 +12980,13 @@ describe("ClaudeAdapter subagents, workflows & native goals", () => {
         subagentRouting(h.harness.events(), []).assistantTexts(outer?.childThreadId),
         ["OUTER_WORKING", "OUTER_DONE"],
       );
+
+      yield* h.startTurn("Continue.", {
+        providerTurnOrdinal: 3,
+        plugins: { instructions: ["Use pnpm."], skillFolders: [] },
+      });
+      assert.equal(h.claude.closeCount(), 1);
+      yield* h.finishTurn();
     }).pipe(Effect.provide(layerAdapterTest)),
   );
 

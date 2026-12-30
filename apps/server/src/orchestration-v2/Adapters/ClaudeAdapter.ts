@@ -6088,23 +6088,28 @@ function isClaudeConversationNotFoundResult(message: SDKMessage): boolean {
 interface ClaudeReplyProgress {
   inTurn: boolean;
   // After an empty result, compaction still waits but the next user message can end the wait.
-  notice: "waiting" | "inTurn" | "emptyResult" | undefined;
+  notice: "waiting" | "awaitingResult" | "emptyResult" | undefined;
 }
 
 function wakesClaude(message: Extract<SDKMessage, { subtype: "task_notification" }>) {
   return message.status !== "stopped" && Reflect.get(message, "owned_by_subagent") !== true;
 }
 
-function trackClaudeReplyProgress(progress: ClaudeReplyProgress, message: SDKMessage) {
+function trackClaudeReplyProgress(
+  progress: ClaudeReplyProgress,
+  message: SDKMessage,
+  idle = false,
+) {
   if (isClaudeTurnStartMessage(message)) {
     progress.inTurn = true;
-    if (progress.notice !== undefined) progress.notice = "inTurn";
+    if (progress.notice !== undefined) progress.notice = "awaitingResult";
   } else if (message.type === "system" && message.subtype === "task_notification") {
-    if (wakesClaude(message)) progress.notice = "waiting";
+    // An idle task's reply can arrive without either init or a result origin.
+    if (wakesClaude(message))
+      progress.notice = idle && !progress.inTurn ? "awaitingResult" : "waiting";
   } else if (message.type === "result") {
-    // An idle task can report without init. A notice received during another turn still needs its own wake.
     if (
-      progress.notice === "inTurn" ||
+      progress.notice === "awaitingResult" ||
       (!progress.inTurn &&
         progress.notice === "waiting" &&
         isClaudeTaskNotificationOriginResult(message))
@@ -17063,6 +17068,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             listening ||
             live.replyProgress.inTurn ||
             live.replyProgress.notice === "waiting" ||
+            live.replyProgress.notice === "awaitingResult" ||
             live.lastTurn?.owesSubagentWake === true ||
             (yield* liveProcessRunsBackgroundWork(live)) ||
             (yield* holdsScheduledWork(live.nativeThreadId)) ||
@@ -17840,7 +17846,11 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                           ?.nativeTaskType === CLAUDE_WORKFLOW_TASK_TYPE) &&
                       !(yield* isNestedSubagentTask(message.task_id))
                     ) {
-                      trackClaudeReplyProgress(context.replyProgress, message);
+                      trackClaudeReplyProgress(
+                        context.replyProgress,
+                        message,
+                        (yield* Ref.get(activeTurn)) === null,
+                      );
                     }
                   } else {
                     trackClaudeReplyProgress(context.replyProgress, message);
