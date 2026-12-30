@@ -17056,6 +17056,8 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
           if (hasClaudeQueryEnded(live) || (yield* Ref.get(queryContext)) !== live) return false;
           return (
             listening ||
+            live.replyProgress.inTurn ||
+            live.replyProgress.notice !== undefined ||
             live.lastTurn?.owesSubagentWake === true ||
             (yield* liveProcessRunsBackgroundWork(live)) ||
             (yield* holdsScheduledWork(live.nativeThreadId)) ||

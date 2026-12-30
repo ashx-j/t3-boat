@@ -10868,6 +10868,16 @@ describe("ClaudeAdapter background tasks, wakes, ScheduleWakeup, Monitor, Stop &
             isBackgrounded: true,
             taskType,
           });
+        const assertPluginChangeBlocked = Effect.fnUntraced(function* (h: ClaudeHarness) {
+          const blocked = yield* h
+            .startTurn("Continue", { plugins: { instructions: ["Use pnpm."], skillFolders: [] } })
+            .pipe(Effect.flip);
+          assert.instanceOf(
+            blocked.cause,
+            ClaudeAdapter.ClaudeBackgroundWorkBlocksQueryReplacementError,
+          );
+          assert.equal(h.claude.closeCount(), 0);
+        });
         const firstStarted = taskStarted(WAKE_TASK_ID, WAKE_TOOL_USE_ID);
         // Finishes during last model request -> wake owed
         yield* Effect.scoped(
@@ -10890,15 +10900,7 @@ describe("ClaudeAdapter background tasks, wakes, ScheduleWakeup, Monitor, Stop &
               isCommand ? [WAKE_TASK_ID] : [],
             );
 
-            const blocked = yield* h
-              .startTurn("Continue", { plugins: { instructions: ["Use pnpm."], skillFolders: [] } })
-              .pipe(Effect.flip);
-            assert.instanceOf(
-              blocked.cause,
-              ClaudeAdapter.ClaudeBackgroundWorkBlocksQueryReplacementError,
-            );
-            assert.equal(h.claude.closeCount(), 0);
-
+            yield* assertPluginChangeBlocked(h);
             yield* h.claude.emitAndWait(wakeTurnInit);
             yield* h.claude.emitAndWait(wakeAssistant);
             yield* h.awaitContinuation(1);
@@ -10925,6 +10927,7 @@ describe("ClaudeAdapter background tasks, wakes, ScheduleWakeup, Monitor, Stop &
             ]);
             yield* h.awaitTerminal(1);
             assert.isTrue(yield* h.runtime.preparedCompactionBlocked!(h.lastProviderThread()));
+            yield* assertPluginChangeBlocked(h);
           }),
         );
 
