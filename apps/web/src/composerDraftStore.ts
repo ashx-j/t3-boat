@@ -176,7 +176,7 @@ interface ComposerDraftWrite {
   readonly images: ReadonlyMap<string, string>;
   readonly cleared: ReadonlySet<string>;
 }
-let composerDraftLoadedState: PersistedComposerDraftStoreState | null = null;
+let composerDraftBaseline: PersistedComposerDraftStoreState | null = null;
 let composerDraftLastWrite: ComposerDraftWrite | null = null;
 let composerDraftPendingWrite: ComposerDraftWrite | null = null;
 // Drafts sent or cleared here since the last save. What is typed next is a new message,
@@ -248,7 +248,7 @@ function serializeComposerDraftState(value: StorageValue<ComposerPersistState>):
   if (!("capturedState" in value.state)) {
     return JSON.stringify({ state: value.state, version: value.version });
   }
-  const baseline = composerDraftLastWrite?.local ?? composerDraftLoadedState;
+  const baseline = composerDraftBaseline;
   let stored;
   try {
     stored = baseline ? readStoredComposerDraftState() : null;
@@ -290,6 +290,7 @@ const composerDebouncedStorage = createDeferredStorage<StorageValue<ComposerPers
         } else {
           composerDraftImages.write(name, text, composerDraftPendingWrite.images);
           composerDraftLastWrite = composerDraftPendingWrite;
+          composerDraftBaseline = composerDraftLastWrite.local;
           for (const key of composerDraftPendingWrite.cleared) composerDraftClearedKeys.delete(key);
           confirmWrittenAttachments(composerDraftLastWrite.merged);
         }
@@ -307,7 +308,7 @@ const composerDebouncedStorage = createDeferredStorage<StorageValue<ComposerPers
       } catch {
         // Ignore storage removal errors.
       }
-      composerDraftLoadedState = null;
+      composerDraftBaseline = null;
       composerDraftLastWrite = null;
       composerDraftClearedKeys.clear();
     },
@@ -4992,9 +4993,42 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
   ),
 );
 
-composerDraftLoadedState = partializeComposerDraftStoreState(composerDraftStore.getState());
+composerDraftBaseline = partializeComposerDraftStoreState(composerDraftStore.getState());
 
 export const useComposerDraftStore = composerDraftStore;
+
+/** Refresh only the drafts a cancelled move will change, keeping local edits when storage hasn't changed. */
+export function refreshMoveDrafts(pending: ScopedThreadRef, original: ScopedThreadRef) {
+  const baseline = composerDraftBaseline;
+  if (!baseline) return;
+  let stored;
+  try {
+    stored = readStoredComposerDraftState();
+  } catch {
+    return;
+  }
+  if (!stored) return;
+  const draftsByThreadKey = { ...composerDraftStore.getState().draftsByThreadKey };
+  const saved = { ...baseline.draftsByThreadKey };
+  let changed = false;
+  for (const key of [scopedThreadKey(pending), scopedThreadKey(original)]) {
+    const draft = stored.draftsByThreadKey[key];
+    if (Equal.equals(draft, saved[key])) continue;
+    changed = true;
+    revokeDraftThreadPreviewUrls(draftsByThreadKey[key]);
+    if (draft) {
+      draftsByThreadKey[key] = toHydratedThreadDraft(draft);
+      saved[key] = draft;
+    } else {
+      delete draftsByThreadKey[key];
+      delete saved[key];
+    }
+  }
+  if (!changed) return;
+  // Clearing a draft first seen here must count as an edit at the next save.
+  composerDraftBaseline = { ...baseline, draftsByThreadKey: saved };
+  composerDraftStore.setState({ draftsByThreadKey });
+}
 
 export function subscribeComposerDraftModelReconciliation(input: {
   readonly registry: AtomRegistry.AtomRegistry;

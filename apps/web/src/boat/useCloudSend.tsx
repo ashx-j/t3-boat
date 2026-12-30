@@ -225,9 +225,11 @@ export function useCloudSend(threadRef: ScopedThreadRef) {
   const isUnsent = standsIn && entry?.send.state.phase !== "sent";
   const original = entry?.send.original;
   const files = useComposerDraftStore((state) =>
-    isUnsent && original ? state.getComposerDraft(threadRef)?.files : undefined,
+    original && entry.send.state.phase !== "sent"
+      ? state.getComposerDraft(threadRef)?.files
+      : undefined,
   );
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Keep file bytes in IndexedDB while the pending VM cannot accept uploads.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Keep file bytes until the VM confirms the continuation, even if it already lists the thread.
   useEffect(() => {
     for (const { id, file } of files ?? []) {
       if (!file || savedFiles.get(file) === id) continue;
