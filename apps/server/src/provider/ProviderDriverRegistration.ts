@@ -39,6 +39,7 @@ export function withAddedDriverDefaults<R>(
   saved: ProviderInstanceConfigMap,
   drivers: ReadonlyMap<ProviderDriverKind, AnyProviderDriver<R>>,
   addedKinds: Iterable<ProviderDriverKind>,
+  projectEnabledDefaults?: ReadonlySet<ProviderInstanceId>,
 ): ProviderInstanceConfigMap {
   let merged: Record<ProviderInstanceId, ProviderInstanceConfig> | undefined;
   for (const kind of addedKinds) {
@@ -46,7 +47,7 @@ export function withAddedDriverDefaults<R>(
     const id = defaultInstanceIdForDriver(kind);
     if (Object.hasOwn(saved, id)) continue;
     merged ??= { ...saved };
-    merged[id] = { driver: kind, enabled: false };
+    merged[id] = { driver: kind, enabled: projectEnabledDefaults?.has(id) ?? false };
   }
   return merged ?? saved;
 }

@@ -56,10 +56,11 @@ type ProviderInstanceRegistryHydrationEnv =
   // Adapter ids read which subagent threads predate short ids.
   | SqlClient.SqlClient;
 
-export const deriveProviderInstanceConfigMap = (
-  settings: ServerSettings,
-): ProviderInstanceConfigMap => {
-  const merged: Record<string, ProviderInstanceConfig> = { ...settings.providerInstances };
+export const deriveRegistryConfig = (settings: ServerSettings) => {
+  const merged: Record<ProviderInstanceId, ProviderInstanceConfig> = {
+    ...settings.providerInstances,
+  };
+  const projectEnabledDefaults = new Set<ProviderInstanceId>();
 
   for (const driver of BUILT_IN_DRIVERS) {
     if (driver.metadata.hasDefaultInstance === false) continue;
@@ -76,7 +77,12 @@ export const deriveProviderInstanceConfigMap = (
       if (projectOverride.enabled !== true) continue;
       const instanceId = rawInstanceId as ProviderInstanceId;
       const existing = merged[instanceId];
-      if (existing === undefined || resolveProviderInstanceEnabled(existing)) continue;
+      if (existing === undefined) {
+        // A driver registered later may supply this default without a saved instance.
+        projectEnabledDefaults.add(instanceId);
+        continue;
+      }
+      if (resolveProviderInstanceEnabled(existing)) continue;
       merged[instanceId] = {
         ...existing,
         enabled: true,
@@ -87,8 +93,12 @@ export const deriveProviderInstanceConfigMap = (
     }
   }
 
-  return merged as ProviderInstanceConfigMap;
+  return { configMap: merged, projectEnabledDefaults };
 };
+
+export const deriveProviderInstanceConfigMap = (
+  settings: ServerSettings,
+): ProviderInstanceConfigMap => deriveRegistryConfig(settings).configMap;
 
 const DEV_REPLAY_INSTANCE_ID = ProviderInstanceId.make("devReplay");
 
@@ -155,7 +165,8 @@ export const layerSettingsWatcher = (
           serverSettings.getSettings.pipe(
             Effect.flatMap((current) =>
               Effect.gen(function* () {
-                yield* mutator.reconcile(deriveProviderInstanceConfigMap(current));
+                const { configMap, projectEnabledDefaults } = deriveRegistryConfig(current);
+                yield* mutator.reconcile(configMap, projectEnabledDefaults);
                 // Reconcile leaves instances parked on an unreadable secret alone,
                 // and a corrected secret provider is what can make them readable.
                 const next = vaultConfigs(current);
@@ -192,10 +203,8 @@ export const layer: Layer.Layer<
     const initialSettings: ServerSettings | undefined = yield* serverSettings.getSettings.pipe(
       Effect.orElseSucceed(() => undefined),
     );
-    const initialConfigMap =
-      initialSettings === undefined
-        ? ({} as ProviderInstanceConfigMap)
-        : deriveProviderInstanceConfigMap(initialSettings);
+    const initialConfig =
+      initialSettings === undefined ? { configMap: {} } : deriveRegistryConfig(initialSettings);
 
     // Drivers launch from the host environment, minus launch overrides a policy ignores.
     const hostEnvironment = ManagedProviders.providerHostEnvironment(
@@ -207,7 +216,7 @@ export const layer: Layer.Layer<
     const layerMutable = Layer.effectContext(
       ProviderInstanceRegistry.makeProviderInstanceRegistry({
         drivers: BUILT_IN_DRIVERS,
-        configMap: initialConfigMap,
+        ...initialConfig,
         blockedReason: (driver) =>
           ManagedProviders.disallowedDriverReason(serverSettings.managedPolicy, driver),
       }).pipe(

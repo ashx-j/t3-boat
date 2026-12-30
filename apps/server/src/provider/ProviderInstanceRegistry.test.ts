@@ -5,7 +5,12 @@ import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import { describe, expect, it } from "@effect/vitest";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { EnvironmentId, ProviderSessionId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import {
+  EnvironmentId,
+  ProjectId,
+  ProviderSessionId,
+  ThreadId,
+} from "@t3tools/contracts/baseSchemas";
 import {
   defaultInstanceIdForDriver,
   ProviderDriverKind,
@@ -15,7 +20,11 @@ import {
   type ResolvedProviderInstanceEnvironment,
 } from "@t3tools/contracts/providerInstance";
 import { SecretProviderId, type SecretReference } from "@t3tools/contracts/secretReference";
-import type { ClaudeSettings, CodexSettings } from "@t3tools/contracts/settings";
+import {
+  DEFAULT_SERVER_SETTINGS,
+  type ClaudeSettings,
+  type CodexSettings,
+} from "@t3tools/contracts/settings";
 import { SettingsSecretValue } from "@t3tools/contracts/settingsSecretValue";
 import * as ProviderLatestVersions from "@t3tools/provider-core/server/ProviderLatestVersions";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
@@ -44,6 +53,7 @@ import * as ModelManifest from "./ModelManifest.ts";
 import * as ResetCreditCoordinator from "./resetCreditCoordinator.ts";
 import * as ProviderEventLoggers from "@t3tools/provider-core/server/ProviderEventLoggers";
 import { makeProviderInstanceRegistry } from "./ProviderInstanceRegistry.ts";
+import { deriveRegistryConfig } from "./ProviderInstanceRegistryHydration.ts";
 import { ProviderDriverError } from "./Errors.ts";
 import * as ProviderInstallationGate from "./ProviderInstallationGate.ts";
 import * as ProviderOrchestrationAdapterInfrastructure from "./ProviderOrchestrationAdapterInfrastructure.ts";
@@ -1083,6 +1093,52 @@ describe("ProviderInstanceRegistry secret environment", () => {
     }).pipe(Effect.provide(resolver));
   });
 
+  it.effect("honors project enablement of a late driver's default before and after a reset", () => {
+    const { driver, resolver } = setup({});
+    const defaultId = defaultInstanceIdForDriver(driverKind);
+    const settings = {
+      ...DEFAULT_SERVER_SETTINGS,
+      projectSettingsOverrides: {
+        [ProjectId.make("project")]: { providerInstances: { [defaultId]: { enabled: true } } },
+      },
+    };
+    return Effect.gen(function* () {
+      const { registry, mutator, addDriver } = yield* makeProviderInstanceRegistry<never>({
+        drivers: [],
+        ...deriveRegistryConfig(settings),
+      });
+      const remove = yield* addDriver(driver);
+      expect((yield* registry.getInstance(defaultId))?.enabled).toBe(true);
+
+      const saved = ServerSettings.applyProviderInstanceMutation(settings, {
+        operation: "upsert",
+        instanceId: defaultId,
+        instance: { driver: driverKind, enabled: false, displayName: "Saved" },
+      });
+      const reset = ServerSettings.applyProviderInstanceMutation(saved, {
+        operation: "remove",
+        instanceId: defaultId,
+      });
+      const reconcile = (current: typeof DEFAULT_SERVER_SETTINGS) => {
+        const { configMap, projectEnabledDefaults } = deriveRegistryConfig(current);
+        return mutator.reconcile(configMap, projectEnabledDefaults);
+      };
+      yield* reconcile(saved);
+      expect(yield* registry.getInstance(defaultId)).toMatchObject({
+        enabled: true,
+        displayName: "Saved",
+      });
+      yield* reconcile(reset);
+      expect(yield* registry.getInstance(defaultId)).toMatchObject({
+        enabled: true,
+        displayName: undefined,
+      });
+      yield* reconcile(DEFAULT_SERVER_SETTINGS);
+      expect((yield* registry.getInstance(defaultId))?.enabled).toBe(false);
+      yield* remove;
+    }).pipe(Effect.provide(resolver));
+  });
+
   it.effect("rolls back partially created instances and frees the kind after a defect", () => {
     const { driver, resolver } = setup({});
     return Effect.gen(function* () {
@@ -1167,13 +1223,20 @@ describe("ProviderInstanceRegistry secret environment", () => {
   it.effect("keeps an added driver's vault wait outside the lock and reloads its secrets", () => {
     const fixture = setup({ [secret.reference]: "first" });
     return Effect.gen(function* () {
+      const removedId = ProviderInstanceId.make("removed");
+      const entry = fixture.configMap[instanceId]!;
       const { registry, mutator, addDriver } = yield* makeProviderInstanceRegistry<never>({
         drivers: [],
-        configMap: fixture.configMap,
+        configMap: { ...fixture.configMap, [removedId]: entry },
       });
       const remove = yield* addDriver(fixture.driver);
       yield* Deferred.await(fixture.reading);
+      const pending = (yield* registry.listUnavailable).find(
+        (provider) => provider.instanceId === instanceId,
+      );
+      yield* mutator.reconcile({ [instanceId]: { ...entry } });
       const waiting = yield* registry.listUnavailable;
+      expect(waiting[0]).toBe(pending);
       expect(waiting).toMatchObject([{ instanceId, unavailableReason: "Reading secrets…" }]);
       const removeOther = yield* addDriver({
         ...fixture.driver,
@@ -1186,6 +1249,7 @@ describe("ProviderInstanceRegistry secret environment", () => {
       yield* Deferred.succeed(fixture.gate, undefined);
       yield* PubSub.take(changes);
       expect(yield* registry.getInstance(instanceId)).toBeDefined();
+      expect(yield* registry.getInstance(removedId)).toBeUndefined();
       expect(fixture.invalidated).toEqual([]);
       fixture.vault.set(secret.reference, "second");
       yield* mutator.reloadSecrets(instanceId);
