@@ -229,7 +229,7 @@
   "a846c04c9feb8d63": "An agent tries your skills, subagents and MCP servers there and lists what is missing.",
   "391dace978fc4877": "Open draft",
   "b90e87f4b7125237": "Details",
-  "a241d3566225849c": "Keep the original folder because this copy leaves some files out.",
+  "a67fffdce90f340d": "Keep the original folder. It can have files that this copy lacks, such as .env.",
   "e4a33d8ba437aa6b": "T3 Code did not check this work. Look through it before you run it.",
   "a11b4462d3eecd45": "The project that this thread came from is not available. The branch goes into another checkout of it.",
   "894360b538d8eaaa": "The cloud machine is preparing the work.",

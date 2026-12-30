@@ -134,7 +134,10 @@ export function workForDelete(
 export const hasLosses = ({ isUncertain, otherThreads, work }: ThreadLosses) =>
   isUncertain ||
   otherThreads !== 0 ||
-  (work !== null && (work.state !== "none" || threadWorkAmount(work) !== null));
+  (work !== null &&
+    (work.state !== "none" ||
+      threadWorkAmount(work) !== null ||
+      !!work.folderRepositories?.length));
 
 /** An empty list still identifies a plain folder when the client cannot see file names. */
 export function fileLossPaths({ work }: ThreadLosses) {

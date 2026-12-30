@@ -92,18 +92,6 @@ export function folderHistoryText(work: BoatThreadWork, resolve: M = mSource) {
     : null;
 }
 
-export function keepOriginal(branch: ThreadBranch | null, shown: ShownThreadWork) {
-  return (
-    shown.source === "files" &&
-    !!branch &&
-    "folder" in branch &&
-    matchesWork(branch, shown) &&
-    (!!branch.skipped ||
-      !!shown.work?.folderRepositories?.length ||
-      !!shown.work?.leftOut.some(({ reason }) => reason !== "files"))
-  );
-}
-
 function filesToDownload(work: BoatThreadWork) {
   return work.leftOut.find(({ reason }) => reason === "files");
 }

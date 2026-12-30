@@ -10,7 +10,6 @@ import {
   canFetchWork,
   folderHistoryText,
   hasAllWork,
-  keepOriginal,
   liveThreadWork,
   shownWorkCopy,
   resultTargets,
@@ -303,8 +302,6 @@ describe("the work of a cloud thread that GitHub lacks", () => {
       skippedFiles(partial, { ...shown, work: { ...shown.work, fingerprint: "changed" } }),
     ).toBeNull();
     expect(hasAllWork(saved, shown)).toBe(true);
-    expect(keepOriginal(saved, shown)).toBe(true);
-    expect(keepOriginal(saved, { ...shown, source: "empty" })).toBe(false);
     const nested = { ...shown.work, folderRepositories: ["app/"] };
     expect(folderHistoryText(nested)).toContain("app/");
     expect(hasAllWork(saved, { ...shown, work: nested })).toBe(true);

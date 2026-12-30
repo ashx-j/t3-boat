@@ -1536,8 +1536,8 @@ Proposed:
   history stays on the VM. In a Git project a nested repository still stays behind.
 - The VM names files and folders it cannot read and sends the rest. The row still warns about those
   paths. The delete question uses its own fresh count, even during a turn. It also asks when a plain
-  folder has only ignored files. When a download leaves files behind, the panel reminds the user to
-  keep the original folder.
+  folder has only ignored files or Git history. After each download the panel says to keep the original
+  folder, because the VM never received files such as `.env`.
 - The VM lists the files and what stays at a stop
   too. Both reads compare names, modes, sizes and nanosecond modification and change times, so an
   edit with the same file count brings the warning back without reading every file at each stop.

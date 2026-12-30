@@ -308,12 +308,11 @@ describe("what goes with a cloud thread", () => {
     expect(fileLossPaths(losses)).toEqual(paths);
   });
 
-  it("asks even if the only file in No project is ignored", () => {
-    const work = {
-      ...clean,
-      folderRepositories: [],
-      leftOut: [{ reason: "ignored", count: 1, paths: [".env"] }],
-    } as const;
+  it.each([
+    { folderRepositories: [], leftOut: [{ reason: "ignored", count: 1, paths: [".env"] }] },
+    { folderRepositories: ["app/"], leftOut: [] },
+  ] as const)("asks if No project only has an ignored file or Git history", (left) => {
+    const work = { ...clean, ...left };
     expect(hasLosses(lossesOfVm({ threadId: copy.threadId, otherThreads: 0, work }, 0))).toBe(true);
   });
 

@@ -9,7 +9,6 @@ import {
   canFetchWork,
   createShownWorkAtom,
   folderHistoryText,
-  keepOriginal,
   hasAllWork,
   ignoredFilesText,
   leftOutText,
@@ -383,9 +382,9 @@ export function BranchButton(props: {
           {branch === null ? null : (
             <CreatedBranch key={createdCount} branch={branch} isCurrent={isComplete || !!skipped} />
           )}
-          {keepOriginal(branch, shown) ? (
+          {branch && "folder" in branch && shown.source === "files" ? (
             <p>
-              <T>Keep the original folder because this copy leaves some files out.</T>
+              <T>Keep the original folder. It can have files that this copy lacks, such as .env.</T>
             </p>
           ) : null}
           {isComplete || skipped ? null : (

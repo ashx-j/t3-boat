@@ -180,7 +180,7 @@ export function ThreadLosses({ threadRef }: { readonly threadRef: ScopedThreadRe
     m,
   );
   const showBranch = amount !== null || savedIn !== null || offered !== null;
-  if (!showBranch && others.length === 0 && !isUncertain && ignored === null) return null;
+  if (!showBranch && others.length === 0 && !isUncertain && !ignored && !history) return null;
   const heading = (
     <h3 className="font-medium text-muted-foreground text-xs">
       {paths !== null ||

@@ -229,7 +229,7 @@
   "a846c04c9feb8d63": "Un agent y essaie vos skills, sous-agents et serveurs MCP et liste ce qui manque.",
   "391dace978fc4877": "Ouvrir le brouillon",
   "b90e87f4b7125237": "Détails",
-  "a241d3566225849c": "Gardez le dossier d’origine car il manque des fichiers dans cette copie.",
+  "a67fffdce90f340d": "Gardez le dossier d’origine. Il peut contenir des fichiers absents de cette copie, comme .env.",
   "e4a33d8ba437aa6b": "T3 Code n’a pas vérifié ce travail. Examinez-le avant de l’exécuter.",
   "a11b4462d3eecd45": "Le projet d’où vient ce fil n’est pas disponible. La branche ira dans un autre checkout de celui-ci.",
   "894360b538d8eaaa": "La machine Cloud prépare le travail.",

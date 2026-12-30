@@ -229,7 +229,7 @@
   "a846c04c9feb8d63": "Un agente prueba allí tus skills, subagentes y servidores MCP y enumera lo que falta.",
   "391dace978fc4877": "Abrir borrador",
   "b90e87f4b7125237": "Detalles",
-  "a241d3566225849c": "Conserva la carpeta original porque faltan archivos en esta copia.",
+  "a67fffdce90f340d": "Conserva la carpeta original. Puede tener archivos que faltan en esta copia, como .env.",
   "e4a33d8ba437aa6b": "T3 Code no ha revisado este trabajo. Revísalo antes de ejecutarlo.",
   "a11b4462d3eecd45": "El proyecto del que viene este hilo no está disponible. La rama irá a otro checkout de él.",
   "894360b538d8eaaa": "La máquina de Cloud está preparando el trabajo.",

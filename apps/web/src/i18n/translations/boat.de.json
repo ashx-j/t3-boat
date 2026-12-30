@@ -229,7 +229,7 @@
   "a846c04c9feb8d63": "Ein Agent probiert dort deine Skills, Subagenten und MCP-Server aus und listet auf, was fehlt.",
   "391dace978fc4877": "Entwurf öffnen",
   "b90e87f4b7125237": "Details",
-  "a241d3566225849c": "Behalte den ursprünglichen Ordner, weil in dieser Kopie Dateien fehlen.",
+  "a67fffdce90f340d": "Behalte den ursprünglichen Ordner. Er kann Dateien enthalten, die in dieser Kopie fehlen, zum Beispiel .env.",
   "e4a33d8ba437aa6b": "T3 Code hat diese Arbeit nicht geprüft. Sieh sie dir an, bevor du sie ausführst.",
   "a11b4462d3eecd45": "Das Projekt, aus dem dieser Thread stammt, ist nicht verfügbar. Der Branch kommt in einen anderen Checkout davon.",
   "894360b538d8eaaa": "Der Cloud-Rechner bereitet die Arbeit vor.",
