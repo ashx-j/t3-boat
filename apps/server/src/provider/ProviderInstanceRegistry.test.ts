@@ -1187,11 +1187,11 @@ describe("ProviderInstanceRegistry secret environment", () => {
     }).pipe(Effect.provide(resolver));
   });
 
-  it.effect("honors project enablement of a late driver's saved and default instances", () => {
+  it.effect.each([true, false])("honors project overrides with schema default %s", (enabled) => {
     const { driver, resolver } = setup(
       {},
       Schema.Struct({
-        enabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
+        enabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(enabled))),
       }),
     );
     const kind = ProviderDriverKind.make("constructor");
@@ -1237,9 +1237,14 @@ describe("ProviderInstanceRegistry secret environment", () => {
         enabled: true,
         displayName: undefined,
       });
+      const original = yield* registry.getInstance(instanceId);
       yield* reconcile({ ...settings, projectSettingsOverrides: {} });
       expect((yield* registry.getInstance(defaultId))?.enabled).toBe(false);
-      expect((yield* registry.getInstance(instanceId))?.enabled).toBe(false);
+      expect((yield* registry.getInstance(instanceId))?.enabled).toBe(enabled);
+      if (enabled) expect(yield* registry.getInstance(instanceId)).toBe(original);
+      yield* reconcile(settings);
+      expect((yield* registry.getInstance(instanceId))?.enabled).toBe(true);
+      if (enabled) expect(yield* registry.getInstance(instanceId)).toBe(original);
       yield* remove;
     }).pipe(Effect.provide(resolver));
   });
@@ -1391,6 +1396,11 @@ describe("ProviderInstanceRegistry secret environment", () => {
       fixture.vault.set(secret.reference, "second");
       yield* mutator.reloadSecrets(instanceId);
       expect(fixture.created.at(-1)?.[0]?.value).toBe("second");
+      const before = yield* registry.getInstance(instanceId);
+      yield* mutator.rebuild([instanceId]);
+      const rebuilt = yield* registry.getInstance(instanceId);
+      expect(rebuilt).toBeDefined();
+      expect(rebuilt).not.toBe(before);
       yield* remove;
     }).pipe(Effect.provide(fixture.resolver));
   });

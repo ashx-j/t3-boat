@@ -187,6 +187,7 @@ const setup = Effect.fn("SecretCheckTest.setup")(function* (
     switchAccount,
     reload: mutator.reloadSecrets(),
     reloadDependent: mutator.reloadSecrets(dependent),
+    rebuildOther: mutator.rebuild([unrelated]),
     resolver: yield* SecretResolver.SecretResolver.pipe(Effect.provide(resolverContext)),
     setShared: (enabled: boolean) =>
       mutator.reconcile({ ...configMap, [unrelated]: { ...instanceConfig(wanted), enabled } }),
@@ -236,6 +237,22 @@ it.layer(layerTest)("SecretCheck", (it) => {
       release: Deferred.succeed(release, undefined).pipe(Effect.andThen(Fiber.join(read))),
     };
   });
+
+  it.effect("a host rebuild is ready for its probe while an unrelated reload waits", () =>
+    Effect.gen(function* () {
+      const server = yield* setupBlockedRead();
+      const reload = yield* server.reloadDependent.pipe(
+        Effect.forkChild({ startImmediately: true }),
+      );
+      const old = yield* server.registry.getInstance(unrelated);
+      yield* server.rebuildOther;
+      const replacement = yield* server.registry.getInstance(unrelated);
+      assert.isDefined(replacement);
+      assert.notStrictEqual(replacement, old);
+      yield* server.release;
+      yield* Fiber.join(reload);
+    }),
+  );
 
   it.effect(
     "a full reload rotates a shared secret for an instance enabled during invalidation",

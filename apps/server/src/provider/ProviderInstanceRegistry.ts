@@ -15,6 +15,7 @@ import {
   withSettingsSecrets,
   type SettingsSecretSlot,
 } from "@t3tools/contracts/settingsSecretValue";
+import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -63,6 +64,7 @@ interface LiveEntry {
   readonly scope: Scope.Closeable;
   readonly entry: ProviderInstanceConfig;
   readonly secrets: InstanceSecrets;
+  readonly enabledByDefault: boolean;
   readonly drain: (onClosed: () => void) => Effect.Effect<boolean>;
   readonly setPresentation: (entry: ProviderInstanceConfig) => void;
 }
@@ -518,6 +520,7 @@ const buildEntry = Effect.fn("ProviderInstanceRegistry.buildEntry")(function* <R
       scope: childScope,
       entry,
       secrets,
+      enabledByDefault: providerInstanceConfigEnabledFlag(typedConfig) ?? true,
       setPresentation: setLiveEntry,
       drain: (onClosed) =>
         Effect.suspend(() => {
@@ -552,6 +555,14 @@ const makeReconcile = <R>(input: {
 >) => {
   const { state, driversById, blockedReason, parentScope, driverScopes } = input;
   const draining = new Set<LiveEntry>();
+  // A project may set enabled explicitly even when a late driver's schema already enables it.
+  const matches = (live: LiveEntry, next: ProviderInstanceConfig, compare: typeof runtimeEqual) => {
+    if (live.entry.enabled === next.enabled || !driverScopes.has(live.entry.driver)) {
+      return compare(live.entry, next);
+    }
+    const enabled = live.enabledByDefault;
+    return compare({ enabled, ...live.entry }, { enabled, ...next });
+  };
   return ({
     rebuild = new Set(),
     vaultsChanged = false,
@@ -580,7 +591,7 @@ const makeReconcile = <R>(input: {
       for (const live of draining) {
         const id = live.instance.instanceId;
         const next = configMap[id];
-        if (next && !rebuild.has(id) && catalogOnly(live.entry, next)) continue;
+        if (next && !rebuild.has(id) && matches(live, next, catalogOnly)) continue;
         draining.delete(live);
         yield* Scope.close(live.scope, Exit.void);
       }
@@ -597,10 +608,10 @@ const makeReconcile = <R>(input: {
         const nextEntry = configMap[instanceId];
         if (
           rebuild.has(instanceId) ||
-          (nextEntry !== undefined && !runtimeEqual(live.entry, nextEntry))
+          (nextEntry !== undefined && !matches(live, nextEntry, runtimeEqual))
         ) {
           replacedIds.add(instanceId);
-          if (nextEntry && !rebuild.has(instanceId) && catalogOnly(live.entry, nextEntry)) {
+          if (nextEntry && !rebuild.has(instanceId) && matches(live, nextEntry, catalogOnly)) {
             catalogChanges.set(instanceId, live);
           }
         }
@@ -863,6 +874,7 @@ export const makeProviderInstanceRegistry = Effect.fn(
     if (options?.vaultsChanged) vaultRevision++;
     const deferSecrets = options?.vaultsChanged || (yield* FiberSet.size(driverReads)) > 0;
     const batches = yield* reconcileEntries(deferSecrets ? { ...options, deferSecrets } : options);
+    const reads: Fiber.Fiber<void>[] = [];
     for (const [scope, references] of batches) {
       const reload = activeReload;
       const read = yield* Effect.gen(function* () {
@@ -892,7 +904,9 @@ export const makeProviderInstanceRegistry = Effect.fn(
         );
       }).pipe(Effect.forkIn(scope));
       yield* FiberSet.add(driverReads, read);
+      reads.push(read);
     }
+    return reads;
   });
   const reconcile: ProviderInstanceRegistryMutator.ProviderInstanceRegistryMutatorShape["reconcile"] =
     (configMap, projectEnabledDefaults, vaultsChanged = false) =>
@@ -1032,15 +1046,23 @@ export const makeProviderInstanceRegistry = Effect.fn(
         (rawInstanceId) => instanceId === undefined || rawInstanceId === instanceId,
         undefined,
       ).pipe(Effect.asVoid, secretUpdates.withPermits(1));
-  const rebuild: ProviderInstanceRegistryMutator.ProviderInstanceRegistryMutatorShape["rebuild"] = (
-    instanceIds,
-  ) =>
-    semaphore.withPermits(1)(
-      reconcileWithR({ rebuild: new Set(instanceIds) }).pipe(
-        Effect.asVoid,
-        Effect.provideContext(driverContext),
-      ),
+  const rebuild = Effect.fn("ProviderInstanceRegistry.rebuild")(function* (
+    instanceIds: ReadonlyArray<ProviderInstanceId>,
+  ) {
+    const ids = new Set(instanceIds);
+    const reads = yield* semaphore.withPermits(1)(
+      reconcileWithR({
+        rebuild: ids,
+        retryUnavailable: (id) => ids.has(id),
+        deferSecrets: true,
+      }).pipe(Effect.provideContext(driverContext)),
     );
+    // PATH refresh probes the replacements immediately. Driver removal can cancel their reads.
+    for (const read of reads) {
+      const exit = yield* Fiber.await(read);
+      if (Exit.isFailure(exit) && !Cause.hasInterruptsOnly(exit.cause)) return yield* exit;
+    }
+  });
   const prepareSecretUpdate = Effect.fn("ProviderInstanceRegistry.prepareSecretUpdate")(function* (
     reference: SecretReference,
   ) {
