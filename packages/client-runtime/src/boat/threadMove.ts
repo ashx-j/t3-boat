@@ -37,7 +37,8 @@ import {
   executeConnectedEnvironmentHttpRequest,
   withOrchestrationProtocolHeader,
 } from "../state/environmentHttpAuth.ts";
-import type { EnvironmentThreadShell } from "../state/models.ts";
+import { threadCanStartHandoff } from "../state/peerLinks.ts";
+import type { EnvironmentProject, EnvironmentThreadShell } from "../state/models.ts";
 import { sameData } from "../state/sameData.ts";
 import { type CloudHost, cloudSetupStep, selectCloudHost } from "./cloudDraft.ts";
 import { isThreadMachine } from "./threadMachines.ts";
@@ -88,13 +89,17 @@ const lastTurnPosition = (turns: ReadonlyArray<Turn>) =>
 
 const readTurns = (threadId: ThreadId) =>
   request(ORCHESTRATION_V2_WS_METHODS.getThreadProjection, { threadId, fields: ["runs"] }).pipe(
-    Effect.map(({ runs }) => runs),
+    Effect.map(({ runs, thread }) => ({
+      turns: runs,
+      settled: thread.settledOverride === "settled",
+      unsettledAt: thread.unsettledAt ? DateTime.formatIso(thread.unsettledAt) : null,
+    })),
   );
 
 /** The conversation as a move takes it along. Null while the thread works. */
 export const readConversation = Effect.fn("Boat.readConversation")(function* (threadId: ThreadId) {
   // First, so that a message that comes in meanwhile counts as one after the snapshot.
-  const turns = yield* readTurns(threadId);
+  const { turns, unsettledAt } = yield* readTurns(threadId);
   const isBusy = turns.some(({ status }) =>
     ORCHESTRATION_V2_HANDOFF_BLOCKING_RUN_STATUSES.some((blocking) => blocking === status),
   );
@@ -125,7 +130,7 @@ export const readConversation = Effect.fn("Boat.readConversation")(function* (th
     messages = cloudConversationMessages(history);
     cursor = next.hasMoreHistory ? next.nextCursor : null;
   }
-  return { lastPosition: lastTurnPosition(turns), messages };
+  return { lastPosition: lastTurnPosition(turns), unsettledAt, messages };
 });
 export type CloudConversation = NonNullable<Effect.Success<ReturnType<typeof readConversation>>>;
 
@@ -137,9 +142,11 @@ export const settleOriginal = Effect.fn("Boat.settleOriginal")(function* ({
   threadId,
   handoffId,
   lastPosition,
+  unsettledAt,
 }: BoatOriginal) {
-  const turns = yield* readTurns(threadId);
+  const { turns, settled, unsettledAt: reopened } = yield* readTurns(threadId);
   if (lastTurnPosition(turns) !== lastPosition) return "went-on" as const;
+  if (settled || (unsettledAt !== undefined && reopened !== unsettledAt)) return "settled" as const;
   const latest = turns.reduce<Turn | null>(
     (newest, turn) => (newest === null || turn.ordinal > newest.ordinal ? turn : newest),
     null,
@@ -193,16 +200,14 @@ export function cloudMoveRequest(input: {
   readonly conversation: CloudConversation;
   readonly modelSelection: ModelSelection;
   readonly includeUncommitted: boolean;
-  /** What the thread's folder has checked out. Null when that is no branch or not known. */
-  readonly branch: string | null;
 }): BoatSendConversationInput {
-  const { thread, handoffId, conversation, modelSelection, branch, includeUncommitted } = input;
+  const { thread, handoffId, conversation, modelSelection, includeUncommitted } = input;
   const { environmentId, projectId, source } = thread;
   const isRemote = input.starterId !== environmentId;
   return {
     environmentId: EnvironmentId.make(`cloud-${handoffId}-${projectId}`),
     projectId,
-    ...(isRemote && { project: input.project, ...(branch !== null && { baseRef: branch }) }),
+    ...(isRemote && { project: input.project }),
     localWork: { includeUncommitted, ...(isRemote && { transferFrom: environmentId }) },
     conversation: {
       source: { environmentId, threadId: thread.id, handoffId },
@@ -224,23 +229,53 @@ export interface ThreadMove extends BoatMoveTarget {
   /** The user's machine that takes care of it. */
   readonly hostId: EnvironmentId;
   readonly original: BoatOriginal;
-  /** Null when the starter only keeps the link, which it does once the thread is there. */
+  readonly delivered: boolean;
+  /** Null when the starter only keeps the link. */
   readonly send: BoatThreadSend | null;
 }
 
-/** Only the starter tells, because a VM lists the thread before it can go on. */
-export const isDelivered = ({ send }: ThreadMove) => send === null || send.state.phase === "sent";
+/** Keep an occupied composer intact when the pending draft has more than text. */
+export function cancelledMoveDraft(
+  existing: string | null,
+  pending: string,
+  hasAttachments: boolean,
+) {
+  if (existing === null) return { action: "restore" } as const;
+  if (hasAttachments) return { action: "separate" } as const;
+  return { action: "append", prompt: [existing, pending].filter(Boolean).join("\n\n") } as const;
+}
+
+export const offersCloudMove = (
+  thread: EnvironmentThreadShell,
+  project: EnvironmentProject | null,
+  onVm: boolean,
+) =>
+  project !== null &&
+  project.isScratch !== true &&
+  !onVm &&
+  thread.archivedAt === null &&
+  thread.lineage.sideChat !== true &&
+  thread.lineage.relationshipToParent !== "subagent";
+
+export const canContinueElsewhere = (
+  thread: EnvironmentThreadShell,
+  move: ThreadMove | null,
+  hasDestination: boolean,
+) => threadCanStartHandoff(thread.handoff) && !isMovingToCloud(move) && hasDestination;
+
+export const isMovingToCloud = (move: ThreadMove | null) => move !== null && !move.delivered;
 
 /** A move under way counts before one that arrived. Of two that arrived, the later one counts. */
 const isNewer = (move: ThreadMove, other: ThreadMove) =>
-  isDelivered(move) !== isDelivered(other)
-    ? isDelivered(other)
+  move.delivered !== other.delivered
+    ? other.delivered
     : (move.send?.createdAt ?? "") >= (other.send?.createdAt ?? "");
 
 export function createThreadMoveAtoms(input: {
   readonly catalogValueAtom: Atom.Atom<EnvironmentCatalogState>;
   /** What a machine reports about its cloud threads. */
   readonly cloudAtom: (hostId: EnvironmentId) => Atom.Atom<BoatCloudState | null>;
+  readonly connectedAtom: (hostId: EnvironmentId) => Atom.Atom<boolean>;
   /** The cloud threads that the user deleted here. */
   readonly deletedAtom: Atom.Atom<ReadonlyArray<ThreadId>>;
   /** A thread as its machine lists it. Null while this client may not settle it. */
@@ -251,6 +286,16 @@ export function createThreadMoveAtoms(input: {
     "settledOverride" | "archivedAt" | "latestRun"
   > | null>;
 }) {
+  const uncertainAtom = Atom.family((threadKey: string) =>
+    Atom.make((get) =>
+      [...enabledEnvironmentIds(get(input.catalogValueAtom))].some((id) =>
+        get(input.cloudAtom(id))?.cancelledMoves?.some(
+          (original) => scopedThreadKey(original) === threadKey,
+        ),
+      ),
+    ),
+  );
+
   /** By the key of the original. */
   const movesAtom = Atom.make((get): ReadonlyMap<string, ThreadMove> => {
     const catalog = get(input.catalogValueAtom);
@@ -260,13 +305,16 @@ export function createThreadMoveAtoms(input: {
       if (isThreadMachine(catalog.entries.get(hostId))) continue;
       const cloud = get(input.cloudAtom(hostId));
       const sends = new Map(cloud?.sends.map((send) => [send.threadId, send]));
+      const delivered = (cloud?.moves ?? []).map((move) => ({ ...move, delivered: true }));
       const pending = (cloud?.sends ?? []).flatMap(({ original, environmentId, threadId, state }) =>
-        original && state.phase !== "sent" ? [{ original, environmentId, threadId }] : [],
+        original && state.phase !== "sent"
+          ? [{ original, environmentId, threadId, delivered: false }]
+          : [],
       );
-      for (const { original, environmentId, threadId } of [...(cloud?.moves ?? []), ...pending]) {
+      for (const target of [...delivered, ...pending]) {
+        const { original, threadId } = target;
         if (deleted.includes(threadId)) continue;
-        const send = sends.get(threadId) ?? null;
-        const move = { hostId, original, environmentId, threadId, send };
+        const move = { hostId, ...target, send: sends.get(threadId) ?? null };
         const other = moves.get(scopedThreadKey(original));
         if (!other || isNewer(move, other)) moves.set(scopedThreadKey(original), move);
       }
@@ -284,17 +332,24 @@ export function createThreadMoveAtoms(input: {
 
   const openOriginalsAtom = Atom.make((get) =>
     [...get(movesAtom).values()].flatMap((move) => {
-      if (!isDelivered(move)) return [];
+      if (!move.delivered || !get(input.connectedAtom(move.hostId))) return [];
       const thread = get(input.settleableAtom(move.original));
-      return thread === null || thread.archivedAt !== null || thread.settledOverride === "settled"
+      return thread === null || thread.archivedAt !== null
         ? []
-        : [{ original: move.original, runId: thread.latestRun?.runId ?? null }];
+        : [
+            {
+              move,
+              runId: thread.latestRun?.runId ?? null,
+              settled: thread.settledOverride === "settled",
+            },
+          ];
     }),
   );
 
   /** Settles each original once its cloud thread has everything, also for moves of other clients. */
   const settleOriginals = (
     registry: AtomRegistry.AtomRegistry,
+    confirm: (move: ThreadMove) => Promise<boolean>,
     settle: (
       original: BoatOriginal,
     ) => Promise<Effect.Success<ReturnType<typeof settleOriginal>> | null>,
@@ -303,11 +358,19 @@ export function createThreadMoveAtoms(input: {
     return registry.subscribe(
       openOriginalsAtom,
       (originals) => {
-        for (const { original, runId } of originals) {
-          const { handoffId } = original;
+        for (const { move, runId, settled } of originals) {
+          const { handoffId } = move.original;
           if (looked.has(handoffId) && looked.get(handoffId) === runId) continue;
           looked.set(handoffId, runId);
-          void settle(original).then((outcome) => {
+          if (settled) continue;
+          void confirm(move).then(async (confirmed) => {
+            const current = registry.get(moveAtom(scopedThreadKey(move.original)));
+            const outcome =
+              confirmed &&
+              current?.original.handoffId === handoffId &&
+              registry.get(input.connectedAtom(move.hostId))
+                ? await settle(move.original)
+                : null;
             // Without an answer the next change of the list asks again.
             if (outcome === null) looked.delete(handoffId);
             if (outcome === "went-on")
@@ -319,5 +382,5 @@ export function createThreadMoveAtoms(input: {
     );
   };
 
-  return { movesAtom, moveAtom, wentOnAtom, settleOriginals };
+  return { movesAtom, moveAtom, uncertainAtom, wentOnAtom, settleOriginals };
 }

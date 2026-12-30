@@ -43,7 +43,11 @@ export function ThreadHandoffDialogHost() {
   const close = () => threadHandoffDialog.close(request);
   return (
     <DialogWindow key={request.id} onWindowClosed={close}>
-      <ThreadHandoffDialog threadRef={request.threadRef} onClose={close} />
+      <ThreadHandoffDialog
+        threadRef={request.threadRef}
+        initialTarget={request.target}
+        onClose={close}
+      />
     </DialogWindow>
   );
 }
@@ -52,9 +56,11 @@ const CLOUD = "cloud";
 
 function ThreadHandoffDialog({
   threadRef,
+  initialTarget,
   onClose,
 }: {
   readonly threadRef: ScopedThreadRef;
+  readonly initialTarget: typeof CLOUD | undefined;
   readonly onClose: () => void;
 }) {
   const gt = useGT();
@@ -71,9 +77,9 @@ function ThreadHandoffDialog({
   );
   const isAsking = canUseLinks && targets.data === null && targets.error === null;
   const start = useAtomCommand(threadHandoffEnvironment.start, { reportFailure: false });
-  const [picked, setPicked] = useState<EnvironmentId | typeof CLOUD | null>(null);
+  const [picked, setPicked] = useState<EnvironmentId | typeof CLOUD | null>(initialTarget ?? null);
   const options = targets.data?.options ?? [];
-  const cloud = useCloudMove(threadRef);
+  const cloud = useCloudMove(threadRef, onClose);
   const toCloud =
     cloud !== null && (picked === CLOUD || (picked === null && !isAsking && options.length === 0));
   const chosen = toCloud

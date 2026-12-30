@@ -8,7 +8,7 @@ import {
 } from "@t3tools/client-runtime/boat/local-work";
 import {
   cloudMoveModel,
-  isDelivered,
+  isMovingToCloud,
   selectMoveHost,
 } from "@t3tools/client-runtime/boat/thread-move";
 import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
@@ -55,12 +55,11 @@ import {
 } from "./CloudLocalWork";
 import {
   isStartingMoveAtom,
-  mayHaveMoved,
   offersCloud,
   remindWhenReady,
   startCloudMove,
   threadMoves,
-} from "./cloudMove";
+} from "./cloudMoveActions";
 import { useHostSetup } from "./CloudSetup";
 import { projectStatus } from "./localWork";
 import { cloudHostsAtom } from "./pickCloud";
@@ -99,15 +98,14 @@ function useThreadWork(thread: EnvironmentThreadShell | null, project: Environme
   const listed = projectLocalWork(status.data, null, cwd ?? "", refs.data, remote);
   const work = counted.data ?? listed;
   return {
-    branch,
     work,
     /** Null when only the starter or the script finds out. */
-    commits: counted.data || listed?.githubBranch ? (work?.commits ?? null) : null,
+    commits: counted.data?.commits ?? null,
   };
 }
 
 /** Cloud as a place that a started thread can move to. Null for a thread that cannot go there. */
-export function useCloudMove(threadRef: ScopedThreadRef) {
+export function useCloudMove(threadRef: ScopedThreadRef, close: () => void) {
   const gt = useGT();
   const m = useMessages();
   const thread = useThreadShell(threadRef);
@@ -116,8 +114,21 @@ export function useCloudMove(threadRef: ScopedThreadRef) {
   const { host, step } = useAtomValue(cloudHostsAtom, (hostsFor) =>
     selectMoveHost(thread ? hostsFor(thread) : [], environmentId),
   );
-  const setup = useHostSetup(host, step);
-  const { branch, commits, work } = useThreadWork(thread, project);
+  const navigate = useNavigate();
+  const remind = () => {
+    if (thread)
+      remindWhenReady(thread, () =>
+        navigate({
+          to: "/$environmentId/$threadId",
+          params: buildThreadRouteParams(threadRef),
+        }),
+      );
+  };
+  const setup = useHostSetup(host, step, () => {
+    remind();
+    close();
+  });
+  const { commits, work } = useThreadWork(thread, project);
   const agent = useAtomValue(environmentPresentations.providersByEnvironmentAtom, (providers) =>
     providers
       .get(environmentId)
@@ -125,7 +136,7 @@ export function useCloudMove(threadRef: ScopedThreadRef) {
   );
   const [takesChanges, setTakesChanges] = useState(true);
   const [picked, setPicked] = useState<ModelSelection | null>(null);
-  const [hasOtherMove] = useState(() => mayHaveMoved(threadRef));
+  const hasOtherMove = useAtomValue(threadMoves.uncertainAtom(scopedThreadKey(threadRef)));
   if (thread === null || project === null || !offersCloud(thread)) return null;
 
   const isOnGitHub = describeCloudProject(project).source === "github";
@@ -143,7 +154,6 @@ export function useCloudMove(threadRef: ScopedThreadRef) {
     const error = await startCloudMove({
       thread,
       starterId,
-      branch,
       includeUncommitted,
       modelSelection: selection,
     });
@@ -222,7 +232,7 @@ export function useCloudMove(threadRef: ScopedThreadRef) {
       </Section>
       <LeftBehind work={work} title={gt`Stays on your machine`}>
         <p>{gt`Attachments, tool outputs and subagent reports`}</p>
-        {work?.leftBehind.ignoredFiles ? null : <p>{gt`Ignored files and .env files`}</p>}
+        <p>{gt`Ignored files and .env files`}</p>
       </LeftBehind>
     </div>
   );
@@ -234,7 +244,7 @@ export function useCloudMove(threadRef: ScopedThreadRef) {
     /** Null while something is missing. */
     move: isOnGitHub && setup === null && isIdle && selection !== null ? move : null,
     onClose: () => {
-      if (step === "building") remindWhenReady(thread);
+      if (step === "building") remind();
     },
   };
 }
@@ -250,9 +260,9 @@ export function useCloudMoveBanner(threadRef: ScopedThreadRef): ComposerBannerSt
     (moves) => move !== null && moves.has(move.original.handoffId),
   );
   const isStarting = useAtomValue(isStartingMoveAtom(threadKey));
-  const isUnderWay = move !== null && !isDelivered(move);
+  const isUnderWay = isMovingToCloud(move);
   const progress = useSendProgress(
-    isUnderWay && move.send ? { hostId: move.hostId, send: move.send } : null,
+    isUnderWay && move?.send ? { hostId: move.hostId, send: move.send } : null,
   );
   if (isStarting && !isUnderWay) {
     return {

@@ -50,6 +50,7 @@ export const ThreadSendRecord = Schema.Struct({
       phase: Schema.Literal("discarded"),
       at: Schema.Number,
       mayHaveArrived: Schema.Boolean,
+      cancelledMove: Schema.optionalKey(Schema.Literal(true)),
     }),
   ]),
   /** Null once the VM has the thread, after its deletion, and a day after a discard. */

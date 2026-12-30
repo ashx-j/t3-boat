@@ -66,7 +66,11 @@ const notice = (title: string, actions?: ReactNode, children?: ReactNode, busy =
 });
 
 /** What the machine that starts VMs still lacks, with a way to solve it. Null once it is ready. */
-export function useHostSetup(host: CloudHost | null, step: ReturnType<typeof cloudSetupStep>) {
+export function useHostSetup(
+  host: CloudHost | null,
+  step: ReturnType<typeof cloudSetupStep>,
+  onOpenProviders?: () => void,
+) {
   const gt = useGT();
   const m = useMessages();
   const machine = useEnvironment(host?.environmentId ?? null);
@@ -155,6 +159,7 @@ export function useHostSetup(host: CloudHost | null, step: ReturnType<typeof clo
         <Button
           size="xs"
           variant="outline"
+          onClick={onOpenProviders}
           render={<Link to="/settings/providers" search={{ machine: environmentId }} />}
         >{gt`Open provider settings`}</Button>,
       );

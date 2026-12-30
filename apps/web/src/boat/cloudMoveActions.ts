@@ -2,14 +2,15 @@ import { describeCloudProject } from "@t3tools/client-runtime/boat/cloud-draft";
 import {
   cloudMoveRequest,
   createThreadMoveAtoms,
-  isDelivered,
+  canContinueElsewhere as canMove,
+  offersCloudMove,
+  isMovingToCloud,
   selectMoveHost,
   type ThreadMove,
 } from "@t3tools/client-runtime/boat/thread-move";
 import type { CloudThreadSend } from "@t3tools/client-runtime/boat/thread-sends";
 import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { thrownErrorMessage, translatableError } from "@t3tools/client-runtime/errors";
-import { threadCanStartHandoff } from "@t3tools/client-runtime/state/peerLinks";
 import {
   type AtomCommand,
   isAtomCommandInterrupted,
@@ -27,7 +28,6 @@ import * as Atom from "effect/reactivity/Atom";
 import { getMessages, msg } from "gt-react";
 
 import { stackedThreadToast, toastManager } from "../components/ui/toast";
-import { getLocalStorageItem, setLocalStorageItem } from "../hooks/useLocalStorage";
 import { randomUUID } from "../lib/utils";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { boatEnvironment } from "../state/boat";
@@ -37,16 +37,12 @@ import { environmentSession, sessionHasScope } from "../state/session";
 import { openThreadHandoffDialog, readCanMoveThreads } from "../state/threadHandoff";
 import { environmentThreadShells } from "../state/threads";
 import { waitForAtomValue } from "../state/waitForAtomValue";
-import { endVm, isUnlisted } from "./draftVms";
 import { sendProjectFiles } from "./localWork";
 import { cloudHostsAtom } from "./pickCloud";
 import { cloudOfHostAtom, isOnThreadVm, threadSends } from "./threadSends";
 
 const QUIET = { reportFailure: false, reportDefect: false };
-const UNCERTAIN_KEY = "t3code:cloud-moves-uncertain:v1";
-const UNCERTAIN_LIMIT = 100;
 const LIST_TIMEOUT_MS = 10_000;
-const ThreadKeys = Schema.Array(Schema.String);
 const isSendError = Schema.is(BoatThreadSendError);
 
 const run = <W, A, E>(command: AtomCommand<W, A, E>, input: W) =>
@@ -55,6 +51,9 @@ const run = <W, A, E>(command: AtomCommand<W, A, E>, input: W) =>
 export const threadMoves = createThreadMoveAtoms({
   catalogValueAtom: threadSends.catalogValueAtom,
   cloudAtom: cloudOfHostAtom,
+  connectedAtom: Atom.family((id: EnvironmentId) =>
+    Atom.make((get) => get(environmentPresentations.connectionPhaseAtom(id)) === "connected"),
+  ),
   deletedAtom: threadSends.deletedAtom,
   settleableAtom: Atom.family((ref: ScopedThreadRef) =>
     Atom.make((get) =>
@@ -72,56 +71,21 @@ export const threadMoves = createThreadMoveAtoms({
 const readMove = (thread: ScopedThreadRef) =>
   appAtomRegistry.get(threadMoves.moveAtom(scopedThreadKey(thread)));
 
-const isMovingToCloud = (thread: ScopedThreadRef) => {
-  const move = readMove(thread);
-  return move !== null && !isDelivered(move);
-};
-
-/** Whether Cloud is a place that this thread can move to, also before it is set up. */
-export function offersCloud(thread: EnvironmentThreadShell): boolean {
-  const { environmentId, projectId, lineage } = thread;
-  const project = readProject({ environmentId, projectId });
-  return (
-    project !== null &&
-    project.isScratch !== true &&
-    !isOnThreadVm(environmentId) &&
-    thread.archivedAt === null &&
-    lineage.sideChat !== true &&
-    lineage.relationshipToParent !== "subagent"
+export function offersCloud(thread: EnvironmentThreadShell) {
+  const { environmentId, projectId } = thread;
+  return offersCloudMove(
+    thread,
+    readProject({ environmentId, projectId }),
+    isOnThreadVm(environmentId),
   );
 }
 
-/** Whether the thread can move to a linked machine or to Cloud. */
 export const canContinueElsewhere = (thread: EnvironmentThreadShell) =>
-  threadCanStartHandoff(thread.handoff) &&
-  !isMovingToCloud(scopeThreadRef(thread.environmentId, thread.id)) &&
-  (readCanMoveThreads(thread.environmentId) || offersCloud(thread));
-
-function readUncertain(): ReadonlyArray<string> {
-  try {
-    return getLocalStorageItem(UNCERTAIN_KEY, ThreadKeys) ?? [];
-  } catch {
-    return [];
-  }
-}
-
-/** Whether a move that the user cancelled here may still have started its thread in Cloud. */
-export const mayHaveMoved = (thread: ScopedThreadRef) =>
-  readUncertain().includes(scopedThreadKey(thread));
-
-function setUncertain(thread: ScopedThreadRef, isUncertain: boolean) {
-  const key = scopedThreadKey(thread);
-  const others = readUncertain().filter((other) => other !== key);
-  try {
-    setLocalStorageItem(
-      UNCERTAIN_KEY,
-      isUncertain ? [...others.slice(1 - UNCERTAIN_LIMIT), key] : others,
-      ThreadKeys,
-    );
-  } catch {
-    // The toast has said it.
-  }
-}
+  canMove(
+    thread,
+    readMove(scopeThreadRef(thread.environmentId, thread.id)),
+    readCanMoveThreads(thread.environmentId) || offersCloud(thread),
+  );
 
 const startingAtom = Atom.make<ReadonlyArray<string>>([]).pipe(Atom.keepAlive);
 /** Whether this window reads the thread for a move that no other window can see yet. */
@@ -150,14 +114,14 @@ async function moveToCloud(input: {
   readonly starterId: EnvironmentId;
   readonly modelSelection: ModelSelection;
   readonly includeUncommitted: boolean;
-  readonly branch: string | null;
 }): Promise<Error | null> {
   const { thread, starterId } = input;
   const { environmentId, id: threadId, projectId } = thread;
   const original = scopeThreadRef(environmentId, threadId);
   const project = readProject({ environmentId, projectId });
-  if (project === null || isMovingToCloud(original)) {
-    return translatableError(msg("This thread is already on its way to Cloud."));
+  if (isMovingToCloud(readMove(original))) return null;
+  if (project === null) {
+    return translatableError(msg("This project is no longer on that machine."));
   }
   const conversation = await run(boatEnvironment.readConversation, {
     environmentId,
@@ -181,9 +145,17 @@ async function moveToCloud(input: {
   });
   if (result._tag === "Failure") {
     const error = squashAtomCommandFailure(result);
+    if (isSendError(error) && error.failure.reason === "other-send") {
+      const running = await waitForAtomValue({
+        registry: appAtomRegistry,
+        atom: threadMoves.moveAtom(scopedThreadKey(original)),
+        predicate: isMovingToCloud,
+        timeoutMs: LIST_TIMEOUT_MS,
+      });
+      return running ? null : translatableError(msg("This thread is already on its way to Cloud."));
+    }
     return error instanceof Error ? error : new Error(String(error));
   }
-  setUncertain(original, false);
   if (starterId === environmentId) return null;
   const isThisMove = (move: ThreadMove | null) => move?.original.handoffId === handoffId;
   await waitForAtomValue({
@@ -218,13 +190,7 @@ export async function cancelMove({ hostId, send }: CloudThreadSend): Promise<boo
   appAtomRegistry.set(cancellingAtom, others());
   const m = await getMessages();
   if (result._tag === "Success") {
-    if (!result.value.mayHaveArrived) {
-      const vm = { hostId, environmentId, threadId };
-      await isUnlisted(vm);
-      endVm(vm);
-      return true;
-    }
-    setUncertain(original, true);
+    if (!result.value.mayHaveArrived) return true;
     toastManager.add(
       stackedThreadToast({
         type: "warning",
@@ -253,26 +219,39 @@ export async function cancelMove({ hostId, send }: CloudThreadSend): Promise<boo
 /** Asks again what to take along, because the snapshot of this move is lost. */
 export async function moveAgain(entry: CloudThreadSend) {
   const { original } = entry.send;
-  if (original && (await cancelMove(entry))) openThreadHandoffDialog(original);
+  if (original && (await cancelMove(entry))) openThreadHandoffDialog(original, "cloud");
 }
 
 /** Settles the originals of delivered moves, unless they went on. */
 export const startSettlingOriginals = () =>
-  threadMoves.settleOriginals(appAtomRegistry, async (original) => {
-    const { environmentId } = original;
-    const result = await run(boatEnvironment.settleOriginal, { environmentId, input: original });
-    return result._tag === "Success" ? result.value : null;
-  });
+  threadMoves.settleOriginals(
+    appAtomRegistry,
+    async ({ hostId, environmentId, threadId }) => {
+      const result = await run(boatEnvironment.confirmMove, {
+        environmentId: hostId,
+        input: { environmentId, threadId },
+      });
+      return result._tag === "Success" && result.value;
+    },
+    async (original) => {
+      const { environmentId } = original;
+      const result = await run(boatEnvironment.settleOriginal, { environmentId, input: original });
+      return result._tag === "Success" ? result.value : null;
+    },
+  );
 
 let stopWaiting: (() => void) | null = null;
 
 /** Cloud can take minutes to set up, and the dialog need not stay open for that. */
-export function remindWhenReady(thread: EnvironmentThreadShell) {
+export function remindWhenReady(
+  thread: EnvironmentThreadShell,
+  returnToThread: () => Promise<void>,
+) {
   stopWaiting?.();
   const { environmentId, projectId } = thread;
   stopWaiting = appAtomRegistry.subscribe(cloudHostsAtom, (hostsFor) => {
     const { step } = selectMoveHost(hostsFor({ environmentId, projectId }), environmentId);
-    if (step !== "ready" && step !== "agent") return;
+    if (step !== "ready") return;
     stopWaiting?.();
     stopWaiting = null;
     void getMessages().then((m) => {
@@ -284,9 +263,10 @@ export function remindWhenReady(thread: EnvironmentThreadShell) {
           description: thread.title,
           actionProps: {
             children: m(msg("Move thread")),
-            onClick: () => {
+            onClick: async () => {
               toastManager.close(toastId);
-              openThreadHandoffDialog(scopeThreadRef(environmentId, thread.id));
+              await returnToThread();
+              openThreadHandoffDialog(scopeThreadRef(environmentId, thread.id), "cloud");
             },
           },
         }),

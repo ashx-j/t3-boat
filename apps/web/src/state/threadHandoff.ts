@@ -24,7 +24,7 @@ export function readCanMoveThreads(environmentId: EnvironmentId): boolean {
   return appAtomRegistry.get(canMoveThreadsAtom(environmentId));
 }
 
-export const threadHandoffDialog = createThreadDialog("thread-handoff:dialog-thread");
+export const threadHandoffDialog = createThreadDialog<"cloud">("thread-handoff:dialog-thread");
 export const openThreadHandoffDialog = threadHandoffDialog.open;
 
 /** Failed moves this client closed, hidden until the environment clears them. */

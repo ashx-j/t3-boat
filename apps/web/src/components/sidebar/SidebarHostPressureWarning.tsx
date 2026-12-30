@@ -1,5 +1,6 @@
 import { useAtomValue } from "@effect/atom-react";
-import { scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { canContinueElsewhere } from "@t3tools/client-runtime/boat/thread-move";
+import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { hostReportsMoveBlockers, threadCanMoveNow } from "@t3tools/client-runtime/state/peerLinks";
 import {
   canHideHostPressureUntilClear,
@@ -25,7 +26,7 @@ import { T, useGT, useMessages, plural, part } from "gt-react";
 import { CalendarClockIcon, CircleCheckIcon, ClockIcon, TriangleAlertIcon } from "lucide-react";
 import { memo, useId } from "react";
 
-import { offersCloud } from "../../boat/cloudMove";
+import { offersCloud, threadMoves } from "../../boat/cloudMoveActions";
 import { useLocalStorage } from "../../hooks/useLocalStorage";
 import { useNowMinute } from "../../hooks/useNowMinute";
 import { formatBytes } from "../../lib/formatBytes";
@@ -251,11 +252,12 @@ function HostPressureAgentRow(props: {
   const forceStop = useForceStopThread(props.environmentId);
   const reportsBlockers = hostReportsMoveBlockers(useServerConfigs().get(props.environmentId));
   const canUseLinks = useAtomValue(canMoveThreadsAtom(props.environmentId));
+  const move = useAtomValue(threadMoves.moveAtom(threadRef ? scopedThreadKey(threadRef) : ""));
   const canMove =
     reportsBlockers &&
     thread !== null &&
     threadCanMoveNow(thread) &&
-    (canUseLinks || offersCloud(thread));
+    canContinueElsewhere(thread, move, canUseLinks || offersCloud(thread));
   const name =
     thread?.title ??
     (threadId === null ? gt`${{ agent: props.agent.agent }} (shared)` : props.agent.agent);

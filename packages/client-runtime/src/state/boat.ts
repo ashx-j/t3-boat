@@ -152,6 +152,10 @@ export function createBoatEnvironmentAtoms<R, E>(
       label: "environment-data:boat:settle-original",
       execute: settleOriginal,
     }),
+    confirmMove: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:boat:confirm-move",
+      tag: BOAT_WS_METHODS.confirmMove,
+    }),
     discardMove: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:boat:discard-move",
       tag: BOAT_WS_METHODS.discardMove,

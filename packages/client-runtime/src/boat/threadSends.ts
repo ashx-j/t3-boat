@@ -692,6 +692,15 @@ export const threadSendFailureTitle = (
       ? resolve(msg("Thread not moved"))
       : resolve(msg("Message not sent"));
 
+export function canRetryFromGitHub({ original, transfer, state }: BoatThreadSend) {
+  if (original || !transfer?.canUseGitHub || state.phase !== "failed") return false;
+  const { failure } = state;
+  return (
+    (transfer.from !== undefined && transfer.phase !== "arrived") ||
+    (failure.reason === "refused" && failure.transferProblem !== undefined)
+  );
+}
+
 /** Whether only a new move can help, because the files of this one are not on its VM. */
 export const lostSnapshot = (failure: BoatThreadSendFailure) =>
   failure.reason === "refused" && failure.transferProblem === "snapshot-lost";

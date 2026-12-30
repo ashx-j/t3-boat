@@ -880,7 +880,9 @@ Decided:
 - The original stays usable until the cloud thread has everything. Only an idle thread moves.
 - A starter with `boatThreadMoves` accepts a `conversation` in place of `launch` in `boat.sendThread`.
   It saves the snapshot before answering. For local work the starter looks up the original thread's
-  checkout, including a detached one. On another machine the transfer runs in the thread's folder.
+  checkout, including a detached one. On another machine the transfer packs the thread's folder as
+  it is when packing starts, even if its branch changed while the dialog was open. A starter accepts
+  only 1 pending or failed move per original. Other windows show that move.
 - `boat.discardMove` leaves the original alone. If delivery lost its reply, the starter asks the VM for
   the continuation id. A confirmed move returns the error `sent` and keeps its link. After launch,
   any other result says `mayHaveArrived` because the VM may still be starting the continuation.
@@ -905,11 +907,14 @@ Decided:
   subagent reports stayed behind. The continuation tells the agent that it is now on a cloud VM.
 - The dialog that moves a thread to another machine offers Cloud for every thread of a GitHub project,
   also with no linked machine and without permission to use them. A missing key, template or agent is
-  set up in the dialog. An official server does not count unpushed commits, so the dialog names them
-  without a number.
-- After delivery the app looks at the original's last position again, right before settling it, also
-  after a reload. The position is the number of the newest turn that was not rewound. If the original
-  went on since the snapshot, both threads stay open and the app says so.
+  set up before the move. After provider setup the reminder opens the same thread with Cloud selected.
+  The dialog always says that ignored files and .env files stay behind. It names unpushed commits
+  without a count on an official server.
+- Before settling, the app asks the starter to confirm delivery and check with Boat that the VM
+  still exists. A cached link cannot confirm either. The app then checks the original's last position
+  and when it was last reopened, also after a reload. A manual settlement finishes the move even
+  if the user reopens the original. The position is the number of the newest turn that was not
+  rewound. If the original went on since the snapshot, both threads stay open and the app says so.
 - Otherwise the app settles the original. `thread.settle` refuses to settle a thread if a turn is
   running or a message from the user is in the queue. It can cancel messages that T3 queued by itself.
   Every window uses the same command id for a move, so a second window cannot settle an original that
@@ -918,8 +923,11 @@ Decided:
   the next one that connects does it.
 - A new message brings the original back by itself.
 - The app links the 2 threads on every device connected to the starter.
-- A cancelled move deletes its VM when the thread surely did not arrive. With `mayHaveArrived` the VM stays,
-  and the dialog warns before a second move. The warning exists only on the device that cancelled.
+- On cancellation the starter deletes the VM when the thread surely did not arrive, even if the
+  window closes. With `mayHaveArrived` it keeps the VM and warns every connected device before
+  another move. It lists these cancellations separately so an older app cannot treat them as deliveries.
+- Text typed in the pending cloud thread returns to the original below any text already there.
+  If that composer is occupied and the pending message has attachments, it gets a separate draft.
 
 Proposed:
 

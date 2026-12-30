@@ -11,11 +11,11 @@ import { stackedThreadToast, toastManager } from "../components/ui/toast";
 import type { useThreadActions } from "../hooks/useThreadActions";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { readThreadShell } from "../state/entities";
-import { cancelMove, isCancellingAtom } from "./cloudMove";
+import { cancelMove, isCancellingAtom } from "./cloudMoveActions";
 import { isTakingBackAtom, takeBack } from "./takeBack";
 import { isOnThreadVm, isThreadGone, readUnsentSend } from "./threadSends";
 
-export { canContinueElsewhere, offersCloud } from "./cloudMove";
+export { canContinueElsewhere, offersCloud } from "./cloudMoveActions";
 export { deletesVm } from "./deleteCloudThread";
 
 type CloudMenuId = "take-back" | "mark-unread" | "delete";

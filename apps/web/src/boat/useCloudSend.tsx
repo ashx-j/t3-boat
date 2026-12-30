@@ -3,6 +3,7 @@ import { nextVmId } from "@t3tools/client-runtime/boat/cloud-draft";
 import { sentLocalWorkText } from "@t3tools/client-runtime/boat/local-work";
 import {
   type CloudThreadSend,
+  canRetryFromGitHub,
   lostSnapshot,
   needsAgentSignIn,
   needsCloudSettings,
@@ -36,7 +37,7 @@ import { stackedThreadToast, toastManager } from "../components/ui/toast";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { boatEnvironment } from "../state/boat";
 import { useEnvironmentLabel } from "../state/environments";
-import { cancelMove, isCancellingAtom, moveAgain } from "./cloudMove";
+import { cancelMove, isCancellingAtom, moveAgain } from "./cloudMoveActions";
 import { sendProjectFiles } from "./localWork";
 import { serverEnvironment } from "../state/server";
 import { sentThreads } from "../state/threads";
@@ -66,9 +67,7 @@ export function useSendProgress(entry: CloudThreadSend | null) {
   const isMove = send.original !== undefined;
   const isEnding = isTakingBack || isCancelling;
   const transferring = transfer?.from !== undefined && transfer.phase !== "arrived";
-  const canUseGitHub =
-    transfer?.canUseGitHub &&
-    (transferring || (failure?.reason === "refused" && failure.transferProblem !== undefined));
+  const canUseGitHub = canRetryFromGitHub(send);
 
   const showError = (title: string, result: AtomCommandResult<unknown, unknown>) => {
     if (result._tag === "Success" || isAtomCommandInterrupted(result)) return;

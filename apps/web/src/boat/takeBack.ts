@@ -9,6 +9,7 @@ import {
   needsAgentSignIn,
   needsNewVm,
 } from "@t3tools/client-runtime/boat/thread-sends";
+import { cancelledMoveDraft } from "@t3tools/client-runtime/boat/thread-move";
 import { parseScopedThreadKey, scopedProjectKey } from "@t3tools/client-runtime/environment";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import {
@@ -31,7 +32,12 @@ import { getMessages, msg } from "gt-react";
 import { rewindToMessage } from "../components/chat/chatViewSend";
 import { serializeComposerImages } from "../components/chat/composerImagePersistence";
 import { stackedThreadToast, toastManager } from "../components/ui/toast";
-import { composerDraftHasUserContent, DraftId, useComposerDraftStore } from "../composerDraftStore";
+import {
+  composerDraftHasNonPromptContent,
+  composerDraftHasUserContent,
+  DraftId,
+  useComposerDraftStore,
+} from "../composerDraftStore";
 import { getLocalStorageItem, setLocalStorageItem } from "../hooks/useLocalStorage";
 import { getClientSettings } from "../hooks/useSettings";
 import { newDraftId, newThreadId } from "../lib/utils";
@@ -361,9 +367,22 @@ async function leaveTakenBackThread(
   const threadRef = { environmentId, threadId };
   const isOpen = isThreadRoutePathname(router.state.location.pathname, threadRef);
   const store = useComposerDraftStore.getState();
-  if (original) {
-    if (composerDraftHasUserContent(store.getComposerDraft(threadRef)))
-      store.moveComposerContent(threadRef, original);
+  const pending = store.getComposerDraft(threadRef);
+  const existing = original && store.getComposerDraft(original);
+  const draft = cancelledMoveDraft(
+    existing && composerDraftHasUserContent(existing) ? existing.prompt : null,
+    pending?.prompt ?? "",
+    composerDraftHasNonPromptContent(pending),
+  );
+  if (original && draft.action !== "separate") {
+    if (composerDraftHasUserContent(pending)) {
+      if (draft.action === "append") {
+        store.setPrompt(original, draft.prompt);
+        store.clearComposerContent(threadRef);
+      } else {
+        store.moveComposerContent(threadRef, original);
+      }
+    }
     if (!isOpen) return;
     const params = buildThreadRouteParams(original);
     await leaveThread(threadRef, () =>
@@ -371,7 +390,7 @@ async function leaveTakenBackThread(
     );
     return;
   }
-  if (!isOpen && !composerDraftHasUserContent(store.getComposerDraft(threadRef))) return;
+  if (!isOpen && !composerDraftHasUserContent(pending)) return;
   const draftId = newDraftId();
   createDraft({ environmentId: projectEnvironmentId ?? hostId, projectId }, draftId, {
     threadId: newThreadId(),

@@ -19,6 +19,8 @@ export const BoatCloudState = Schema.Struct({
    */
   sends: Schema.Array(BoatThreadSend),
   sources: Schema.optionalKey(Schema.Array(BoatThreadSource)),
+  /** Separate so older clients never mistake a cancelled move for a delivery. */
+  cancelledMoves: Schema.optionalKey(Schema.Array(BoatOriginal)),
   /** Delivered moves, including those older than the list of sends. */
   moves: Schema.optionalKey(
     Schema.Array(

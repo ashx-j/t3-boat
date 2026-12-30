@@ -10,6 +10,7 @@ import {
   type OrchestrationV2Run,
 } from "@t3tools/contracts/orchestrationV2";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as SubscriptionRef from "effect/SubscriptionRef";
@@ -21,9 +22,9 @@ import * as EnvironmentSupervisor from "../connection/supervisor.ts";
 import { scopedThreadKey } from "../environment/scoped.ts";
 import type { EnvironmentCatalogState } from "../state/connections.ts";
 import {
+  cancelledMoveDraft,
   cloudMoveModel,
   createThreadMoveAtoms,
-  isDelivered,
   settleOriginal,
 } from "./threadMove.ts";
 
@@ -32,6 +33,7 @@ const original: BoatOriginal = {
   environmentId: EnvironmentId.make("laptop"),
   threadId: ThreadId.make("original"),
   handoffId: "move-1",
+  unsettledAt: null,
   lastPosition: 2,
 };
 const originalKey = scopedThreadKey(original);
@@ -43,7 +45,11 @@ const run = (ordinal: number, status: OrchestrationV2Run["status"] = "completed"
 });
 
 /** What the original's machine does with the last look and the settlement. */
-const settling = (runs: ReadonlyArray<ReturnType<typeof run>>, refusal?: string) =>
+const settling = (
+  runs: ReadonlyArray<ReturnType<typeof run>>,
+  refusal?: string,
+  reopened = false,
+) =>
   Effect.gen(function* () {
     const commands: OrchestrationV2Command[] = [];
     const supervisor = {
@@ -56,7 +62,11 @@ const settling = (runs: ReadonlyArray<ReturnType<typeof run>>, refusal?: string)
       session: yield* SubscriptionRef.make(
         Option.some({
           client: {
-            [ORCHESTRATION_V2_WS_METHODS.getThreadProjection]: () => Effect.succeed({ runs }),
+            [ORCHESTRATION_V2_WS_METHODS.getThreadProjection]: () =>
+              Effect.succeed({
+                runs,
+                thread: { unsettledAt: reopened ? DateTime.makeUnsafe(1) : null },
+              }),
             [ORCHESTRATION_V2_WS_METHODS.dispatchCommand]: (command: OrchestrationV2Command) => {
               commands.push(command);
               return refusal
@@ -108,12 +118,28 @@ describe("the last look at the original", () => {
     }),
   );
 
+  it.effect("does not settle a manually reopened original even after a reload", () =>
+    Effect.gen(function* () {
+      const result = yield* settling([run(1), run(2)], undefined, true);
+      expect(result.commands).toEqual([]);
+    }),
+  );
+
   it.effect("treats a turn that starts right after the look like one before it", () =>
     Effect.gen(function* () {
       const { outcome } = yield* settling([run(1), run(2)], "The thread received another run.");
       expect(outcome).toBe("went-on");
     }),
   );
+});
+
+it("returns both messages to the original or keeps attachments in a separate draft", () => {
+  expect(cancelledMoveDraft("local", "cloud", false)).toEqual({
+    action: "append",
+    prompt: "local\n\ncloud",
+  });
+  expect(cancelledMoveDraft("local", "cloud", true)).toEqual({ action: "separate" });
+  expect(cancelledMoveDraft(null, "cloud", true)).toEqual({ action: "restore" });
 });
 
 describe("moves on the starter", () => {
@@ -145,6 +171,7 @@ describe("moves on the starter", () => {
   function setup(first: BoatCloudState) {
     const registry = AtomRegistry.make();
     const cloudAtom = Atom.make(first).pipe(Atom.keepAlive);
+    const connected = Atom.make(true).pipe(Atom.keepAlive);
     const threadAtom = Atom.make({
       settledOverride: null as "settled" | "active" | null,
       archivedAt: null,
@@ -162,11 +189,59 @@ describe("moves on the starter", () => {
         entries: new Map([[hostId, { target, profile: Option.none(), enabled: true }]]),
       }),
       cloudAtom: () => cloudAtom,
+      connectedAtom: () => connected,
       deletedAtom: Atom.make([]),
       settleableAtom: () => threadAtom as never,
     });
-    return { registry, cloudAtom, threadAtom, moves };
+    return { registry, cloudAtom, threadAtom, connected, moves };
   }
+
+  it("requires a fresh confirmation after reconnect and never settles a cancelled move", async () => {
+    const { registry, cloudAtom, connected, moves } = setup(
+      cloudOf({ moves: [{ ...inCloud, original }] }),
+    );
+    registry.set(connected, false);
+    const confirmations: string[] = [];
+    const settled: string[] = [];
+    const stop = moves.settleOriginals(
+      registry,
+      async ({ threadId }) => {
+        confirmations.push(threadId);
+        return false;
+      },
+      async ({ handoffId }) => {
+        settled.push(handoffId);
+        return "settled";
+      },
+    );
+    expect(confirmations).toEqual([]);
+    registry.set(connected, true);
+    await Promise.resolve();
+    expect(confirmations).toEqual([inCloud.threadId]);
+    registry.set(cloudAtom, cloudOf({ cancelledMoves: [original] }));
+    expect(registry.get(moves.uncertainAtom(originalKey))).toBe(true);
+    expect(registry.get(moves.moveAtom(originalKey))).toBeNull();
+    expect(settled).toEqual([]);
+    stop();
+  });
+
+  it("finishes a move that arrived while the original was settled", () => {
+    const { registry, cloudAtom, threadAtom, moves } = setup(cloudOf({}));
+    const checked: string[] = [];
+    const stop = moves.settleOriginals(
+      registry,
+      async ({ threadId }) => {
+        checked.push(threadId);
+        return true;
+      },
+      async () => "settled",
+    );
+    registry.update(threadAtom, (thread) => ({ ...thread, settledOverride: "settled" as const }));
+    registry.set(cloudAtom, cloudOf({ moves: [{ ...inCloud, original }] }));
+    registry.update(threadAtom, (thread) => ({ ...thread, settledOverride: "active" as const }));
+    expect(checked).toEqual([]);
+    stop();
+  });
 
   it("looks at the original only once the starter says that Cloud has the thread", async () => {
     const { registry, cloudAtom, threadAtom, moves } = setup(
@@ -174,18 +249,24 @@ describe("moves on the starter", () => {
     );
     const looks: string[] = [];
     let answer: "settled" | "went-on" | null = null;
-    const stop = moves.settleOriginals(registry, async ({ handoffId }) => {
-      looks.push(handoffId);
-      return answer;
-    });
+    const stop = moves.settleOriginals(
+      registry,
+      async () => true,
+      async ({ handoffId }) => {
+        looks.push(handoffId);
+        return answer;
+      },
+    );
     expect(looks).toEqual([]);
 
     registry.set(cloudAtom, cloudOf({ sends: [sent], moves: [{ ...inCloud, original }] }));
+    await Promise.resolve();
     expect(looks).toEqual(["move-1"]);
     await Promise.resolve();
     // Without an answer it looks again as soon as anything changes.
     answer = "settled";
     registry.update(threadAtom, (thread) => ({ ...thread }));
+    await Promise.resolve();
     expect(looks).toHaveLength(2);
     await Promise.resolve();
 
@@ -201,6 +282,7 @@ describe("moves on the starter", () => {
       archivedAt: null,
       latestRun: { runId: RunId.make("run-3") },
     }));
+    await Promise.resolve();
     expect(looks).toHaveLength(3);
     await Promise.resolve();
     expect([...registry.get(moves.wentOnAtom)]).toEqual(["move-1"]);
@@ -210,7 +292,7 @@ describe("moves on the starter", () => {
   it("follows a second move of the same thread and keeps the link of an old one", () => {
     const { registry, cloudAtom, moves } = setup(cloudOf({ moves: [{ ...inCloud, original }] }));
     const move = () => registry.get(moves.moveAtom(originalKey))!;
-    expect(isDelivered(move())).toBe(true);
+    expect(move().delivered).toBe(true);
     const again = moveSend(
       { phase: "failed", failure: { reason: "vm-failed" } },
       { ...original, handoffId: "move-2" },
@@ -223,7 +305,7 @@ describe("moves on the starter", () => {
       }),
     );
     expect(move().original.handoffId).toBe("move-2");
-    expect(isDelivered(move())).toBe(false);
+    expect(move().delivered).toBe(false);
   });
 });
 

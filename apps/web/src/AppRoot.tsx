@@ -4,7 +4,7 @@ import { startDesktopUpdateLaunchNotice } from "./components/sidebar/updateEvery
 import { useGT, useMessages } from "gt-react";
 import { useEffect, useState } from "react";
 
-import { startSettlingOriginals } from "./boat/cloudMove";
+import { startSettlingOriginals } from "./boat/cloudMoveActions";
 import { startThreadVmConnections } from "./boat/connectThreadVms";
 import { startForgettingDeletedThreads } from "./boat/deleteCloudThread";
 import { startRecoveringTransfers } from "./boat/localWork";

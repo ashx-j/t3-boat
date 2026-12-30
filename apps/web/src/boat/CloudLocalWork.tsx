@@ -113,7 +113,7 @@ export function ChangedFiles({ work }: { readonly work: ProjectWork }) {
   const m = useMessages();
   const { changedFiles, untrackedFiles, untrackedPaths } = work;
   const shown = (work.changedPaths ?? untrackedPaths).slice(0, MAX_NAMES);
-  const more = (work.changedPaths ? changedFiles : untrackedFiles) - shown.length;
+  const more = uncommittedFiles(work) - shown.length;
   const changed = m(
     msg`${plural(
       { count: changedFiles },
@@ -184,7 +184,7 @@ function LeftFiles({
   return (
     <div>
       <p>{title}</p>
-      <p className="line-clamp-2 wrap-anywhere text-muted-foreground text-xs">
+      <p className="wrap-anywhere text-muted-foreground text-xs">
         <bdi dir="ltr">{shown.join(", ")}</bdi>
         {more > 0 ? ` ${m(msg`and ${{ count: more }} more`)}` : null}
       </p>
