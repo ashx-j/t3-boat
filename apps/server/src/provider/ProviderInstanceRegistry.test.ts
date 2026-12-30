@@ -1235,9 +1235,13 @@ describe("ProviderInstanceRegistry secret environment", () => {
         (provider) => provider.instanceId === instanceId,
       );
       yield* mutator.reconcile({ [instanceId]: { ...entry } });
+      expect((yield* registry.listUnavailable)[0]).toBe(pending);
+      const presentation = { displayName: "Work", accentColor: "#008080" };
+      yield* mutator.reconcile({ [instanceId]: { ...entry, ...presentation } });
       const waiting = yield* registry.listUnavailable;
-      expect(waiting[0]).toBe(pending);
-      expect(waiting).toMatchObject([{ instanceId, unavailableReason: "Reading secrets…" }]);
+      expect(waiting).toMatchObject([
+        { instanceId, ...presentation, unavailableReason: "Reading secrets…" },
+      ]);
       const removeOther = yield* addDriver({
         ...fixture.driver,
         driverKind: ProviderDriverKind.make("other"),
@@ -1248,12 +1252,48 @@ describe("ProviderInstanceRegistry secret environment", () => {
       const changes = yield* registry.subscribeChanges;
       yield* Deferred.succeed(fixture.gate, undefined);
       yield* PubSub.take(changes);
-      expect(yield* registry.getInstance(instanceId)).toBeDefined();
+      expect(yield* registry.getInstance(instanceId)).toMatchObject(presentation);
       expect(yield* registry.getInstance(removedId)).toBeUndefined();
       expect(fixture.invalidated).toEqual([]);
       fixture.vault.set(secret.reference, "second");
       yield* mutator.reloadSecrets(instanceId);
       expect(fixture.created.at(-1)?.[0]?.value).toBe("second");
+      yield* remove;
+    }).pipe(Effect.provide(fixture.resolver));
+  });
+
+  it.effect("unlocking a vault does not retry a failed instance on the same driver", () => {
+    const fixture = setup({ [secret.reference]: "first" });
+    const failedId = ProviderInstanceId.make("failed");
+    return Effect.gen(function* () {
+      const { registry, addDriver } = yield* makeProviderInstanceRegistry<never>({
+        drivers: [],
+        configMap: { ...fixture.configMap, [failedId]: { driver: driverKind } },
+      });
+      let failCreate = true;
+      const remove = yield* addDriver({
+        ...fixture.driver,
+        create: (input) =>
+          input.instanceId === failedId && failCreate
+            ? Effect.fail(
+                new ProviderDriverError({
+                  driver: driverKind,
+                  instanceId: failedId,
+                  detail: "creation failed",
+                }),
+              )
+            : fixture.driver.create(input),
+      });
+      yield* Deferred.await(fixture.reading);
+      const changes = yield* registry.subscribeChanges;
+      failCreate = false;
+      yield* Deferred.succeed(fixture.gate, undefined);
+      yield* PubSub.take(changes);
+
+      expect(yield* registry.getInstance(instanceId)).toBeDefined();
+      expect(yield* registry.listUnavailable).toMatchObject([
+        { instanceId: failedId, unavailableReason: expect.stringContaining("creation failed") },
+      ]);
       yield* remove;
     }).pipe(Effect.provide(fixture.resolver));
   });

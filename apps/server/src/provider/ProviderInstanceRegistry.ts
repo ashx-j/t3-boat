@@ -531,7 +531,7 @@ interface ReconcileOptions {
   readonly rebuild?: ReadonlySet<ProviderInstanceId>;
   readonly deferSecrets?: boolean;
   readonly carried?: ReadonlyMap<ProviderInstanceId, InstanceSecrets>;
-  readonly onlyKinds?: ReadonlySet<ProviderDriverKind>;
+  readonly retryUnavailable?: (id: ProviderInstanceId, kind: ProviderDriverKind) => boolean;
 }
 
 const makeReconcile = <R>(input: {
@@ -545,7 +545,12 @@ const makeReconcile = <R>(input: {
 ) => Effect.Effect<ReadonlyArray<SecretReference>, never, R | SecretResolver.SecretResolver>) => {
   const { state, driversById, blockedReason, parentScope, driverScopes } = input;
   const draining = new Set<LiveEntry>();
-  return ({ rebuild = new Set(), deferSecrets = false, carried = new Map(), onlyKinds } = {}) =>
+  return ({
+    rebuild = new Set(),
+    deferSecrets = false,
+    carried = new Map(),
+    retryUnavailable,
+  } = {}) =>
     Effect.gen(function* () {
       const { configMap: saved, projectEnabledDefaults } = yield* Ref.get(state.config);
       const configMap = ProviderDriverRegistration.withAddedDriverDefaults(
@@ -606,12 +611,13 @@ const makeReconcile = <R>(input: {
       }
 
       const parkedSnapshot = (instanceId: ProviderInstanceId, entry: ProviderInstanceConfig) => {
-        // An unrelated driver may still be waiting for its vault outside the registry lock.
-        if (onlyKinds && !onlyKinds.has(entry.driver)) return previousUnavailable.get(instanceId);
+        if (retryUnavailable && !retryUnavailable(instanceId, entry.driver)) {
+          return previousUnavailable.get(instanceId);
+        }
         const parked = previousParked.get(instanceId);
-        return !rebuild.has(instanceId) && parked !== undefined && entryEqual(parked.entry, entry)
-          ? previousUnavailable.get(instanceId)
-          : undefined;
+        if (!parked || rebuild.has(instanceId)) return undefined;
+        const unchanged = parked.status === "reading" ? runtimeEqual : entryEqual;
+        return unchanged(parked.entry, entry) ? previousUnavailable.get(instanceId) : undefined;
       };
 
       // Read every secret the builds below need in one go, so a vault unlocks once.
@@ -666,9 +672,18 @@ const makeReconcile = <R>(input: {
         }
         const parked = parkedSnapshot(instanceId, entry);
         if (parked !== undefined) {
-          builtUnavailable.set(instanceId, parked);
           const secrets = previousParked.get(instanceId);
-          if (secrets) builtParked.set(instanceId, secrets);
+          if (secrets && !entryEqual(secrets.entry, entry)) {
+            builtParked.set(instanceId, { ...secrets, entry });
+            builtUnavailable.set(instanceId, {
+              ...parked,
+              displayName: entry.displayName ?? entry.driver,
+              accentColor: entry.accentColor,
+            });
+          } else {
+            if (secrets) builtParked.set(instanceId, secrets);
+            builtUnavailable.set(instanceId, parked);
+          }
           continue;
         }
 
@@ -904,7 +919,10 @@ export const makeProviderInstanceRegistry = Effect.fn(
     scope: Scope.Scope,
     onlyKinds: ReadonlySet<ProviderDriverKind>,
   ) {
-    const references = yield* reconcileWithR({ onlyKinds, deferSecrets: true });
+    const references = yield* reconcileWithR({
+      retryUnavailable: (_, kind) => onlyKinds.has(kind),
+      deferSecrets: true,
+    });
     if (references.length === 0) return;
 
     // The vault may outlast a settings save, so resume only the instances still waiting on it.
@@ -916,7 +934,9 @@ export const makeProviderInstanceRegistry = Effect.fn(
           for (const [id, parked] of yield* Ref.get(parkedSecrets)) {
             if (parked.status === "reading" && onlyKinds.has(parked.entry.driver)) rebuild.add(id);
           }
-          if (rebuild.size > 0) yield* reconcileWithR({ onlyKinds, rebuild });
+          if (rebuild.size > 0) {
+            yield* reconcileWithR({ rebuild, retryUnavailable: (id) => rebuild.has(id) });
+          }
         }),
       );
     }).pipe(Effect.forkIn(scope));
@@ -945,9 +965,10 @@ export const makeProviderInstanceRegistry = Effect.fn(
             entry.driver === kind ? [ProviderInstanceId.make(id)] : [],
           ),
         );
-        yield* reconcileWithR({ onlyKinds, rebuild }).pipe(
-          Effect.ensuring(Scope.close(scope, Exit.void)),
-        );
+        yield* reconcileWithR({
+          retryUnavailable: (_, driverKind) => driverKind === kind,
+          rebuild,
+        }).pipe(Effect.ensuring(Scope.close(scope, Exit.void)));
       }).pipe(Effect.provideContext(driverContext));
       driversById.set(kind, driver);
       driverScopes.set(kind, scope);
