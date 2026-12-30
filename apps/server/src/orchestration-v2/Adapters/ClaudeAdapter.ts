@@ -6102,11 +6102,16 @@ function trackClaudeReplyProgress(progress: ClaudeReplyProgress, message: SDKMes
   } else if (message.type === "system" && message.subtype === "task_notification") {
     if (wakesClaude(message)) progress.notice = "waiting";
   } else if (message.type === "result") {
-    progress.inTurn = false;
-    // Tasks that report together get an empty result first, then one wake for all of them.
-    if (progress.notice === "inTurn") {
+    // An idle task can report without init. A notice received during another turn still needs its own wake.
+    if (
+      progress.notice === "inTurn" ||
+      (!progress.inTurn &&
+        progress.notice === "waiting" &&
+        isClaudeTaskNotificationOriginResult(message))
+    ) {
       progress.notice = isClaudeEmptyTaskNotificationSuccess(message) ? "emptyResult" : undefined;
     }
+    progress.inTurn = false;
   } else if (
     message.type === "user" &&
     message.parent_tool_use_id == null &&

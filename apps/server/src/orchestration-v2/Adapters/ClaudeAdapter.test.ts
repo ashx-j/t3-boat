@@ -10957,7 +10957,7 @@ describe("ClaudeAdapter background tasks, wakes, ScheduleWakeup, Monitor, Stop &
             const second = { taskId: "second-together", toolUseId: "toolu_second_together" };
             const endOnEmptyNotice = Effect.fnUntraced(function* (run: number) {
               yield* h.claude.emitAll([
-                F.init(),
+                ...(run === 4 && isCommand ? [] : [F.init()]),
                 F.result({
                   result: "",
                   numTurns: 0,
