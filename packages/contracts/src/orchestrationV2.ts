@@ -1891,6 +1891,9 @@ export const OrchestrationV2UserInputQuestion = Schema.Struct({
       maxSelections: Schema.optional(NonNegativeInt),
       maxTextLength: Schema.optional(NonNegativeInt),
       numeric: Schema.optional(Schema.Literals(["integer", "number"])),
+      // One card can combine two independently required fields.
+      requiresSelection: Schema.optional(Schema.Boolean),
+      requiresText: Schema.optional(Schema.Boolean),
     }),
   ),
   allowCustomAnswer: Schema.optional(Schema.Boolean),

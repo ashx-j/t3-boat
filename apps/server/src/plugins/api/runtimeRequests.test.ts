@@ -380,7 +380,7 @@ it.layer(NodeCrypto.layer)("runtime request hooks", (it) => {
     }),
   );
 
-  it.effect("leaves invalid numeric fields and oversized selections to the next plugin", () =>
+  it.effect("leaves invalid numbers and incomplete multi-select answers to the next plugin", () =>
     Effect.gen(function* () {
       const question = makeTurnItem(threadId, item.id, now, {
         type: "user_input_request",
@@ -408,23 +408,42 @@ it.layer(NodeCrypto.layer)("runtime request hooks", (it) => {
             options: ["Web", "Server"].map((label) => ({ label, description: label })),
             multiSelect: true,
             required: true,
-            allowCustomAnswer: false,
-            answerLimits: { maxSelections: 1 },
+            allowCustomAnswer: true,
+            answerLimits: { maxSelections: 1, requiresSelection: true },
+          },
+          {
+            id: "extra",
+            header: "Extra",
+            question: "What else?",
+            options: [{ label: "Default", description: "Default" }],
+            multiSelect: true,
+            allowCustomAnswer: true,
+            answerLimits: { requiresText: true },
           },
         ],
       });
       const { events, responded, hook, asked } = yield* harness({
         initial: [turnItemUpdatedEvent("event:question", question)],
       });
-      const answers = { count: "3", ratio: "0.5", targets: ["Web"] };
+      const answers = { count: "3", ratio: "0.5", targets: ["Web"], extra: "Notes" };
       hook("a-invalid", async () => ({ answers: { ...answers, count: "abc" } }));
       hook("b-rounded", async () => ({ answers: { ...answers, count: "9007199254740993" } }));
       hook("c-infinite", async () => ({ answers: { ...answers, ratio: "Infinity" } }));
       hook("d-many", async () => ({ answers: { ...answers, targets: ["Web", "Server"] } }));
-      hook("e-valid", async () => ({ answers }));
+      hook("e-no-selection", async () => ({ answers: { ...answers, targets: "Other" } }));
+      hook("f-no-text", async () => ({ answers: { ...answers, extra: ["Default"] } }));
+      hook("g-valid", async () => ({ answers }));
       yield* Queue.offer(events, { ...pending, payload: { ...request, kind: "user_input" } });
       assert.deepInclude(yield* Queue.take(responded), { ...response, answers });
-      assert.deepStrictEqual(asked, ["a-invalid", "b-rounded", "c-infinite", "d-many", "e-valid"]);
+      assert.deepStrictEqual(asked, [
+        "a-invalid",
+        "b-rounded",
+        "c-infinite",
+        "d-many",
+        "e-no-selection",
+        "f-no-text",
+        "g-valid",
+      ]);
     }),
   );
 

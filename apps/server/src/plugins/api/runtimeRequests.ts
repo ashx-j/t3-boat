@@ -128,6 +128,7 @@ const questionResponse = (
     }
     const limits = question.answerLimits;
     if (typeof answer === "string" && !options.has(answer)) {
+      if (limits?.requiresSelection) return undefined;
       if (limits?.maxTextLength !== undefined && answer.length > limits.maxTextLength)
         return undefined;
       if (
@@ -140,6 +141,7 @@ const questionResponse = (
       entries.push([question.id, answer]);
       continue;
     }
+    if (limits?.requiresText) return undefined;
     if (!question.multiSelect && typeof answer !== "string") return undefined;
     const selected = new Set<string>();
     for (const label of labels) {
