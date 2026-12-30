@@ -1037,6 +1037,36 @@ describe("CodexAdapter model, approvals, MCP & steering", () => {
       }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
   );
 
+  it.effect(
+    "clears plugin skills after an interrupted activation when the plugin is disabled",
+    () =>
+      Effect.gen(function* () {
+        const sent = yield* Deferred.make<void>();
+        const { thread, controller } = yield* openCodexHarness({
+          client: {
+            onRequest: (method, _params, _ctrl, fallback) =>
+              method === "skills/extraRoots/set" && !Deferred.isDoneUnsafe(sent)
+                ? Deferred.succeed(sent, undefined).pipe(Effect.andThen(Effect.never))
+                : fallback(),
+          },
+        });
+        const folder = { plugin: "/plugins/notes", skills: "/plugins/notes/skills" };
+        const starting = yield* thread
+          .startTurn("Take notes.", { plugins: { instructions: [], skillFolders: [folder] } })
+          .pipe(Effect.forkScoped);
+        yield* Deferred.await(sent);
+        yield* Fiber.interrupt(starting);
+        yield* thread.turn("After disable.");
+        assert.deepEqual(
+          controller
+            .requests()
+            .filter(({ method }) => method === "skills/extraRoots/set")
+            .map(({ params }) => params),
+          [{ extraRoots: [folder.skills] }, { extraRoots: [] }],
+        );
+      }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
+  );
+
   it.effect("retries clearing plugin skills after Codex was overloaded", () =>
     Effect.gen(function* () {
       let updates = 0;
