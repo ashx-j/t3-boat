@@ -203,6 +203,7 @@ import { CommandReceiptStoreV2, type CommandReceiptV2 } from "./CommandReceiptSt
 import { idleCompactionWindow, isStaleReturnCompaction } from "./IdleCompaction.ts";
 import {
   ContextHandoffServiceV2,
+  providerHandoffHistory,
   readForkHistoryItems,
   readInheritedHandoffItems,
   readSideChatDigest,
@@ -1796,6 +1797,7 @@ function reportRunsRead(
       candidate.id !== run.id &&
       candidate.startedAt !== null &&
       candidate.status !== "rolled_back" &&
+      !isCommandReplyRun(candidate) &&
       !monitorRuns.has(candidate.id) &&
       runRanAfter(oldest, candidate) &&
       ranSince(candidate, floor),
@@ -2507,7 +2509,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       .getHandoffItems(threadId, runIds)
       .pipe(Effect.mapError((cause) => new OrchestratorProjectionError({ threadId, cause })));
 
-  const readBoundedHandoffItems = (threadId: ThreadId, runIds?: ReadonlyArray<RunId>) =>
+  const readBoundedHandoffItems = (threadId: ThreadId, runIds?: ReadonlyArray<RunId | null>) =>
     projectionStore
       .getBoundedHandoffItems(threadId, runIds)
       .pipe(Effect.mapError((cause) => new OrchestratorProjectionError({ threadId, cause })));
@@ -8745,11 +8747,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       const contextBoundary = contextBoundaryOrdinal(input.projection);
       const localItems = yield* readBoundedHandoffItems(
         input.command.threadId,
-        contextBoundary === 0
+        contextBoundary === 0 && !input.projection.runs.some(isCommandReplyRun)
           ? undefined
-          : input.projection.runs
-              .filter((run) => run.ordinal >= contextBoundary)
-              .map((run) => run.id),
+          : providerHandoffHistory(input.projection.runs, contextBoundary).runIds,
       );
       restartHandoff = yield* contextHandoffService
         .prepareProviderHandoff({

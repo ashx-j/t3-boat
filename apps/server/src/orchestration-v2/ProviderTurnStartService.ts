@@ -2502,21 +2502,12 @@ export const layer: Layer.Layer<
             { turnItemTypes: ["user_message"] },
           );
           const boundary = contextBoundaryOrdinal({ runs, turnItems: prompts });
-          const from = Math.max(1, boundary);
-          // One kept-run predicate feeds both the stored range and the item filter below, so
-          // coverage cannot claim a run the filter excludes. Seeding at `from` preserves
-          // `to >= from` when no kept run exists.
-          const isIncludedRun = (source: OrchestrationV2Run) =>
-            source.ordinal >= boundary &&
-            source.ordinal < run.ordinal &&
-            source.status !== "rolled_back";
-          const includedRunIds = new Set<OrchestrationV2Run["id"]>();
-          let to = from;
-          for (const source of runs) {
-            if (!isIncludedRun(source)) continue;
-            includedRunIds.add(source.id);
-            to = Math.max(to, source.ordinal);
-          }
+          const { runIds, coveredRunOrdinals } = ContextHandoffService.providerHandoffHistory(
+            runs.filter(
+              (source) => source.ordinal < run.ordinal && source.status !== "rolled_back",
+            ),
+            boundary,
+          );
           const items = [
             ...(boundary === 0
               ? yield* ContextHandoffService.readInheritedHandoffItems(
@@ -2525,10 +2516,9 @@ export const layer: Layer.Layer<
                 )
               : []),
             ...historyWithPromptReference(
-              (yield* projectionStore.getProviderSwitchHistory(input.threadId, [
-                ...includedRunIds,
-                ...(boundary === 0 ? [null] : []),
-              ])).flatMap((item) => ("skipped" in item ? [] : [item])),
+              (yield* projectionStore.getProviderSwitchHistory(input.threadId, runIds)).flatMap(
+                (item) => ("skipped" in item ? [] : [item]),
+              ),
             ),
           ];
           // Rolling back every earlier run (editing the only message) leaves nothing to carry
@@ -2548,7 +2538,7 @@ export const layer: Layer.Layer<
             toProviderThreadId: providerThread.id,
             fromProviderInstanceId: providerThread.providerInstanceId,
             toProviderInstanceId: run.providerInstanceId,
-            coveredRunOrdinals: { from, to },
+            coveredRunOrdinals,
             strategy: "full_thread_summary",
             runs,
             items,

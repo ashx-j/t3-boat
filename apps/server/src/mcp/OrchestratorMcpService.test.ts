@@ -938,7 +938,12 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService", (it) => {
           startedAt: DateTime.makeUnsafe(`2026-10-24T10:0${ordinal}:00Z`),
           completedAt: DateTime.makeUnsafe(`2026-10-24T10:0${ordinal}:30Z`),
         });
-      const runs = [run(1, taskA), run(2, taskA), run(3, taskB)];
+      const runs = [
+        run(1, taskA),
+        run(2, taskA),
+        run(3, taskB),
+        { ...run(4, taskB), commandReply: true },
+      ];
       let reports: ReadonlyArray<readonly [number, string]> = [];
       // The wrapper ignores run filters, so every report is loaded whichever runs are asked for.
       const childProjection = () =>
@@ -973,7 +978,10 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService", (it) => {
       yield* Effect.gen(function* () {
         const service = yield* OrchestratorMcpService.OrchestratorMcpService;
         // Task A reported, then a run queued behind the report ended without text.
-        reports = [[1, "REPORT-A"]];
+        reports = [
+          [1, "REPORT-A"],
+          [4, "PLUGIN-OUTPUT"],
+        ];
         const reported = yield* service.taskStatus(scope, taskA);
         assert.equal(reported.status, "completed");
         assert.equal(reported.summary, "REPORT-A");

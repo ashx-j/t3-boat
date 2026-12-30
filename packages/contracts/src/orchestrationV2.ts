@@ -2336,6 +2336,8 @@ function turnItemSchema<T extends Schema.DateTimeUtc | Schema.DateTimeUtcFromStr
     Schema.Struct({
       ...base,
       type: Schema.Literal("assistant_message"),
+      /** An inherited or paged reply may arrive without its run. */
+      commandReply: Schema.optional(Schema.Literal(true)),
       phase: Schema.optional(AssistantMessagePhase),
       /** The provider sent this mid-turn, apart from the turn's answer. */
       delivery: Schema.optional(Schema.Literal("async")),

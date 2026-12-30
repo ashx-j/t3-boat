@@ -11,6 +11,7 @@ import {
   getModelSelectionStringOptionValue,
   getProviderOptionCurrentValue,
 } from "@t3tools/shared/model";
+import { isCommandReplyRun } from "@t3tools/shared/orchestrationV2ThreadError";
 
 import { isReasoningSelect } from "./modelTraits.ts";
 import { resolveModelShortName } from "./providerClients.ts";
@@ -37,7 +38,9 @@ export function resolvePendingHandoff(
   // A fresh session starts without the earlier conversation, so nothing is handed off to it,
   // from `/clear` until its run starts. A fresh run cancelled before starting no longer counts,
   // and a scheduled task's fresh run is a side conversation that leaves the thread's in place.
-  const latest = projection.runs.findLast((run) => run.status !== "rolled_back");
+  const latest = projection.runs.findLast(
+    (run) => run.status !== "rolled_back" && !isCommandReplyRun(run),
+  );
   if (
     latest?.freshContext === true &&
     latest.startedAt === null &&
@@ -56,6 +59,7 @@ export function resolvePendingHandoff(
   const from = projection.runs.findLast(
     (run) =>
       run.status !== "rolled_back" &&
+      !isCommandReplyRun(run) &&
       (run.startedAt !== null || (run.status === "starting" && run.contextHandoffId !== null)),
   )?.modelSelection;
   if (from === undefined || selection == null) return null;

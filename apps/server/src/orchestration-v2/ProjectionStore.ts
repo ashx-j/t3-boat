@@ -10218,6 +10218,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
               WHERE thread_id = ${threadId}
                 AND status <> 'queued'
                 AND NOT (status = 'cancelled' AND json_extract(payload_json, '$.startedAt') IS NULL)
+                AND NOT ${isCommandReplyRunRow()}
               ORDER BY (completed_at IS NULL) DESC, completed_at DESC, ordinal DESC, run_id DESC
               LIMIT ${windowSize}
             `;
@@ -10445,10 +10446,13 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
               AND live.status IN ('queued', 'preparing', 'starting', 'running', 'waiting')
           )
           AND COALESCE((
-            SELECT latest.status FROM orchestration_v2_projection_runs AS latest
+            SELECT json_valid(latest.payload_json) AND latest.status NOT IN ('cancelled', 'failed')
+            FROM orchestration_v2_projection_runs AS latest
             WHERE latest.thread_id = t.thread_id
+              AND CASE WHEN json_valid(latest.payload_json)
+                THEN NOT ${isCommandReplyRunRow("latest")} ELSE 1 END
             ORDER BY latest.ordinal DESC LIMIT 1
-          ), '') NOT IN ('cancelled', 'failed')
+          ), 1)
           AND NOT EXISTS (
             SELECT 1 FROM orchestration_v2_projection_runs
             WHERE thread_id = t.thread_id

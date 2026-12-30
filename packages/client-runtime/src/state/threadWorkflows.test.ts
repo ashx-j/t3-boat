@@ -457,7 +457,13 @@ describe("thread workflows", () => {
 
   it("allows native, portable, and capability-unknown exact-run forks", () => {
     const projectedItem = {
-      item: { type: "assistant_message", runId: "run", status: "completed" },
+      item: {
+        type: "assistant_message",
+        runId: "run",
+        status: "completed",
+        providerThreadId: null,
+        nodeId: null,
+      },
     } as never;
 
     expect(
@@ -487,6 +493,7 @@ describe("thread workflows", () => {
             type: "assistant_message",
             runId: "reply",
             status: "completed",
+            commandReply: true,
             providerThreadId: null,
             nodeId: null,
           },

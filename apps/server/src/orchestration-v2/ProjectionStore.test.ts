@@ -1966,6 +1966,7 @@ it.effect("reads a delegated child's recent, unfinished and task runs without it
       // Unstarted cancelled runs are outside the window's index: one ends after the floor.
       [4, { ...unstartedCancel, completedAt: at(20) }],
       [5, { ...unstartedCancel, completedAt: at(1) }],
+      [13, { commandReply: true }],
       ...[2, 6, 7, 8, 9, 10, 11, 12].map((ordinal) => [ordinal, {}] as const),
     ] as const) {
       yield* store.apply({
@@ -1997,7 +1998,9 @@ it.effect("reads a delegated child's recent, unfinished and task runs without it
     assert.isUndefined(whole.runsFloor);
     assert.deepEqual(
       whole.runs.map((run) => run.id),
-      (yield* store.getThreadRecords(threadId, ["runs"])).runs.map((run) => run.id),
+      (yield* store.getThreadRecords(threadId, ["runs"])).runs
+        .filter((run) => run.id !== id(13))
+        .map((run) => run.id),
     );
   }).pipe(Effect.provide(layerTest)),
 );
@@ -3023,10 +3026,19 @@ it.effect("lists as idle only the delegated children Stop has nothing to do for"
     const states: Record<string, (id: ThreadId) => ReadonlyArray<OrchestrationV2DomainEvent>> = {
       finished: () => [],
       unreadable: () => [],
+      "unreadable-run": () => [],
       "unreadable-link": () => [],
       running: (id) => [laterRun(id, { status: "running" })],
       queued: (id) => [laterRun(id, { status: "queued" })],
       failed: (id) => [laterRun(id, { status: "failed" })],
+      "reply-after-failure": (id) => [
+        laterRun(id, { status: "failed", restartContinuationOfRunId: RunId.make(`run:${id}`) }),
+        runEvent(
+          `reply:${id}`,
+          "run.created",
+          makeRun(id, RunId.make(`reply:${id}`), now, { ordinal: 3, commandReply: true }),
+        ),
+      ],
       cancelled: (id) => [laterRun(id, { status: "cancelled" })],
       "owed-wake": (id) => [
         laterRun(id, {
@@ -3095,6 +3107,8 @@ it.effect("lists as idle only the delegated children Stop has nothing to do for"
     }
     yield* sql`UPDATE orchestration_v2_projection_threads SET payload_json = '{'
       WHERE thread_id = ${childId("unreadable")}`;
+    yield* sql`UPDATE orchestration_v2_projection_runs SET payload_json = '{'
+      WHERE thread_id = ${childId("unreadable-run")}`;
     yield* sql`UPDATE orchestration_v2_projection_threads
       SET payload_json = json_set(payload_json, '$.pullRequests', json('["bad"]'))
       WHERE thread_id = ${childId("unreadable-link")}`;

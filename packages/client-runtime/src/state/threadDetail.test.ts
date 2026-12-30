@@ -138,6 +138,36 @@ describe("sameThreadStructure", () => {
   });
 });
 
+it("forks past a plugin reply even when neither run is loaded", () => {
+  const ref = { environmentId: EnvironmentId.make("env"), threadId: v2ThreadId };
+  const answer = { ...assistant, status: "completed" as const, streaming: false };
+  const reply = {
+    ...answer,
+    id: TurnItemId.make("plugin-reply"),
+    ordinal: 2,
+    runId: RunId.make("reply"),
+    commandReply: true as const,
+  };
+  const projection = {
+    ...v2Projection,
+    turnItems: [answer, reply],
+    visibleTurnItems: [answer, reply].map((item, position) => ({
+      ...withItem(item).visibleTurnItems[0]!,
+      position,
+    })),
+  };
+  const state = Atom.make(
+    AsyncResult.success({ ...EMPTY_ENVIRONMENT_THREAD_STATE, data: Option.some(projection) }),
+  );
+  const details = createEnvironmentThreadDetailAtoms(() => state);
+  const registry = AtomRegistry.make();
+  expect(registry.get(details.latestForkTargetAtom(ref))).toEqual({
+    sourceThreadId: v2ThreadId,
+    runId: answer.runId,
+  });
+  registry.dispose();
+});
+
 it("exposes a thread sync error as data and clears it on recovery", () => {
   const state = Atom.make(AsyncResult.success(EMPTY_ENVIRONMENT_THREAD_STATE));
   const details = createEnvironmentThreadDetailAtoms(() => state);

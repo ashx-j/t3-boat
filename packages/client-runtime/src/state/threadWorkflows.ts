@@ -333,11 +333,14 @@ export function canForkProjectedAssistantItem(input: {
   readonly capabilities?: OrchestrationV2ProviderCapabilities | undefined;
 }): boolean {
   const item = input.projectedItem.item;
-  if (item.type !== "assistant_message" || item.runId === null || item.status !== "completed") {
+  if (
+    item.type !== "assistant_message" ||
+    item.runId === null ||
+    item.status !== "completed" ||
+    item.commandReply
+  ) {
     return false;
   }
-  // A command reply has no provider turn, even when its run is outside the loaded page.
-  if (item.providerThreadId === null && item.nodeId === null) return false;
   if (input.capabilities === undefined) {
     // Historical and inherited rows may outlive their provider-session record.
     // Keep the portable server-side fallback available when capability evidence
