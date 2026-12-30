@@ -758,6 +758,8 @@ export interface SourceControlMedia extends SourceControlMediaUrl {
 
 export interface SourceControlDefinitionRegistry {
   readonly definitions: ReadonlyArray<SourceControlDefinition>;
+  /** Adds a plugin host after the built-ins and returns its unregister function. */
+  readonly register: (definition: SourceControlDefinition) => () => void;
   readonly get: (kind: string | null | undefined) => SourceControlDefinition;
   readonly find: (kind: string) => SourceControlDefinition | undefined;
   readonly findByPublicHost: (hostname: string) => SourceControlDefinition | undefined;
@@ -838,21 +840,23 @@ function inOrder(
  * Remote recognition needs a separate order because one hostname can carry several hosts' labels.
  */
 export function makeSourceControlDefinitionRegistry(
-  definitions: ReadonlyArray<SourceControlDefinition>,
+  builtIns: ReadonlyArray<SourceControlDefinition>,
   options?: {
     readonly claimChangeRequestUrlsFirst?: ReadonlyArray<SourceControlProviderKind>;
     readonly recognizeRemotesIn?: ReadonlyArray<SourceControlProviderKind>;
   },
 ): SourceControlDefinitionRegistry {
   const byKind = new Map<string, SourceControlDefinition>();
-  for (const definition of definitions) {
+  const add = (definition: SourceControlDefinition) => {
     if (byKind.has(definition.kind)) {
       throw new Error(`Source control host '${definition.kind}' is defined more than once.`);
     }
     byKind.set(definition.kind, definition);
-  }
-  const claimOrder = inOrder(definitions, options?.claimChangeRequestUrlsFirst);
-  const recognitionOrder = inOrder(definitions, options?.recognizeRemotesIn);
+  };
+  for (const definition of builtIns) add(definition);
+  let definitions = builtIns;
+  let claimOrder = inOrder(builtIns, options?.claimChangeRequestUrlsFirst);
+  let recognitionOrder = inOrder(builtIns, options?.recognizeRemotesIn);
   // Keys persisted before paths had one spelling still compare equal.
   const canonicalKeyPath = (key: string) => {
     const slash = key.indexOf("/");
@@ -928,7 +932,24 @@ export function makeSourceControlDefinitionRegistry(
     return [primary, { tracker, host, scope: originScope }];
   };
   return {
-    definitions,
+    get definitions() {
+      return definitions;
+    },
+    register: (definition) => {
+      add(definition);
+      definitions = [...definitions, definition];
+      claimOrder = [...claimOrder, definition];
+      recognitionOrder = [...recognitionOrder, definition];
+      let registered = true;
+      return () => {
+        if (!registered) return;
+        registered = false;
+        byKind.delete(definition.kind);
+        definitions = definitions.filter((other) => other !== definition);
+        claimOrder = claimOrder.filter((other) => other !== definition);
+        recognitionOrder = recognitionOrder.filter((other) => other !== definition);
+      };
+    },
     get: (kind) =>
       (kind == null ? definitions[0] : byKind.get(kind)) ?? UNKNOWN_SOURCE_CONTROL_CLIENT,
     find: (kind) => byKind.get(kind),
@@ -1037,7 +1058,7 @@ export function makeSourceControlDefinitionRegistry(
     mediaUrl: (value) => {
       const url = httpUrl(value);
       if (url === null) return null;
-      for (const definition of definitions) {
+      for (const definition of builtIns) {
         const media = definition.mediaUrl?.(url);
         if (media != null) return { ...media, definition };
       }
