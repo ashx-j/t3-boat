@@ -109,6 +109,8 @@ const fakeBoat = (options: {
   readonly environment?: string;
   /** Runs once the new VM is there, before Boat's answer to the fork. */
   readonly beforeForkAnswer?: Effect.Effect<void>;
+  /** The server's `T3_BOAT_LABELS`. */
+  readonly labels?: string;
 }) => {
   const sandboxes = new Map<string, FakeVm>();
   const calls = { lists: 0, resumes: new Array<ResumeInput>() };
@@ -297,7 +299,9 @@ const fakeBoat = (options: {
             environment: options.environment ?? "base",
           }),
         }),
-        ConfigProvider.layer(ConfigProvider.fromUnknown({ T3_BOAT_LABELS: "t3boat=dev" })),
+        ConfigProvider.layer(
+          ConfigProvider.fromUnknown({ T3_BOAT_LABELS: options.labels ?? "t3boat=dev" }),
+        ),
       ),
     ),
   );
@@ -989,6 +993,22 @@ it.layer(layerProject)("BoatThreadVms", (it) => {
         within(1, wake({ environmentId: vm("vm-2"), repairs: true })),
       );
       assert.deepStrictEqual(lost.failure, { reason: "vm-failed" });
+    }).pipe(Effect.provide(layer));
+  });
+
+  it.effect("leaves the VMs of a server under development alone", () => {
+    const { sandboxes, calls, layer } = fakeBoat({ onServerStart: becomesReady, labels: "" });
+    return Effect.gen(function* () {
+      const { read, wake } = yield* BoatThreadVms.BoatThreadVms;
+      for (const name of ["vm-1", "vm-2"]) yield* startVm(name);
+      sandboxes.get("box-2")!.labels = { t3boat: "dev" };
+      sandboxes.get("box-2")!.state = "archived";
+      yield* TestClock.adjust("1 minute");
+      assert.deepStrictEqual(yield* read, [
+        { environmentId: vm("vm-1"), power: "awake", wakesAt: null },
+      ]);
+      yield* Effect.flip(within(1, wake({ environmentId: vm("vm-2"), repairs: true })));
+      assert.deepStrictEqual(calls.resumes, []);
     }).pipe(Effect.provide(layer));
   });
 
