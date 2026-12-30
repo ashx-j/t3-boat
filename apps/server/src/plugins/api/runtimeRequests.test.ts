@@ -345,6 +345,41 @@ it.layer(NodeCrypto.layer)("runtime request hooks", (it) => {
     }),
   );
 
+  it.effect(
+    "replaces a pending approval when the provider changes its prompt under the same id",
+    () =>
+      Effect.gen(function* () {
+        const { events, responded, hook } = yield* harness();
+        const started = Promise.withResolvers<AbortSignal>();
+        const prompts: Array<string | undefined> = [];
+        hook("waiting", async (current, signal) => {
+          prompts.push(current.prompt);
+          if (current.prompt === item.prompt) {
+            started.resolve(signal);
+            await new Promise<void>((resolve) =>
+              signal.addEventListener("abort", () => resolve(), { once: true }),
+            );
+            return { decision: "accept" };
+          }
+          return { decision: "decline" };
+        });
+        yield* Queue.offer(events, pending);
+        const original = yield* Effect.promise(() => started.promise);
+        yield* Queue.offer(
+          events,
+          turnItemUpdatedEvent("event:duplicate", { ...item, updatedAt: DateTime.makeUnsafe(1) }),
+        );
+        yield* Queue.offer(
+          events,
+          turnItemUpdatedEvent("event:changed", { ...item, prompt: "./other.sh" }),
+        );
+        assert.deepInclude(yield* Queue.take(responded), { ...response, decision: "decline" });
+        assert.isTrue(original.aborted);
+        assert.deepStrictEqual(prompts, [item.prompt, "./other.sh"]);
+        assert.strictEqual(yield* Queue.size(responded), 0);
+      }),
+  );
+
   it.effect.each(["user answer", "last hook removal"] as const)(
     "aborts a pending hook on %s and ignores its late answer",
     (reason) =>

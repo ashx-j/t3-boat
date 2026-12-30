@@ -17,6 +17,7 @@ import type * as Context from "effect/Context";
 import type * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Equal from "effect/Equal";
 import * as Fiber from "effect/Fiber";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
@@ -188,6 +189,22 @@ interface RequestTarget {
   readonly requestId: RuntimeRequestId;
 }
 
+interface PendingRequest {
+  readonly request: OrchestrationV2RuntimeRequest;
+  readonly item: RequestItem;
+}
+
+// A provider may refresh timestamps or reorder an item without changing the question.
+const sameRequest = (previous: PendingRequest, current: PendingRequest | undefined) =>
+  current !== undefined &&
+  Equal.equals(previous.request, current.request) &&
+  Equal.equals(previous.item, {
+    ...current.item,
+    ordinal: previous.item.ordinal,
+    startedAt: previous.item.startedAt,
+    updatedAt: previous.item.updatedAt,
+  });
+
 const candidateOf = (
   event: OrchestrationV2DomainEvent,
 ): (RequestTarget & { readonly open: boolean }) | undefined => {
@@ -224,34 +241,55 @@ export const makeRuntimeRequestHooks = (input: {
   let hooks: ReadonlyArray<RuntimeRequestHook> = [];
   let reactor: Fiber.Fiber<void> | undefined;
   // Interrupting the fiber aborts the signal held by the plugin.
-  const tracked = new Map<RuntimeRequestId, Fiber.Fiber<void>>();
+  const tracked = new Map<
+    RuntimeRequestId,
+    { readonly pending: PendingRequest; readonly fiber: Fiber.Fiber<void> }
+  >();
 
   const forget = (requestId: RuntimeRequestId) => {
     const asking = tracked.get(requestId);
     tracked.delete(requestId);
-    return asking === undefined ? Effect.void : Fiber.interrupt(asking);
+    return asking === undefined ? Effect.void : Fiber.interrupt(asking.fiber);
   };
 
-  const stillPending = (target: RequestTarget) =>
-    orchestrator
-      .getThreadRecords(target.threadId, ["runtimeRequests"], {
+  const readPending = Effect.fnUntraced(function* ({ threadId, requestId }: RequestTarget) {
+    const records = yield* orchestrator.getThreadRecords(
+      threadId,
+      ["runtimeRequests", "turnItems"],
+      {
         runtimeRequestStatuses: ["pending"],
-      })
-      .pipe(
-        Effect.map((records) =>
-          records.runtimeRequests.some(
-            (candidate) => candidate.id === target.requestId && candidate.status === "pending",
-          ),
-        ),
-        Effect.orElseSucceed(() => false),
-      );
+        turnItemRequestIds: [requestId],
+        turnItemTypes: ["approval_request", "user_input_request"],
+      },
+    );
+    const request = records.runtimeRequests.find((candidate) => candidate.id === requestId);
+    const item = records.turnItems.find(
+      (candidate): candidate is RequestItem =>
+        (candidate.type === "approval_request" || candidate.type === "user_input_request") &&
+        candidate.requestId === requestId &&
+        candidate.status === "waiting",
+    );
+    if (
+      request?.status !== "pending" ||
+      request.responseCapability.type === "not_resumable" ||
+      item === undefined
+    )
+      return undefined;
+    return { request, item };
+  });
+
+  const stillPending = (target: RequestTarget, pending: PendingRequest) =>
+    readPending(target).pipe(
+      Effect.map((current) => sameRequest(pending, current)),
+      Effect.orElseSucceed(() => false),
+    );
 
   const ask = Effect.fn("PluginRuntimeRequests.ask")(function* (
     target: RequestTarget,
-    runtimeRequest: OrchestrationV2RuntimeRequest,
-    item: RequestItem,
+    pending: PendingRequest,
   ) {
-    const request = toPluginRuntimeRequest(runtimeRequest, item);
+    const { item } = pending;
+    const request = toPluginRuntimeRequest(pending.request, item);
     const clock = yield* Clock.Clock;
     for (const hook of hooks) {
       if (!hooks.includes(hook)) continue;
@@ -287,6 +325,9 @@ export const makeRuntimeRequestHooks = (input: {
         continue;
       }
       const commandId = yield* newCommandId(hook.pluginId, input.crypto);
+      // A replacement may already be in the projection while its event is still queued.
+      if (!(yield* stillPending(target, pending))) return;
+      if (!hooks.includes(hook)) continue;
       const accepted = yield* threads
         .dispatch({
           type: "runtime-request.respond",
@@ -307,7 +348,7 @@ export const makeRuntimeRequestHooks = (input: {
         return;
       }
       // A user may have answered before the resolution event reached this subscriber.
-      if (!(yield* stillPending(target))) return;
+      if (!(yield* stillPending(target, pending))) return;
       yield* Effect.logWarning("the server refused a plugin's answer to a runtime request", {
         pluginId: hook.pluginId,
         requestId: request.requestId,
@@ -317,37 +358,21 @@ export const makeRuntimeRequestHooks = (input: {
 
   // Providers can publish the request and its turn item in either order.
   const consider = Effect.fnUntraced(function* (threadId: ThreadId, requestId: RuntimeRequestId) {
-    if (tracked.has(requestId)) return;
-    const records = yield* orchestrator.getThreadRecords(
-      threadId,
-      ["runtimeRequests", "turnItems"],
-      {
-        runtimeRequestStatuses: ["pending"],
-        turnItemRequestIds: [requestId],
-        turnItemTypes: ["approval_request", "user_input_request"],
-      },
-    );
-    const request = records.runtimeRequests.find((candidate) => candidate.id === requestId);
-    const item = records.turnItems.find(
-      (candidate): candidate is RequestItem =>
-        (candidate.type === "approval_request" || candidate.type === "user_input_request") &&
-        candidate.requestId === requestId &&
-        candidate.status === "waiting",
-    );
-    if (
-      request?.status !== "pending" ||
-      request.responseCapability.type === "not_resumable" ||
-      item === undefined ||
-      tracked.has(requestId)
-    ) {
-      return;
+    const target = { threadId, requestId };
+    const pending = yield* readPending(target);
+    const previous = tracked.get(requestId);
+    if (previous !== undefined) {
+      // Muse can change an approval under the same request id.
+      if (sameRequest(previous.pending, pending)) return;
+      yield* forget(requestId);
     }
+    if (pending === undefined) return;
     const [oldest] = tracked.keys();
     if (tracked.size >= MAX_TRACKED_REQUESTS && oldest !== undefined) yield* forget(oldest);
-    tracked.set(
-      requestId,
-      yield* ask({ threadId, requestId }, request, item).pipe(Effect.forkDetach),
-    );
+    tracked.set(requestId, {
+      pending,
+      fiber: yield* ask(target, pending).pipe(Effect.forkDetach),
+    });
   });
 
   const considerLogged = (threadId: ThreadId, requestId: RuntimeRequestId) =>
@@ -414,7 +439,7 @@ export const makeRuntimeRequestHooks = (input: {
         if (hooks.length > 0 || reactor === undefined) return;
         const stopping = reactor;
         reactor = undefined;
-        const asking = [...tracked.values()];
+        const asking = Array.from(tracked.values(), ({ fiber }) => fiber);
         tracked.clear();
         Effect.runForkWith(context)(Fiber.interruptAll([stopping, ...asking]));
       };
