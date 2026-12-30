@@ -1952,6 +1952,45 @@ it.live(
         yield* releaseTurn;
         yield* idle(a.orchestrator, threadId);
 
+        yield* runTurn("turn-command", "Try moving the thread again.");
+        yield* askToMove;
+        const pending = yield* accept;
+        if (pending.state !== "pending") return yield* Effect.die("Expected a pending move");
+        const active = (yield* a.orchestrator.getThreadProjection(threadId)).runs.at(-1)!;
+        const recorded = yield* a.orchestrator.dispatch({
+          type: "thread.command-reply.record",
+          commandId: CommandId.make("command:send:status"),
+          threadId,
+          messageId: MessageId.make("message:status"),
+          text: "/status",
+          attachments: [],
+          createdBy: "user",
+          creationSource: "web",
+          reply: { messageId: MessageId.make("message:status:reply"), text: "All green." },
+        });
+        const during = yield* a.orchestrator.getThreadProjection(threadId);
+        expect(during.runs.find((run) => run.id === active.id)?.status).toBe("running");
+        expect(during.thread.handoff).toBeUndefined();
+        expect(recorded.storedEvents.map(({ event }) => event.type)).toContain(
+          "thread.metadata-updated",
+        );
+        yield* releaseTurn;
+        const stayed = yield* idle(a.orchestrator, threadId);
+        expect(stayed.runs.find((run) => run.id === active.id)?.status).toBe("completed");
+
+        // A departure planned before the reply can reach dispatch after the turn ends.
+        const { acceptedAt: _accepted, ...moving } = pending;
+        const stale = yield* Effect.flip(
+          a.orchestrator.dispatch({
+            type: "thread.handoff.update",
+            commandId: CommandId.make("command:handoff:stale-departure"),
+            threadId,
+            expected: "pending",
+            handoff: { ...moving, state: "departing" },
+          }),
+        );
+        expect(stale).toMatchObject({ cause: "This thread is not being moved." });
+
         // Declined, the thread stays and the card cannot be answered again. A newer ask
         // replaces one still open.
         yield* runTurn("turn-2", "Ask again.");
@@ -1987,6 +2026,7 @@ it.live(
         expect((yield* cards).map((card) => card.status)).toEqual([
           "accepted",
           "accepted",
+          "accepted",
           "declined",
           "cancelled",
           "pending",
@@ -2009,7 +2049,13 @@ it.live(
         );
         const moved = (yield* a.orchestrator.getThreadProjection(threadId)).thread.handoff;
         if (moved?.state !== "departed") return yield* Effect.die("not departed");
-        yield* idle(b.orchestrator, moved.threadId);
+        const arrived = yield* idle(b.orchestrator, moved.threadId);
+        expect(arrived.messages.map(({ role, text }) => [role, text])).toEqual(
+          expect.arrayContaining([
+            ["user", "/status"],
+            ["assistant", "All green."],
+          ]),
+        );
         // The box's first turn is the agent's own continuation.
         expect((yield* Ref.get(turns)).at(-1)?.text).toContain("SELF_HANDOFF_CONTINUE");
       }),
