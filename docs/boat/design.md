@@ -1328,6 +1328,7 @@ Proposed:
   - The message and its attachments end at delivery, a day after the user took the message back, or with
     the thread. So does the conversation of a move. What is left recognises a repeated call for 30 days.
   - The note about which original a cloud thread continues ends when the user deletes the cloud thread.
+    The note about the machine and project that its work belongs to is in the same record.
   - A send that failed waits for the user. One that this version cannot read goes after 30 days, because
     no client can show it.
 
@@ -1353,7 +1354,10 @@ Proposed:
 - A file that stays is in the branch as GitHub has it, also when the agent had staged it.
 - The bundle may have 50 MB, like one on its way out, and an uncommitted file 25 MB. Packing may
   take 15 seconds. Beyond these limits the work stays on the VM, and the summary says so. With 41,700 files
-  and 2 changed ones it took 0.6 seconds. The conversation comes home in any case.
+  and 2 changed ones it took 0.6 seconds. The conversation comes home in any case. These limits are only for
+  the stop. A fetch that the user asks for has none, see [Results](#results).
+- The commit of the files of an unfinished merge has only the thread's own commit as its parent. With the
+  other one as a second parent, a half resolved merge would look finished. The summary names the merge.
 - "None" and "could not be read" are different answers, because only the first one means that nothing is
   lost with the VM. A process that writes files during the stop can still add something after the read.
 - The user's server takes the bundle by itself, whatever its size, because it has the disk of a stopped
@@ -1364,8 +1368,8 @@ Proposed:
   branch is then only on the VM. The summary names it.
 - The user asks for a branch, and it gets a name of its own, `t3code/cloud/` and the thread's title. T3
   never moves a branch, also not one it made, because the user can have it checked out. The same work
-  gives the same branch again, also after the user added commits to it, because the first entry of the
-  branch's log says what it was made of. Any other work gets another branch, also work that an earlier
+  gives the same branch again, also after the user added commits to it or renamed the thread, because the
+  first entry of the branch's log says what it was made of. Any other work gets another branch, also work that an earlier
   branch contains.
 - Newer work is never replaced by older, so a VM that goes back to an older disk changes nothing here.
 - The bundle comes from a VM, so Git reads it next to the checkout first. T3 accepts one ref with a fixed
@@ -1377,17 +1381,27 @@ Proposed:
   commit, and GitHub also gives commits of anybody's fork, so it goes the same way as the bundle. A
   checkout that is too far behind GitHub's own branches for that must fetch first, and the answer says
   so.
-- One line under the last message names the work that GitHub lacks. While the VM is connected the line
-  leaves out the numbers from its last stop and still offers to fetch the work.
+- One line under the last message names the work that GitHub lacks. While the VM is connected and no turn
+  runs, the app asks the VM for the numbers, because those of its last stop can be old.
+- The numbers count the work of the cloud thread. Uncommitted files that the user sent along are in the
+  branch and not in the count, unless the agent changed them.
 - The button makes the branch in the project that the thread was sent from, or in another checkout of the
-  same repository on a connected machine. A machine with the official server gets the branch from the VM,
-  see [Results](#results). The panel names the project, its machine and the repository, because the VM
-  names that one, and says that nobody checked the work.
-- After that the line names the branch, on the client that made it, until newer work arrives. T3 does not
+  same repository on a connected machine. It gets the work from the VM, see [Results](#results), or from the
+  saved copy on the chosen machine if it matches the work and leaves no large files behind. If the
+  machine refuses the bundle, the next try fetches from the VM. The panel names the project, its
+  machine and the repository, because the VM names that one, and says that nobody checked the work.
+- After that the line and the delete question name the branch while the commits and file tree match.
+  When the VM skips large files, the app cannot tell and keeps the warning. T3 does not
   look whether the user pushed or deleted it, so the panel can always make it again. The panel also
   offers work of an earlier branch that is at home when the VM's own branch has nothing new.
-- When only the VM has the work, the line offers to wake it. For a failed VM, which can lose work on a
-  wake, the notice above the message box offers the restart instead.
+- When only the VM has the work, making the branch wakes it, and the panel says so first. For a failed
+  VM, which can lose work on a wake, the notice above the message box offers the restart instead.
+- After a failure on the VM's side the panel gives the reason. If the chosen machine has a copy,
+  the panel offers it with the time of the work that arrived there.
+  A failure of the project's machine, such as a full disk, offers nothing, because the copy has the same
+  problem.
+- Where 2 checkouts have the same name on the same machine, the panel adds the end of their paths. It says
+  when the project that the thread came from is gone and the branch goes into another checkout.
 
 ### Results
 
@@ -1397,9 +1411,23 @@ Decided:
 
 Proposed:
 
-- The app remembers which machine and project the work belongs to until the user deletes the thread,
+- The starter remembers which machine and project the work belongs to until the user deletes the thread,
   even after the 30 days of a send. Fetching works with the VM connected and without a copy at home,
   also with a key that lacks `snapshot.read`.
+- `boat.getThreadWork` asks the starter for the work, and the starter asks the VM with
+  `boat.serveThreadWork`. The VM packs it by the rules of the stop and without its limits. The answer is a
+  ticket for the script on another machine. If the project is on the starter, `boat.takeThreadWork` has the
+  starter use that ticket itself. The `mode` says what to make of the work, and `branch` is the only one so
+  far.
+- No fixed limit stops a user who asks for the work. The VM measures it after packing and puts the number
+  on the ticket. The number is the download and what the files add to a checkout. Above 1 GB the app shows
+  it and asks before the download.
+- A ticket counts for one try and gives access to `refs/t3b/result` only. The script closes it at the end,
+  and 10 minutes without traffic close it as well. Until then the VM counts as working and stays awake.
+- The starter runs the same script as other machines, so the limits and the names are the same. A
+  terminal takes at most 8,192 characters in one variable, so the scripts travel in several parts.
+- The VM dates the commit of uncommitted files like the commit below it. So the same files give the same
+  commit, and the script finds the branch that already has them.
 - A repository gets a new branch, named as above, and T3 never moves a branch. That also holds for a project
   on GitHub that only a machine with the official server has.
 - The files of a plain folder come back into a new folder next to the original. Those of a "No project"
@@ -1417,11 +1445,16 @@ Proposed:
   disk. Fetching the work wakes the VM.
 - The files come through the same route as on the way out. On a machine with the official server a script
   fetches them, and the machine that started the VM does it itself, under the same rules. The VM can
-  answer with anything, so there is a limit for the size and the number of objects. Git follows no
-  redirect, which could lead into the user's network, and fetches no submodule. The temporary repository
+  answer with anything, so there is a limit for the size. Git follows no redirect, which could
+  lead into the user's network, and fetches no submodule. The temporary repository
   checks every object and runs no hook, by its own settings, so that Git's follow-up fetches obey
-  them too. The script checks the downloaded objects and the full result tree separately, before
-  creating a branch or writing files. Each may have up to 200,000 entries and 1 GiB unpacked.
+  them too.
+- The script holds the VM to the number on the ticket, plus 10% and 64 MiB. It also stops when only a
+  tenth of the disk space that was free at the start is left. It looks every second while Git downloads, and stops Git's helpers together
+  with Git. With the older Git protocol, which the VM can choose, they otherwise go on without it. Then
+  it adds up the files of the result before it creates a branch or writes a file, because a few bytes can
+  unpack into any size. In a repository only what the work adds counts, so a large project is no
+  problem. The script does all of that without the settings and sign-ins of the checkout.
 - Nothing goes to the VM on the way back. A push of the folder's current state would hand over files that the
   user added after the send.
 
@@ -1447,7 +1480,7 @@ These cases could cost a message, work or the original of a thread.
 | The VM of a moved thread is gone                            | The original. A new message brings it back. The cloud conversation is at home only if a copy came home first |
 | Boat drops the disk of a stopped VM                         | Only a copy that came home before the loss. Work outside GitHub is lost unless it came home too              |
 | A merge into a plain folder fails                           | The folder as it was, and the new folder with the result                                                     |
-| The result is larger than the limit                         | The work on the VM. Nothing is written at home                                                               |
+| The result is larger than the VM said                       | The work on the VM. Nothing is written at home                                                               |
 | Upstream closes the way through the terminal                | Threads without a project and clones from GitHub still work. That machine cannot send files                  |
 
 ## Not in the first version
@@ -1482,6 +1515,8 @@ yes in a discussion first. That discussion is drafted and not posted.
 
 - A terminal on macOS lost the first command in 18 of 300 tries. Waiting for the first output before
   typing lost none. The script runs through a Git alias so even on Windows it can use Git's own shell.
+- On Windows a Git download in the background swallows the `exit` that waits as input, so the terminal
+  stays open after the script. The app stops at the script's last line and closes the terminal itself.
 - The script counts the blobs in the same snapshot it would send. The Windows nightly check read the
   file count and byte count from a short marker after removing console cursor sequences. A missing
   marker is a failed count. A send still needs the answer on the VM.

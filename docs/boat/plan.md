@@ -397,10 +397,13 @@ a started thread" and "Results". It comes in 3 parts, and each one is useful wit
       the files before the project is ready and imports into the prepared folder. The packing of a plain
       folder, the list of credential files and the refusal of the home folder come with this step.
 
-- [ ] **6.15 The branch on the machine the code came from.** Fetch the work into a new branch there, with
+- [x] **6.15 The branch on the machine the code came from.** Fetch the work into a new branch there, with
       all limits on what the VM may answer. The app keeps the machine and project until the thread goes.
-  - [ ] Fetch from a connected VM with no copy at home and a key without `snapshot.read`, also after the
-        send's 30 days are up. The line under the thread offers it without the counts from the last stop.
+  - [x] Fetch from a connected VM with no copy at home and a key without `snapshot.read`, also after the
+        send's 30 days are up. Checked with a fake Boat and upstream's nightly as the project's machine.
+  - [x] Fetch again without and with more work, with the project's machine away, and with the VM gone.
+  - [x] Fetch over 1 GB after the app asked, and use the copy at home after the VM failed.
+  - [ ] Fetch over 1 GB from a real VM. The check in 6.18 can do that.
 
 - [ ] **6.16 Cloud on the card of `t3_thread_handoff`.** Offer it without linked machines or permission to
       use them. Check that the request is still open right before starting the move. Close the app earlier
@@ -411,7 +414,8 @@ a started thread" and "Results". It comes in 3 parts, and each one is useful wit
       macOS. Report a missing runner separately from a failed transfer. GitHub runs a schedule only from
       `main`, and at busy hours no Mac runner takes a job.
 
-- [ ] **6.18 Check on real VMs.** Moves from both kinds of server, with Claude and with Codex.
+- [ ] **6.18 Check on real VMs.** Moves from both kinds of server, with Claude and with Codex. Fetch the
+      work back to both.
 
 ### Part 3: code that is not on GitHub
 
@@ -428,8 +432,8 @@ a started thread" and "Results". It comes in 3 parts, and each one is useful wit
       the machine that has it.
 
 - [ ] **6.22 Results into a new folder.** For plain folders and "No project", also with the VM connected
-      and without a copy at home. The row and the question before a delete say that only the VM has the
-      work, and until when.
+      and without a copy at home. It is a second `mode` of `boat.getThreadWork`, next to `branch`. The row
+      and the question before a delete say that only the VM has the work, and until when.
 
 - [ ] **6.23 The merge into the original folder.** The only base for the merge is the commit the starter
       recorded at the send. Without it the script refuses the merge. Verify the counts before confirmation,

@@ -12,6 +12,7 @@ import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { ChatAttachment } from "@t3tools/contracts/chatAttachment";
 import * as Schema from "effect/Schema";
 
+import { GitHubCheckout } from "./ThreadVmRecord.ts";
 import { TransferIdPattern } from "./transfer.ts";
 import { LocalWorkStart } from "./ThreadVmLocalWork.ts";
 
@@ -30,6 +31,8 @@ export const ThreadSendRecord = Schema.Struct({
   // Older starters cannot deliver a transfer or a move as a plain first message.
   version: Schema.Literals([1, 2, 3]),
   ...ListedFields,
+  /** The repository on GitHub, also once `payload` is gone. */
+  checkout: Schema.optionalKey(GitHubCheckout),
   /** A hash of the first call, which tells a repeated one from another message. */
   fingerprint: Schema.String,
   /**

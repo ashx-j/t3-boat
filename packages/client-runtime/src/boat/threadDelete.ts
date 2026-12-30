@@ -150,7 +150,9 @@ export function otherLossTexts(
 
 /** The commits and changes. Null when there are none. */
 export function workLossText({ work }: ThreadLosses, resolve: M = mSource): string | null {
-  if (work === null || work.state === "none" || work.state === "unreadable") return null;
+  if (work === null || work.state === "none") return null;
+  // Then only an earlier version at home can tell of any.
+  if (work.state === "unreadable" && work.savedAt === null) return null;
   return branchAmount(work, resolve) ?? resolve(msg("Work that is not on GitHub"));
 }
 

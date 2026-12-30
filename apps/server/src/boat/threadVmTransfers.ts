@@ -23,6 +23,7 @@ import * as ServerConfig from "../config.ts";
 import { allowLongUpload } from "../httpResponseErrorGuard.ts";
 
 import { decodeThreadVmRecord, THREAD_VM_RECORD_FILE } from "./ThreadVmRecord.ts";
+import { PACKING_PREFIX } from "./ThreadWorkPack.ts";
 import {
   TRANSFER_IDLE_MS,
   TRANSFER_PATH,
@@ -38,6 +39,7 @@ const Registration = Schema.fromJsonString(
   }),
 );
 const decodeRegistration = Schema.decodeEffect(Registration);
+const encodeRegistration = Schema.encodeEffect(Registration);
 const registrationOf = Effect.fnUntraced(function* (base: string) {
   const fs = yield* FileSystem.FileSystem;
   return yield* fs.readFileString(base + ".json").pipe(
@@ -66,6 +68,45 @@ const lastActivity = Effect.fnUntraced(function* (base: string) {
   return Math.max(yield* time(".json"), yield* time(".bytes"));
 });
 
+const closeResult = Effect.fnUntraced(function* (base: string) {
+  const fs = yield* FileSystem.FileSystem;
+  yield* fs.remove(base + ".json", { force: true });
+  yield* fs.remove(base + ".git", { recursive: true, force: true });
+  yield* fs.remove(base + ".bytes", { force: true });
+});
+
+/** Opens the route for one fetch of what `prepare` puts in the repository. The script closes it. */
+export const registerResult = Effect.gen(function* () {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const { stateDir } = yield* ServerConfig.ServerConfig;
+  const folder = path.join(stateDir, TRANSFERS_FOLDER);
+  const close = (base: string) =>
+    closeResult(base).pipe(Effect.provideService(FileSystem.FileSystem, fs), Effect.ignore);
+  return Effect.fn("boatTransfer.registerResult")(function* <A extends { bytes?: number }, E>(
+    /** Without `bytes` there is nothing to fetch. */
+    prepare: (folder: string, repository: string) => Effect.Effect<A, E>,
+  ) {
+    const tryId = `result-${NodeCrypto.randomUUID()}`;
+    const token = NodeCrypto.randomBytes(32).toString("hex");
+    const hash = NodeCrypto.createHash("sha256").update(token).digest("hex");
+    const base = path.join(folder, tryId);
+    yield* fs.makeDirectory(folder, { recursive: true });
+    const registration = yield* encodeRegistration({ direction: "serve", hash, maxBytes: 0 });
+    // Counts as a request, so that the VM stays awake however long it takes.
+    requests++;
+    const prepared = yield* prepare(folder, base + ".git").pipe(
+      Effect.tap(({ bytes }) =>
+        bytes === undefined ? Effect.void : fs.writeFileString(base + ".json", registration),
+      ),
+      Effect.onError(() => close(base)),
+      Effect.ensuring(Effect.sync(() => requests--)),
+    );
+    const { bytes } = prepared;
+    return { prepared, served: bytes === undefined ? null : { tryId, token, bytes } };
+  });
+});
+
 export const isTransferring = Effect.gen(function* () {
   if (requests > 0) return true;
   const fs = yield* FileSystem.FileSystem;
@@ -75,8 +116,9 @@ export const isTransferring = Effect.gen(function* () {
   const now = yield* Clock.currentTimeMillis;
   for (const name of yield* fs.readDirectory(folder)) {
     if (!name.endsWith(".json")) continue;
-    if (now - (yield* lastActivity(path.join(folder, name.slice(0, -5)))) < TRANSFER_IDLE_MS)
-      return true;
+    const base = path.join(folder, name.slice(0, -5));
+    if (now - (yield* lastActivity(base)) < TRANSFER_IDLE_MS) return true;
+    if ((yield* registrationOf(base))?.direction === "serve") yield* closeResult(base);
   }
   return false;
 }).pipe(Effect.orElseSucceed(() => false));
@@ -196,11 +238,18 @@ export const cleanOnStart = Effect.gen(function* () {
   if (!(yield* fs.exists(folder))) return;
   const now = yield* Clock.currentTimeMillis;
   for (const name of yield* fs.readDirectory(folder)) {
+    if (name.startsWith(PACKING_PREFIX)) {
+      yield* fs.remove(path.join(folder, name), { recursive: true, force: true });
+    }
     if (!name.endsWith(".json")) continue;
     const base = path.join(folder, name.slice(0, -5));
     if (receiving.has(base)) continue;
     const registration = yield* registrationOf(base);
-    if (registration?.direction !== "receive") continue;
+    if (registration?.direction === "serve") {
+      if (now - (yield* lastActivity(base)) >= TRANSFER_IDLE_MS) yield* closeResult(base);
+      continue;
+    }
+    if (!registration) continue;
     if (now - (yield* lastActivity(base)) >= TRANSFER_IDLE_MS) {
       yield* fs.remove(base + ".json", { force: true });
       if (!(yield* fs.exists(base + ".git/refs/t3b/report"))) {
@@ -269,13 +318,14 @@ const serve = Effect.gen(function* () {
   const id = params.id ?? "";
   const action = params["*"] ?? "";
   const limit = action === "limit/info/refs";
-  const discovery = action === "info/refs" || limit;
+  const done = action === "done/info/refs";
+  const discovery = action === "info/refs" || limit || done;
   const service = discovery ? url.searchParams.get("service") : action;
   if (
     !TransferIdPattern.test(id) ||
     !isService(service) ||
     request.method !== (discovery ? "GET" : "POST") ||
-    (limit && service !== "git-upload-pack")
+    ((limit || done) && service !== "git-upload-pack")
   )
     return refuse;
   const token = /^Bearer (.+)$/i.exec(request.headers.authorization ?? "")?.[1];
@@ -299,6 +349,10 @@ const serve = Effect.gen(function* () {
   )
     return refuse;
   if (limit) return limitAdvertisement(registration.maxBytes);
+  if (done) {
+    yield* closeResult(base);
+    return limitAdvertisement(0);
+  }
 
   const push = !discovery && service === "git-receive-pack";
   if (push) {
@@ -331,8 +385,8 @@ const serve = Effect.gen(function* () {
     }),
     () =>
       Effect.gen(function* () {
+        if (push || registration.direction === "serve") yield* progress;
         if (push) {
-          yield* progress;
           yield* clean(base);
         }
         requests--;
@@ -361,7 +415,9 @@ const serve = Effect.gen(function* () {
           ] as const,
         ]
       : []),
-    ...hidden.map((ref) => ["transfer.hideRefs", ref] as const),
+    ...(registration.direction === "serve" ? ["refs", "!refs/t3b/result"] : hidden).map(
+      (ref) => ["transfer.hideRefs", ref] as const,
+    ),
     ["receive.maxInputSize", String(Math.max(1, room))] as const,
   ];
 
@@ -438,7 +494,22 @@ const serve = Effect.gen(function* () {
   );
   const answer = yield* splitHead(child.stdout);
   const { "content-type": contentType = "application/octet-stream", ...headers } = answer.headers;
-  return HttpServerResponse.stream(answer.body, {
+  const body =
+    registration.direction === "receive"
+      ? answer.body
+      : answer.body.pipe(
+          Stream.tap((chunk) =>
+            Effect.gen(function* () {
+              bytes += chunk.byteLength;
+              const now = yield* Clock.currentTimeMillis;
+              if (now - lastWrite >= 1000) {
+                lastWrite = now;
+                yield* progress;
+              }
+            }),
+          ),
+        );
+  return HttpServerResponse.stream(body, {
     status: answer.status,
     contentType,
     headers: { ...headers, "cache-control": "no-store" },
