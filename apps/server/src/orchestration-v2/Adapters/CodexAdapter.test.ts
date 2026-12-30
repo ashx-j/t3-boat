@@ -50,6 +50,7 @@ import * as Option from "effect/Option";
 import * as Predicate from "effect/Predicate";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
+import * as Scheduler from "effect/Scheduler";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
@@ -957,7 +958,7 @@ describe("CodexAdapter session lifecycle & initialize", () => {
       Effect.gen(function* () {
         const sent = yield* Deferred.make<void>();
         let configReadCount = 0;
-        const { thread } = yield* openCodexHarness({
+        const { thread, harness, controller } = yield* openCodexHarness({
           scenario: `turn-start-unanswered-${hungMethod}`,
           client: {
             onRequest: (method, _params, _ctrl, fallback) => {
@@ -967,7 +968,11 @@ describe("CodexAdapter session lifecycle & initialize", () => {
                   return Deferred.succeed(sent, undefined).pipe(Effect.andThen(Effect.never));
                 }
               }
-              if (method === "turn/start" && hungMethod === "turn/start") {
+              if (
+                method === "turn/start" &&
+                hungMethod === "turn/start" &&
+                !Deferred.isDoneUnsafe(sent)
+              ) {
                 return Deferred.succeed(sent, undefined).pipe(Effect.andThen(Effect.never));
               }
               return fallback();
@@ -982,7 +987,38 @@ describe("CodexAdapter session lifecycle & initialize", () => {
             Effect.forkChild({ startImmediately: true }),
           );
         yield* Deferred.await(sent);
-        yield* TestClock.adjust("5 minutes");
+        if (hungMethod === "turn/start") {
+          const other = yield* harness.ensureThread({
+            threadId: ThreadId.make("waiting-for-roots"),
+          });
+          const offered = yield* Deferred.make<void>();
+          const waiting = yield* other
+            .startTurn("Take notes.", {
+              plugins: {
+                instructions: [],
+                skillFolders: [{ plugin: "/plugins/notes", skills: "/plugins/notes/skills" }],
+              },
+              onPromptOffer: Deferred.succeed(offered, undefined).pipe(Effect.asVoid),
+            })
+            .pipe(Effect.exit, Effect.forkChild);
+          yield* Deferred.await(offered);
+          yield* TestClock.adjust("5 minutes");
+          const result = yield* Fiber.join(waiting);
+          assert.isFalse(
+            controller.requests().some(({ method }) => method === "skills/extraRoots/set"),
+          );
+          assert.lengthOf(
+            controller.requests().filter(({ method }) => method === "turn/start"),
+            1,
+          );
+          const error = Exit.isFailure(result) ? Cause.squash(result.cause) : undefined;
+          assert.isTrue(
+            Predicate.hasProperty(error, "cause") &&
+              Predicate.isTagged(error.cause, "CodexAppServerRetiredError"),
+          );
+        } else {
+          yield* TestClock.adjust("5 minutes");
+        }
         const settled = yield* Fiber.join(outcome);
         assert.isTrue(Option.isSome(settled) && failedOnDeadline(settled.value));
       }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
@@ -990,6 +1026,206 @@ describe("CodexAdapter session lifecycle & initialize", () => {
 });
 
 describe("CodexAdapter model, approvals, MCP & steering", () => {
+  it.effect(
+    "sends active plugin instructions each turn and replaces skill roots only on changes",
+    () =>
+      Effect.gen(function* () {
+        const { thread, controller } = yield* openCodexHarness();
+        const notes = { plugin: "/plugins/notes", skills: "/plugins/notes/skills" };
+        const docs = { plugin: "/plugins/docs", skills: "/plugins/docs/skills" };
+        const instructions = ["Use pnpm.", "Keep notes."];
+        yield* thread.turn("Before activation.");
+        yield* thread.turn("Take notes.", {
+          plugins: { instructions, skillFolders: [notes] },
+          appContext: [{ key: "mcp_app_notes", text: "Last meeting" }],
+        });
+        yield* thread.turn("Continue.", {
+          plugins: { instructions: ["Keep notes."], skillFolders: [{ ...notes }] },
+        });
+        yield* thread.turn("Write docs.", { plugins: { instructions: [], skillFolders: [docs] } });
+        yield* thread.turn("After disable.");
+        yield* thread.turn("Continue.");
+
+        const updates = controller
+          .requests()
+          .filter(({ method }) => method === "skills/extraRoots/set" || method === "turn/start")
+          .map(({ method, params }) => {
+            if (method === "skills/extraRoots/set") return params;
+            return Predicate.hasProperty(params, "additionalContext")
+              ? params.additionalContext
+              : undefined;
+          });
+        assert.deepEqual(updates, [
+          undefined,
+          { extraRoots: [notes.skills] },
+          {
+            t3_code_plugin_01: { kind: "application", value: "Use pnpm." },
+            t3_code_plugin_02: { kind: "application", value: "Keep notes." },
+            mcp_app_notes: { kind: "untrusted", value: "Last meeting" },
+          },
+          { t3_code_plugin_01: { kind: "application", value: "Keep notes." } },
+          { extraRoots: [docs.skills] },
+          undefined,
+          { extraRoots: [] },
+          undefined,
+          undefined,
+        ]);
+      }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
+  );
+
+  it.effect("sets plugin skill roots after another thread starts during the prompt offer", () =>
+    Effect.gen(function* () {
+      const { harness, thread, controller } = yield* openCodexHarness();
+      const other = yield* harness.ensureThread({ threadId: ThreadId.make("without-plugin") });
+      const folder = { plugin: "/plugins/notes", skills: "/plugins/notes/skills" };
+      yield* thread.turn("Take notes.", {
+        plugins: { instructions: [], skillFolders: [folder] },
+        onPromptOffer: other.turn("Without notes.").pipe(Effect.orDie, Effect.asVoid),
+      });
+      assert.deepEqual(
+        controller
+          .requests()
+          .filter(({ method }) => method === "turn/start" || method === "skills/extraRoots/set")
+          .map(({ method, params }) => (method === "turn/start" ? method : params)),
+        ["turn/start", { extraRoots: [folder.skills] }, "turn/start"],
+      );
+    }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
+  );
+
+  it.effect.each(["pending", "interrupted"] as const)(
+    "overlaps matching plugin skill starts but waits before clearing when the first is %s",
+    (state) =>
+      Effect.gen(function* () {
+        const sent = yield* Deferred.make<void>();
+        const release = yield* Deferred.make<void>();
+        const events: string[] = [];
+        const { harness, thread } = yield* openCodexHarness({
+          client: {
+            onRequest: (method, _params, _ctrl, fallback) => {
+              if (method === "skills/extraRoots/set") events.push("set roots");
+              if (method === "turn/start" && !Deferred.isDoneUnsafe(sent)) {
+                return Deferred.succeed(sent, undefined).pipe(
+                  Effect.andThen(Deferred.await(release)),
+                  Effect.andThen(fallback()),
+                  Effect.tap(() => Effect.sync(() => events.push("first accepted"))),
+                );
+              }
+              return fallback();
+            },
+          },
+        });
+        const other = yield* harness.ensureThread({ threadId: ThreadId.make("other") });
+        const plugins = {
+          instructions: [],
+          skillFolders: [{ plugin: "/plugins/notes", skills: "/plugins/notes/skills" }],
+        };
+        const first = yield* thread.turn("First.", { plugins }).pipe(Effect.forkChild);
+        yield* Deferred.await(sent);
+        yield* other.turn("Matching.", { plugins });
+        events.push("matching completed");
+        if (state === "interrupted") yield* Fiber.interrupt(first);
+        // Drain the clear and its RPC fibers while the first turn/start is still unanswered.
+        const dispatcher = new Scheduler.MixedScheduler().makeDispatcher();
+        const clearing = yield* other.turn("After disable.").pipe(
+          Effect.provideService(Scheduler.Scheduler, {
+            executionMode: "async",
+            makeDispatcher: () => dispatcher,
+            shouldYield: () => false,
+          }),
+          Effect.forkChild({ startImmediately: true }),
+        );
+        dispatcher.flush();
+        yield* Deferred.succeed(release, undefined);
+        if (state === "pending") yield* Fiber.join(first);
+        yield* Fiber.join(clearing);
+        assert.deepEqual(events, [
+          "set roots",
+          "matching completed",
+          "first accepted",
+          "set roots",
+        ]);
+      }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
+  );
+
+  it.effect(
+    "clears plugin skills after an interrupted activation when the plugin is disabled",
+    () =>
+      Effect.gen(function* () {
+        const sent = yield* Deferred.make<void>();
+        const { thread, controller } = yield* openCodexHarness({
+          client: {
+            onRequest: (method, _params, _ctrl, fallback) =>
+              method === "skills/extraRoots/set" && !Deferred.isDoneUnsafe(sent)
+                ? Deferred.succeed(sent, undefined).pipe(Effect.andThen(Effect.never))
+                : fallback(),
+          },
+        });
+        const folder = { plugin: "/plugins/notes", skills: "/plugins/notes/skills" };
+        const starting = yield* thread
+          .startTurn("Take notes.", { plugins: { instructions: [], skillFolders: [folder] } })
+          .pipe(Effect.forkScoped);
+        yield* Deferred.await(sent);
+        yield* Fiber.interrupt(starting);
+        yield* thread.turn("After disable.");
+        assert.deepEqual(
+          controller
+            .requests()
+            .filter(({ method }) => method === "skills/extraRoots/set")
+            .map(({ params }) => params),
+          [{ extraRoots: [folder.skills] }, { extraRoots: [] }],
+        );
+      }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
+  );
+
+  it.effect("retries clearing plugin skills after Codex was overloaded", () =>
+    Effect.gen(function* () {
+      let updates = 0;
+      const { thread, controller } = yield* openCodexHarness({
+        client: {
+          onRequest: (method, _params, _ctrl, fallback) =>
+            method === "skills/extraRoots/set" && ++updates === 2
+              ? Effect.fail(codexRpcError(method, -32001, "Server overloaded"))
+              : fallback(),
+        },
+      });
+      const folder = { plugin: "/plugins/notes", skills: "/plugins/notes/skills" };
+      yield* thread.turn("Take notes.", { plugins: { instructions: [], skillFolders: [folder] } });
+      yield* thread.turn("After disable.");
+      yield* thread.turn("Retry.");
+      yield* thread.turn("Continue.");
+      assert.deepEqual(
+        controller
+          .requests()
+          .filter(({ method }) => method === "skills/extraRoots/set")
+          .map(({ params }) => params),
+        [{ extraRoots: [folder.skills] }, { extraRoots: [] }, { extraRoots: [] }],
+      );
+    }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
+  );
+
+  it.effect("continues after Codex refuses plugin skill roots without asking again each turn", () =>
+    Effect.gen(function* () {
+      const { thread, controller } = yield* openCodexHarness({
+        client: {
+          onRequest: (method, _params, _ctrl, fallback) =>
+            method === "skills/extraRoots/set"
+              ? Effect.fail(codexRpcError(method, -32601, "Method not found"))
+              : fallback(),
+        },
+      });
+      const plugins = {
+        instructions: [],
+        skillFolders: [{ plugin: "/plugins/notes", skills: "/plugins/notes/skills" }],
+      };
+      yield* thread.turn("Take notes.", { plugins });
+      yield* thread.turn("Continue.", { plugins });
+      assert.lengthOf(
+        controller.requests().filter(({ method }) => method === "skills/extraRoots/set"),
+        1,
+      );
+    }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
+  );
+
   // regression: #53556 a resume that moves a thread to another model sends no thread/settings/updated
   it.effect("records the model Codex resumed the thread on over an older settings update", () =>
     Effect.gen(function* () {
@@ -2225,29 +2461,12 @@ describe("CodexAdapter model, approvals, MCP & steering", () => {
   it.effect("keeps an accepted turn stoppable when Stop interrupts its start", () =>
     Effect.gen(function* () {
       const accepted = yield* Deferred.make<void>();
-      const release = yield* Deferred.make<void>();
       const { harness, thread, controller, nativeThreadId } = yield* openCodexHarness({
         scenario: "cancelled-accepted-start",
         client: {
           onRequest: (method, params, ctrl, fallback) => {
-            if (method === "turn/start") {
-              return Deferred.succeed(accepted, undefined).pipe(
-                Effect.andThen(Deferred.await(release)),
-                Effect.andThen(
-                  Effect.succeed({
-                    turn: {
-                      id: "cancelled-start-turn",
-                      items: [],
-                      itemsView: "notLoaded",
-                      status: "inProgress",
-                      error: null,
-                      startedAt: 1_782_622_440,
-                      completedAt: null,
-                      durationMs: null,
-                    },
-                  }),
-                ),
-              );
+            if (method === "turn/start" && !Deferred.isDoneUnsafe(accepted)) {
+              return Deferred.succeed(accepted, undefined).pipe(Effect.andThen(Effect.never));
             }
             if (method === "turn/interrupt") {
               const { threadId, turnId } = params as {
@@ -2265,7 +2484,6 @@ describe("CodexAdapter model, approvals, MCP & steering", () => {
       const starting = yield* thread.startTurn("Run a command.").pipe(Effect.forkScoped);
       yield* Deferred.await(accepted);
       yield* Fiber.interrupt(starting);
-      yield* Deferred.succeed(release, undefined);
       yield* controller.emitTurnStarted({
         threadId: nativeThreadId(),
         turnId: "cancelled-start-turn",
@@ -2277,6 +2495,13 @@ describe("CodexAdapter model, approvals, MCP & steering", () => {
       assert.isTrue(Exit.isSuccess(stopped), "Stop must reach the turn Codex accepted");
       const terminal = yield* harness.awaitEventOf("turn.terminal");
       assert.equal(terminal.status, "interrupted");
+      yield* TestClock.adjust("3 minutes");
+      yield* thread.turn("Use the new skill.", {
+        plugins: {
+          instructions: [],
+          skillFolders: [{ plugin: "/plugins/notes", skills: "/plugins/notes/skills" }],
+        },
+      });
     }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
   );
 
