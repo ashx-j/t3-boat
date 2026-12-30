@@ -55,7 +55,9 @@ const isSequence = Schema.is(NonNegativeInt);
 const isCursor = Schema.is(
   Schema.Struct({
     sequence: NonNegativeInt,
-    runs: Schema.Array(Schema.Tuple([Schema.String, OrchestrationV2RunStatus])),
+    runs: Schema.optional(Schema.Array(Schema.Tuple([Schema.String, OrchestrationV2RunStatus]))),
+    // Earlier T3 plugins saved only the ids of runs already delivered.
+    runIds: Schema.optional(Schema.Array(Schema.String)),
   }),
 );
 
@@ -78,19 +80,23 @@ export const makeTurnsApi = (
     afterRunCompleted: (handler) => {
       facade.assertActive();
       const cursorKey = `${T3_STORAGE_PREFIX}turns.afterRunCompleted.${++runHandlers}`;
+      let firstSequence: number | undefined;
       const deliver = Effect.gen(function* () {
+        // A failed storage read or write must not move the subscription past runs that ended meanwhile.
+        firstSequence ??= yield* services.eventStore.latestAgentSequence();
         const saved = Option.getOrUndefined(yield* services.storage.get(pluginId, cursorKey));
         const cursor = isSequence(saved)
-          ? { sequence: saved, runs: [] }
+          ? { sequence: saved }
           : isCursor(saved)
             ? saved
             : undefined;
-        const handled = new Map(cursor?.runs);
+        const handled = new Map<string, OrchestrationV2RunStatus>(
+          cursor?.runs ?? cursor?.runIds?.map((id) => [id, "completed"] as const),
+        );
         const save = (sequence: number) =>
           services.storage.set(pluginId, cursorKey, { sequence, runs: [...handled] });
         // Persist the starting position even if the plugin stops before the first run ends.
-        const afterSequence =
-          cursor?.sequence ?? (yield* services.eventStore.latestAgentSequence());
+        const afterSequence = cursor?.sequence ?? firstSequence;
         if (!cursor) yield* save(afterSequence);
         const events = storedEvents(
           facade,
@@ -184,8 +190,8 @@ export const makeTurnsApi = (
                 text: message.text,
                 createdBy: message.createdBy,
                 creationSource: message.creationSource,
-                attachments: message.attachments,
-                ...(message.model === undefined ? {} : { model: message.model }),
+                attachments: message.attachments.map((attachment) => ({ ...attachment })),
+                ...(message.model === undefined ? {} : { model: { ...message.model } }),
               });
               return dispatchOutcome(message.text, result, pluginName);
             }, BEFORE_DISPATCH_DEADLINE),

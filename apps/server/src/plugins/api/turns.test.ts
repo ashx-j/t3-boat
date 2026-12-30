@@ -21,6 +21,7 @@ import { OrchestratorDomainEventStreamError } from "../../orchestration-v2/Orche
 import { emptyProjection } from "../../orchestration-v2/ProjectionStore.ts";
 import { makePluginActivation, markStarted, type PluginPublication } from "../PluginApi.ts";
 import * as PluginHooks from "../PluginHooks.ts";
+import { PluginStoragePersistenceError } from "../PluginStorage.ts";
 import { makeFacadeContext } from "./facade.ts";
 import type { RuntimeRequestHooks } from "./runtimeRequests.ts";
 import { makeTurnsApi } from "./turns.ts";
@@ -41,6 +42,7 @@ const request: PluginRuntimeRequest = {
 
 const setup = (subscribe?: () => Stream.Stream<never, OrchestratorDomainEventStreamError>) => {
   const saved = new Map<string, Schema.Json>();
+  const writes: { failNext?: () => void } = {};
   const history: Array<OrchestrationV2StoredEvent> = [];
   const update = (id: string, status: OrchestrationV2RunStatus) => {
     const sequence = history.length + 1;
@@ -76,7 +78,20 @@ const setup = (subscribe?: () => Stream.Stream<never, OrchestratorDomainEventStr
         },
         storage: {
           get: (_, key) => Effect.succeed(Option.fromUndefinedOr(saved.get(key))),
-          set: (_, key, value) => Effect.sync(() => void saved.set(key, value)),
+          set: (pluginId, key, value) => {
+            if (writes.failNext) {
+              writes.failNext();
+              delete writes.failNext;
+              return Effect.fail(
+                new PluginStoragePersistenceError({
+                  pluginId,
+                  operation: "set",
+                  cause: new Error(),
+                }),
+              );
+            }
+            return Effect.sync(() => void saved.set(key, value));
+          },
         },
         eventStore: {
           latestAgentSequence: () => Effect.succeed(history.length),
@@ -101,7 +116,8 @@ const setup = (subscribe?: () => Stream.Stream<never, OrchestratorDomainEventStr
           text,
           createdBy: "user",
           creationSource: "web",
-          attachments: [],
+          attachments: [{ type: "file", name: "notes.txt", mimeType: "text/plain", sizeBytes: 4 }],
+          model: { instanceId: thread.providerInstanceId, model: "original" },
         },
         Effect.succeed(false),
         Effect.succeed({
@@ -130,7 +146,7 @@ const setup = (subscribe?: () => Stream.Stream<never, OrchestratorDomainEventStr
     activation.controller.abort();
     return seen;
   });
-  return { activate, update, replay };
+  return { activate, update, replay, saved, writes };
 };
 
 it.effect(
@@ -156,6 +172,37 @@ it.effect(
       update("a", "rolled_back");
       assert.deepStrictEqual(yield* replay, []);
     }).pipe(Effect.provide(PluginHooks.layer)),
+);
+
+it.effect("keeps the first subscription position when the initial write fails", () =>
+  Effect.gen(function* () {
+    const { activate, update, writes } = setup();
+    update("old", "completed");
+    const failed = Promise.withResolvers<void>();
+    writes.failNext = failed.resolve;
+    const { turns, activation, caughtUp } = yield* activate;
+    markStarted(activation);
+    const seen: Array<string> = [];
+    turns.afterRunCompleted(({ runId }) => {
+      seen.push(runId);
+    });
+    yield* Effect.promise(() => failed.promise);
+    update("during-retry", "completed");
+    yield* TestClock.adjust("1 second");
+    yield* caughtUp;
+    assert.deepStrictEqual(seen, ["during-retry"]);
+  }).pipe(Effect.provide(PluginHooks.layer)),
+);
+
+it.effect("resumes a saved T3 cursor without dropping offline runs or repeating checkpoints", () =>
+  Effect.gen(function* () {
+    const { update, replay, saved } = setup();
+    update("old", "completed");
+    saved.set("t3.turns.afterRunCompleted.1", { sequence: 1, runIds: ["old"] });
+    update("old", "completed");
+    update("offline", "completed");
+    assert.deepStrictEqual(yield* replay, ["offline:completed"]);
+  }).pipe(Effect.provide(PluginHooks.layer)),
 );
 
 it.effect("resumes from storage when the live stream fails while the plugin stays active", () =>
@@ -220,12 +267,18 @@ it.effect("applies dispatch results in order and skips thrown, invalid and overd
   Effect.gen(function* () {
     const { turns, hooks, activation, send, failures } = yield* setup().activate;
     turns.beforeDispatch(() => ({ appendText: "first" }));
-    turns.beforeDispatch(() => {
+    turns.beforeDispatch(({ attachments, model }) => {
+      Object.assign(attachments[0]!, { name: "changed.txt" });
+      Object.assign(model!, { model: "changed" });
       throw new Error("broken hook");
     });
     turns.beforeDispatch(() => ({ text: " " }));
     turns.beforeDispatch(() => new Promise(() => {}));
-    turns.beforeDispatch(({ text }) => ({ text: text.toUpperCase() }));
+    turns.beforeDispatch(({ text, attachments, model }) => {
+      assert.strictEqual(attachments[0]?.name, "notes.txt");
+      assert.strictEqual(model?.model, "original");
+      return { text: text.toUpperCase() };
+    });
     turns.beforeDispatch(async () => ({ appendText: "last" }));
     turns.beforeDispatch(({ text }) => (text.startsWith("HALT") ? { block: " " } : undefined));
     assert.isFalse(hooks.handlesMessages());
