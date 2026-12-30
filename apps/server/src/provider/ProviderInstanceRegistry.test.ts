@@ -42,6 +42,7 @@ import * as Path from "effect/Path";
 import * as PubSub from "effect/PubSub";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
+import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientResponse from "effect/http/HttpClientResponse";
@@ -367,6 +368,8 @@ describe("ProviderInstanceRegistry — multi-instance codex slice", () => {
       const readerSnapshot = yield* (yield* registry.getInstance(reader))!.snapshot.getSnapshot;
       const writerSnapshot = yield* (yield* registry.getInstance(writer))!.snapshot.getSnapshot;
       expect(readerSnapshot.investigatesCheckout).toBe(true);
+      expect(readerSnapshot).not.toHaveProperty("settingsSchema");
+      expect(readerSnapshot).not.toHaveProperty("iconUrl");
       expect(writerSnapshot.investigatesCheckout).toBe(false);
     }).pipe(Effect.provide(layerTest)),
   );
@@ -1121,6 +1124,109 @@ describe("ProviderInstanceRegistry secret environment", () => {
       resolver,
     };
   }
+
+  it.effect("rejects secret fields and invalid provider icons before reserving the kind", () => {
+    const { driver, resolver } = setup({});
+    return Effect.gen(function* () {
+      const { addDriver } = yield* makeProviderInstanceRegistry<never>({
+        drivers: [],
+        configMap: {},
+      });
+      const secretField = { type: "string", format: "t3-secret" };
+      for (const client of [
+        { settingsSchema: { properties: { key: secretField } } },
+        { settingsSchema: { properties: { keys: { type: "array", items: secretField } } } },
+        { iconUrl: "http://example.test/icon.png" },
+        { iconUrl: "https://" },
+        { iconUrl: " https://example.test/icon.png" },
+        { iconUrl: "data:text/html,hi" },
+        { iconUrl: "data:image/png;base64," + "a".repeat(2048) },
+      ]) {
+        const result = yield* Effect.result(
+          addDriver({ ...driver, metadata: { ...driver.metadata, client } }),
+        );
+        expect(result).toMatchObject({ failure: { _tag: "InvalidProviderClientError" } });
+      }
+    }).pipe(Effect.provide(resolver));
+  });
+
+  it.effect(
+    "keeps a registered driver's form through config repairs, secret reads and live updates",
+    () => {
+      const { driver, resolver, configMap, gate, reading } = setup(
+        {},
+        Schema.Struct({ model: Schema.String }),
+      );
+      const client = {
+        settingsSchema: { type: "object", properties: { model: { type: "string" } } },
+        iconUrl: "https://example.test/driver.png",
+      };
+      const iconUrl = "data:image/png;base64,YQ==";
+      const snapshot = {
+        instanceId,
+        driver: driverKind,
+        enabled: true,
+        installed: true,
+        version: null,
+        status: "ready",
+        auth: { status: "unknown" },
+        checkedAt: "2026-04-10T00:00:00.000Z",
+        models: [],
+        skills: [],
+        slashCommands: [],
+      } as const;
+      return Effect.gen(function* () {
+        const { registry, addDriver, mutator } = yield* makeProviderInstanceRegistry<never>({
+          drivers: [],
+          configMap,
+        });
+        const remove = yield* addDriver({
+          ...driver,
+          metadata: { ...driver.metadata, hasDefaultInstance: false, client },
+          create: (input) =>
+            driver.create(input).pipe(
+              Effect.map((instance) => ({
+                ...instance,
+                snapshot: {
+                  ...instance.snapshot,
+                  getSnapshot: Effect.succeed(snapshot),
+                  refresh: Effect.succeed({ ...snapshot, iconUrl }),
+                  streamChanges: Stream.make({ ...snapshot, settingsSchema: { type: "boolean" } }),
+                },
+                snapshotForCwd: () => Effect.succeed(snapshot),
+              })),
+            ),
+        });
+        expect(yield* registry.listUnavailable).toMatchObject([
+          { ...client, unavailableReason: expect.stringContaining("Invalid config") },
+        ]);
+
+        const config = { model: "test" };
+        yield* mutator.reconcile({ [instanceId]: { ...configMap[instanceId]!, config } });
+        yield* Deferred.await(reading);
+        expect(yield* registry.listUnavailable).toMatchObject([
+          { ...client, unavailableReason: "Reading secrets…" },
+        ]);
+        const changes = yield* registry.subscribeChanges;
+        yield* Deferred.succeed(gate, undefined);
+        yield* PubSub.take(changes);
+        expect(yield* registry.listUnavailable).toMatchObject([
+          { ...client, unavailableReason: expect.stringContaining("OPENAI_API_KEY") },
+        ]);
+
+        yield* mutator.reconcile({ [instanceId]: { driver: driverKind, config } });
+        const instance = (yield* registry.getInstance(instanceId))!;
+        expect(yield* instance.snapshot.getSnapshot).toMatchObject(client);
+        expect(yield* instance.snapshot.refresh).toMatchObject({ ...client, iconUrl });
+        expect(yield* Stream.runCollect(instance.snapshot.streamChanges)).toMatchObject([client]);
+        expect(yield* instance.snapshotForCwd!("/repo")).toMatchObject(client);
+        yield* remove;
+        const [unloaded] = yield* registry.listUnavailable;
+        expect(unloaded).not.toHaveProperty("settingsSchema");
+        expect(unloaded).not.toHaveProperty("iconUrl");
+      }).pipe(Effect.provide(resolver));
+    },
+  );
 
   it.effect("restores saved instances and owns its disabled default until removal", () => {
     const { driver, resolver, configMap: secretConfig, reading } = setup({});

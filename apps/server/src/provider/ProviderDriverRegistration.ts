@@ -10,6 +10,7 @@ import * as Context from "effect/Context";
 import type * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 
+import type { InvalidProviderClientError } from "../plugins/providerClient.ts";
 import type { BuiltInDriversEnv } from "./builtInDrivers.ts";
 
 export class ProviderDriverKindTakenError extends Schema.TaggedError<ProviderDriverKindTakenError>()(
@@ -25,7 +26,7 @@ export class ProviderDriverKindTakenError extends Schema.TaggedError<ProviderDri
 
 export type AddDriver<R> = (
   driver: AnyProviderDriver<R>,
-) => Effect.Effect<Effect.Effect<void>, ProviderDriverKindTakenError>;
+) => Effect.Effect<Effect.Effect<void>, ProviderDriverKindTakenError | InvalidProviderClientError>;
 
 export class ProviderDriverRegistration extends Context.Service<
   ProviderDriverRegistration,

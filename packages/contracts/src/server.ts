@@ -301,6 +301,8 @@ export const ServerProvider = Schema.Struct({
   // Validate driver-supplied remote icons against the driver's trusted origin.
   iconUrl: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(2_048))),
   badgeLabel: Schema.optional(TrimmedNonEmptyString),
+  /** Instance config form for clients without a built-in definition for this driver. */
+  settingsSchema: Schema.optional(Schema.JsonObject),
   continuation: Schema.optional(ServerProviderContinuation),
   showInteractionModeToggle: Schema.optional(Schema.Boolean),
   reportsContextWindow: Schema.optional(Schema.Boolean),

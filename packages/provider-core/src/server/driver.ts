@@ -35,6 +35,8 @@ export interface ProviderDriverMetadata {
   /** Defaults to true; false rejects multiple instances of a global resource. */
   readonly supportsMultipleInstances?: boolean;
   readonly hasDefaultInstance?: boolean;
+  /** Unavailable instances keep the form so clients can repair invalid config. */
+  readonly client?: Pick<ServerProvider, "settingsSchema" | "iconUrl">;
 }
 
 export type ProviderWorkspaceSnapshot = ServerProvider &
