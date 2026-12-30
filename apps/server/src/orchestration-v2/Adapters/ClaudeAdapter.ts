@@ -6706,6 +6706,7 @@ interface ClaudeLiveQueryContext {
   readonly queryPolicyKey: string;
   /** Leaves out workspace folders and renewed tokens that can wait for a later process. */
   readonly backgroundWorkPolicyKey: string;
+  readonly plugins: ProviderAdapter.ProviderAdapterTurnInput["plugins"];
   readonly mcpToolsFingerprint: string | undefined;
   selection: CompiledClaudeModelSelection;
   // A model change made during a turn; applied when the turn settles, before a wake can start.
@@ -17358,7 +17359,8 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             !hasClaudeQueryEnded(existing) &&
             ((yield* liveProcessRunsBackgroundWork(existing)) ||
               ((existing.query.lostStdioRoute?.() ||
-                existing.mcpToolsFingerprint !== mcpSession?.tools?.fingerprint) &&
+                existing.mcpToolsFingerprint !== mcpSession?.tools?.fingerprint ||
+                !Equal.equals(existing.plugins, turnInput.plugins)) &&
                 (yield* holdsScheduledWork(existing.nativeThreadId))))
           ) {
             return yield* new ClaudeBackgroundWorkBlocksQueryReplacementError();
@@ -17595,6 +17597,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             query: querySession,
             queryPolicyKey: openedQueryPolicyKey,
             backgroundWorkPolicyKey,
+            plugins: turnInput.plugins,
             mcpToolsFingerprint: mcpSession?.tools?.fingerprint,
             selection: compiledSelection,
             pendingSelection: undefined,

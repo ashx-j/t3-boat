@@ -10645,8 +10645,9 @@ describe("ClaudeAdapter background tasks, wakes, ScheduleWakeup, Monitor, Stop &
     { change: "shutdown", rescheduled: true, firedAfter: "60 seconds" },
     { change: "shutdown", rescheduled: false, firedAfter: "30 seconds" },
     { change: "add server", rescheduled: false, firedAfter: "60 seconds" },
+    { change: "add plugin", rescheduled: false, firedAfter: "60 seconds" },
   ] as const)(
-    "ScheduleWakeup survives an MCP gateway change ($change, rescheduled=$rescheduled, after=$firedAfter)",
+    "ScheduleWakeup survives an MCP gateway or plugin change ($change, rescheduled=$rescheduled, after=$firedAfter)",
     ({ change, rescheduled, firedAfter }) =>
       Effect.gen(function* () {
         let changed = false;
@@ -10692,8 +10693,12 @@ describe("ClaudeAdapter background tasks, wakes, ScheduleWakeup, Monitor, Stop &
         );
 
         changed = true;
+        const pluginChange =
+          change === "add plugin"
+            ? { plugins: { instructions: ["Use pnpm."], skillFolders: [] } }
+            : {};
         const refused = yield* h
-          .startTurn("Read my files.", { providerTurnOrdinal: 3 })
+          .startTurn("Read my files.", { providerTurnOrdinal: 3, ...pluginChange })
           .pipe(Effect.flip);
         assert.instanceOf(
           refused.cause,
@@ -10739,7 +10744,7 @@ describe("ClaudeAdapter background tasks, wakes, ScheduleWakeup, Monitor, Stop &
         assert.equal(backgroundWorkHoldsCompletion(h.publishedRoster()), rescheduled);
         assert.equal(yield* h.hasPendingBackgroundWork, rescheduled);
         if (!rescheduled) {
-          yield* h.startTurn("Read my files.", { providerTurnOrdinal: 5 });
+          yield* h.startTurn("Read my files.", { providerTurnOrdinal: 5, ...pluginChange });
           assert.equal(h.claude.processCount(), 2);
           assert.equal(h.claude.latestOptions()?.resume, NATIVE_SESSION);
           if (change === "add server") {
