@@ -47,6 +47,9 @@ import * as HttpClientResponse from "effect/http/HttpClientResponse";
 import * as BackgroundPolicy from "../background/BackgroundPolicy.ts";
 import * as ServerConfig from "../config.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
+import { disallowedDriverReason } from "../policy/managedProviders.ts";
+import { BUILT_IN_DRIVERS } from "./builtInDrivers.ts";
 import { ClaudeDriver, type ClaudeDriverEnv } from "./Drivers/ClaudeDriver.ts";
 import { CodexDriver, type CodexDriverEnv } from "./Drivers/CodexDriver.ts";
 import * as ModelManifest from "./ModelManifest.ts";
@@ -1003,7 +1006,11 @@ describe("ProviderInstanceRegistry secret environment", () => {
       label: (provider) => Effect.succeed(provider),
       read: (references) =>
         Deferred.succeed(reading, undefined).pipe(
-          Effect.andThen(Deferred.await(gate)),
+          Effect.andThen(
+            references.some((ref) => ref.provider === secret.provider)
+              ? Deferred.await(gate)
+              : Effect.void,
+          ),
           Effect.andThen(
             Effect.sync(() => {
               reads.push(references.map((reference) => reference.reference));
@@ -1073,6 +1080,10 @@ describe("ProviderInstanceRegistry secret environment", () => {
       });
       expect(yield* Effect.result(addDriver(driver))).toMatchObject({
         failure: { driverKind, builtIn: false },
+      });
+      const retired = ProviderDriverKind.make("grok");
+      expect(yield* Effect.result(addDriver({ ...driver, driverKind: retired }))).toMatchObject({
+        failure: { driverKind: retired, builtIn: true },
       });
 
       yield* mutator.reconcile({
@@ -1197,24 +1208,34 @@ describe("ProviderInstanceRegistry secret environment", () => {
     }).pipe(Effect.provide(resolver));
   });
 
-  it.effect("does not start or read secrets for an added driver blocked by policy", () => {
+  it.effect("a runtime ceiling blocks added drivers before creation or secret reads", () => {
     const fixture = setup({});
     return Effect.gen(function* () {
+      const { summary } = yield* ManagedPolicy.fromDocument("test", {
+        schemaVersion: 1,
+        organization: "Example Corp",
+        limits: { maxRuntimeMode: "approval-required" },
+      });
+      for (const driver of BUILT_IN_DRIVERS) {
+        expect(disallowedDriverReason(summary, driver.driverKind)).toBeUndefined();
+      }
+      expect(
+        disallowedDriverReason({ organization: "Example Corp", lockedSettings: [] }, driverKind),
+      ).toBeUndefined();
       const { registry, addDriver, mutator } = yield* makeProviderInstanceRegistry<never>({
         drivers: [],
         configMap: fixture.configMap,
-        blockedReason: () => "Blocked by policy",
+        blockedReason: (kind) => disallowedDriverReason(summary, kind),
       });
       const remove = yield* addDriver(fixture.driver);
       yield* mutator.reloadSecrets();
       expect(yield* Deferred.isDone(fixture.reading)).toBe(false);
+      expect(fixture.created).toEqual([]);
       expect(yield* registry.listInstances).toEqual([]);
+      const unavailableReason = "Example Corp's policy does not allow the fake provider.";
       expect(yield* registry.listUnavailable).toMatchObject([
-        { instanceId, unavailableReason: "Blocked by policy" },
-        {
-          instanceId: defaultInstanceIdForDriver(driverKind),
-          unavailableReason: "Blocked by policy",
-        },
+        { instanceId, unavailableReason },
+        { instanceId: defaultInstanceIdForDriver(driverKind), unavailableReason },
       ]);
       yield* remove;
     }).pipe(Effect.provide(fixture.resolver));
@@ -1238,6 +1259,8 @@ describe("ProviderInstanceRegistry secret environment", () => {
       expect((yield* registry.listUnavailable)[0]).toBe(pending);
       const presentation = { displayName: "Work", accentColor: "#008080" };
       yield* mutator.reconcile({ [instanceId]: { ...entry, ...presentation } });
+      const config = { customModels: ["new-model"] };
+      yield* mutator.reconcile({ [instanceId]: { ...entry, ...presentation, config } });
       const waiting = yield* registry.listUnavailable;
       expect(waiting).toMatchObject([
         { instanceId, ...presentation, unavailableReason: "Reading secrets…" },
@@ -1253,11 +1276,51 @@ describe("ProviderInstanceRegistry secret environment", () => {
       yield* Deferred.succeed(fixture.gate, undefined);
       yield* PubSub.take(changes);
       expect(yield* registry.getInstance(instanceId)).toMatchObject(presentation);
+      expect(fixture.configs.at(-1)).toEqual(config);
       expect(yield* registry.getInstance(removedId)).toBeUndefined();
       expect(fixture.invalidated).toEqual([]);
       fixture.vault.set(secret.reference, "second");
       yield* mutator.reloadSecrets(instanceId);
       expect(fixture.created.at(-1)?.[0]?.value).toBe("second");
+      yield* remove;
+    }).pipe(Effect.provide(fixture.resolver));
+  });
+
+  it.effect("a pending read cannot override a disable or a changed secret reference", () => {
+    const replacement = { provider: SecretProviderId.make("other"), reference: "new-key" };
+    const fixture = setup({
+      [secret.reference]: "original",
+      [replacement.reference]: "replacement",
+    });
+    return Effect.gen(function* () {
+      const disabled = ProviderInstanceId.make("disabled");
+      const changed = ProviderInstanceId.make("changed");
+      const entry = fixture.configMap[instanceId]!;
+      const { registry, mutator, addDriver } = yield* makeProviderInstanceRegistry<never>({
+        drivers: [],
+        configMap: { ...fixture.configMap, [disabled]: entry, [changed]: entry },
+      });
+      const remove = yield* addDriver(fixture.driver);
+      yield* Deferred.await(fixture.reading);
+      yield* mutator.reconcile({
+        ...fixture.configMap,
+        [disabled]: { ...entry, config: { enabled: false } },
+        [changed]: {
+          ...entry,
+          environment: [{ name: "OPENAI_API_KEY", value: replacement, sensitive: true }],
+        },
+      });
+      expect((yield* registry.getInstance(disabled))?.enabled).toBe(false);
+      const updated = yield* registry.getInstance(changed);
+      expect(updated?.enabled).toBe(true);
+      expect(fixture.created.at(-1)?.[0]?.value).toBe("replacement");
+
+      const changes = yield* registry.subscribeChanges;
+      yield* Deferred.succeed(fixture.gate, undefined);
+      yield* PubSub.take(changes);
+      expect((yield* registry.getInstance(instanceId))?.enabled).toBe(true);
+      expect((yield* registry.getInstance(disabled))?.enabled).toBe(false);
+      expect(yield* registry.getInstance(changed)).toBe(updated);
       yield* remove;
     }).pipe(Effect.provide(fixture.resolver));
   });

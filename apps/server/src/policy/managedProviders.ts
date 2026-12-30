@@ -148,9 +148,14 @@ export const disallowedDriverReason = (
   driver: ProviderDriverKind,
 ): string | undefined => {
   const allowed = summary?.limits?.providers?.allowedDrivers;
-  return allowed === undefined || allowed.includes(driver)
-    ? undefined
-    : disallowedProviderMessage(summary?.organization, labelFor(driver));
+  // Only known drivers have rules that enforce the administrator's launch settings.
+  const unmanagedLaunch =
+    summary?.limits?.maxRuntimeMode !== undefined &&
+    driver !== "grok" &&
+    !KNOWN_DRIVERS.has(driver);
+  return unmanagedLaunch || (allowed !== undefined && !allowed.includes(driver))
+    ? disallowedProviderMessage(summary?.organization, labelFor(driver))
+    : undefined;
 };
 
 /**

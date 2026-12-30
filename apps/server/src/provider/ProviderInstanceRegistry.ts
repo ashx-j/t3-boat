@@ -610,28 +610,45 @@ const makeReconcile = <R>(input: {
         }
       }
 
-      const parkedSnapshot = (instanceId: ProviderInstanceId, entry: ProviderInstanceConfig) => {
-        if (retryUnavailable && !retryUnavailable(instanceId, entry.driver)) {
-          return previousUnavailable.get(instanceId);
-        }
-        const parked = previousParked.get(instanceId);
-        if (!parked || rebuild.has(instanceId)) return undefined;
-        const unchanged = parked.status === "reading" ? runtimeEqual : entryEqual;
-        return unchanged(parked.entry, entry) ? previousUnavailable.get(instanceId) : undefined;
-      };
-
+      const keptUnavailable = new Map<ProviderInstanceId, ServerProvider>();
       // Read every secret the builds below need in one go, so a vault unlocks once.
       const references = yield* Effect.forEach(nextRaw, ([rawInstanceId, entry]) =>
         Effect.gen(function* () {
           const instanceId = ProviderInstanceId.make(rawInstanceId);
           const kept = previousEntries.has(instanceId) && !replacedIds.has(instanceId);
-          return kept ||
-            carried.has(instanceId) ||
-            parkedSnapshot(instanceId, entry) !== undefined ||
+          if (kept || carried.has(instanceId)) return [];
+
+          const snapshot = previousUnavailable.get(instanceId);
+          const parked = rebuild.has(instanceId) ? undefined : previousParked.get(instanceId);
+          if (
+            snapshot &&
+            (retryUnavailable?.(instanceId, entry.driver) === false ||
+              (parked && entryEqual(parked.entry, entry)))
+          ) {
+            keptUnavailable.set(instanceId, snapshot);
+            return [];
+          }
+          if (
             blockedReason(entry.driver) !== undefined ||
             !(yield* isEntryEnabled(driversById, entry))
-            ? []
-            : secretReferencesOf(driversById, entry);
+          ) {
+            return [];
+          }
+          const needed = secretReferencesOf(driversById, entry);
+          // A pending vault read can serve edited settings if it covers every reference still needed.
+          if (
+            snapshot &&
+            parked?.status === "reading" &&
+            parked.entry.driver === entry.driver &&
+            needed.length > 0
+          ) {
+            const pending = secretReferencesOf(driversById, parked.entry);
+            if (needed.every((ref) => pending.some((old) => sameReference(old, ref)))) {
+              keptUnavailable.set(instanceId, snapshot);
+              return [];
+            }
+          }
+          return needed;
         }),
       ).pipe(Effect.map((perEntry) => perEntry.flat()));
       if (references.length > 0 && !deferSecrets) {
@@ -670,7 +687,7 @@ const makeReconcile = <R>(input: {
           }
           continue;
         }
-        const parked = parkedSnapshot(instanceId, entry);
+        const parked = keptUnavailable.get(instanceId);
         if (parked !== undefined) {
           const secrets = previousParked.get(instanceId);
           if (secrets && !entryEqual(secrets.entry, entry)) {
@@ -831,8 +848,8 @@ export const makeProviderInstanceRegistry = Effect.fn(
     ) {
       const { configMap } = yield* Ref.get(config);
       const targets = yield* Effect.filter(Object.entries(configMap), ([rawInstanceId, entry]) =>
-        select(rawInstanceId, entry) &&
         input.blockedReason?.(entry.driver) === undefined &&
+        select(rawInstanceId, entry) &&
         secretReferencesOf(driversById, entry).length > 0
           ? isEntryEnabled(driversById, entry)
           : Effect.succeed(false),
@@ -947,7 +964,7 @@ export const makeProviderInstanceRegistry = Effect.fn(
   const addDriver = Effect.fn("ProviderInstanceRegistry.addDriver")(
     function* (driver: AnyProviderDriver<R>) {
       const kind = driver.driverKind;
-      if (driversById.has(kind)) {
+      if (kind === "grok" || driversById.has(kind)) {
         return yield* new ProviderDriverRegistration.ProviderDriverKindTakenError({
           driverKind: kind,
           builtIn: !driverScopes.has(kind),
