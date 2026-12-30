@@ -254,7 +254,7 @@ if [ "$files" = 1 ]; then
     {file=substr($0,3); p=tolower(file)}
     /^! / {print "ignored=" file >>report; next}
     /^S / || /\/$/ {print "nested=" file >>report; next}
-    p ~ /(^|\/)\.env(\.[^/]*)?(\/|$)/ ||
+    p ~ /(^|\/)\.env(\.[^\/]*)?(\/|$)/ ||
     kind=="folder" && p ~ /${plainFolderExcluded.source}/ {print "secret=" file >>report; next}
     {print file}
   ' "$tmp/status" >"$tmp/paths"

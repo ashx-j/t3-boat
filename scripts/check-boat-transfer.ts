@@ -15,6 +15,7 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Net from "@t3tools/shared/Net";
 import * as Console from "effect/Console";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
@@ -220,16 +221,32 @@ export const checkTransfer = Effect.fn("checkBoat.transfer")(function* ({
   const token = yield* random.uuidV4();
   const receiver = yield* serveGit(root, token);
   const remote = { url: receiver.url, token };
+  let terminal = "";
+  yield* Effect.addFinalizer((exit) =>
+    Exit.isFailure(exit) && terminal
+      ? Console.error(terminal.replaceAll(token, "[redacted]").replaceAll(root, "<temp>"))
+      : Effect.void,
+  );
   yield* Console.log("Official nightly", descriptor.serverVersion);
   const perform = Effect.fn("checkBoat.perform")(function* (
     cwd: string,
     action: TransferAction,
     env?: Record<string, string>,
   ) {
+    terminal = "";
     const result = yield* runTransferTerminal(
       {
         open: (input) => client["terminal.open"]({ ...input, env: { ...input.env, ...env } }),
-        attach: client["terminal.attach"],
+        attach: (input) =>
+          client["terminal.attach"](input).pipe(
+            Stream.tap((event) =>
+              Effect.sync(() => {
+                if (event.type === "snapshot") terminal = event.snapshot.history;
+                if (event.type === "output") terminal += event.data;
+                if (event.type === "error") terminal += event.message;
+              }),
+            ),
+          ),
         write: client["terminal.write"],
         close: client["terminal.close"],
       },
