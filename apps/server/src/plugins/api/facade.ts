@@ -83,6 +83,15 @@ const abortEffect = (signal: AbortSignal) =>
     return Effect.sync(() => signal.removeEventListener("abort", onAbort));
   });
 
+export const stopOnAbort =
+  (activation: PluginActivation, signal?: AbortSignal) =>
+  <A, E>(effect: Effect.Effect<A, E>) => {
+    const stopped = activation.controller.signal;
+    const cancel = signal ? AbortSignal.any([stopped, signal]) : stopped;
+    if (cancel.aborted) return Effect.interrupt;
+    return Effect.raceFirst(effect, abortEffect(cancel).pipe(Effect.andThen(Effect.interrupt)));
+  };
+
 type PluginCallback<A> = (signal: AbortSignal) => A | PromiseLike<A>;
 
 // Each hook runs inside the caller's span, including on the per-message dispatch path.
@@ -285,7 +294,7 @@ export const makeFacadeContext = (input: {
               Effect.map((remove) => {
                 onStop(() => fork(remove.pipe(Effect.andThen(removed))));
               }),
-              Effect.raceFirst(abortEffect(stopped).pipe(Effect.andThen(Effect.interrupt))),
+              stopOnAbort(activation),
             ),
           ),
     call,

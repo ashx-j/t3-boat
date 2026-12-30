@@ -14,6 +14,8 @@ import { fallbackTextGenerationModelSelection } from "@t3tools/shared/serverSett
 import * as ServerSettings from "../serverSettings.ts";
 import type { ProviderTextGeneration } from "@t3tools/provider-core/server/textGeneration";
 
+import * as PluginHooks from "../plugins/PluginHooks.ts";
+import { withPluginTextGeneration } from "../plugins/pluginTextGeneration.ts";
 import * as ProviderInstallationGate from "../provider/ProviderInstallationGate.ts";
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
 import type { ProviderInstance } from "@t3tools/provider-core/server/driver";
@@ -69,6 +71,7 @@ export const make = Effect.gen(function* () {
   const serverSettings = yield* ServerSettings.ServerSettingsService;
   const installationGate = yield* ProviderInstallationGate.ProviderInstallationGate;
   const textGenerators = yield* TextGenerators.TextGenerators;
+  const hooks = yield* PluginHooks.PluginHooks;
   const generate = Effect.fn("TextGeneration.generate")(function* <A, E = never>(
     operation: TextGenerationOperations.Operation,
     selection: ModelSelection,
@@ -174,16 +177,7 @@ export const make = Effect.gen(function* () {
       ),
     );
   });
-  return TextGeneration.of({
-    generateText: Effect.fn("TextGeneration.generateText")(function (input) {
-      return generate("generateText", input.modelSelection, null, (service, modelSelection) =>
-        service.generateText === undefined
-          ? Effect.fail(
-              new TextGenerationUnsupportedError({ instanceId: modelSelection.instanceId }),
-            )
-          : service.generateText({ ...input, modelSelection }),
-      );
-    }),
+  const tasks: ProviderTextGeneration = {
     generateCommitMessage: Effect.fn("TextGeneration.generateCommitMessage")(function (input) {
       return generate(
         "generateCommitMessage",
@@ -261,6 +255,18 @@ export const make = Effect.gen(function* () {
               modelSelection,
             });
           }),
+      );
+    }),
+  };
+  return TextGeneration.of({
+    ...withPluginTextGeneration(hooks, tasks),
+    generateText: Effect.fn("TextGeneration.generateText")(function (input) {
+      return generate("generateText", input.modelSelection, null, (service, modelSelection) =>
+        service.generateText === undefined
+          ? Effect.fail(
+              new TextGenerationUnsupportedError({ instanceId: modelSelection.instanceId }),
+            )
+          : service.generateText({ ...input, modelSelection }),
       );
     }),
   });
