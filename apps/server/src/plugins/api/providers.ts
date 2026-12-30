@@ -12,6 +12,7 @@ import {
 } from "@t3tools/provider-core/server/driver";
 import { ProviderDriverError } from "@t3tools/provider-core/server/errors";
 import { withInstanceIdentity } from "@t3tools/provider-core/server/instanceIdentity";
+import type { ProviderMaintenanceCapabilities } from "@t3tools/provider-core/server/maintenance";
 import { makeManualOnlyProviderMaintenanceCapabilities } from "@t3tools/provider-core/server/maintenanceResolver";
 import { makeManagedServerProvider } from "@t3tools/provider-core/server/managedProvider";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
@@ -35,6 +36,7 @@ import * as PubSub from "effect/PubSub";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
+import * as SchemaIssue from "effect/SchemaIssue";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 
@@ -86,6 +88,14 @@ const observeInvalidPromise = (value: unknown) => {
   return true;
 };
 
+// Interrupt without waiting for uninterruptible plugin work.
+const waitForPlugin = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+  Effect.acquireUseRelease(
+    Effect.forkDetach(effect, { startImmediately: true }),
+    Fiber.join,
+    (fiber) => Effect.sync(() => fiber.interruptUnsafe()),
+  );
+
 const runPluginEffect = <A, E, R>(
   run: () => Effect.Effect<A, E, R> | undefined,
   invalid: () => Effect.Effect<A, E>,
@@ -93,12 +103,7 @@ const runPluginEffect = <A, E, R>(
   Effect.suspend(() => {
     const result = run();
     if (observeInvalidPromise(result) || !Effect.isEffect(result)) return invalid();
-    // Interrupt without waiting for uninterruptible plugin work.
-    return Effect.acquireUseRelease(
-      Effect.forkDetach(result, { startImmediately: true }),
-      Fiber.join,
-      (fiber) => Effect.sync(() => fiber.interruptUnsafe()),
-    );
+    return result;
   });
 
 const guardedRead = <A, E = never>(
@@ -107,12 +112,33 @@ const guardedRead = <A, E = never>(
   timedOut = failed,
 ) =>
   runPluginEffect(read, failed).pipe(
+    waitForPlugin,
     Effect.catchCauseIf((cause) => !Cause.hasInterruptsOnly(cause), failed),
     Effect.timeoutOrElse({ duration: SNAPSHOT_DEADLINE, orElse: timedOut }),
   );
 
+const guardMaintenanceRefresh = (maintenance: ProviderMaintenanceCapabilities) => {
+  const source = maintenance.refreshLatestVersionSource;
+  if (!source) return maintenance;
+  const { key, lockKey } = source;
+  observeInvalidPromise(Object.getOwnPropertyDescriptor(source, "run")?.value);
+  // The installation lock must stay held until the interrupted writer finishes.
+  const run = runPluginEffect(
+    () => source.run,
+    () => Effect.void,
+  ).pipe(
+    Effect.timeoutOption(SNAPSHOT_DEADLINE),
+    Effect.catchCauseIf(
+      (cause) => !Cause.hasInterruptsOnly(cause),
+      () => Effect.void,
+    ),
+    Effect.asVoid,
+  );
+  return { ...maintenance, refreshLatestVersionSource: { key, lockKey, run } };
+};
+
 const guardedInstance = (instance: ProviderInstance): ProviderInstance => {
-  const { snapshot, invalidateCaches, ...rest } = instance;
+  const { snapshot, snapshotForCwd, invalidateCaches, ...rest } = instance;
   const { driverKind, instanceId, displayName, accentColor } = instance;
   // A stored Promise can reject before the first read. Leave getters for the read itself.
   observeInvalidPromise(invalidateCaches);
@@ -132,6 +158,22 @@ const guardedInstance = (instance: ProviderInstance): ProviderInstance => {
     );
   return {
     ...rest,
+    ...(snapshotForCwd && {
+      snapshotForCwd: (cwd: string) =>
+        guardedRead(
+          () => snapshotForCwd.call(instance, cwd),
+          (cause) =>
+            cause && Cause.hasFails(cause)
+              ? Effect.failCause(cause)
+              : Effect.fail(
+                  new ProviderDriverError({
+                    driver: driverKind,
+                    instanceId,
+                    detail: "The plugin's provider could not scan the workspace.",
+                  }),
+                ),
+        ),
+    }),
     ...(invalidateCaches && {
       invalidateCaches: guardedRead(
         () => invalidateCaches,
@@ -152,7 +194,7 @@ const guardedInstance = (instance: ProviderInstance): ProviderInstance => {
                 packageName: null,
               }),
             ),
-        ),
+        ).pipe(Effect.map(guardMaintenanceRefresh)),
       applyUsageLimits: (update) => snapshot.applyUsageLimits(update),
       ...("isAwaitingFirstCheck" in snapshot && {
         isAwaitingFirstCheck: guardedRead(
@@ -182,7 +224,7 @@ const withCreationScope = <A, E, R>(create: Effect.Effect<A, E, R>) =>
             // Only the wait expires. The plugin's finalizers keep running in their original order.
             Scope.close(scope, instanceExit).pipe(
               Effect.forkDetach({ startImmediately: true }),
-              Effect.flatMap(Fiber.join),
+              Effect.flatMap(Fiber.await),
               Effect.timeoutOption(CLEANUP_DEADLINE),
               Effect.asVoid,
             ),
@@ -198,7 +240,23 @@ const guardedDriver = <Config>(
   return {
     driverKind,
     metadata: { ...driver.metadata, ...(client === undefined ? {} : { client }) },
-    configSchema: driver.configSchema,
+    configSchema: driver.configSchema.pipe(
+      Schema.middlewareDecoding((decode) =>
+        Exit.isExit(decode)
+          ? decode
+          : waitForPlugin(decode).pipe(
+              Effect.timeoutOrElse({
+                duration: CREATE_DEADLINE,
+                orElse: () =>
+                  Effect.fail(
+                    new SchemaIssue.InvalidValue({
+                      message: `The plugin's config did not decode within ${Duration.toSeconds(CREATE_DEADLINE)} seconds.`,
+                    }),
+                  ),
+              }),
+            ),
+      ),
+    ),
     defaultConfig: () => {
       const config = driver.defaultConfig();
       if (observeInvalidPromise(config)) {
@@ -218,6 +276,7 @@ const guardedDriver = <Config>(
             }),
           ),
       ).pipe(
+        waitForPlugin,
         Effect.map(guardedInstance),
         Effect.catchDefect((cause) =>
           Effect.fail(

@@ -1,7 +1,9 @@
 import { assert, expect, it } from "@effect/vitest";
 import { PluginId } from "@t3tools/contracts/plugins";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { SecretProviderId } from "@t3tools/contracts/secretReference";
 import { ServerSettingsError } from "@t3tools/contracts/settings";
+import { SettingsSecretValue } from "@t3tools/contracts/settingsSecretValue";
 import type { ProviderDriverCreateInput } from "@t3tools/plugin-sdk/server/providers";
 import * as AdapterHarness from "@t3tools/provider-testing/adapterHarness";
 import * as SecretResolver from "@t3tools/secret-provider-core/server/SecretResolver";
@@ -25,7 +27,7 @@ const layer = SecretResolver.layer({ drivers: [], secretProviders: Effect.succee
   Layer.provideMerge(AdapterHarness.testLayer()),
 );
 const setup = Effect.gen(function* () {
-  const { registry, addDriver } = yield* makeProviderInstanceRegistry<AcpAgentDriverEnv>({
+  const { registry, addDriver, mutator } = yield* makeProviderInstanceRegistry<AcpAgentDriverEnv>({
     drivers: [],
     configMap: {},
   });
@@ -36,7 +38,7 @@ const setup = Effect.gen(function* () {
     context: yield* Effect.context<never>(),
   });
   const api = makeProvidersApi(facade, { providerDrivers: { add: addDriver } });
-  return { activation, api, registry };
+  return { activation, api, registry, mutator };
 });
 
 const exampleInstance = Effect.gen(function* () {
@@ -96,6 +98,52 @@ it.layer(layer)("plugin providers", (it) => {
         { unavailableReason: expect.stringContaining("did not return an Effect") },
         { unavailableReason: expect.stringContaining("defaultConfig must be synchronous") },
       ]);
+      activation.controller.abort();
+    }),
+  );
+
+  it.effect("bounds config decoding and keeps secret references visible on retry", () =>
+    Effect.gen(function* () {
+      const { api, registry, activation, mutator } = yield* setup;
+      const { driver, base, instanceId } = yield* exampleInstance;
+      const { Schema } = api.runtime;
+      const finish = yield* Deferred.make<void>();
+      yield* Effect.addFinalizer(() => Deferred.succeed(finish, undefined));
+      const configSchema = Schema.Struct({ token: SettingsSecretValue }).pipe(
+        Schema.middlewareDecoding((decode) =>
+          Deferred.await(finish).pipe(Effect.uninterruptible, Effect.andThen(decode)),
+        ),
+      );
+      const token = { provider: SecretProviderId.make("vault"), reference: "token" };
+      const config = { [instanceId]: { driver: kind, enabled: true, config: { token } } };
+      yield* Effect.promise(() =>
+        api.registerDriver({
+          ...driver,
+          metadata: { ...driver.metadata, hasDefaultInstance: false },
+          configSchema,
+          defaultConfig: () => ({ token: "" }),
+          create: ({ config }) =>
+            config.token === "resolved" ? Effect.succeed(base) : Effect.die("unresolved"),
+        }),
+      );
+      const pending = yield* mutator
+        .reconcile(config)
+        .pipe(Effect.forkChild({ startImmediately: true }));
+      // The registry decodes once for secret discovery and once for instance creation.
+      yield* TestClock.adjust("40 seconds");
+      const result = pending.pollUnsafe();
+      yield* Deferred.succeed(finish, undefined);
+      assert.isDefined(result);
+      yield* result;
+      expect(yield* registry.listUnavailable).toMatchObject([
+        { unavailableReason: expect.stringContaining("within 20 seconds") },
+      ]);
+      yield* mutator.reconcile(config);
+      yield* mutator.prepareSecretUpdate(token).pipe(
+        Effect.flatMap((apply) => apply("resolved")),
+        Effect.scoped,
+      );
+      assert.isDefined(yield* registry.getInstance(instanceId));
       activation.controller.abort();
     }),
   );
@@ -257,6 +305,58 @@ it.layer(layer)("plugin providers", (it) => {
     }),
   );
 
+  it.effect(
+    "interrupts advisory refresh and waits for cleanup before releasing the installer lock",
+    () =>
+      Effect.gen(function* () {
+        const { api, registry, activation } = yield* setup;
+        const { driver, base, instanceId } = yield* exampleInstance;
+        const interrupted = yield* Deferred.make<void>();
+        const finish = yield* Deferred.make<void>();
+        yield* Effect.addFinalizer(() => Deferred.succeed(finish, undefined));
+        const run = Deferred.await(finish).pipe(
+          Effect.onInterrupt(() =>
+            Deferred.succeed(interrupted, undefined).pipe(Effect.andThen(Deferred.await(finish))),
+          ),
+        );
+        const maintenance = {
+          provider: kind,
+          packageName: null,
+          update: null,
+          refreshLatestVersionSource: { key: "version", lockKey: "install", run },
+          managedUpdate: { lockKey: "install", run: () => Effect.void },
+        };
+        yield* Effect.promise(() =>
+          api.registerDriver({
+            ...driver,
+            create: () =>
+              Effect.succeed({
+                ...base,
+                snapshot: {
+                  ...base.snapshot,
+                  resolveMaintenance: () => Effect.succeed(maintenance),
+                },
+              }),
+          }),
+        );
+        const instance = yield* registry.getInstance(instanceId);
+        assert.isDefined(instance);
+        const capabilities = yield* instance.snapshot.resolveMaintenance();
+        assert.strictEqual(capabilities.managedUpdate, maintenance.managedUpdate);
+        const source = capabilities.refreshLatestVersionSource;
+        assert.isDefined(source);
+        assert.strictEqual(source.lockKey, "install");
+        const refresh = yield* source.run.pipe(Effect.forkChild({ startImmediately: true }));
+        yield* TestClock.adjust("20 seconds");
+        const stopping = yield* Deferred.isDone(interrupted);
+        assert.isUndefined(refresh.pollUnsafe());
+        yield* Deferred.succeed(finish, undefined);
+        assert.isTrue(stopping);
+        yield* Fiber.join(refresh);
+        activation.controller.abort();
+      }),
+  );
+
   it.effect("bounds each snapshot read and retries the plugin on the next read", () =>
     Effect.gen(function* () {
       const { api, registry, activation } = yield* setup;
@@ -279,9 +379,14 @@ it.layer(layer)("plugin providers", (it) => {
           create: () =>
             Effect.gen(function* () {
               yield* Effect.addFinalizer(() => Effect.sync(() => closed.push("first")));
+              yield* Effect.addFinalizer(() => Effect.die("broken cleanup"));
               yield* Effect.addFinalizer(() => Effect.sync(() => closed.push("second")));
               return {
                 ...base,
+                snapshotForCwd(cwd: string) {
+                  if (this.instanceId !== instanceId) throw new Error("lost receiver");
+                  return cwd === "blocked" ? stalled : base.snapshot.getSnapshot;
+                },
                 snapshot: {
                   ...base.snapshot,
                   get getSnapshot() {
@@ -319,6 +424,19 @@ it.layer(layer)("plugin providers", (it) => {
       assert.isFalse(yield* check);
       assert.isTrue(Exit.hasInterrupts(yield* Effect.exit(check)));
       assert.isTrue(yield* check);
+      assert.isDefined(instance.snapshotForCwd);
+      const scan = yield* instance
+        .snapshotForCwd("blocked")
+        .pipe(Effect.flip, Effect.forkChild({ startImmediately: true }));
+      yield* TestClock.adjust("20 seconds");
+      const scanned = scan.pollUnsafe();
+      assert.isDefined(scanned);
+      expect(yield* scanned).toMatchObject({
+        _tag: "ProviderDriverError",
+        instanceId,
+        driver: kind,
+      });
+      expect(yield* instance.snapshotForCwd("ready")).toMatchObject({ ...client, status: "ready" });
       for (const read of [instance.snapshot.getSnapshot, instance.snapshot.refresh]) {
         const pending = yield* read.pipe(Effect.forkChild({ startImmediately: true }));
         yield* TestClock.adjust("20 seconds");
