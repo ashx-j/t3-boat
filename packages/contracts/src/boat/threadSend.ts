@@ -16,7 +16,11 @@ import { RuntimeMode } from "../providerPolicy.ts";
 import { ThreadPullRequestKey } from "../threadPullRequest.ts";
 import { BoatLocalWork, BoatLocalWorkInput } from "./localWork.ts";
 import { BoatOriginal, BoatSendConversationInput } from "./threadMove.ts";
-import { BoatStartThreadVmInput, KnownBoatThreadVmFailure } from "./threadVm.ts";
+import {
+  BoatGitHubRepositoryUrl,
+  BoatStartThreadVmInput,
+  KnownBoatThreadVmFailure,
+} from "./threadVm.ts";
 import { readUnknownAs } from "./unknown.ts";
 
 export const BoatThreadSendFailure = readUnknownAs(
@@ -79,6 +83,7 @@ export const BoatThreadSend = Schema.Struct({
   projectEnvironmentId: Schema.optionalKey(EnvironmentId),
   source: Schema.optionalKey(Schema.Literals(["github", "empty", "files"])),
   projectTitle: Schema.optionalKey(Schema.String),
+  repositoryUrl: Schema.optionalKey(BoatGitHubRepositoryUrl),
   /** The id that the thread has on the VM. */
   threadId: ThreadId,
   title: Schema.String,
@@ -209,6 +214,12 @@ export const BoatRetrySendInput = Schema.Struct({
   newEnvironmentId: Schema.optionalKey(EnvironmentId),
   /** Only drop the files of the failed attempt the user saw. */
   githubInsteadOf: Schema.optionalKey(Schema.String),
+  filesFrom: Schema.optionalKey(
+    Schema.Struct({
+      projectId: ProjectId,
+      project: BoatStartThreadVmInput.fields.project,
+    }),
+  ),
 });
 export type BoatRetrySendInput = typeof BoatRetrySendInput.Type;
 

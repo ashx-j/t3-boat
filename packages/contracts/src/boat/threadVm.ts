@@ -5,6 +5,16 @@ import { ProjectScript } from "../project.ts";
 import { BoatProblem } from "./account.ts";
 import { readUnknownAs } from "./unknown.ts";
 
+const GITHUB_REPOSITORY_URL =
+  /^https:\/\/github\.com\/[A-Za-z0-9][A-Za-z0-9_-]*\/(?!\.{1,2}(?:\.git)?$)(?!\.git$)[A-Za-z0-9._-]+$/;
+
+export const BoatGitHubRepositoryUrl = Schema.String.check(
+  Schema.isMaxLength(300),
+  Schema.isPattern(GITHUB_REPOSITORY_URL, {
+    expected: "https://github.com/<owner>/<repository> without credentials",
+  }),
+);
+
 export const KnownBoatThreadVmFailure = Schema.Union([
   Schema.Struct({ reason: Schema.Literal("boat"), problem: BoatProblem }),
   Schema.Struct({
@@ -19,7 +29,12 @@ export const KnownBoatThreadVmFailure = Schema.Union([
     ]),
   }),
   /** The VM could not get the project. `message` is its sentence for the user, in English. */
-  Schema.Struct({ reason: Schema.Literal("project-failed"), message: Schema.String }),
+  Schema.Struct({
+    reason: Schema.Literal("project-failed"),
+    message: Schema.String,
+    githubAccess: Schema.optionalKey(Schema.Literal(true)),
+    repositoryUrl: Schema.optionalKey(BoatGitHubRepositoryUrl),
+  }),
 ]);
 export const BoatThreadVmFailure = readUnknownAs(KnownBoatThreadVmFailure, { reason: "vm-failed" });
 export type BoatThreadVmFailure = typeof BoatThreadVmFailure.Type;
@@ -38,16 +53,6 @@ export const BoatThreadVm = Schema.Struct({
 });
 export type BoatThreadVm = typeof BoatThreadVm.Type;
 
-const GITHUB_REPOSITORY_URL =
-  /^https:\/\/github\.com\/[A-Za-z0-9][A-Za-z0-9_-]*\/(?!\.{1,2}(?:\.git)?$)(?!\.git$)[A-Za-z0-9._-]+$/;
-
-export const BoatGitHubRepositoryUrl = Schema.String.check(
-  Schema.isMaxLength(300),
-  Schema.isPattern(GITHUB_REPOSITORY_URL, {
-    expected: "https://github.com/<owner>/<repository> without credentials",
-  }),
-);
-
 const isPathInsideCheckout = (path: string) =>
   !path.includes("\\") &&
   !path.includes("\0") &&
@@ -59,6 +64,8 @@ export const BoatCheckoutSubdirectory = Schema.String.check(
     expected: "a relative path inside the checkout, with / between its folders",
   }),
 );
+
+export const BOAT_GITHUB_URL = "https://boat.dev/dashboard?tab=environment";
 
 const ProjectDetails = {
   /** Absent for an address or an empty folder supplied by an agent. */

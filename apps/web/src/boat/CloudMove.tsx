@@ -12,6 +12,7 @@ import {
   cloudMovePromptTooLong,
   cloudMoveWaitStatus,
   prefersCloud,
+  requestsFiles,
   isMovingToCloud,
   selectMoveHost,
 } from "@t3tools/client-runtime/boat/thread-move";
@@ -165,7 +166,11 @@ export function useCloudMove(
   const thread = useThreadShell(threadRef);
   const { environmentId } = threadRef;
   const project = useProject(thread && { environmentId, projectId: thread.projectId });
-  const source = project && describeCloudProject(project).source;
+  const source =
+    project &&
+    (requestsFiles(card?.environmentId) && !project.isScratch
+      ? "files"
+      : describeCloudProject(project).source);
   const { host, step } = useAtomValue(cloudHostsAtom, (hostsFor) =>
     selectMoveHost(
       thread ? hostsFor(thread) : [],
@@ -330,7 +335,11 @@ export function useCloudMove(
               : null}
           </p>
         ) : source === "files" ? (
-          <p>{gt`All commits on this branch`}</p>
+          <p>
+            {requestsFiles(card?.environmentId)
+              ? gt`Send this branch from your machine instead of cloning it from GitHub`
+              : gt`All commits on this branch`}
+          </p>
         ) : commits === null || work === null ? (
           <p>{gt`Unpushed commits`}</p>
         ) : commits > 0 ? (

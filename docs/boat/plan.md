@@ -428,7 +428,7 @@ a started thread" and "Results". It comes in 3 parts, and each one is useful wit
 - [x] **6.20 Plain folders.** New threads and moves. The composer says what goes and what stays before the send.
       Cloud is now there for every project.
 
-- [ ] **6.21 A repository that Boat may not read.** The failure offers the link to Boat and to send the code from
+- [x] **6.21 A repository that Boat may not read.** The failure offers the link to Boat and to send the code from
       the machine that has it.
 
 - [ ] **6.22 Results into a new folder.** For plain folders and "No project", also with the VM connected

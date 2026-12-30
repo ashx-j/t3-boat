@@ -42,6 +42,8 @@ import {
   squashAtomCommandFailure,
 } from "../state/runtime.ts";
 import { sameData } from "../state/sameData.ts";
+import type { EnvironmentProject } from "../state/models.ts";
+import { isCheckoutOf } from "./cloudDraft.ts";
 import type { EnvironmentShellState } from "../state/shell.ts";
 import { type AwayThread, canQueueTriages } from "../state/threadTriageOutbox.ts";
 import { NO_MODEL, standInShell } from "./standInShell.ts";
@@ -697,9 +699,47 @@ export const threadSendFailureTitle = (
       ? resolve(msg("Thread not moved"))
       : resolve(msg("Message not sent"));
 
+export const needsGitHubAccess = (failure: BoatThreadSendFailure) =>
+  failure.reason === "project-failed" && failure.githubAccess === true;
+
+export function matchesSendRepository(project: EnvironmentProject, url: string) {
+  return isCheckoutOf(
+    project.repositoryIdentity,
+    url.replace(/^https:\/\/github\.com\//, "").replace(/\.git$/, ""),
+  );
+}
+
+export function fileSources(
+  { hostId, send }: CloudThreadSend,
+  projects: ReadonlyArray<EnvironmentProject>,
+  connected: ReadonlySet<EnvironmentId>,
+  canUseTerminal: (id: EnvironmentId) => boolean,
+) {
+  const home = send.projectEnvironmentId ?? hostId;
+  let needsPermission = false;
+  const sources = projects.filter((project) => {
+    const { environmentId, id } = project;
+    if (
+      project.threadMachine ||
+      project.isScratch ||
+      project.archivedAt ||
+      !connected.has(environmentId) ||
+      !send.repositoryUrl ||
+      !matchesSendRepository(project, send.repositoryUrl) ||
+      (send.original && (environmentId !== home || id !== send.projectId))
+    )
+      return false;
+    if (environmentId === hostId || canUseTerminal(environmentId)) return true;
+    needsPermission = true;
+    return false;
+  });
+  return { sources, needsPermission };
+}
+
 export function canRetryFromGitHub({ original, transfer, state }: BoatThreadSend) {
   if (original || !transfer?.canUseGitHub || state.phase !== "failed") return false;
   const { failure } = state;
+  if (needsGitHubAccess(failure)) return false;
   return (
     (transfer.from !== undefined && transfer.phase !== "arrived") ||
     (failure.reason === "refused" && failure.transferProblem !== undefined)
@@ -768,7 +808,9 @@ export function threadSendFailureText(
     case "unknown":
       return resolve(msg("Update T3 Code to see why."));
     case "project-failed":
-      return failure.message;
+      return failure.githubAccess
+        ? resolve(msg("Boat can’t read this GitHub repository. Give Boat access, then try again."))
+        : failure.message;
     case "refused":
       switch (failure.transferProblem) {
         case undefined:
@@ -838,14 +880,16 @@ const isSendError = Schema.is(BoatThreadSendError);
 export async function retryCloudSend(input: {
   readonly send: BoatThreadSend;
   readonly github: boolean;
+  readonly filesFrom?: BoatRetrySendInput["filesFrom"];
   readonly newVm: EnvironmentId | undefined;
   readonly retry: (args: BoatRetrySendInput) => Promise<AtomCommandResult<unknown, unknown>>;
-  readonly moved: (vm: EnvironmentId) => Promise<boolean>;
-  readonly startFiles: () => void;
+  readonly moved: (vm: EnvironmentId) => Promise<BoatThreadSend | null>;
+  readonly startFiles: () => void | Promise<void>;
 }) {
   const {
     send: { environmentId, threadId, transfer, original },
     github,
+    filesFrom,
     newVm,
   } = input;
   const retry = (newEnvironmentId?: EnvironmentId) =>
@@ -853,6 +897,7 @@ export async function retryCloudSend(input: {
       threadId,
       environmentId,
       ...(newEnvironmentId && { newEnvironmentId }),
+      ...(filesFrom && { filesFrom }),
       ...(transfer && { previousTryId: transfer.tryId }),
       ...(github && transfer && { githubInsteadOf: transfer.tryId }),
     });
@@ -863,13 +908,23 @@ export async function retryCloudSend(input: {
     if (reason === "sent") return null;
     // A move whose files were on their way has to stay on its VM.
     const staysOnVm = reason === "may-be-sent" || (reason === "invalid-workspace" && original);
-    if (staysOnVm && newVm) {
+    if (!filesFrom && staysOnVm && newVm) {
       const again = await retry();
       if (again._tag === "Failure") return again;
-    } else if (reason !== "not-found" || !newVm || !(await input.moved(newVm))) {
-      return result;
+    } else {
+      if (reason !== "not-found" || !newVm) return result;
+      const moved = await input.moved(newVm);
+      if (!moved) return result;
+      // Two windows can choose different checkouts but compute the same replacement VM id.
+      if (
+        moved.source !== (filesFrom ? "files" : input.send.source) ||
+        moved.projectId !== (filesFrom?.projectId ?? input.send.projectId) ||
+        moved.transfer?.from !== (filesFrom ? filesFrom.project?.environmentId : transfer?.from)
+      )
+        return null;
     }
   }
-  if (transfer?.from && !github) input.startFiles();
+  if (!github && (filesFrom ? filesFrom.project?.environmentId : transfer?.from))
+    await input.startFiles();
   return null;
 }

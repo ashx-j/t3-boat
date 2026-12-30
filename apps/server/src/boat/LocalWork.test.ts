@@ -451,7 +451,35 @@ it.effect("the script leaves a clean start to GitHub, but only if GitHub's branc
     assert.strictEqual(yield* answer(null), nothing);
     assert.strictEqual(yield* answer("main"), nothing);
     assert.match(yield* answer("remote-only"), /^nothing\nbranch=remote-only\n/);
-    // For a move, and for a project that is not on GitHub.
+    const remoteCommit = yield* git(mine, "rev-parse", "origin/remote-only");
+    const pack = (repositoryUrl: string) =>
+      LocalWork.LocalWork.use((work) =>
+        work.pack({
+          projectId: PROJECT,
+          files: true,
+          repositoryUrl,
+          baseRef: "remote-only",
+          includeUncommitted: true,
+        }),
+      );
+    const mismatch = yield* Effect.flip(pack("https://github.com/me/other"));
+    assert.equal(mismatch.failure.reason, "invalid-workspace");
+    const packed = yield* pack("https://github.com/me/app");
+    assert.equal(packed.start?.commit, remoteCommit);
+    assert.isDefined(packed.push);
+    const origin = yield* git(mine, "remote", "get-url", "origin");
+    for (const swap of [
+      ["set-url", "origin", "https://github.com/me/other"],
+      ["remove", "origin"],
+    ]) {
+      yield* git(mine, "remote", ...swap);
+      const swapped = yield* Effect.flip(pack("https://github.com/me/app"));
+      assert.equal(swapped.failure.reason, "invalid-workspace");
+    }
+    yield* git(mine, "remote", "add", "origin", origin);
+    yield* git(mine, "fetch", "--quiet", gitHub, "+refs/heads/*:refs/remotes/origin/*");
+    assert.strictEqual(yield* answer("remote-only", false), "done");
+    assert.equal(yield* git(vm, "rev-parse", "refs/t3b/start"), remoteCommit);
     assert.strictEqual(yield* answer("main", false), "done");
 
     yield* git(mine, "switch", "--quiet", "--create", "unpublished");

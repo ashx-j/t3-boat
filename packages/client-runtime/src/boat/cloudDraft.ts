@@ -80,6 +80,12 @@ export function describeCloudProject(project: EnvironmentProject): BoatThreadPro
       };
 }
 
+export function asFiles(project: BoatThreadProject) {
+  if (project.source !== "github") return project;
+  const { repositoryUrl: _url, ...details } = project;
+  return { ...details, source: "files" as const };
+}
+
 export const takesLocalWork = (cloud: CloudDraft) =>
   cloud.project?.source === "github" ||
   cloud.project?.source === "files" ||

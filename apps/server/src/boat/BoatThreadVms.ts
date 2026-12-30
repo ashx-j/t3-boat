@@ -150,6 +150,8 @@ export interface ThreadVmsOnBoat {
   readonly sandboxes: ReadonlyMap<string, BoatApi.BoatSandbox>;
 }
 
+type VmRequest = BoatStartThreadVmInput & { readonly files?: boolean };
+
 /** The VMs this server starts for threads. `ThreadVm.ts` is the other side, on such a VM. */
 export class BoatThreadVms extends Context.Service<
   BoatThreadVms,
@@ -160,7 +162,7 @@ export class BoatThreadVms extends Context.Service<
      * Returns at once; `changes` has the progress and a failure. A repeated call joins the first
      * and, after a failure, continues with the VM that exists.
      */
-    readonly start: (input: BoatStartThreadVmInput) => Effect.Effect<void>;
+    readonly start: (input: VmRequest) => Effect.Effect<void>;
     /**
      * Wakes the VM if it sleeps and creates a new one-time code on it. Another server may have
      * started the VM. Waits for a `start` of the same VM.
@@ -169,13 +171,8 @@ export class BoatThreadVms extends Context.Service<
       input: BoatPairThreadVmInput,
     ) => Effect.Effect<BoatPairThreadVmResult, BoatThreadVmError>;
     /** Like `start`, but waits until the VM has the project. */
-    readonly ready: (
-      input: BoatStartThreadVmInput,
-      files?: boolean,
-    ) => Effect.Effect<void, BoatThreadVmError>;
-    readonly transferVm: (
-      input: BoatStartThreadVmInput,
-    ) => Effect.Effect<TransferVm, BoatThreadVmError>;
+    readonly ready: (input: VmRequest) => Effect.Effect<void, BoatThreadVmError>;
+    readonly transferVm: (input: VmRequest) => Effect.Effect<TransferVm, BoatThreadVmError>;
     readonly clearTransfer: (
       environmentId: EnvironmentId,
       tryId: string,
@@ -231,9 +228,13 @@ type PlainFailure = Exclude<
 >["reason"];
 const failed = (reason: PlainFailure) => new BoatThreadVmError({ failure: { reason } });
 /** Can quote the VM, which sets its record and its labels itself. */
-const projectFailed = (message: string) =>
+const projectFailed = (message: string, githubAccess?: true, repositoryUrl?: string) =>
   new BoatThreadVmError({
-    failure: { reason: "project-failed", message: message.slice(0, MAX_MESSAGE_CHARS) },
+    failure: {
+      reason: "project-failed",
+      message: message.slice(0, MAX_MESSAGE_CHARS),
+      ...(githubAccess && { githubAccess, ...(repositoryUrl && { repositoryUrl }) }),
+    },
   });
 
 const unexpectedAnswer = () =>
@@ -584,7 +585,8 @@ const make = Effect.gen(function* () {
   const readProject = Effect.fn("BoatThreadVms.readProject")(function* ({
     projectId,
     project: description,
-  }: BoatStartThreadVmInput) {
+    files,
+  }: VmRequest) {
     const found = yield* projects.getById(projectId).pipe(
       Effect.tapError((cause) => Effect.logWarning("Could not read the project", { cause })),
       Effect.mapError(() => failed("project-not-found")),
@@ -616,7 +618,7 @@ const make = Effect.gen(function* () {
     const project = found.value;
     const identity = yield* enrichment.readRepositoryIdentity(project.workspaceRoot);
     const repository = gitHubRepository(identity);
-    if (repository === null && !(yield* folders.isScratchProject(projectId))) {
+    if ((files || repository === null) && !(yield* folders.isScratchProject(projectId))) {
       const rootPath =
         identity?.rootPath ??
         (yield* git
@@ -653,7 +655,7 @@ const make = Effect.gen(function* () {
   });
 
   const fork = Effect.fn("BoatThreadVms.fork")(function* (
-    input: BoatStartThreadVmInput & Pick<StartedVm, "sourceKey">,
+    input: VmRequest & Pick<StartedVm, "sourceKey">,
     { project, repository, rootPath }: Effect.Success<ReturnType<typeof readProject>>,
   ) {
     const template = yield* templates.find;
@@ -926,7 +928,11 @@ const make = Effect.gen(function* () {
           }
         } else if (record.phase === "failed") {
           if (record.updatedAt !== earlier?.updatedAt) {
-            return yield* projectFailed(record.reason ?? "The project could not be set up.");
+            return yield* projectFailed(
+              record.reason ?? "The project could not be set up.",
+              record.githubAccess,
+              record.checkout?.repositoryUrl,
+            );
           }
           // An earlier attempt failed. Only a start of the server tries again.
           if (!restarted) {
@@ -965,7 +971,7 @@ const make = Effect.gen(function* () {
     );
 
   const prepare = Effect.fn("BoatThreadVms.prepare")(
-    function* (input: BoatStartThreadVmInput & Pick<StartedVm, "sourceKey">) {
+    function* (input: VmRequest & Pick<StartedVm, "sourceKey">) {
       const { environmentId } = input;
       const source = yield* readProject(input);
       const existing = yield* find(environmentId);
@@ -1014,7 +1020,7 @@ const make = Effect.gen(function* () {
       ),
   );
 
-  const start = Effect.fn("BoatThreadVms.start")(function* (input: BoatStartThreadVmInput) {
+  const start = Effect.fn("BoatThreadVms.start")(function* (input: VmRequest) {
     const { environmentId, projectId } = input;
     if (yield* isForgotten(environmentId)) return;
     const sourceKey = input.project && (yield* sourceVariable(input.project));
@@ -1196,12 +1202,9 @@ const make = Effect.gen(function* () {
     return yield* Fiber.join(fiber);
   });
 
-  const ready = Effect.fn("BoatThreadVms.ready")(function* (
-    input: BoatStartThreadVmInput,
-    files = false,
-  ) {
+  const ready = Effect.fn("BoatThreadVms.ready")(function* (input: VmRequest) {
     yield* start(input);
-    if (files) {
+    if (input.files) {
       const sourceKey = input.project && (yield* sourceVariable(input.project));
       yield* withVm(
         input.environmentId,
@@ -1236,9 +1239,7 @@ const make = Effect.gen(function* () {
     }
   });
 
-  const transferVm = Effect.fn("BoatThreadVms.transferVm")(function* (
-    input: BoatStartThreadVmInput,
-  ) {
+  const transferVm = Effect.fn("BoatThreadVms.transferVm")(function* (input: VmRequest) {
     const { environmentId } = input;
     yield* start(input);
     const sourceKey = input.project && (yield* sourceVariable(input.project));

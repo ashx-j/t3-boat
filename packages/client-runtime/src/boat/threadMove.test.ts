@@ -220,6 +220,33 @@ it("keeps the full instructions on retry and detects when they leave no room for
 
 it("selects Cloud when the agent names it or there are no other machines", () => {
   expect(prefersCloud(EnvironmentId.make("Cloud"), true)).toBe(true);
+  const card = { environmentId: EnvironmentId.make("Cloud (files)") };
+  expect(prefersCloud(card.environmentId, true)).toBe(true);
+  const thread = scopeThreadShell(original.environmentId, v2ThreadShell);
+  const request = (starterId: EnvironmentId) =>
+    cloudMoveRequest({
+      thread,
+      card,
+      starterId,
+      handoffId: original.handoffId,
+      project: {
+        source: "github",
+        environmentId: thread.environmentId,
+        title: "Project",
+        repositoryUrl: "https://github.com/example/project",
+        subdirectory: "app",
+      },
+      conversation: { lastPosition: 2, unsettledAt: null, messages: [] },
+      modelSelection: thread.modelSelection,
+      includeUncommitted: false,
+    });
+  expect(request(thread.environmentId).files).toBe(true);
+  expect(request(EnvironmentId.make("other")).project).toEqual({
+    source: "files",
+    environmentId: thread.environmentId,
+    title: "Project",
+    subdirectory: "app",
+  });
   expect(prefersCloud(undefined, false)).toBe(true);
   expect(prefersCloud(hostId, true)).toBe(false);
 });

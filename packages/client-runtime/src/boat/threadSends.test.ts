@@ -32,11 +32,13 @@ import {
 } from "../connection/model.ts";
 import type { EnvironmentCatalogState } from "../state/connections.ts";
 import type { EnvironmentShellState } from "../state/shell.ts";
-import { v2ThreadShell } from "../state/orchestrationV2TestFixtures.ts";
+import { v2Project, v2ThreadShell } from "../state/orchestrationV2TestFixtures.ts";
 import { createCloudArchiveAtoms } from "./archivedThreads.ts";
 import type { CloudThreadCopies } from "./threadCopies.ts";
 import {
   canReuseVmAfterEdit,
+  fileSources,
+  needsGitHubAccess,
   retryCloudSend,
   createSentThreadAtoms,
   createThreadSendAtoms,
@@ -464,6 +466,103 @@ it("lets an older app try again, which names only the VM", () => {
   expect(decodeRetry(request)).toEqual(request);
 });
 
+it("offers the original checkout for a move and only connected copies of a URL for a new thread", () => {
+  const failure = { reason: "project-failed", message: "Denied", githubAccess: true } as const;
+  expect(needsGitHubAccess(failure)).toBe(true);
+  expect(needsGitHubAccess({ reason: "project-failed", message: "Timeout" })).toBe(false);
+  const remote = EnvironmentId.make("remote");
+  const project = {
+    ...v2Project,
+    environmentId: hostId,
+    id: projectId,
+    repositoryIdentity: {
+      rootPath: "/repo",
+      canonicalKey: "github.com/example/app",
+      locator: {
+        source: "git-remote" as const,
+        remoteName: "origin",
+        remoteUrl: "https://github.com/example/app",
+      },
+    },
+  };
+  const entry = {
+    hostId,
+    send: {
+      ...send({ phase: "failed", failure }),
+      projectEnvironmentId: remote,
+      repositoryUrl: "https://github.com/example/app",
+    },
+  };
+  const connected = new Set([hostId, remote]);
+  const original = { ...project, environmentId: remote };
+  const changed = {
+    ...original,
+    repositoryIdentity: {
+      ...original.repositoryIdentity,
+      canonicalKey: "github.com/example/other",
+    },
+  };
+  const unknown = { ...original, repositoryIdentity: null };
+  const both = [original, project];
+  const allow = () => true;
+  expect(fileSources(entry, both, new Set(), allow).sources).toEqual([]);
+  expect(fileSources(entry, both, connected, allow).sources).toEqual(both);
+  expect(fileSources(entry, [changed, unknown, project], connected, allow).sources).toEqual([
+    project,
+  ]);
+  expect(fileSources(entry, [original], connected, () => false)).toEqual({
+    sources: [],
+    needsPermission: true,
+  });
+  expect(fileSources(entry, both, connected, () => false).sources).toEqual([project]);
+  const move = {
+    ...entry,
+    send: {
+      ...entry.send,
+      original: { environmentId: remote, threadId, handoffId: "move", lastPosition: 1 },
+    },
+  };
+  expect(fileSources(move, both, connected, allow).sources).toEqual([original]);
+  expect(fileSources(move, [changed, project], connected, allow).sources).toEqual([]);
+});
+
+it("does not start another window's transfer when both retries chose the same VM", async () => {
+  const newVm = EnvironmentId.make("next");
+  const source = EnvironmentId.make("chosen");
+  const selected = {
+    projectId,
+    project: { source: "files" as const, title: "Repo", environmentId: source },
+  };
+  const started: string[] = [];
+  for (const [from, id] of [
+    [hostId, projectId],
+    [source, ProjectId.make("other")],
+    [source, projectId],
+  ] as const) {
+    await retryCloudSend({
+      send: delivering,
+      github: false,
+      newVm,
+      filesFrom: selected,
+      retry: async () =>
+        AsyncResult.failure(
+          Cause.fail(new BoatThreadSendError({ failure: { reason: "not-found" } })),
+        ),
+      moved: async () => ({
+        ...delivering,
+        environmentId: newVm,
+        projectId: id,
+        source: "files",
+        transfer: { from, tryId: "winner", phase: "waiting", bytes: 0 },
+      }),
+      startFiles: () => {
+        started.push(`${from}/${id}`);
+      },
+    });
+  }
+  expect(started).toEqual(["chosen/project"]);
+});
+
 it("starts the script when a repeated retry finds the same thread already moved", async () => {
   const started: string[] = [];
   const newVm = EnvironmentId.make("next");
@@ -482,8 +581,17 @@ it("starts the script when a repeated retry finds the same thread already moved"
         Cause.fail(new BoatThreadSendError({ failure: { reason: "not-found" } })),
       );
     },
-    moved: async (id) => id === newVm,
-    startFiles: () => started.push("files"),
+    moved: async (id) =>
+      id === newVm
+        ? {
+            ...delivering,
+            environmentId: newVm,
+            transfer: { from: hostId, tryId: "new", phase: "waiting", bytes: 0 },
+          }
+        : null,
+    startFiles: () => {
+      started.push("files");
+    },
   });
   expect(result).toBeNull();
   expect(started).toEqual(["files"]);

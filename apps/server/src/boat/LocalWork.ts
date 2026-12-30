@@ -25,6 +25,7 @@ import * as ProjectEnrichmentService from "../project/ProjectEnrichmentService.t
 import * as ProjectService from "../project/ProjectService.ts";
 import { gitHubRepository, quote } from "./BoatThreadVms.ts";
 import * as CheckoutWork from "./CheckoutWork.ts";
+import { normalizeGitHubUrl } from "./ThreadVmRequest.ts";
 import { SENDS_FOLDER, UNFINISHED_PREFIX } from "./ThreadSendRecord.ts";
 import * as ThreadTransfer from "./ThreadTransfer.ts";
 import { TRANSFERS_FOLDER } from "./transfer.ts";
@@ -61,6 +62,8 @@ export class LocalWork extends Context.Service<
       input: BoatReadLocalWorkInput & {
         readonly includeUncommitted: boolean;
         readonly plain?: boolean;
+        readonly files?: boolean;
+        readonly repositoryUrl?: string;
         readonly original?: BoatConversation["source"];
       },
     ) => Effect.Effect<PackedLocalWork, BoatThreadSendError, Scope.Scope>;
@@ -296,15 +299,24 @@ const make = Effect.gen(function* () {
     ),
   );
 
-  const readProject = Effect.fn("BoatLocalWork.readProject")(function* (projectId: ProjectId) {
+  const readProject = Effect.fn("BoatLocalWork.readProject")(function* (
+    projectId: ProjectId,
+    isFresh = false,
+  ) {
     const project = yield* projects.getById(projectId).pipe(
       Effect.flatMap(Effect.fromOption),
       Effect.mapError(() => failed({ reason: "project-not-found" })),
     );
     const { workspaceRoot } = project;
+    if (isFresh) {
+      // A refresh alone keeps the last identity when the folder no longer has a remote.
+      yield* enrichment.refreshRepositoryIdentity(workspaceRoot);
+      yield* enrichment.invalidate([workspaceRoot]);
+    }
     const identity = yield* enrichment.readRepositoryIdentity(workspaceRoot);
-    const remotes = identity && gitHubRepository(identity) ? cloneRemotes(identity) : [];
-    return { cwd: workspaceRoot, remotes };
+    const repository = gitHubRepository(identity);
+    const remotes = identity && repository ? cloneRemotes(identity) : [];
+    return { cwd: workspaceRoot, remotes, repository };
   });
 
   const findBase = Effect.fn("BoatLocalWork.findBase")(function* (
@@ -449,8 +461,26 @@ const make = Effect.gen(function* () {
     baseRef,
     original,
     threadId,
-  }: BoatReadLocalWorkInput & { readonly original?: BoatConversation["source"] }) {
-    const { cwd: root, remotes } = yield* readProject(projectId);
+    files,
+    repositoryUrl,
+  }: BoatReadLocalWorkInput & {
+    readonly repositoryUrl?: string;
+    readonly original?: BoatConversation["source"];
+    readonly files?: boolean;
+  }) {
+    const {
+      cwd: root,
+      remotes: github,
+      repository,
+    } = yield* readProject(projectId, repositoryUrl !== undefined);
+    if (
+      repositoryUrl &&
+      (!repository ||
+        normalizeGitHubUrl(repositoryUrl) !==
+          normalizeGitHubUrl(`https://github.com/${repository}`))
+    )
+      return yield* failed({ reason: "invalid-workspace" });
+    const remotes = files ? [] : github;
     let cwd = root;
     if (original && original.environmentId !== (yield* environment.getEnvironmentId))
       return yield* failed({ reason: "invalid-workspace" });
@@ -479,7 +509,22 @@ const make = Effect.gen(function* () {
         return yield* unreadable("Git could not open this checkout.");
       return { snapshot: cwd, unborn: false, files: true };
     }
-    const base = yield* findBase(cwd, baseRef);
+    let base = yield* findBase(cwd, baseRef);
+    if (files && !base && baseRef) {
+      for (const remote of github) {
+        const branch = baseRef.replace(/^origin\//, "");
+        const commit = yield* find(cwd, [
+          "rev-parse",
+          "--verify",
+          "--quiet",
+          `refs/remotes/${remote}/${branch}^{commit}`,
+        ]);
+        if (commit) {
+          base = { branch, commit, checkout: null };
+          break;
+        }
+      }
+    }
     if (
       !base &&
       (!baseRef || (yield* find(cwd, ["symbolic-ref", "--short", "HEAD"])) === baseRef)
