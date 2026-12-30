@@ -20,6 +20,7 @@ import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Equal from "effect/Equal";
 import * as Exit from "effect/Exit";
+import * as Fiber from "effect/Fiber";
 import * as FiberSet from "effect/FiberSet";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -195,12 +196,9 @@ interface CheckedSecret {
 const sameReference = (a: SecretReference, b: SecretReference) =>
   a.provider === b.provider && a.reference === b.reference;
 
-// `checked` supplies its reference's value instead of the resolver, which a concurrent refresh
-// may have re-read since the check.
 const readInstanceSecrets = Effect.fn("ProviderInstanceRegistry.readInstanceSecrets")(function* <R>(
   driver: AnyProviderDriver<R> | undefined,
   entry: ProviderInstanceConfig,
-  checked?: CheckedSecret,
   resolved?: ResolvedSecret,
 ) {
   const variables = entry.environment ?? [];
@@ -209,18 +207,11 @@ const readInstanceSecrets = Effect.fn("ProviderInstanceRegistry.readInstanceSecr
     ...secretReferencesIn(variables),
     ...configFields.map(({ reference }) => reference),
   ];
-  const isChecked = (reference: SecretReference) =>
-    checked !== undefined && sameReference(reference, checked.reference);
-  const toRead = references.filter((reference) => !isChecked(reference));
-  const read = resolved
-    ? toRead.map(resolved)
-    : toRead.length === 0
+  const values = resolved
+    ? references.map(resolved)
+    : references.length === 0
       ? []
-      : yield* (yield* SecretResolver.SecretResolver).read(toRead);
-  let readIndex = 0;
-  const values = references.map((reference) =>
-    isChecked(reference) ? checked?.value : read[readIndex++],
-  );
+      : yield* (yield* SecretResolver.SecretResolver).read(references);
   const unreadable: Array<string> = [];
   let index = 0;
   // An empty secret reads as unreadable, so a driver cannot fall back to an inherited credential.
@@ -362,7 +353,11 @@ const buildEntry = Effect.fn("ProviderInstanceRegistry.buildEntry")(function* <R
       snapshot: yield* buildUnavailableProviderSnapshot({
         driverKind: entry.driver,
         instanceId,
-        displayName: entry.displayName ?? PROVIDER_DISPLAY_NAMES[entry.driver],
+        displayName:
+          entry.displayName ??
+          (Object.hasOwn(PROVIDER_DISPLAY_NAMES, entry.driver)
+            ? PROVIDER_DISPLAY_NAMES[entry.driver]
+            : undefined),
         accentColor: entry.accentColor,
         reason:
           entry.driver === "grok"
@@ -410,7 +405,7 @@ const buildEntry = Effect.fn("ProviderInstanceRegistry.buildEntry")(function* <R
   const { secrets, unreadable } = carriedSecrets
     ? { secrets: carriedSecrets, unreadable: [] }
     : enabled
-      ? yield* readInstanceSecrets(driver, entry, undefined, resolved)
+      ? yield* readInstanceSecrets(driver, entry, resolved)
       : {
           secrets: { environment: withoutSecretReferences(entry.environment ?? []), config: [] },
           unreadable: [],
@@ -855,12 +850,14 @@ export const makeProviderInstanceRegistry = Effect.fn(
   });
   const semaphore = yield* Semaphore.make(1);
   // A vault prompt can outlive every instance that requested it.
-  const driverReads = yield* FiberSet.make<void>();
+  const driverReads = yield* FiberSet.make<void | ReadonlyArray<ProviderInstanceId>>();
+  let vaultRevision = 0;
   const reconcileWithR = Effect.fn("ProviderInstanceRegistry.reconcile")(function* (
     options?: ReconcileOptions,
   ) {
-    const waiting = (yield* FiberSet.size(driverReads)) > 0;
-    const batches = yield* reconcileEntries(waiting ? { ...options, deferSecrets: true } : options);
+    if (options?.vaultsChanged) vaultRevision++;
+    const deferSecrets = options?.vaultsChanged || (yield* FiberSet.size(driverReads)) > 0;
+    const batches = yield* reconcileEntries(deferSecrets ? { ...options, deferSecrets } : options);
     for (const [scope, references] of batches) {
       const read = yield* Effect.gen(function* () {
         const values = yield* (yield* SecretResolver.SecretResolver).read(references);
@@ -908,75 +905,90 @@ export const makeProviderInstanceRegistry = Effect.fn(
           ? isEntryEnabled(driversById, entry)
           : Effect.succeed(false),
       );
-      if (targets.length === 0) return [];
+      if (targets.length === 0) return Effect.succeed([]);
       const live = yield* Ref.get(entries);
-      if (
-        (yield* FiberSet.size(driverReads)) > 0 &&
-        (!checked ||
-          targets.some(
-            ([id, entry]) =>
-              !live.has(ProviderInstanceId.make(id)) &&
-              secretReferencesOf(driversById, entry).some(
-                (ref) => !sameReference(ref, checked.reference),
-              ),
-          ))
-      )
-        return undefined;
-      if (checked === undefined) {
-        const resolver = yield* SecretResolver.SecretResolver;
-        const references = targets.flatMap(([, entry]) => secretReferencesOf(driversById, entry));
-        yield* resolver.invalidate(references);
-        yield* resolver.read(references);
-      }
-      const rebuild = new Set<ProviderInstanceId>();
-      const carried = new Map<ProviderInstanceId, InstanceSecrets>();
-      for (const [rawInstanceId, entry] of targets) {
-        const instanceId = ProviderInstanceId.make(rawInstanceId);
-        const current = live.get(instanceId);
-        if (current === undefined) {
-          rebuild.add(instanceId);
-          if (checked !== undefined) {
-            const { secrets, unreadable } = yield* readInstanceSecrets(
-              driversById.get(entry.driver),
-              entry,
-              checked,
-            );
-            if (unreadable.length === 0) carried.set(instanceId, secrets);
-          }
-          continue;
-        }
-        if (checked !== undefined) {
-          const secrets = carryCheckedSecret(
-            driversById.get(entry.driver),
-            current.entry,
-            current.secrets,
-            checked,
-          );
-          if (!Equal.equals(secrets, current.secrets)) {
-            rebuild.add(current.instance.instanceId);
-            carried.set(current.instance.instanceId, secrets);
-          }
-          continue;
-        }
-        const { secrets, unreadable } = yield* readInstanceSecrets(
-          driversById.get(entry.driver),
-          entry,
+      const references = targets.flatMap(([id, entry]) => {
+        if (checked && live.has(ProviderInstanceId.make(id))) return [];
+        return secretReferencesOf(driversById, entry).filter(
+          (ref) => !checked || !sameReference(ref, checked.reference),
         );
-        // A failed re-read keeps the working instance and the value it already holds.
-        if (unreadable.length === 0 && !Equal.equals(secrets, current.secrets)) {
-          rebuild.add(current.instance.instanceId);
+      });
+      if (references.length > 0 && (yield* FiberSet.size(driverReads)) > 0) return undefined;
+
+      const revision = vaultRevision;
+      const previousUnavailable = yield* Ref.get(unavailable);
+      const apply = Effect.fn("ProviderInstanceRegistry.applyReload")(function* (
+        values: ReadonlyArray<string | undefined>,
+      ) {
+        if (revision !== vaultRevision) return [];
+        const latest = (yield* Ref.get(config)).configMap;
+        const currentEntries = yield* Ref.get(entries);
+        const currentUnavailable = yield* Ref.get(unavailable);
+        const resolved: ResolvedSecret = (ref) =>
+          checked && sameReference(ref, checked.reference)
+            ? checked.value
+            : values[references.findIndex((other) => sameReference(ref, other))];
+        const ids: ProviderInstanceId[] = [];
+        const rebuild = new Set<ProviderInstanceId>();
+        const carried = new Map<ProviderInstanceId, InstanceSecrets>();
+        for (const [rawInstanceId, original] of targets) {
+          const id = ProviderInstanceId.make(rawInstanceId);
+          const entry = latest[id];
+          const current = currentEntries.get(id);
+          // A prompt can outlast a disable, driver replacement, or a more recent credential update.
+          if (
+            !entry ||
+            !runtimeEqual(original, entry) ||
+            current?.instance !== live.get(id)?.instance ||
+            currentUnavailable.get(id) !== previousUnavailable.get(id)
+          )
+            continue;
+          ids.push(id);
+          if (!current) {
+            rebuild.add(id);
+            continue;
+          }
+          const driver = driversById.get(entry.driver);
+          const { secrets, unreadable } = checked
+            ? {
+                secrets: carryCheckedSecret(driver, entry, current.secrets, checked),
+                unreadable: [],
+              }
+            : yield* readInstanceSecrets(driver, entry, resolved);
+          // A failed re-read keeps the working instance and the value it already holds.
+          if (unreadable.length === 0 && !Equal.equals(secrets, current.secrets)) {
+            rebuild.add(id);
+            carried.set(id, secrets);
+          }
         }
-      }
-      yield* reconcileWithR({ rebuild, carried });
-      return targets.map(([rawInstanceId]) => ProviderInstanceId.make(rawInstanceId));
+        if (rebuild.size > 0) {
+          yield* reconcileEntries({
+            rebuild,
+            carried,
+            resolved,
+            retryUnavailable: (id) => rebuild.has(id),
+          });
+        }
+        return ids;
+      });
+
+      if (references.length === 0) return Effect.succeed(yield* apply([]));
+      const resolver = yield* SecretResolver.SecretResolver;
+      const refresh = yield* Effect.gen(function* () {
+        if (!checked) yield* resolver.invalidate(references);
+        const values = yield* resolver.read(references);
+        return yield* semaphore.withPermits(1)(apply(values));
+      }).pipe(Effect.forkChild);
+      yield* FiberSet.add(driverReads, refresh);
+      return Fiber.join(refresh);
     },
     (effect) =>
       Effect.gen(function* () {
         const attempt = semaphore.withPermits(1)(effect);
-        // Invalidation queues behind every provider's read. Wait unlocked and reselect current targets.
+        // Wait outside the registry lock for both earlier reads and our own refresh.
         while (true) {
-          const ids = yield* attempt;
-          if (ids !== undefined) return ids;
+          const result = yield* attempt;
+          if (result !== undefined) return yield* result;
           yield* FiberSet.awaitEmpty(driverReads);
         }
       }),

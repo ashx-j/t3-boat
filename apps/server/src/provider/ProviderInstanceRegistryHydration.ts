@@ -16,6 +16,7 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Context from "effect/Context";
 import type * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
+import * as FiberHandle from "effect/FiberHandle";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import type * as SqlClient from "effect/sql/SqlClient";
@@ -163,6 +164,7 @@ export const layerSettingsWatcher = (
     Effect.gen(function* () {
       const mutator = yield* ProviderInstanceRegistryMutator.ProviderInstanceRegistryMutator;
       const serverSettings = yield* Settings.ServerSettingsService;
+      const refresh = yield* FiberHandle.make<void>();
       let secretProviders = initialSettings && vaultConfigs(initialSettings);
       yield* settingsChanges.pipe(
         Stream.runForEach(() =>
@@ -179,7 +181,16 @@ export const layerSettingsWatcher = (
                 // and a corrected secret provider is what can make them readable.
                 if (vaultsChanged) {
                   secretProviders = next;
-                  yield* mutator.reloadSecrets();
+                  yield* FiberHandle.run(
+                    refresh,
+                    mutator
+                      .reloadSecrets()
+                      .pipe(
+                        Effect.catchDefect((cause) =>
+                          Effect.logError("ProviderInstanceRegistry vault refresh failed", cause),
+                        ),
+                      ),
+                  );
                 }
               }),
             ),

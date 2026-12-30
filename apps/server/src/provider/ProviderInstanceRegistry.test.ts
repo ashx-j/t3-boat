@@ -22,6 +22,7 @@ import {
 import { SecretProviderId, type SecretReference } from "@t3tools/contracts/secretReference";
 import {
   DEFAULT_SERVER_SETTINGS,
+  SecretProviderKind,
   type ClaudeSettings,
   type CodexSettings,
 } from "@t3tools/contracts/settings";
@@ -57,7 +58,8 @@ import * as ModelManifest from "./ModelManifest.ts";
 import * as ResetCreditCoordinator from "./resetCreditCoordinator.ts";
 import * as ProviderEventLoggers from "@t3tools/provider-core/server/ProviderEventLoggers";
 import { makeProviderInstanceRegistry } from "./ProviderInstanceRegistry.ts";
-import { deriveRegistryConfig } from "./ProviderInstanceRegistryHydration.ts";
+import { deriveRegistryConfig, layerSettingsWatcher } from "./ProviderInstanceRegistryHydration.ts";
+import { ProviderInstanceRegistryMutator } from "./ProviderInstanceRegistryMutator.ts";
 import { ProviderDriverError } from "./Errors.ts";
 import * as ProviderInstallationGate from "./ProviderInstallationGate.ts";
 import * as ProviderOrchestrationAdapterInfrastructure from "./ProviderOrchestrationAdapterInfrastructure.ts";
@@ -1135,6 +1137,15 @@ describe("ProviderInstanceRegistry secret environment", () => {
       yield* remove;
       expect(yield* registry.getInstance(instanceId)).toBeDefined();
       yield* removeAgain;
+
+      const kind = ProviderDriverKind.make("constructor");
+      const unload = yield* addDriver({ ...driver, driverKind: kind });
+      yield* mutator.reconcile({ [instanceId]: { driver: kind } });
+      expect(yield* registry.getInstance(instanceId)).toBeDefined();
+      yield* unload;
+      expect(yield* registry.listUnavailable).toMatchObject([
+        { instanceId, driver: kind, displayName: "constructor" },
+      ]);
     }).pipe(Effect.provide(resolver));
   });
 
@@ -1550,6 +1561,90 @@ describe("ProviderInstanceRegistry secret environment", () => {
       ]);
       yield* remove;
     }).pipe(Effect.provide(fixture.resolver));
+  });
+
+  it.effect("hydrates disables during both the original and the replacement vault prompt", () => {
+    const fixture = setup({ [secret.reference]: "old", backup: "new" });
+    const backup = ProviderInstanceId.make("backup");
+    const configMap: ProviderInstanceConfigMap = {
+      ...fixture.configMap,
+      [backup]: {
+        driver: driverKind,
+        environment: [
+          {
+            name: "KEY",
+            value: { provider: SecretProviderId.make("work"), reference: "backup" },
+            sensitive: true,
+          },
+        ],
+      },
+    };
+    return Effect.gen(function* () {
+      const settings = yield* ServerSettings.ServerSettingsService;
+      const initial = yield* settings.getSettings;
+      const { registry, mutator, addDriver } = yield* makeProviderInstanceRegistry<never>({
+        drivers: [],
+        ...deriveRegistryConfig(initial),
+      });
+      const remove = yield* addDriver({
+        ...fixture.driver,
+        metadata: { ...fixture.driver.metadata, hasDefaultInstance: false },
+      });
+      yield* Deferred.await(fixture.reading);
+      const started = yield* Deferred.make<void>();
+      const finished = yield* Deferred.make<void>();
+      yield* Layer.build(
+        layerSettingsWatcher(yield* settings.subscribeChanges, initial).pipe(
+          Layer.provide(
+            Layer.succeed(ProviderInstanceRegistryMutator, {
+              ...mutator,
+              reloadSecrets: () =>
+                Deferred.succeed(started, undefined).pipe(
+                  Effect.andThen(mutator.reloadSecrets()),
+                  Effect.andThen(Deferred.succeed(finished, undefined)),
+                  Effect.asVoid,
+                ),
+            }),
+          ),
+        ),
+      );
+      yield* settings.updateSettings({
+        secretProviders: {
+          [secret.provider]: {
+            kind: SecretProviderKind.make("one_password"),
+            label: "Personal",
+            config: { account: "new" },
+          },
+        },
+      });
+      yield* Deferred.await(started);
+      const changes = yield* registry.subscribeChanges;
+      const disable = (id: ProviderInstanceId) =>
+        settings
+          .updateProviderInstance({
+            operation: "upsert",
+            instanceId: id,
+            instance: { ...configMap[id]!, enabled: false },
+          })
+          .pipe(Effect.andThen(PubSub.take(changes)));
+
+      yield* disable(instanceId);
+      expect((yield* registry.getInstance(instanceId))?.enabled).toBe(false);
+      yield* Deferred.succeed(fixture.gate, undefined);
+      yield* Deferred.await(fixture.otherReading);
+      yield* disable(backup);
+      expect((yield* registry.getInstance(backup))?.enabled).toBe(false);
+      yield* Deferred.succeed(fixture.otherGate, undefined);
+      yield* Deferred.await(finished);
+
+      expect(fixture.created).toHaveLength(2);
+      expect(fixture.created.flat().some((variable) => variable.sensitive)).toBe(false);
+      yield* remove;
+    }).pipe(
+      Effect.provide(
+        Layer.merge(fixture.resolver, ServerSettings.layerTest({ providerInstances: configMap })),
+      ),
+    );
   });
 
   it.effect("starts without waiting for secrets to be read", () => {
