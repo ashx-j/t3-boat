@@ -242,7 +242,7 @@ export const checkTransfer = Effect.fn("checkBoat.transfer")(function* ({
         action,
       },
     ).pipe(Effect.timeout("3 minutes"));
-    yield* Console.log(action.mode, result);
+    yield* Console.log(action.mode, result.status === "folder" ? result.status : result);
     return result;
   });
   yield* git(root, "init", "-q", "--bare", vm);
@@ -391,22 +391,42 @@ export const checkTransfer = Effect.fn("checkBoat.transfer")(function* ({
   );
   yield* git(vm, "update-ref", "refs/t3b/result", "refs/t3b/head");
   const sent = receiver.pushes();
-  const folderResult = yield* perform(folder, {
+  const download = {
     ...remote,
     mode: "folder",
     name: "result",
     bytes: 0,
-  });
+  } as const;
+  const folderResult = yield* perform(folder, download);
   yield* check(
-    folderResult.status === "taken" &&
+    folderResult.status === "folder" &&
+      path.resolve(folderResult.folder) === path.join(root, "result") &&
       (yield* fs.readFileString(path.join(root, "result", "mixed.txt"))) === "a\r\nb\n" &&
       sent === receiver.pushes(),
     "Folder failed to round trip",
   );
+  const duplicate = yield* perform(folder, download);
+  yield* check(
+    duplicate.status === "refused" && duplicate.reason === "folder-exists",
+    "Reused an existing folder",
+  );
+  const scratch = yield* perform(
+    root,
+    { ...download, name: "notes", inHome: true },
+    { HOME: root },
+  );
+  yield* check(
+    scratch.status === "folder" &&
+      path.resolve(scratch.folder) === path.join(root, "notes") &&
+      !(yield* fs.exists(path.join(root, "notes", ".git"))),
+    "No project result went to the wrong folder",
+  );
   yield* perform(root, { ...send, base: null, folder }, changingFile(folder));
   yield* check((yield* answer()) === "refused=changing", "Sent a file that kept changing");
   yield* check(
-    !(yield* fs.readDirectory(root)).some((name) => name.startsWith("t3b-")),
+    !(yield* fs.readDirectory(root)).some(
+      (name) => name.startsWith("t3b-") || name.startsWith(".t3b-partial-"),
+    ),
     "Temporary files remained",
   );
   yield* Console.log("Transfer passed");

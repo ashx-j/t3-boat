@@ -1514,8 +1514,7 @@ Proposed:
 - `boat.getThreadWork` asks the starter for the work, and the starter asks the VM with
   `boat.serveThreadWork`. The VM packs it by the rules of the stop and without its limits. The answer is a
   ticket for the script on another machine. If the project is on the starter, `boat.takeThreadWork` has the
-  starter use that ticket itself. The `mode` says what to make of the work, and `branch` is the only one so
-  far.
+  starter use that ticket itself. The `mode` is `branch` for a repository and `folder` for plain files.
 - No fixed limit stops a user who asks for the work. The VM measures it after packing and puts the number
   on the ticket. The number is the download and what the files add to a checkout. Above 1 GB the app shows
   it and asks before the download.
@@ -1528,8 +1527,17 @@ Proposed:
 - A repository gets a new branch, named as above, and T3 never moves a branch. That also holds for a project
   on GitHub that only a machine with the official server has.
 - The files of a plain folder come back into a new folder next to the original. Those of a "No project"
-  thread go to a folder that the user can find. This comes first, because it cannot damage anything and a
-  merge that has a conflict needs it as well.
+  thread go into the home folder on the connected machine the user picks. The name is `t3code-`,
+  the thread title as for a branch and the first 8 characters of the try id, so another download
+  gets its own folder. The app shows the path and offers to copy it.
+- A folder download takes the current files by the plain folder rules above, even if the agent
+  started a repository there. It carries no history. The VM lists the files and what stays at a stop
+  too. Both reads compare names, modes, sizes and nanosecond modification and change times, so an
+  edit with the same file count brings the warning back without reading every file at each stop.
+- The script refuses links, names that collide without case, reserved names and settings that can run
+  commands when opening a folder. A link safe on one machine might lead outside the folder on another.
+  It writes into a temporary folder on the destination disk and moves the finished folder into place
+  without replacing anything. A conflict leaves the work on the VM.
 - For a plain folder the starter keeps the id of the commit that went to the VM. For an official
   server it learns that id only from the VM. Before merging, the sender must verify the base
   against its own snapshot of what it sent.
@@ -1545,7 +1553,6 @@ Proposed:
   If the user made a first local commit meanwhile, the two branches have no common history.
   The VM counts the whole checkout for a repository sent without a commit, even with a GitHub
   remote, because the project lacks the first commit. A plain folder has no branch to receive.
-  Until fetching a folder is available the thread and delete question warn that its work is only on the VM.
 - After a stop, only the VM has work on code that is not on GitHub. The copy at home has the conversation
   and not the work. The thread's row and the question before a delete say so, with the date until which Boat promises to keep the
   disk. Fetching the work wakes the VM.

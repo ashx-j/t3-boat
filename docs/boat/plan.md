@@ -431,7 +431,7 @@ a started thread" and "Results". It comes in 3 parts, and each one is useful wit
 - [x] **6.21 A repository that Boat may not read.** The failure offers the link to Boat and to send the code from
       the machine that has it.
 
-- [ ] **6.22 Results into a new folder.** For plain folders and "No project", also with the VM connected
+- [x] **6.22 Results into a new folder.** For plain folders and "No project", also with the VM connected
       and without a copy at home. It is a second `mode` of `boat.getThreadWork`, next to `branch`. The row
       and the question before a delete say that only the VM has the work, and until when.
 

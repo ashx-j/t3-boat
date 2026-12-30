@@ -1,3 +1,5 @@
+export const plainFolderExcluded =
+  /(^|\/)(\.git|\.env[^/]*|node_modules|\.ssh|\.aws|\.gnupg|\.kube|\.docker\/config\.json|\.npmrc|\.netrc|_netrc|\.git-credentials|[^/]*\.(pem|key|p12|pfx)|id_(rsa|dsa|ecdsa|ed25519|ed448|xmss)[^/]*)(\/|$)/i;
 export const plainFolderAttributes = "* -text -eol -filter -ident -working-tree-encoding";
 
 export const commonScript = String.raw`
@@ -253,7 +255,7 @@ if [ "$files" = 1 ]; then
     /^! / {print "ignored=" file >>report; next}
     /^S / || /\/$/ {print "nested=" file >>report; next}
     p ~ /(^|\/)\.env(\.[^/]*)?(\/|$)/ ||
-    kind=="folder" && p ~ /(^|\/)(\.git|\.env[^/]*|node_modules|\.ssh|\.aws|\.gnupg|\.kube|\.docker\/config\.json|\.npmrc|\.netrc|_netrc|\.git-credentials|[^/]*\.(pem|key|p12|pfx)|id_(rsa|dsa|ecdsa|ed25519|ed448|xmss)[^/]*)(\/|$)/ {print "secret=" file >>report; next}
+    kind=="folder" && p ~ /${plainFolderExcluded.source}/ {print "secret=" file >>report; next}
     {print file}
   ' "$tmp/status" >"$tmp/paths"
   if [ "$T3B_MODE" = count ]; then
@@ -414,7 +416,11 @@ download() {
   child=
   return "$code"
 }
-again download || { ! is_partial || refuse partial-clone; refuse failed; }
+again download || {
+  if grep -qi 'no space left on device' "$tmp/network"; then refuse no-space; fi
+  [ "$T3B_MODE" = folder ] || ! is_partial || refuse partial-clone
+  refuse invalid-result
+}
 fits
 [ "$(vm cat-file -t refs/t3b/result)" = commit ] || refuse invalid-result
 # A small download can unpack into any size, or name one folder many times. Stops Git at the limit.
@@ -438,7 +444,7 @@ if [ "$T3B_MODE" = branch ]; then
 fi
 before=0
 if [ -n "$base" ]; then before=$(weigh "$base" 9007199254740991); fi
-weigh refs/t3b/result $((before + most)) >/dev/null || over
+needed=$(weigh refs/t3b/result $((before + most))) || over
 if [ "$T3B_MODE" = branch ]; then
   head=$(vm rev-parse refs/t3b/result)
   found=
@@ -470,19 +476,47 @@ if [ "$T3B_MODE" = branch ]; then
   fi
   # In hex, because a user can rename a branch to anything.
   echo "T3B:branch:$(git for-each-ref --format='%(refname:lstrip=2)' "$found" | tr -d '\n' | od -An -v -tx1 | tr -d ' \t\n'):$created!"
-else
-  parent=$(cd .. && { pwd -W 2>/dev/null || pwd -P; })
-  folder=$parent/$T3B_NAME
-  mkdir "$folder" || refuse folder-exists
-  partial=$folder
-  if [ "$(vm config --type=bool core.ignorecase || :)" = true ]; then
-    vm ls-tree -r --name-only refs/t3b/result >"$tmp/names"
-    awk '{if (seen[tolower($0)]++) exit 1}' "$tmp/names" || refuse same-name
-  fi
-  echo '${plainFolderAttributes}' >"$g/info/attributes"
-  vm --work-tree="$folder" read-tree refs/t3b/result
-  vm --work-tree="$folder" checkout-index --all || refuse invalid-name
-  partial=
 fi
-echo 'T3B:taken!'
+`;
+
+export const takeFolderScript = String.raw`
+if [ "$T3B_MODE" = folder ]; then
+  case "$T3B_NAME" in ''|[!a-zA-Z0-9]*|*[!a-zA-Z0-9_-]*) refuse invalid-name ;; esac
+  if [ "$T3B_HOME" = 1 ]; then cd "$HOME"; else cd "./${"${GIT_PREFIX-}"}.."; fi
+  parent=$(pwd -W 2>/dev/null || pwd -P)
+  folder=$parent/$T3B_NAME
+  [ ! -e "$folder" ] && [ ! -L "$folder" ] || refuse folder-exists
+  available=$(space "$parent")
+  [ "$needed" -lt $((available - available / 10)) ] || refuse no-space
+  vm -c core.quotePath=false ls-tree -rt refs/t3b/result >"$tmp/names" || refuse invalid-result
+  # Include directories: merging two differently cased parents can change which code a file loads.
+  awk -F '\t' '
+    !/^(100644|100755|040000) / || NF!=2 || $2 ~ /^"/ {exit 1}
+    {
+      p=tolower($2)
+      if (seen[p]++ || p ~ /[<>:"\\|?*[:cntrl:]]|[. ](\/|$)/) exit 1
+      if (p ~ /(^|\/)(con|prn|aux|nul|com[1-9]|lpt[1-9])(\.|\/|$)/) exit 1
+      if (p ~ /(^|\/)(\.git|git~[0-9]+|\.vscode|\.idea|\.devcontainer|\.envrc|\.direnv|\.husky|\.t3|\.claude|\.cursor|\.codex|desktop\.ini|autorun\.inf)(\/|$)/) exit 1
+      if (p ~ /\.(code-workspace|lnk|url|scf|desktop)$/) exit 1
+    }
+  ' "$tmp/names" || refuse invalid-name
+  partial=$(mktemp -d "$parent/.t3b-partial-XXXXXX") || refuse folder-write
+  stage=$partial/$T3B_NAME
+  mkdir "$stage" || refuse folder-write
+  echo '${plainFolderAttributes}' >"$g/info/attributes"
+  extract() {
+    vm -c core.protectNTFS=true -c core.protectHFS=true --work-tree="$stage" "$@"
+  }
+  extract read-tree refs/t3b/result || refuse invalid-name
+  if ! extract checkout-index --all 2>"$tmp/err"; then
+    if grep -qi 'no space left on device' "$tmp/err"; then refuse no-space; fi
+    refuse invalid-name
+  fi
+  # Catch aliases specific to this disk, including Unicode normalization.
+  find "$stage" -mindepth 1 -print >"$tmp/written" || refuse folder-write
+  [ "$(wc -l <"$tmp/written")" -eq "$(wc -l <"$tmp/names")" ] || refuse invalid-name
+  mv -n "$stage" "$parent/" || refuse folder-write
+  [ ! -d "$stage" ] || refuse folder-exists
+  printf 'T3B:folder:%s!\n' "$(printf %s "$folder" | od -An -v -tx1 | tr -d ' \t\n')"
+fi
 `;

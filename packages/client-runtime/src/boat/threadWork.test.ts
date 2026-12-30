@@ -14,6 +14,7 @@ import {
   resultTargets,
   threadWorkAction,
   threadWorkTargets,
+  workAfterDownload,
 } from "./threadWork.ts";
 
 const laptop = EnvironmentId.make("laptop");
@@ -224,6 +225,56 @@ describe("the work of a cloud thread that GitHub lacks", () => {
     expect(threadWorkAction(onlyLarge)).toBe("wake");
     expect(threadWorkAction(onlyLarge, true)).toBe("branch");
     expect(canFetchWork(onlyLarge, "asleep")).toBe(true);
+  });
+
+  it("offers a folder on the original machine or any connected machine for No project", () => {
+    const source = {
+      ...copy,
+      source: "files",
+      starterId: server,
+      projectEnvironmentId: laptop,
+      repository: "",
+    } as const;
+    const files = { reason: "files", count: 1, paths: ["note"] } as const;
+    const shown = {
+      ...source,
+      work: { ...work, savedAt: null, state: "none", leftOut: [files, ignored] },
+    } as const;
+    const connected = new Set([server, laptop, copy.environmentId]);
+    const projects = [projectOn(server, "project"), projectOn(laptop, "project")];
+    expect(resultTargets(source, projects, connected).map((t) => t.hostId)).toEqual([laptop]);
+    expect(resultTargets(source, projects, new Set([server]))).toEqual([]);
+    const empty = { ...source, source: "empty" } as const;
+    expect(resultTargets(empty, [], connected)).toEqual([
+      { hostId: server, project: null },
+      { hostId: laptop, project: null },
+    ]);
+    expect(threadWorkAction(shown, source)).toBe("folder");
+    expect(threadWorkAction(shown, { ...source, baseCommit: "abc" })).toBe("branch");
+    expect(canFetchWork(shown, "asleep")).toBe(true);
+    const missing = liveThreadWork({
+      source: empty,
+      copy: null,
+      isOutdated: false,
+      isAsleep: false,
+      isConnected: false,
+      answer: null,
+    });
+    expect(missing && threadWorkAction(missing, empty)).toBe("folder");
+    expect(workAfterDownload(shown.work).leftOut).toEqual([ignored]);
+    const saved = {
+      threadId: copy.threadId,
+      place: "Laptop",
+      folder: "result",
+      created: true,
+      savedAt: copy.savedAt,
+      fingerprint: work.fingerprint!,
+    };
+    expect(hasAllWork(saved, shown)).toBe(true);
+    expect(hasAllWork(saved, { ...shown, freshness: "older" })).toBe(false);
+    expect(hasAllWork(saved, { ...shown, work: { ...shown.work, fingerprint: "changed" } })).toBe(
+      false,
+    );
   });
 
   it("goes to a checkout of its repository, first to the project it was sent from", () => {

@@ -5,6 +5,7 @@ import * as NodeFSP from "node:fs/promises";
 
 import type { ThreadId } from "@t3tools/contracts/baseSchemas";
 import { PROVIDER_SEND_TURN_MAX_FILE_BYTES } from "@t3tools/contracts/chatAttachment";
+import { plainFolderAttributes, plainFolderExcluded } from "@t3tools/shared/boat/transferScripts";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
@@ -230,14 +231,14 @@ const makeWith = Effect.fnUntraced(function* (
   /** Makes one pack of what GitHub lacks, so that its size is known. Returns that. */
   const packResult = Effect.fn("ThreadWorkPack.packResult")(function* (
     store: string,
-    checkout: string,
+    checkout: string | null,
     commit: string,
   ) {
     const inStore = `--git-dir=${store}`;
     yield* git.execute(store, [inStore, "update-ref", "refs/t3b/result", commit]);
     const folder = path.join(store, "objects", "pack");
     const options = [...CheckoutWork.BIG_FILES, "-c", "pack.compression=1"];
-    const onGitHub = yield* git.readGitHubBranches(checkout, REMOTES);
+    const onGitHub = checkout === null ? "" : yield* git.readGitHubBranches(checkout, REMOTES);
     const name = (yield* read(
       store,
       [inStore, ...options, "pack-objects", "--revs", "--quiet", path.join(folder, "pack")],
@@ -553,53 +554,102 @@ const makeWith = Effect.fnUntraced(function* (
     };
   });
 
-  const countFiles = Effect.fn("ThreadWorkPack.countFiles")(function* (
-    cwd: string,
-  ): Effect.fn.Return<PackedWork, PlatformError.PlatformError> {
+  const folderWork = Effect.fn("ThreadWorkPack.folderWork")(function* (
+    { cwd, result }: PackInput,
+    scratch: string,
+  ): Effect.fn.Return<PackedWork, CheckoutWork.CheckoutWorkError | PlatformError.PlatformError> {
     if ((yield* fs.lstat(cwd)).type !== "Directory") return unreadableWork("no-scratch-folder");
-    const paths: string[] = [];
-    let count = 0;
-    const folders = [cwd];
-    while (folders.length > 0) {
-      const directory = folders.pop()!;
-      for (const entry of yield* fs.readDirectoryEntries(directory)) {
-        const file = path.join(directory, entry.name);
-        const type = entry.type === "Unknown" ? (yield* fs.lstat(file)).type : entry.type;
-        if (type === "Directory") {
-          folders.push(file);
-        } else if (type === "File" || type === "SymbolicLink") {
-          count++;
-          if (paths.length < NAMED_PATHS) {
-            paths.push(path.relative(cwd, file).slice(0, MAX_PATH_CHARS));
-          }
-        }
-      }
-    }
-    return {
-      work: {
-        ...NOTHING,
-        state: "none",
-        problem: null,
-        fingerprint: null,
-        changedFiles: count,
-        leftOut: count === 0 ? [] : [{ reason: "files", count, paths }],
-      },
-      file: null,
+    // A separate index treats even committed secrets as plain files, and never uses the project's filters.
+    const store = path.join(scratch, "snapshot.git");
+    yield* git.execute(scratch, ["init", "--quiet", "--bare", "--template=", store]);
+    yield* fs.makeDirectory(path.join(store, "info"), { recursive: true });
+    yield* fs.writeFileString(path.join(store, "info", "attributes"), plainFolderAttributes + "\n");
+    yield* fs.writeFileString(
+      path.join(store, "info", "exclude"),
+      "node_modules/\n.ssh/\n.aws/\n.gnupg/\n.kube/\n",
+    );
+    const config = [`--git-dir=${store}`, `--work-tree=${cwd}`, ...CheckoutWork.BIG_FILES];
+    const status = yield* git.readStatus(cwd, config);
+    const ignored = [...status.ignoredFiles, ...status.ignoredFolders];
+    const files = status.untracked.filter((file) => {
+      if (!plainFolderExcluded.test(file)) return true;
+      ignored.push(file);
+      return false;
+    });
+    const leftOut = (
+      [
+        ["files", files],
+        ["ignored", ignored],
+        ["nested-repository", status.nestedRepositories],
+      ] as const
+    ).flatMap(([reason, names]) =>
+      names.length
+        ? [
+            {
+              reason,
+              count: names.length,
+              paths: CheckoutWork.firstPaths(names, NAMED_PATHS).map((name) =>
+                name.slice(0, MAX_PATH_CHARS),
+              ),
+            },
+          ]
+        : [],
+    );
+    // A stop and a live count need the same identity without reading gigabytes of file contents.
+    const stamp = Effect.fnUntraced(function* () {
+      const stamps = yield* Effect.forEach(
+        files,
+        (file) =>
+          Effect.tryPromise({
+            try: async () => {
+              const { size, mode, mtimeNs, ctimeNs } = await NodeFSP.lstat(path.join(cwd, file), {
+                bigint: true,
+              });
+              return [file, size, mode, mtimeNs, ctimeNs].join("\0");
+            },
+            catch: () =>
+              new CheckoutWork.CheckoutWorkError({ message: "Could not read the folder." }),
+          }),
+        { concurrency: 16 },
+      );
+      return NodeCrypto.hash("sha256", stamps.join("\0"), "hex");
+    });
+    const fingerprint = yield* stamp();
+    const work = {
+      ...NOTHING,
+      state: "none" as const,
+      fingerprint,
+      problem: null,
+      changedFiles: files.length,
+      leftOut,
     };
+    if (!result || files.length === 0) return { work, file: null };
+    yield* git.execute(cwd, [...config, "update-index", "--add", "-z", "--stdin"], {
+      stdin: files.join("\0") + "\0",
+    });
+    if ((yield* stamp()) !== fingerprint) return unreadableWork("changing");
+    const tree = (yield* read(cwd, [...config, "write-tree"])).trim();
+    const commit = (yield* read(cwd, [...config, "commit-tree", tree, "-m", "Thread files"], {
+      env: CheckoutWork.T3_IDENTITY,
+    })).trim();
+    const packed = yield* packResult(store, null, commit);
+    const bytes = packed + (yield* weigh(store, CheckoutWork.EMPTY_TREE, commit));
+    yield* fs.rename(store, result);
+    return { work, file: null, bytes };
   });
 
   return Effect.fn("ThreadWorkPack.pack")((input: PackInput) =>
-    input.plain
-      ? countFiles(input.cwd)
-      : fs
-          .makeTempDirectoryScoped({
-            prefix: PACKING_PREFIX,
-            ...(input.folder !== null && { directory: input.folder }),
-          })
-          .pipe(
-            Effect.flatMap((scratch) => inspect(input, scratch)),
-            Effect.scoped,
-          ),
+    fs
+      .makeTempDirectoryScoped({
+        prefix: PACKING_PREFIX,
+        ...(input.folder !== null && { directory: input.folder }),
+      })
+      .pipe(
+        Effect.flatMap((scratch) =>
+          input.plain ? folderWork(input, scratch) : inspect(input, scratch),
+        ),
+        Effect.scoped,
+      ),
   );
 });
 

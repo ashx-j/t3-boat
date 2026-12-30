@@ -33,12 +33,6 @@ export const namedLeftOut = ({ leftOut }: BoatThreadWork): ReadonlyArray<NamedLe
 export const hasLargeWork = ({ leftOut, state }: BoatThreadWork) =>
   state === "too-large" || leftOut.some(({ reason }) => reason === "too-large");
 
-/** Without the large files, which stay behind at a stop only. */
-export const withoutLargeFiles = (work: BoatThreadWork): BoatThreadWork => ({
-  ...work,
-  leftOut: work.leftOut.filter(({ reason }) => reason !== "too-large"),
-});
-
 /** The files and folders that Git ignores, in one line. Null when there are none. */
 export function ignoredFilesText({ leftOut }: BoatThreadWork, resolve: M = mSource): string | null {
   const paths = leftOut.flatMap((entry) => (entry.reason === "ignored" ? entry.paths : []));
@@ -69,7 +63,33 @@ export type ShownThreadWork = BoatThreadCopy | LiveThreadWork;
  * What the user can do about work that GitHub lacks: get it as a branch, wake the only machine that
  * has it, or nothing, because it is lost.
  */
-export type ThreadWorkAction = "branch" | "wake" | "lost";
+export type ThreadWorkAction = "branch" | "folder" | "wake" | "lost";
+
+export function resultMode(source: Pick<BoatThreadSource, "source" | "baseCommit">) {
+  return source.source === "empty" || (source.source === "files" && !source.baseCommit)
+    ? ("folder" as const)
+    : ("branch" as const);
+}
+
+export function retentionText(source: ThreadWorkSource | null, resolve: M = mSource) {
+  if (!source || source.source === "github") return null;
+  return source.diskKeptUntil
+    ? resolve(
+        msg`Boat keeps these files until ${{ date: Intl.DateTimeFormat().format(Date.parse(source.diskKeptUntil)) }}.`,
+      )
+    : resolve(msg("Boat keeps these files for 14 days after the cloud machine stops."));
+}
+
+function filesToDownload(work: BoatThreadWork) {
+  return work.leftOut.find(({ reason }) => reason === "files");
+}
+
+export function workAfterDownload(work: BoatThreadWork): BoatThreadWork {
+  return {
+    ...work,
+    leftOut: work.leftOut.filter(({ reason }) => reason !== "files" && reason !== "too-large"),
+  };
+}
 
 export function threadWorkAction(
   {
@@ -77,11 +97,13 @@ export function threadWorkAction(
     work,
     source,
   }: Pick<ShownThreadWork, "disk" | "work"> & { readonly source?: BoatThreadSource["source"] },
-  canFetch = false,
+  canFetch: boolean | ThreadWorkSource = false,
 ): ThreadWorkAction | null {
-  if (work === null) return canFetch ? "branch" : null;
+  const action = typeof canFetch === "object" ? resultMode(canFetch) : "branch";
+  if (work === null) return canFetch ? action : null;
   if (work.state === "none" && namedLeftOut(work).length === 0) return null;
-  if (source === "files") return disk !== "kept" ? "lost" : canFetch ? "branch" : "wake";
+  if (source === "files" || source === "empty")
+    return disk !== "kept" ? "lost" : canFetch ? action : "wake";
   if (work.savedAt !== null) return "branch";
   if (disk !== "kept") return "lost";
   if (canFetch && hasLargeWork(work)) return "branch";
@@ -97,7 +119,7 @@ export const canFetchWork = (
   disk === "kept" &&
   power !== "failed" &&
   power !== "gone" &&
-  (work?.state !== "none" || hasLargeWork(work));
+  (work?.state !== "none" || hasLargeWork(work) || !!filesToDownload(work));
 
 /** What the VM says of the thread's work, or that it may have some. Null when there is none. */
 export function liveThreadWork(input: {
@@ -127,7 +149,9 @@ export function liveThreadWork(input: {
       : null;
   }
   // A copy that is up to date says so itself when there is nothing.
-  return isAsleep && (copy === null || isOutdated) ? { ...live, endedAt: null, work: null } : null;
+  return (isAsleep || resultMode(input.source) === "folder") && (copy === null || isOutdated)
+    ? { ...live, endedAt: null, work: null }
+    : null;
 }
 
 /**
@@ -179,13 +203,18 @@ export const createShownWorkAtom = (input: {
   return (ref: ScopedThreadRef) => shownAtom(scopedThreadKey(ref));
 };
 
-/** A branch that this client made of a thread's work. */
-export const ThreadBranch = Schema.Struct({
+const resultFields = {
   threadId: ThreadId,
   /** The project and the machine that have it. */
   place: Schema.String,
-  ...BoatCreateThreadBranchResult.fields,
-});
+  savedAt: BoatCreateThreadBranchResult.fields.savedAt,
+  created: Schema.Boolean,
+  fingerprint: BoatCreateThreadBranchResult.fields.fingerprint,
+};
+export const ThreadBranch = Schema.Union([
+  Schema.Struct({ ...resultFields, branch: Schema.String }),
+  Schema.Struct({ ...resultFields, folder: Schema.String }),
+]);
 export type ThreadBranch = typeof ThreadBranch.Type;
 
 /** Counts and turn times cannot distinguish edits made in a terminal. */
@@ -194,6 +223,8 @@ export function hasAllWork(branch: ThreadBranch | null, shown: ShownThreadWork):
   if ("freshness" in shown && shown.freshness !== "current") return false;
   const { work } = shown;
   if (!work || work.state === "unreadable") return false;
+  if ("folder" in branch)
+    return !!work.fingerprint && !!filesToDownload(work) && branch.fingerprint === work.fingerprint;
   const fingerprint = hasLargeWork(work)
     ? work.resultFingerprint
     : work.state === "saved"
@@ -233,7 +264,7 @@ export function olderWorkText(
 /** A checkout in which one of the user's machines can make the branch. */
 export interface ThreadWorkTarget {
   readonly hostId: EnvironmentId;
-  readonly project: EnvironmentProject;
+  readonly project: EnvironmentProject | null;
 }
 
 /**
@@ -246,7 +277,7 @@ export function threadWorkTargets(
   shown: BoatThreadCopy,
 ) {
   const rank = ({ copy, project }: { readonly copy: BoatThreadCopy } & ThreadWorkTarget) =>
-    (project.id === copy.projectId ? 0 : 2) + (copy.copyId === shown.copyId ? 0 : 1);
+    (project?.id === copy.projectId ? 0 : 2) + (copy.copyId === shown.copyId ? 0 : 1);
   const newest = ({ copy }: { readonly copy: BoatThreadCopy }) =>
     shown.disk === "kept" ? 0 : Date.parse(copy.work.savedAt ?? copy.savedAt);
   return kept
@@ -275,8 +306,14 @@ export function resultTargets(
   projects: ReadonlyArray<EnvironmentProject>,
   connected: ReadonlySet<EnvironmentId>,
 ): ReadonlyArray<ThreadWorkTarget> {
+  if (source.source === "empty") {
+    return [...connected]
+      .filter((id) => id !== source.environmentId)
+      .sort((a, b) => Number(b === source.starterId) - Number(a === source.starterId))
+      .map((hostId) => ({ hostId, project: null }));
+  }
   const rank = ({ hostId, project }: ThreadWorkTarget) =>
-    hostId === (source.projectEnvironmentId ?? source.starterId) && project.id === source.projectId
+    hostId === (source.projectEnvironmentId ?? source.starterId) && project?.id === source.projectId
       ? 0
       : 1;
   return projects
@@ -287,8 +324,7 @@ export function resultTargets(
         project.archivedAt == null &&
         connected.has(project.environmentId) &&
         (source.source === "files"
-          ? !!source.baseCommit &&
-            project.id === source.projectId &&
+          ? project.id === source.projectId &&
             project.environmentId === (source.projectEnvironmentId ?? source.starterId)
           : isCheckoutOf(project.repositoryIdentity, source.repository)),
     )
@@ -463,8 +499,18 @@ export const isVmFailure = (error: unknown) =>
   !isBranchError(error) || VM_FAILURES.has(error.failure.reason);
 
 /** Why there is no branch, and what helps. */
-export function threadBranchErrorText(error: unknown, resolve: M = mSource): string {
+export function threadBranchErrorText(
+  error: unknown,
+  resolve: M = mSource,
+  folder = false,
+): string {
   if (isVmError(error)) return threadVmErrorText(error, resolve);
+  if (
+    folder &&
+    (!isBranchError(error) ||
+      ["unknown", "unreadable", "route-missing", "write-denied"].includes(error.failure.reason))
+  )
+    return resolve(msg("Could not download the folder. Check both machines and try again."));
   if (!isBranchError(error)) {
     return (
       thrownErrorMessage(error, resolve) ?? resolve(msg("The branch could not be made. Try again."))
@@ -480,6 +526,10 @@ export function threadBranchErrorText(error: unknown, resolve: M = mSource): str
       );
     case "no-space":
       return resolve(msg("The project's machine has too little free disk space."));
+    case "folder-exists":
+      return resolve(msg("This folder already exists. Try again for a new name."));
+    case "folder-write":
+      return resolve(msg("Could not create a folder on this machine."));
     case "branch-exists":
       return resolve(msg("The name of the branch is taken. Rename the thread, then try again."));
     case "terminal-denied":
@@ -525,6 +575,12 @@ export function threadBranchErrorText(error: unknown, resolve: M = mSource): str
     case "partial-clone":
       return resolve(msg("This checkout is a partial clone and lacks files. A full clone works."));
     case "not-accepted":
+      if (folder)
+        return resolve(
+          msg(
+            "T3 Code refused this folder. Check for links, unsafe names or files that run when opened.",
+          ),
+        );
       return resolve(
         msg("T3 Code refused this work, because it is too large, damaged or not safe."),
       );

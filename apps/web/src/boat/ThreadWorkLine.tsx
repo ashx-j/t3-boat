@@ -18,7 +18,9 @@ import {
   threadBranchErrorText,
   threadWorkAction,
   threadWorkAmount,
-  withoutLargeFiles,
+  resultMode,
+  retentionText,
+  workAfterDownload,
 } from "@t3tools/client-runtime/boat/thread-work";
 import { parseScopedThreadKey, scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
@@ -126,7 +128,7 @@ const threadWork = createThreadWorkAtoms({
   shownCopyAtom: (ref) => shownWorkAtom(ref),
 });
 
-export const useLiveWork = (ref: ScopedThreadRef) => useAtomValue(threadWork.liveAtom(ref));
+export const useShownWork = (ref: ScopedThreadRef) => useAtomValue(threadWork.shownAtom(ref));
 export const useWorkSource = (ref: ScopedThreadRef) => useAtomValue(threadWork.sourceAtom(ref));
 
 function readBranches(): ReadonlyArray<ThreadBranch> {
@@ -163,7 +165,7 @@ function ThreadWorkLine({ shown }: { readonly shown: ShownThreadWork }) {
   const m = useMessages();
   const { environmentId, work } = shown;
   const branch = useBranch(shown);
-  const canFetch = useSource(shown) !== null;
+  const source = useSource(shown);
   const attempt = useAtomValue(threadWork.attemptAtom(shown.threadId));
   const isComplete = hasAllWork(branch, shown);
   const sleep = useAtomValue(
@@ -171,22 +173,25 @@ function ThreadWorkLine({ shown }: { readonly shown: ShownThreadWork }) {
     (connection) => connection?.sleep,
   );
   const isConnected = useAtomValue(isConnectedAtom(environmentId));
-  const action = threadWorkAction(shown, canFetch);
+  const action = threadWorkAction(shown, source ?? false);
   // A machine that failed can lose work, which the banner above the composer says first.
   const canWake =
     action === "wake" && !isConnected && sleep?.power !== "failed" && !(sleep && isWaking(sleep));
   const hasDetails = work !== null && namedLeftOut(work).some(({ paths }) => paths.length > 0);
   const amount = work && threadWorkAmount(work, m);
   const noProject = shown.source === "empty" || shown.source === "files";
+  const retention = retentionText(source, m);
   let label;
-  if (noProject && amount === null) {
+  if (branch && isComplete && "folder" in branch) {
+    label = gt`Downloaded to ${{ place: branch.place }}`;
+  } else if (noProject && amount === null) {
     label = gt`T3 Code cannot tell what is only on the cloud machine.`;
   } else if (action === "lost") {
     label =
       amount === null
         ? gt`The cloud machine may have had work that is not on GitHub`
         : gt`Was only on the cloud machine: ${{ amount }}`;
-  } else if (action === "branch" && branch !== null && isComplete) {
+  } else if (action === "branch" && branch !== null && "branch" in branch && isComplete) {
     label = gt`In your branch ${{ branch: branch.branch }}`;
   } else if (amount === null) {
     label = gt`The cloud machine may have work that is not on GitHub`;
@@ -198,9 +203,9 @@ function ThreadWorkLine({ shown }: { readonly shown: ShownThreadWork }) {
   return (
     <ThreadStatusLine
       icon={noProject ? <FileIcon /> : <GitBranchIcon />}
-      label={label}
+      label={retention && !isComplete ? `${label} · ${retention}` : label}
       action={
-        action === "branch" || attempt.state !== "idle" ? (
+        action === "branch" || action === "folder" || attempt.state !== "idle" ? (
           <BranchButton shown={shown} />
         ) : hasDetails ? (
           <Popover>
@@ -248,9 +253,7 @@ export const useBranch = (copy: ScopedThreadRef | null) =>
 function useSource(shown: ShownThreadWork) {
   const source = useWorkSource(shown);
   const power = useAtomValue(powerAtom(shown.environmentId));
-  return canFetchWork(shown, power) && (source?.source !== "files" || source.baseCommit)
-    ? source
-    : null;
+  return canFetchWork(shown, power) ? source : null;
 }
 
 /** Makes a branch of the thread's work, or shows the one that has it. */
@@ -268,6 +271,7 @@ export function BranchButton(props: {
   const shown = attempt.state === "nothing" ? attempt.shown : props.shown;
   const branch = useBranch(shown);
   const source = useSource(shown);
+  const folder = source ? resultMode(source) === "folder" : !!branch && "folder" in branch;
   const [picked, setPicked] = useState<string | null>(null);
   const [createdCount, setCreatedCount] = useState(0);
   const timestampFormat = useClientSettings((settings) => settings.timestampFormat);
@@ -296,13 +300,14 @@ export function BranchButton(props: {
   const { away, copy, isComplete, target, targets } = plan;
   const isPending = attempt.state === "preparing" || attempt.state === "downloading";
   const isAsking = attempt.state === "asking";
-  const machine = target?.machine ?? target?.project.title ?? "";
+  const machine = target?.machine ?? target?.project?.title ?? "";
   const copiedAt =
     copy?.work.savedAt &&
     formatDayAwareTimestamp(copy.work.savedAt, timestampFormat, undefined, undefined, m);
 
   const create = async (chosen: BranchTarget) => {
     const session = appAtomRegistry.get(environmentSession.sessionStateAtom(chosen.hostId));
+    const config = appAtomRegistry.get(serverEnvironment.configValueAtom(chosen.hostId));
     const result = await runAtomCommand(
       appAtomRegistry,
       boatEnvironment.makeThreadBranch,
@@ -310,8 +315,8 @@ export function BranchButton(props: {
         shown,
         source: plan.isFallback ? null : source,
         target: chosen,
-        environment: appAtomRegistry.get(serverEnvironment.configValueAtom(chosen.hostId))
-          ?.environment,
+        environment: config?.environment,
+        homeCwd: config?.homeDirectory ?? config?.cwd,
         session: AsyncResult.getOrElse(session, () => null),
         ...(attempt.state === "asking" && { agreed: attempt.prepared }),
         setAttempt,
@@ -322,6 +327,14 @@ export function BranchButton(props: {
     const made = result.value;
     rememberBranch(made);
     setCreatedCount((count) => count + 1);
+    if ("folder" in made) {
+      announce(gt`Folder saved`);
+      if (isConnected)
+        appAtomRegistry.refresh(
+          boatEnvironment.threadLosses({ environmentId, input: { threadId } }),
+        );
+      return;
+    }
     announce(
       made.created
         ? m(msg`Branch created: ${{ branch: made.branch }}`)
@@ -342,15 +355,37 @@ export function BranchButton(props: {
       <PopoverTrigger
         render={props.isOutlined ? <Button size="xs" variant="outline" /> : <InlineButton />}
       >
-        {isPending ? gt`Creating branch…` : isComplete ? gt`Show branch` : gt`Create branch`}
+        {folder
+          ? isPending
+            ? gt`Downloading…`
+            : isComplete
+              ? gt`Show folder`
+              : gt`Download folder`
+          : isPending
+            ? gt`Creating branch…`
+            : isComplete
+              ? gt`Show branch`
+              : gt`Create branch`}
       </PopoverTrigger>
-      <PopoverPopup align="end" side="top" width="md" aria-label={gt`Work not on GitHub`}>
+      <PopoverPopup
+        align="end"
+        side="top"
+        width="md"
+        aria-label={folder ? gt`Download folder` : gt`Work not on GitHub`}
+      >
         <div className="flex flex-col gap-3 text-sm">
           {branch === null ? null : (
             <CreatedBranch key={createdCount} branch={branch} isComplete={isComplete} />
           )}
           {isComplete ? null : (
             <div className="flex flex-col gap-1">
+              {folder ? (
+                <p>
+                  {source?.source === "empty"
+                    ? gt`The new folder goes in your home folder.`
+                    : gt`The new folder goes next to the original. The original stays as it is.`}
+                </p>
+              ) : null}
               {shown.repository && <MiddleTruncate value={shown.repository} />}
               <p className="text-muted-foreground text-xs">
                 <T>T3 Code did not check this work. Look through it before you run it.</T>
@@ -359,15 +394,17 @@ export function BranchButton(props: {
           )}
           {shown.work === null ? null : (
             <LeftOut
-              work={plan.fetches || isComplete ? withoutLargeFiles(shown.work) : shown.work}
+              work={plan.fetches || isComplete ? workAfterDownload(shown.work) : shown.work}
               disk={shown.disk}
             />
           )}
           {isComplete || attempt.state === "nothing" ? null : away !== null ? (
             <p className="text-muted-foreground text-xs">
-              {targets.length > 0
-                ? gt`${{ machine: away }} is not connected. The branch goes into another checkout of this project.`
-                : gt`${{ machine: away }} is not connected. Connect it to create the branch there.`}
+              {folder
+                ? gt`Connect ${{ machine: away }} to download this folder.`
+                : targets.length > 0
+                  ? gt`${{ machine: away }} is not connected. The branch goes into another checkout of this project.`
+                  : gt`${{ machine: away }} is not connected. Connect it to create the branch there.`}
             </p>
           ) : plan.isHomeless && targets.length > 0 ? (
             <p className="text-muted-foreground text-xs">
@@ -379,7 +416,7 @@ export function BranchButton(props: {
           ) : null}
           {attempt.state === "failed" ? (
             <p role="alert" className="wrap-anywhere text-destructive-foreground text-xs">
-              {threadBranchErrorText(attempt.error, m)}
+              {threadBranchErrorText(attempt.error, m, folder)}
             </p>
           ) : null}
           {plan.isFallback && copiedAt ? (
@@ -391,11 +428,15 @@ export function BranchButton(props: {
           ) : null}
           {attempt.state === "nothing" ? (
             <p role="status" className="text-xs">
-              <T>There is nothing left to put on a branch.</T>
+              {folder
+                ? gt`There are no files to download.`
+                : gt`There is nothing left to put on a branch.`}
             </p>
           ) : attempt.state === "asking" ? (
             <p role="alert" className="text-sm">
-              {gt`With its branch checked out, this work takes about ${{ size: formatBytes(attempt.prepared.ticket.bytes) }} on ${{ machine }}.`}
+              {folder
+                ? gt`This download needs about ${{ size: formatBytes(attempt.prepared.ticket.bytes) }} on ${{ machine }}.`
+                : gt`With its branch checked out, this work takes about ${{ size: formatBytes(attempt.prepared.ticket.bytes) }} on ${{ machine }}.`}
             </p>
           ) : attempt.state === "downloading" ? (
             <p role="status" className="text-muted-foreground text-xs">
@@ -412,6 +453,7 @@ export function BranchButton(props: {
           ) : null}
           {attempt.state === "nothing" || (target === undefined && away !== null) ? null : (
             <CreateBranch
+              folder={folder}
               targets={targets}
               target={target}
               createdIn={isComplete ? (branch?.place ?? null) : null}
@@ -428,6 +470,7 @@ export function BranchButton(props: {
 }
 
 function CreateBranch(props: {
+  readonly folder: boolean;
   readonly targets: ReadonlyArray<BranchTarget>;
   readonly target: BranchTarget | undefined;
   /** Where the user has it already. */
@@ -471,7 +514,7 @@ function CreateBranch(props: {
         onClick={() => onCreate(target)}
       >
         {isPending ? <Spinner className="size-3.5" /> : null}
-        {isAsking ? (
+        {isAsking || props.folder ? (
           <T>Download</T>
         ) : createdIn === null ? (
           <T>Create branch</T>
@@ -500,7 +543,10 @@ function TargetSelect(props: {
         disabled={props.isDisabled}
         onValueChange={(value) => value !== null && props.onPick(value)}
       >
-        <SelectTrigger size="sm" aria-label={gt`Project for the branch`}>
+        <SelectTrigger
+          size="sm"
+          aria-label={props.target.project ? gt`Project for the branch` : gt`Machine`}
+        >
           <SelectValue />
         </SelectTrigger>
         <SelectPopup>
@@ -562,6 +608,9 @@ function CreatedBranch(props: { readonly branch: ThreadBranch; readonly isComple
   const { branch, isComplete } = props;
   const gt = useGT();
   const m = useMessages();
+  const folder = "folder" in branch;
+  const name = folder ? branch.folder : branch.branch;
+  const copyLabel = folder ? gt`Copy path` : gt`Copy branch name`;
   const ref = useRef<HTMLButtonElement>(null);
   const { copyToClipboard, isCopied } = useCopyToClipboard<void>({
     onError: (error) => showAnchoredCopyErrorToast(ref, error, m),
@@ -570,16 +619,16 @@ function CreatedBranch(props: { readonly branch: ThreadBranch; readonly isComple
   return (
     <div className="flex flex-col gap-1 text-sm">
       <p className="font-medium text-muted-foreground text-xs">
-        {branch.created || !isComplete ? (
+        {folder ? (
+          gt`Folder saved`
+        ) : branch.created || !isComplete ? (
           <T>Branch created</T>
         ) : (
           <T>You already have this branch</T>
         )}
       </p>
       <div className="flex items-center gap-1.5">
-        <span className="min-w-0 flex-1 select-text wrap-anywhere font-mono text-xs">
-          {branch.branch}
-        </span>
+        <span className="min-w-0 flex-1 select-text wrap-anywhere font-mono text-xs">{name}</span>
         <SharedTooltipTrigger
           render={
             <Button
@@ -588,11 +637,11 @@ function CreatedBranch(props: { readonly branch: ThreadBranch; readonly isComple
               autoFocus
               size="icon-xs"
               variant="ghost-muted"
-              aria-label={isCopied ? gt`Copied` : gt`Copy branch name`}
-              onClick={() => copyToClipboard(branch.branch, undefined)}
+              aria-label={isCopied ? gt`Copied` : copyLabel}
+              onClick={() => copyToClipboard(name, undefined)}
             />
           }
-          label={isCopied ? gt`Copied` : gt`Copy branch name`}
+          label={isCopied ? gt`Copied` : copyLabel}
         >
           {isCopied ? <CheckIcon className="text-success" /> : <CopyIcon />}
         </SharedTooltipTrigger>
@@ -600,7 +649,7 @@ function CreatedBranch(props: { readonly branch: ThreadBranch; readonly isComple
       <p className="truncate text-muted-foreground text-xs">{branch.place}</p>
       {isComplete ? null : (
         <p className="text-warning-foreground text-xs">
-          <T>This branch may lack newer work.</T>
+          {folder ? gt`This folder may lack newer work.` : gt`This branch may lack newer work.`}
         </p>
       )}
     </div>

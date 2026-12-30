@@ -19,7 +19,7 @@ import { ThreadId } from "@t3tools/contracts/baseSchemas";
 import { makeMcpTestBaseLayer } from "../../testkit/McpToolkitSupport.ts";
 import { makeCheckouts } from "./checkouts.testkit.ts";
 import { takeLocalWork } from "./LocalWork.ts";
-import { makeTakeBranch } from "./BoatThreadResults.ts";
+import { makeTakeWork } from "./BoatThreadResults.ts";
 import { startRef, uncommittedRef } from "./ThreadVmLocalWork.ts";
 import * as ThreadWorkPack from "./ThreadWorkPack.ts";
 import * as ServerConfig from "../config.ts";
@@ -257,13 +257,15 @@ it.live("returns a branch to a shallow checkout without fetching its missing his
       pack({ cwd: vm, threadId, folder, previous: null, result }),
     );
     assert(served);
-    const takeBranch = yield* makeTakeBranch;
-    const { branch } = yield* takeBranch(shallow, {
+    const takeBranch = yield* makeTakeWork;
+    const made = yield* takeBranch(shallow, {
       ...served,
       baseCommit,
       name: "t3code/cloud/result",
       url: origin + "/" + served.tryId,
     });
+    assert("branch" in made);
+    const { branch } = made;
     assert.equal(yield* git(shallow, "show", branch + ":note"), "result");
     assert.equal(yield* git(shallow, "rev-list", "--count", branch), "2");
   }).pipe(
@@ -291,7 +293,7 @@ it.live(
       yield* write(vm, { another: "file", ".env": "secret" });
       const pack = yield* ThreadWorkPack.make;
       const register = yield* Transfers.registerResult;
-      const takeBranch = yield* makeTakeBranch;
+      const takeBranch = yield* makeTakeWork;
       const fetch = Effect.fnUntraced(function* (name = "t3code/cloud/fix") {
         const { prepared, served } = yield* register((root, result) =>
           pack({ cwd: vm, threadId, folder: root, previous: null, result }),
@@ -306,6 +308,7 @@ it.live(
         const branch = yield* takeBranch(mine, { ...served, url, name });
         assert.deepEqual(yield* info(url, auth, "git-upload-pack"), [404, "Not Found"]);
         assert.isFalse(yield* fs.exists(folder + "/" + tryId + ".git"));
+        assert("branch" in branch);
         return branch;
       });
       const first = yield* fetch();
@@ -351,7 +354,7 @@ it.live("brings work of any size, and holds the VM to the size that it told", ()
     yield* git(mine, "fetch", "--quiet", gitHub, "+refs/heads/*:refs/remotes/origin/*");
     const pack = yield* ThreadWorkPack.make;
     const register = yield* Transfers.registerResult;
-    const takeBranch = yield* makeTakeBranch;
+    const takeBranch = yield* makeTakeWork;
     const { stateDir } = yield* ServerConfig.ServerConfig;
     const threadId = ThreadId.make("cloud");
     const fetch = Effect.fnUntraced(function* (name: string, told?: number) {
@@ -449,7 +452,7 @@ it.live("requires the sent commit or, for a first commit, the original project f
     yield* write(vm, { note: "changed" });
     const pack = yield* ThreadWorkPack.make;
     const register = yield* Transfers.registerResult;
-    const takeBranch = yield* makeTakeBranch;
+    const takeBranch = yield* makeTakeWork;
     const fetch = Effect.fnUntraced(function* (cwd: string, unbornFolder?: string) {
       const { served } = yield* register((folder, result) =>
         pack({ cwd: vm, threadId, folder, previous: null, result }),
@@ -468,11 +471,80 @@ it.live("requires the sent commit or, for a first commit, the original project f
     assert.equal((yield* Effect.flip(fetch(empty, mine))).failure.reason, "other-repository");
     const localHead = yield* git(mine, "rev-parse", "HEAD");
     const returned = yield* fetch(mine, mine);
+    assert("branch" in returned);
     assert.equal(yield* git(mine, "show", returned.branch + ":note"), "changed");
     assert.equal(yield* git(mine, "rev-parse", "HEAD"), localHead);
     const made = yield* fetch(empty, empty);
+    assert("branch" in made);
     assert.equal(yield* git(empty, "show", made.branch + ":note"), "changed");
     assert.isFalse((yield* fetch(empty)).created);
+  }).pipe(
+    Effect.scoped,
+    Effect.provide(ProcessRunner.layer.pipe(Layer.provideMerge(makeMcpTestBaseLayer()))),
+  ),
+);
+
+it.live("publishes only complete folders, without Git, ignored files or links", () =>
+  Effect.gen(function* () {
+    const { fs, origin } = yield* openRoute;
+    const { home, vm, git, write } = yield* makeCheckouts;
+    const original = home + "/original";
+    yield* write(original, { note: "mine" });
+    yield* write(vm, {
+      "sub/note": "cloud\r\n",
+      ".env": "secret",
+      ".gitignore": "cache\n",
+      cache: "ignored",
+    });
+    const pack = yield* ThreadWorkPack.make;
+    const register = yield* Transfers.registerResult;
+    const take = yield* makeTakeWork;
+    const input = { cwd: vm, threadId: ThreadId.make("cloud"), plain: true, previous: null };
+    const summary = pack({ ...input, folder: null });
+    const before = (yield* summary).work;
+    assert.deepEqual(before.leftOut.find(({ reason }) => reason === "ignored")?.paths, [
+      ".env",
+      "cache",
+    ]);
+    const fetch = Effect.fnUntraced(function* (name: string, bytes?: number) {
+      const { prepared, served } = yield* register((folder, result) =>
+        pack({ ...input, folder, result }),
+      ).pipe(Effect.orDie);
+      assert(served);
+      assert.equal(prepared.work.fingerprint, (yield* summary.pipe(Effect.orDie)).work.fingerprint);
+      return yield* take(
+        original,
+        { ...served, url: origin + "/" + served.tryId, name, bytes: bytes ?? served.bytes },
+        "folder",
+      );
+    });
+    const made = yield* fetch("result");
+    assert("folder" in made);
+    assert.equal(made.folder, home + "/result");
+    assert.equal(yield* fs.readFileString(home + "/result/sub/note"), "cloud\r\n");
+    assert.deepEqual((yield* fs.readDirectory(home + "/result")).toSorted(), [".gitignore", "sub"]);
+    yield* git(vm, "init", "-q");
+    yield* write(vm, { "sub/note": "newer\r\n" });
+    assert.notEqual((yield* summary).work.fingerprint, before.fingerprint);
+    assert.equal((yield* Effect.flip(fetch("original"))).failure.reason, "folder-exists");
+    assert.equal(yield* fs.readFileString(original + "/note"), "mine");
+    assert.equal(
+      (yield* Effect.flip(fetch("full", Number.MAX_SAFE_INTEGER))).failure.reason,
+      "no-space",
+    );
+    yield* fs.symlink("../original", vm + "/link");
+    assert.equal((yield* Effect.flip(fetch("unsafe"))).failure.reason, "not-accepted");
+    yield* fs.remove(vm + "/link");
+    yield* write(vm, { ".vscode/tasks.json": "{}" });
+    assert.equal((yield* Effect.flip(fetch("unsafe"))).failure.reason, "not-accepted");
+    yield* fs.remove(vm + "/.vscode", { recursive: true });
+    yield* write(vm, { "Sub/other": "case" });
+    assert.equal((yield* Effect.flip(fetch("unsafe"))).failure.reason, "not-accepted");
+    assert.isFalse(
+      (yield* fs.readDirectory(home)).some(
+        (name) => name.startsWith(".t3b-") || name === "unsafe" || name === "full",
+      ),
+    );
   }).pipe(
     Effect.scoped,
     Effect.provide(ProcessRunner.layer.pipe(Layer.provideMerge(makeMcpTestBaseLayer()))),
@@ -484,7 +556,7 @@ it.live("keeps the checkout's own HTTP header, and cleans up when it is stopped"
     const fs = yield* FileSystem.FileSystem;
     const { git, mine } = yield* makeCheckouts;
     yield* git(mine, "config", "http.extraHeader", "X-Secret: local");
-    const takeBranch = yield* makeTakeBranch;
+    const takeBranch = yield* makeTakeWork;
     const { stateDir } = yield* ServerConfig.ServerConfig;
     const seen: Array<{ url: string | undefined; secret: unknown }> = [];
     const asked = Promise.withResolvers<void>();
@@ -523,10 +595,13 @@ it.live("keeps the checkout's own HTTP header, and cleans up when it is stopped"
     assert.isTrue(seen.some(({ url }) => url?.startsWith("/gone/done")));
     assert.isTrue(seen.every(({ secret }) => secret === undefined));
 
-    const running = yield* Effect.forkChild(takeBranch(mine, ticket("hangs")));
+    const running = yield* Effect.forkChild(
+      takeBranch(mine, { ...ticket("hangs"), name: "unfinished" }, "folder"),
+    );
     yield* Effect.promise(() => asked.promise);
     assert.isTrue((yield* fs.readDirectory(stateDir)).some(isScriptFolder));
     yield* Fiber.interrupt(running);
+    assert.isFalse(yield* fs.exists(mine + "/../unfinished"));
     assert.isFalse((yield* fs.readDirectory(stateDir)).some(isScriptFolder));
   }).pipe(
     Effect.scoped,
