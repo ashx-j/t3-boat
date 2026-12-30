@@ -6088,7 +6088,7 @@ function isClaudeConversationNotFoundResult(message: SDKMessage): boolean {
 interface ClaudeReplyProgress {
   inTurn: boolean;
   // A wake without an answer still holds compaction, but the next user message can end the wait.
-  notice: "waiting" | "awaitingResult" | "unanswered" | undefined;
+  notice: "beforeTurn" | "duringTurn" | "awaitingResult" | "unanswered" | undefined;
 }
 
 function settleUnstartedClaudeWake(live: ClaudeLiveQueryContext) {
@@ -6114,24 +6114,28 @@ function trackClaudeReplyProgress(
   backgroundAgent?: ActiveClaudeSubagent,
 ) {
   // A wake can skip init. Once its first root frame arrives, later notices need another reply.
-  if (progress.notice === "awaitingResult" && isClaudeRootTurnFrame(message))
+  if (
+    (progress.notice === "beforeTurn" || progress.notice === "awaitingResult") &&
+    isClaudeRootTurnFrame(message)
+  ) {
     progress.inTurn = true;
+  }
   if (isClaudeTurnStartMessage(message)) {
     progress.inTurn = true;
     if (progress.notice !== undefined) progress.notice = "awaitingResult";
   } else if (message.type === "system" && message.subtype === "task_notification") {
     // An idle task's reply can arrive without either init or a result origin.
-    if (wakesClaude(message, backgroundAgent))
-      progress.notice = idle && !progress.inTurn ? "awaitingResult" : "waiting";
+    if (wakesClaude(message, backgroundAgent)) {
+      if (progress.inTurn) progress.notice = "duringTurn";
+      else progress.notice = idle ? "awaitingResult" : "beforeTurn";
+    }
   } else if (message.type === "result") {
     if (
       progress.notice === "awaitingResult" ||
-      (!progress.inTurn &&
-        progress.notice === "waiting" &&
-        isClaudeTaskNotificationOriginResult(message))
+      (progress.notice === "beforeTurn" && isClaudeTaskNotificationOriginResult(message))
     ) {
       progress.notice = isClaudeEmptyTaskNotificationSuccess(message) ? "unanswered" : undefined;
-    } else if (progress.notice === "waiting") {
+    } else if (progress.notice === "beforeTurn" || progress.notice === "duringTurn") {
       // A notice received during this turn belongs to the next result, even if its wake omits init.
       progress.notice = "awaitingResult";
     }
@@ -17198,8 +17202,8 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
           return (
             listening ||
             live.replyProgress.inTurn ||
-            live.replyProgress.notice === "waiting" ||
-            live.replyProgress.notice === "awaitingResult" ||
+            (live.replyProgress.notice !== undefined &&
+              live.replyProgress.notice !== "unanswered") ||
             live.lastTurn?.owesSubagentWake === true ||
             (yield* liveProcessRunsBackgroundWork(live)) ||
             (yield* holdsScheduledWork(live.nativeThreadId)) ||

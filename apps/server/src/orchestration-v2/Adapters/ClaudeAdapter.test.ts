@@ -10922,6 +10922,8 @@ describe("ClaudeAdapter background tasks, wakes, ScheduleWakeup, Monitor, Stop &
         // Older CLIs report no run ID when the wake finishes ahead of a queued prompt.
         for (const wake of [
           "reply",
+          "reply without init",
+          "overlap without init",
           "empty",
           "later notice",
           ...(isCommand ? [] : ["later stop"]),
@@ -10929,9 +10931,12 @@ describe("ClaudeAdapter background tasks, wakes, ScheduleWakeup, Monitor, Stop &
           yield* Effect.scoped(
             Effect.gen(function* () {
               const h = yield* makeClaudeHarness();
+              const overlap = wake === "overlap without init";
+              const second = { taskId: "task-second", toolUseId: "toolu_second" };
               yield* h.startTurn("Run sleep in the background.");
               yield* h.claude.emitAll([
                 firstStarted,
+                ...(overlap ? [taskStarted(second.taskId, second.toolUseId)] : []),
                 F.result({ userMessageUuid: h.claude.promptUuid(0) }),
               ]);
               yield* h.awaitTerminal(1);
@@ -10945,18 +10950,32 @@ describe("ClaudeAdapter background tasks, wakes, ScheduleWakeup, Monitor, Stop &
                       status: "stopped",
                     })
                   : wakeNotification;
-              yield* h.claude.emitAll(later ? [wakeTurnInit, notice] : [notice, wakeTurnInit]);
+              const init = overlap || wake === "reply without init" ? [] : [wakeTurnInit];
+              yield* h.claude.emitAll(later ? [...init, notice] : [notice, ...init]);
               if (wake !== "empty") yield* h.claude.emitAndWait(wakeAssistant);
+              if (overlap) {
+                yield* h.claude.emitAndWait(
+                  F.taskNotification({ ...second, summary: WAKE_SUMMARY }),
+                );
+              }
               yield* h.claude.emitAndWait(wake === "empty" ? emptyWakeResult() : wakeResult);
               assert.lengthOf(h.harness.terminals(), 1);
               yield* h.claude.emitAll([
                 F.init(),
                 F.result({ result: "Build passed.", userMessageUuid: h.claude.promptUuid(1) }),
               ]);
-              yield* h.awaitTerminal(2);
-              if (later) {
+              assert.equal((yield* h.awaitTerminal(2)).status, "completed");
+              if (later || overlap) {
                 yield* assertPluginChangeBlocked(h);
-                return;
+                if (later) return;
+                yield* h.claude.emitAll([
+                  F.init(),
+                  F.assistantText("Second done."),
+                  F.result({ result: "Second done.", origin: { kind: "task-notification" } }),
+                ]);
+                yield* h.awaitContinuation(1);
+                yield* h.startWakeTurn();
+                assert.equal((yield* h.awaitTerminal(3)).status, "completed");
               }
               assert.isTrue(yield* h.runtime.releaseOnNetworkChange!);
               yield* h.startTurn("Continue.", {
