@@ -21,9 +21,10 @@ import {
   ThreadId,
   TurnItemId,
 } from "@t3tools/contracts/baseSchemas";
-import type {
-  OrchestrationV2DomainEvent,
-  OrchestrationV2Run,
+import {
+  OrchestrationV2Command,
+  type OrchestrationV2DomainEvent,
+  type OrchestrationV2Run,
 } from "@t3tools/contracts/orchestrationV2";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as DateTime from "effect/DateTime";
@@ -36,6 +37,7 @@ import * as Layer from "effect/Layer";
 import * as Logger from "effect/Logger";
 import * as Option from "effect/Option";
 import * as Result from "effect/Result";
+import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import * as Tracer from "effect/Tracer";
@@ -580,6 +582,124 @@ it.effect("a change to a thread's tool overrides waits for its work and replaces
     const unchanged = CommandId.make("tool-overrides:unchanged");
     yield* setOverrides(unchanged);
     assert.deepEqual(yield* outbox.listByCommandId(unchanged), []);
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("records a plugin reply as chat and replays the original send without a turn", () =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const outbox = yield* EffectOutbox.EffectOutboxV2;
+    const threadId = ThreadId.make("thread:plugin-reply");
+    const sender = { threadId, createdBy: "user", creationSource: "web" } as const;
+    const create = {
+      ...sender,
+      type: "thread.create",
+      commandId: CommandId.make("create-plugin-reply"),
+      projectId: ProjectId.make("project:plugin-reply"),
+      title: "Plugin reply",
+      modelSelection,
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      branch: null,
+      worktreePath: null,
+    } as const;
+    const message = {
+      ...sender,
+      commandId: CommandId.make("send-status"),
+      messageId: MessageId.make("message:status"),
+      text: "/status",
+      attachments: [],
+    };
+    const reply = { messageId: MessageId.make("message:status:reply"), text: "All good." };
+    const record = { ...message, type: "thread.command-reply.record", reply } as const;
+    const decode = Schema.decodeUnknownEffect(OrchestrationV2Command);
+    assert.isTrue(yield* Effect.isFailure(decode(record)));
+    const external = yield* decode({ ...create, initialMessage: { ...message, reply } });
+    assert.ok(external.type === "thread.create");
+    assert.notProperty(external.initialMessage!, "reply");
+
+    yield* orchestrator.dispatch(create);
+    const accepted = yield* orchestrator.dispatch(record);
+    const retried = yield* orchestrator.dispatch({
+      ...message,
+      type: "message.dispatch",
+      dispatchMode: { type: "start_immediately" },
+    });
+    assert.isTrue(retried.replayed);
+    assert.equal(retried.sequence, accepted.sequence);
+    assert.deepEqual(yield* outbox.listByCommandId(message.commandId), []);
+    assert.deepEqual(
+      accepted.storedEvents.map(({ event }) => event.type),
+      [
+        "run.created",
+        "message.updated",
+        "turn-item.updated",
+        "message.updated",
+        "turn-item.updated",
+      ],
+    );
+    const projection = yield* projections.getThreadProjection(threadId);
+    assert.lengthOf(projection.runs, 1);
+    const run = projection.runs[0]!;
+    assert.deepInclude(run, {
+      ordinal: 1,
+      commandReply: true,
+      status: "completed",
+      userMessageId: message.messageId,
+      providerThreadId: null,
+      rootNodeId: null,
+      activeAttemptId: null,
+      checkpointId: null,
+    });
+    assert.deepEqual(
+      projection.messages.map((row) => [row.runId, row.id, row.role, row.text]),
+      [
+        [run.id, message.messageId, "user", message.text],
+        [run.id, reply.messageId, "assistant", reply.text],
+      ],
+    );
+    const history = yield* projections.getTimelinePage(threadId, { limit: 2, view: "messages" });
+    assert.deepInclude(history.items[0]?.item, {
+      type: "user_message",
+      messageId: message.messageId,
+      runId: run.id,
+      inputIntent: "turn_start",
+    });
+    assert.deepInclude(history.items[1]?.item, {
+      type: "assistant_message",
+      messageId: reply.messageId,
+      runId: run.id,
+      commandReply: true,
+    });
+
+    yield* orchestrator.dispatch({
+      ...sender,
+      type: "message.dispatch",
+      commandId: CommandId.make("send-next"),
+      messageId: MessageId.make("message:next"),
+      text: "Carry on",
+      attachments: [],
+      dispatchMode: { type: "defer_start" },
+    });
+    const working = yield* projections.getThreadProjection(threadId);
+    assert.equal(working.thread.titleRegeneration?.requestId, "send-next");
+    assert.equal(working.runs[1]?.ordinal, 2);
+    yield* orchestrator.dispatch({
+      ...record,
+      commandId: CommandId.make("send-status-after-switch"),
+      messageId: MessageId.make("message:status-after-switch"),
+      modelSelection: { instanceId: ProviderInstanceId.make("other"), model: "other" },
+      reply: { ...reply, messageId: MessageId.make("message:status-after-switch:reply") },
+    });
+    const after = yield* projections.getThreadProjection(threadId);
+    assert.deepInclude(after.runs.at(-1), {
+      ordinal: 3,
+      providerInstanceId: instanceId,
+      modelSelection,
+    });
+    assert.deepEqual(after.runs[1], working.runs[1]);
+    assert.equal((yield* projections.getThreadShell(threadId))?.latestRunId, working.runs[1]?.id);
   }).pipe(Effect.provide(layerTest)),
 );
 

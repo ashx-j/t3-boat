@@ -2,6 +2,7 @@ import type { ResolvedTarget } from "../pullRequest/pullRequestTarget.ts";
 import * as WorktreeSetupTracker from "../project/WorktreeSetupTracker.ts";
 import * as ProjectCloneTracker from "../project/ProjectCloneTracker.ts";
 import * as TerminalManager from "../terminal/Manager.ts";
+import { isCommandReplyRun } from "@t3tools/shared/orchestrationV2ThreadError";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import type { ThreadToolOverrides } from "@t3tools/contracts/agentTools";
 import {
@@ -1845,14 +1846,14 @@ const make = Effect.gen(function* () {
         const runCreated = accepted.storedEvents.find(
           (stored) => stored.event.type === "run.created",
         );
-        runId = runCreated?.event.type === "run.created" ? runCreated.event.payload.id : null;
-        if (runId === null) {
+        if (runCreated?.event.type !== "run.created") {
           return yield* mapError(
             input,
             "dispatch-message",
             threadId,
           )("Initial message was accepted without a durable run.");
         }
+        if (!isCommandReplyRun(runCreated.event.payload)) runId = runCreated.event.payload.id;
       }
 
       // Fork preparation before the full projection read; it is only part of the reply.
@@ -1911,7 +1912,7 @@ const make = Effect.gen(function* () {
                 : retryStrategy;
           // The thread's link decides, as it does when preparation is retried: a request
           // that reuses a thread names none.
-          const { linkOrigin: _requestLinkOrigin, ...preparation } = input;
+          const { linkOrigin: _requestLinkOrigin, initialMessage: prompt, ...preparation } = input;
           // The accepted run's message says who asked, as it does when preparation is
           // retried: a request that repeats the launch may name someone else.
           const acceptedRun = current?.runs.find((run) => run.id === runId);
@@ -1940,6 +1941,7 @@ const make = Effect.gen(function* () {
           yield* schedulePreparation(
             {
               ...preparation,
+              ...(runId === null || prompt === undefined ? {} : { initialMessage: prompt }),
               commandId,
               ...askedBy,
               workspaceStrategy: preparationStrategy,

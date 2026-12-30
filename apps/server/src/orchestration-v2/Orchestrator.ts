@@ -179,6 +179,7 @@ import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 
+import { commandReplyEvents, type CommandReply } from "../plugins/commandReply.ts";
 import * as ProjectStore from "./ProjectStore.ts";
 import * as TaskFolderStore from "../workspace/TaskFolderStore.ts";
 import { remoteQuestionMessagePrefix } from "../peer/remoteQuestion.ts";
@@ -1001,6 +1002,7 @@ function commandThreadId(command: OrchestrationV2ServerCommand): ThreadId {
     case "link_request.record":
     case "feedback_request.record":
     case "handoff_request.record":
+    case "thread.command-reply.record":
       return command.threadId;
     case "thread.fork":
     case "thread.merge_back":
@@ -1139,22 +1141,29 @@ function metadataUpdateContinuation(
 // A later command for the first message would leave the new thread committed with no run,
 // and every client would show it idle until that command landed.
 function threadCreateInitialMessage(
-  command: Extract<OrchestrationV2Command, { readonly type: "thread.create" }>,
-): Extract<OrchestrationV2Command, { readonly type: "message.dispatch" }> | undefined {
+  command: Extract<OrchestrationV2ServerCommand, { readonly type: "thread.create" }>,
+):
+  | Extract<OrchestrationV2Command, { readonly type: "message.dispatch" }>
+  | CommandReply
+  | undefined {
   if (command.initialMessage === undefined) return undefined;
-  const { workspaceStrategy, ...message } = command.initialMessage;
-  return {
+  const { workspaceStrategy, reply, ...message } = command.initialMessage;
+  const sent = {
     ...message,
-    type: "message.dispatch",
     commandId: command.commandId,
     threadId: command.threadId,
     modelSelection: command.modelSelection,
+    createdBy: command.createdBy,
+    creationSource: command.creationSource,
+  };
+  if (reply !== undefined) return { ...sent, type: "thread.command-reply.record", reply };
+  return {
+    ...sent,
+    type: "message.dispatch",
     dispatchMode:
       workspaceStrategy === undefined
         ? { type: "start_immediately" }
         : { type: "defer_start", workspaceStrategy },
-    createdBy: command.createdBy,
-    creationSource: command.creationSource,
   };
 }
 
@@ -9198,6 +9207,40 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     });
   });
 
+  const ensureMessageThreadOpen = Effect.fn("Orchestrator.ensureMessageThreadOpen")(function* (
+    command: Extract<OrchestrationV2Command, { type: "message.dispatch" }> | CommandReply,
+    thread: OrchestrationV2AppThread,
+  ) {
+    if (thread.deletedAt !== null || thread.archivedAt !== null) {
+      return yield* new OrchestratorDispatchError({
+        commandId: command.commandId,
+        commandType: command.type,
+        cause:
+          thread.deletedAt !== null
+            ? `Thread ${command.threadId} is deleted.`
+            : `Thread ${command.threadId} is archived.`,
+      });
+    }
+  });
+
+  const recordCommandReply = Effect.fn("Orchestrator.recordCommandReply")(function* (
+    command: CommandReply,
+    projection: Pick<OrchestrationV2ThreadProjection, "thread" | "runs" | "providerThreads">,
+    events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
+  ) {
+    yield* ensureMessageThreadOpen(command, projection.thread);
+    const reply = commandReplyEvents(
+      withoutGuestAttribution(command),
+      projection,
+      idAllocator.derive,
+      nextRunOrdinal(projection),
+      yield* nextTurnItemOrdinal(projection),
+      yield* DateTime.now,
+    );
+    const emitEvent = emit(events, command);
+    for (const event of reply) yield* emitEvent(event);
+  });
+
   const dispatchMessage = Effect.fn("Orchestrator.dispatchMessage")(function* (
     command: Extract<OrchestrationV2Command, { readonly type: "message.dispatch" }>,
     events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
@@ -9490,16 +9533,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       return;
     }
 
-    if (projection.thread.deletedAt !== null || projection.thread.archivedAt !== null) {
-      return yield* new OrchestratorDispatchError({
-        commandId: command.commandId,
-        commandType: command.type,
-        cause:
-          projection.thread.deletedAt !== null
-            ? `Thread ${command.threadId} is deleted.`
-            : `Thread ${command.threadId} is archived.`,
-      });
-    }
+    yield* ensureMessageThreadOpen(command, projection.thread);
 
     if (projection.thread.lastVisitedAt === null && !isNativeMaintenanceCommand(command)) {
       const now = yield* DateTime.now;
@@ -19925,7 +19959,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       case "thread.create": {
         yield* dispatchThreadCreate(command, events);
         const initialMessage = threadCreateInitialMessage(command);
-        if (initialMessage !== undefined) {
+        if (initialMessage?.type === "thread.command-reply.record") {
+          yield* recordCommandReply(
+            initialMessage,
+            yield* getProjectionWithPendingEvents(command.threadId, events),
+            events,
+          );
+        } else if (initialMessage !== undefined) {
           cancelUnsettledEffects = yield* dispatchMessage(
             withoutGuestAttribution(initialMessage),
             events,
@@ -20284,9 +20324,19 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       case "thread.project.adopt-folder":
         yield* dispatchThreadProjectAdoptFolder(command, events);
         break;
+      case "thread.command-reply.record":
       case "message.dispatch": {
         const thread = yield* refuseNativeSubagentMessage(command);
         yield* refuseMovedThread(command, thread.handoff);
+        if (command.type === "thread.command-reply.record") {
+          const projection = yield* loadProjectionForCommand(command, ["runs", "providerThreads"], {
+            recentCommandRuns: { keepRunIds: [], omitOlderCompletedRuns: "dispatch" },
+            providerThreadIds:
+              thread.activeProviderThreadId === null ? [] : [thread.activeProviderThreadId],
+          });
+          yield* recordCommandReply(command, projection, events);
+          break;
+        }
         const guestSend =
           command.guestMessageId === undefined
             ? undefined

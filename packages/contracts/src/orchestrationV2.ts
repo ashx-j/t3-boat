@@ -4296,8 +4296,25 @@ export const OrchestrationV2Command = Schema.Union([
 ]);
 export type OrchestrationV2Command = typeof OrchestrationV2Command.Type;
 
+const PluginCommandReply = Schema.Struct({ messageId: MessageId, text: Schema.String });
+
 // Excluded from dispatchCommand so only the server can send these.
 const OrchestrationV2InternalCommand = Schema.Union([
+  Schema.Struct({
+    type: Schema.Literal("thread.command-reply.record"),
+    ...OrchestrationV2CreationFields,
+    scheduledTaskId: Schema.optional(ScheduledTaskId),
+    senderThreadId: Schema.optional(ThreadId),
+    linkedSender: Schema.optional(OrchestrationV2LinkedSender),
+    commandId: CommandId,
+    threadId: ThreadId,
+    messageId: MessageId,
+    text: Schema.String,
+    context: Schema.optional(OrchestrationMessageContext),
+    attachments: Schema.Array(ChatAttachment),
+    modelSelection: Schema.optional(ModelSelection),
+    reply: PluginCommandReply,
+  }),
   // The server issues this after checking the value against the run's declared schema.
   Schema.Struct({
     type: Schema.Literal("run.output.submit"),
@@ -4617,7 +4634,19 @@ const OrchestrationV2InternalCommand = Schema.Union([
 ]);
 export type OrchestrationV2InternalCommand = typeof OrchestrationV2InternalCommand.Type;
 
-export type OrchestrationV2ServerCommand = OrchestrationV2Command | OrchestrationV2InternalCommand;
+type ThreadCreateCommand = Extract<OrchestrationV2Command, { type: "thread.create" }>;
+
+// A plugin can answer the first message in the creation transaction. The wire schema strips replies.
+export type OrchestrationV2ServerCommand =
+  | OrchestrationV2InternalCommand
+  | Exclude<OrchestrationV2Command, ThreadCreateCommand>
+  | (ThreadCreateCommand & {
+      readonly initialMessage?:
+        | (NonNullable<ThreadCreateCommand["initialMessage"]> & {
+            readonly reply?: typeof PluginCommandReply.Type;
+          })
+        | undefined;
+    });
 
 export const ORCHESTRATION_V2_WS_METHODS = {
   dispatchCommand: "orchestration.dispatchCommand",
