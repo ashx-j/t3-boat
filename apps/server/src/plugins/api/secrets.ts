@@ -70,7 +70,7 @@ export const makeSecretsApi = (
             runId,
             nodeId,
             turnItemId,
-            label,
+            label: `Plugin ${facade.pluginId} · ${label}`,
             reason: `The ${facade.pluginId} plugin will receive this secret.\n${reason}`,
             ...(placeholder === undefined ? {} : { placeholder }),
             secretStatus,
@@ -107,7 +107,12 @@ export const makeSecretsApi = (
           }
         });
         if (cancel.aborted) return { status: "cancelled" as const };
-        const outcome = yield* Effect.acquireUseRelease(
+        const takeSaved = Effect.gen(function* () {
+          const ref = yield* secretRequests.savedRef({ threadId, turnItemId });
+          if (Option.isNone(ref)) return undefined;
+          return yield* secretRequests.consume({ ref: ref.value, projectId });
+        });
+        const status = yield* Effect.acquireUseRelease(
           record("pending"),
           () =>
             wait.pipe(
@@ -129,29 +134,33 @@ export const makeSecretsApi = (
                     Effect.logWarning("Could not close a plugin secret request card"),
                   ),
                 ),
+        ).pipe(
+          Effect.filterOrElse(
+            (outcome) => outcome !== "timed_out" && outcome !== "stopped",
+            // An answer can commit between the last read and closing the card.
+            (outcome) =>
+              read.pipe(
+                Effect.map((closed) =>
+                  closed === "saved" || closed === "declined" || closed === "unavailable"
+                    ? closed
+                    : outcome,
+                ),
+              ),
+          ),
+          // Cancellation preserves committed saves, even when the last card read failed.
+          Effect.onError(() => takeSaved.pipe(Effect.ignore)),
         );
-
-        // An answer can commit between the last read and closing the card.
-        const closed = outcome === "timed_out" || outcome === "stopped" ? yield* read : undefined;
-        const status =
-          closed === "saved" || closed === "declined" || closed === "unavailable"
-            ? closed
-            : outcome;
         if (status !== "saved" && status !== "unavailable") {
           if (status === "stopped" || cancel.aborted) return { status: "cancelled" as const };
           return { status };
         }
 
         // A deleted thread can still have an unconsumed answer in its original project.
-        const ref = yield* secretRequests.savedRef({ threadId, turnItemId });
-        if (Option.isNone(ref)) {
-          if (status === "unavailable") return { status: "cancelled" as const };
-          return yield* new SecretRequestError({ reason: "read_failed" });
-        }
-        const value = yield* secretRequests.consume({ ref: ref.value, projectId });
+        const value = yield* takeSaved;
         if (status === "unavailable" || cancel.aborted) {
           return { status: "cancelled" as const };
         }
+        if (value === undefined) return yield* new SecretRequestError({ reason: "read_failed" });
         return { status, value };
       }),
     ),

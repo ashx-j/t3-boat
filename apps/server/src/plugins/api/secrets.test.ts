@@ -62,11 +62,23 @@ const setup = Effect.gen(function* () {
     ],
   });
   const asked = yield* Deferred.make<TurnItemId>();
+  let failRead = false;
   const api = makeSecretsApi(facade, {
     crypto: yield* SecureRandom.SecureRandom,
     secretRequests,
     threads: {
       ...threads,
+      getProjectThreadRecords: (target, fields, filter) =>
+        Effect.suspend(() =>
+          failRead
+            ? Effect.fail(
+                new ThreadManagementService.ThreadManagementProjectionLoadError({
+                  ...target,
+                  cause: "Projection unavailable",
+                }),
+              )
+            : threads.getProjectThreadRecords(target, fields, filter),
+        ),
       dispatch: (command) =>
         threads
           .dispatch(command)
@@ -80,7 +92,18 @@ const setup = Effect.gen(function* () {
     },
   });
   const records = threads.getThreadRecords(threadId, ["messages", "turnItems"]);
-  return { api, activation, asked, secretRequests, records, sink, run };
+  return {
+    api,
+    activation,
+    asked,
+    secretRequests,
+    records,
+    sink,
+    run,
+    failNextRead: () => {
+      failRead = true;
+    },
+  };
 });
 
 it.effect("only hands the plugin the user's saved value once and keeps it out of the thread", () =>
@@ -97,7 +120,7 @@ it.effect("only hands the plugin the user's saved value once and keeps it out of
         id: turnItemId,
         runId: run.id,
         nodeId: run.rootNodeId,
-        label: input.label,
+        label: `Plugin deploy · ${input.label}`,
         reason: `The deploy plugin will receive this secret.\n${input.reason}`,
         placeholder: input.placeholder,
         secretStatus: "pending",
@@ -209,6 +232,25 @@ it.effect.each(["completed", "deleted"] as const)(
       );
       assert.isTrue(Option.isNone(yield* secretRequests.savedRef({ threadId, turnItemId })));
     }).pipe(Effect.provide(layer)),
+);
+
+it.effect("discards a saved answer if reading the card fails", () =>
+  Effect.gen(function* () {
+    const { api, asked, secretRequests, failNextRead } = yield* setup;
+    const request = api.request(input);
+    const turnItemId = yield* Deferred.await(asked);
+    yield* secretRequests.answer({
+      threadId,
+      turnItemId,
+      answer: { type: "save", secret: "synthetic" },
+    });
+    failNextRead();
+    yield* TestClock.adjust("1 second");
+    yield* Effect.promise(() =>
+      expect(request).rejects.toMatchObject({ code: "ThreadManagementProjectionLoadError" }),
+    );
+    assert.isTrue(Option.isNone(yield* secretRequests.savedRef({ threadId, turnItemId })));
+  }).pipe(Effect.provide(layer)),
 );
 
 it.effect("discards a saved answer if the activation ends before delivery", () =>
