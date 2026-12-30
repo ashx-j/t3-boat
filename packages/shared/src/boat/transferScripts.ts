@@ -252,8 +252,8 @@ if [ "$files" = 1 ]; then
     {file=substr($0,3); p=tolower(file)}
     /^! / {print "ignored=" file >>report; next}
     /^S / || /\/$/ {print "nested=" file >>report; next}
-    p ~ /(^|\/)\.env(\.[^/]*)?(\/|$)/ ||
-    kind=="folder" && p ~ /(^|\/)(\.git|\.env[^/]*|node_modules|\.ssh|\.aws|\.gnupg|\.kube|\.docker\/config\.json|\.npmrc|\.netrc|_netrc|\.git-credentials|[^/]*\.(pem|key|p12|pfx)|id_(rsa|dsa|ecdsa|ed25519|ed448|xmss)[^/]*)(\/|$)/ {print "secret=" file >>report; next}
+    p ~ /(^|\/)\.env(\.[^\/]*)?(\/|$)/ ||
+    kind=="folder" && p ~ /(^|\/)(\.git|\.env[^\/]*|node_modules|\.ssh|\.aws|\.gnupg|\.kube|\.docker\/config\.json|\.npmrc|\.netrc|_netrc|\.git-credentials|[^\/]*\.(pem|key|p12|pfx)|id_(rsa|dsa|ecdsa|ed25519|ed448|xmss)[^\/]*)(\/|$)/ {print "secret=" file >>report; next}
     {print file}
   ' "$tmp/status" >"$tmp/paths"
   if [ "$T3B_MODE" = count ]; then
