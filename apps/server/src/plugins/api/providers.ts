@@ -117,9 +117,9 @@ const guardedRead = <A, E = never>(
     Effect.timeoutOrElse({ duration: SNAPSHOT_DEADLINE, orElse: timedOut }),
   );
 
-const guardMaintenanceRefresh = (maintenance: ProviderMaintenanceCapabilities) => {
-  const source = maintenance.refreshLatestVersionSource;
-  if (!source) return maintenance;
+const guardVersionRefresh = (
+  source: NonNullable<ProviderMaintenanceCapabilities["refreshLatestVersionSource"]>,
+) => {
   const { key, lockKey } = source;
   observeInvalidPromise(Object.getOwnPropertyDescriptor(source, "run")?.value);
   // The installation lock must stay held until the interrupted writer finishes.
@@ -134,11 +134,38 @@ const guardMaintenanceRefresh = (maintenance: ProviderMaintenanceCapabilities) =
     ),
     Effect.asVoid,
   );
-  return { ...maintenance, refreshLatestVersionSource: { key, lockKey, run } };
+  return { key, lockKey, run };
+};
+
+const guardMaintenance = (
+  maintenance: ProviderMaintenanceCapabilities,
+): ProviderMaintenanceCapabilities => {
+  const source = maintenance.refreshLatestVersionSource;
+  const lookup = Object.getOwnPropertyDescriptor(maintenance, "lookupLatestVersion");
+  const hasLookup = lookup
+    ? lookup.get !== undefined || lookup.value !== undefined
+    : "lookupLatestVersion" in maintenance;
+  if (!source && !hasLookup) return maintenance;
+  // Spreading the capabilities would invoke the lookup getter even with update checks disabled.
+  const fields: PropertyDescriptorMap = Object.getOwnPropertyDescriptors(maintenance);
+  if (hasLookup) {
+    observeInvalidPromise(lookup?.value);
+    fields.lookupLatestVersion = {
+      enumerable: true,
+      value: guardedRead(
+        () => maintenance.lookupLatestVersion,
+        () => Effect.succeed(null),
+      ),
+    };
+  }
+  if (source) {
+    fields.refreshLatestVersionSource = { enumerable: true, value: guardVersionRefresh(source) };
+  }
+  return Object.create(Object.getPrototypeOf(maintenance), fields);
 };
 
 const guardedInstance = (instance: ProviderInstance): ProviderInstance => {
-  const { snapshot, snapshotForCwd, invalidateCaches, ...rest } = instance;
+  const { snapshot, snapshotForCwd, refreshModels, invalidateCaches, ...rest } = instance;
   const { driverKind, instanceId, displayName, accentColor } = instance;
   // A stored Promise can reject before the first read. Leave getters for the read itself.
   observeInvalidPromise(invalidateCaches);
@@ -156,22 +183,26 @@ const guardedInstance = (instance: ProviderInstance): ProviderInstance => {
           `The plugin's provider did not report its status within ${Duration.toSeconds(SNAPSHOT_DEADLINE)} seconds.`,
         ),
     );
+  const readModels = <A>(run: () => Effect.Effect<A, ProviderDriverError>, detail: string) =>
+    guardedRead(run, (cause) =>
+      cause && Cause.hasFails(cause)
+        ? Effect.failCause(cause)
+        : Effect.fail(new ProviderDriverError({ driver: driverKind, instanceId, detail })),
+    );
   return {
     ...rest,
     ...(snapshotForCwd && {
       snapshotForCwd: (cwd: string) =>
-        guardedRead(
+        readModels(
           () => snapshotForCwd.call(instance, cwd),
-          (cause) =>
-            cause && Cause.hasFails(cause)
-              ? Effect.failCause(cause)
-              : Effect.fail(
-                  new ProviderDriverError({
-                    driver: driverKind,
-                    instanceId,
-                    detail: "The plugin's provider could not scan the workspace.",
-                  }),
-                ),
+          "The plugin's provider could not scan the workspace.",
+        ),
+    }),
+    ...(refreshModels && {
+      refreshModels: () =>
+        readModels(
+          () => refreshModels.call(instance),
+          "The plugin's provider could not refresh its models.",
         ),
     }),
     ...(invalidateCaches && {
@@ -194,7 +225,7 @@ const guardedInstance = (instance: ProviderInstance): ProviderInstance => {
                 packageName: null,
               }),
             ),
-        ).pipe(Effect.map(guardMaintenanceRefresh)),
+        ).pipe(Effect.map(guardMaintenance)),
       applyUsageLimits: (update) => snapshot.applyUsageLimits(update),
       ...("isAwaitingFirstCheck" in snapshot && {
         isAwaitingFirstCheck: guardedRead(

@@ -239,7 +239,7 @@ it.layer(layer)("plugin providers", (it) => {
     }),
   );
 
-  it.effect("bounds usage and model refresh work and keeps typed usage errors", () =>
+  it.effect("bounds usage and model refresh work and keeps typed errors", () =>
     Effect.gen(function* () {
       const { api, registry, activation } = yield* setup;
       const { driver, base, instanceId } = yield* exampleInstance;
@@ -249,6 +249,11 @@ it.layer(layer)("plugin providers", (it) => {
       const error = new ServerSettingsError({
         operation: "read-file",
         settingsPath: "settings.json",
+      });
+      const modelError = new api.runtime.ProviderDriverError({
+        driver: kind,
+        instanceId,
+        detail: "model refresh failed",
       });
       const snapshot: typeof base.snapshot = {
         ...base.snapshot,
@@ -266,19 +271,28 @@ it.layer(layer)("plugin providers", (it) => {
           return options?.fresh ? maintenance : stalled.pipe(Effect.andThen(maintenance));
         },
       };
+      let refreshes = 0;
+      const provider = {
+        ...base,
+        snapshot,
+        invalidateCaches: stalled,
+        refreshModels() {
+          if (this !== provider) throw new Error("lost receiver");
+          return ++refreshes === 1 ? stalled : Effect.fail(modelError);
+        },
+      };
       yield* Effect.promise(() =>
-        api.registerDriver({
-          ...driver,
-          create: () => Effect.succeed({ ...base, snapshot, invalidateCaches: stalled }),
-        }),
+        api.registerDriver({ ...driver, create: () => Effect.succeed(provider) }),
       );
       const instance = yield* registry.getInstance(instanceId);
       assert.isDefined(instance);
       assert.isDefined(instance.snapshot.refreshUsage);
+      assert.isDefined(instance.refreshModels);
       assert.isDefined(instance.invalidateCaches);
       const refresh = yield* Effect.all(
         {
           usage: instance.snapshot.refreshUsage(),
+          models: Effect.flip(instance.refreshModels()),
           invalidate: instance.invalidateCaches,
           maintenance: instance.snapshot.resolveMaintenance(),
         },
@@ -288,7 +302,14 @@ it.layer(layer)("plugin providers", (it) => {
       const completed = refresh.pollUnsafe();
       yield* Deferred.succeed(finish, undefined);
       assert.isDefined(completed);
-      assert.deepStrictEqual((yield* completed).maintenance, {
+      const result = yield* completed;
+      expect(result.models).toMatchObject({
+        _tag: "ProviderDriverError",
+        driver: kind,
+        instanceId,
+      });
+      assert.strictEqual(yield* Effect.flip(instance.refreshModels()), modelError);
+      assert.deepStrictEqual(result.maintenance, {
         provider: kind,
         packageName: null,
         update: null,
@@ -306,7 +327,7 @@ it.layer(layer)("plugin providers", (it) => {
   );
 
   it.effect(
-    "interrupts advisory refresh and waits for cleanup before releasing the installer lock",
+    "bounds lazy version lookups while waiting for advisory writes to stop under the lock",
     () =>
       Effect.gen(function* () {
         const { api, registry, activation } = yield* setup;
@@ -319,38 +340,61 @@ it.layer(layer)("plugin providers", (it) => {
             Deferred.succeed(interrupted, undefined).pipe(Effect.andThen(Deferred.await(finish))),
           ),
         );
-        const maintenance = {
-          provider: kind,
-          packageName: null,
-          update: null,
-          refreshLatestVersionSource: { key: "version", lockKey: "install", run },
-          managedUpdate: { lockKey: "install", run: () => Effect.void },
+        let lookups = 0;
+        const managedUpdate = { lockKey: "install", run: () => Effect.void };
+        const refreshLatestVersionSource = { key: "version", lockKey: "install", run };
+        const snapshot: typeof base.snapshot = {
+          ...base.snapshot,
+          resolveMaintenance: (options) =>
+            Effect.succeed({
+              provider: kind,
+              packageName: null,
+              update: null,
+              managedUpdate,
+              latestVersion: null,
+              requireVerifiedLatestVersion: true,
+              ...(!options?.fresh && { refreshLatestVersionSource }),
+              get lookupLatestVersion() {
+                lookups++;
+                return Deferred.await(finish).pipe(Effect.uninterruptible, Effect.as("1.2.3"));
+              },
+            }),
         };
         yield* Effect.promise(() =>
           api.registerDriver({
             ...driver,
-            create: () =>
-              Effect.succeed({
-                ...base,
-                snapshot: {
-                  ...base.snapshot,
-                  resolveMaintenance: () => Effect.succeed(maintenance),
-                },
-              }),
+            create: () => Effect.succeed({ ...base, snapshot }),
           }),
         );
         const instance = yield* registry.getInstance(instanceId);
         assert.isDefined(instance);
         const capabilities = yield* instance.snapshot.resolveMaintenance();
-        assert.strictEqual(capabilities.managedUpdate, maintenance.managedUpdate);
+        const fresh = yield* instance.snapshot.resolveMaintenance({ fresh: true });
+        assert.isUndefined(fresh.refreshLatestVersionSource);
+        assert.isTrue(fresh.requireVerifiedLatestVersion);
+        assert.isNull(fresh.latestVersion);
+        assert.isDefined(fresh.lookupLatestVersion);
+        assert.isDefined(capabilities.lookupLatestVersion);
+        assert.strictEqual(lookups, 0);
+        const versions = yield* Effect.all(
+          [fresh.lookupLatestVersion, capabilities.lookupLatestVersion],
+          {
+            concurrency: "unbounded",
+          },
+        ).pipe(Effect.forkChild({ startImmediately: true }));
+        assert.strictEqual(capabilities.managedUpdate, managedUpdate);
         const source = capabilities.refreshLatestVersionSource;
         assert.isDefined(source);
         assert.strictEqual(source.lockKey, "install");
         const refresh = yield* source.run.pipe(Effect.forkChild({ startImmediately: true }));
         yield* TestClock.adjust("20 seconds");
         const stopping = yield* Deferred.isDone(interrupted);
+        const result = versions.pollUnsafe();
         assert.isUndefined(refresh.pollUnsafe());
         yield* Deferred.succeed(finish, undefined);
+        assert.isDefined(result);
+        assert.deepStrictEqual(yield* result, [null, null]);
+        assert.strictEqual(yield* fresh.lookupLatestVersion, "1.2.3");
         assert.isTrue(stopping);
         yield* Fiber.join(refresh);
         activation.controller.abort();
