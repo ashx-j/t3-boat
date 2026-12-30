@@ -111,6 +111,7 @@ const fakeBoat = (options: {
   readonly beforeForkAnswer?: Effect.Effect<void>;
   /** The server's `T3_BOAT_LABELS`. */
   readonly labels?: string;
+  readonly autoStopMinutes?: string;
 }) => {
   const sandboxes = new Map<string, FakeVm>();
   const calls = { lists: 0, resumes: new Array<ResumeInput>() };
@@ -300,7 +301,12 @@ const fakeBoat = (options: {
           }),
         }),
         ConfigProvider.layer(
-          ConfigProvider.fromUnknown({ T3_BOAT_LABELS: options.labels ?? "t3boat=dev" }),
+          ConfigProvider.fromUnknown({
+            T3_BOAT_LABELS: options.labels ?? "t3boat=dev",
+            ...(options.autoStopMinutes && {
+              T3_BOAT_VM_AUTO_STOP_MINUTES: options.autoStopMinutes,
+            }),
+          }),
         ),
       ),
     ),
@@ -342,6 +348,7 @@ it.layer(layerProject)("BoatThreadVms", (it) => {
     "gives a sender the address before boot and wakes after a registration conflict",
     () => {
       const { sandboxes, calls, layer } = fakeBoat({
+        autoStopMinutes: "30",
         onServerStart: (box, count) => {
           if (count > 1) becomesReady(box);
         },
@@ -351,6 +358,11 @@ it.layer(layerProject)("BoatThreadVms", (it) => {
         const transfer = yield* vms.transferVm(input("vm-1"));
         assert.equal(transfer.address, "https://box-1-3773.on.boat.dev");
         const box = sandboxes.get("box-1")!;
+        assert.equal(box.fork.ttlSeconds, 1800);
+        assert.equal(
+          (yield* decodeThreadVmRequest(box.fork.env!.T3_BOAT_VM!)).autoStopSeconds,
+          1800,
+        );
         assert.isFalse(box.serving);
         becomesReady(box);
         yield* within(1, transfer.ready);
@@ -587,14 +599,21 @@ it.layer(layerProject)("BoatThreadVms", (it) => {
         assert.strictEqual(sandbox.state, "ready");
 
         sandbox.state = "archived";
-        const signIn = BoatThreadVms.BoatThreadVms.use(({ signIn }) =>
+        const signIn = BoatThreadVms.BoatThreadVms.use(({ signIn, onBoat }) =>
           signIn({
             environmentId: vm("vm-1"),
             projectId: PROJECT,
             repairs: false,
             ttlMinutes: 5,
             branch: null,
-          }),
+          }).pipe(
+            Effect.tap(() =>
+              onBoat.pipe(
+                Stream.filter((list) => list?.sandboxes.get("vm-1")?.state === "ready"),
+                Stream.runHead,
+              ),
+            ),
+          ),
         ).pipe(Effect.scoped);
         const { token } = yield* within(1, signIn).pipe(Effect.provide(layer));
         assert.strictEqual(Redacted.value(token), TOKEN);

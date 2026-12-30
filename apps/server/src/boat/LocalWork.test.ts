@@ -420,6 +420,7 @@ it.effect("counts and packs only the thread folder, even after git init or remov
     });
     const names = Effect.fnUntraced(function* () {
       const packed = yield* pack;
+      assert.deepEqual(packed.sent.folder, { files: 3, bytes: 30 });
       assert.includeMembers([...packed.sent.leftBehind.ignoredPaths], [".env", "sub/.ENVexample"]);
       const { repository, head } = packed.push!;
       assert.equal(yield* git(repository, "cat-file", "-p", head + ":mixed.txt"), "a\r\nb");

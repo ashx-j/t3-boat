@@ -13,6 +13,7 @@ import {
   hasAllWork,
   ignoredFilesText,
   threadWorkAction,
+  withoutLargeFiles,
 } from "@t3tools/client-runtime/boat/thread-work";
 import { parseScopedThreadKey, scopedThreadKey } from "@t3tools/client-runtime/environment";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
@@ -153,14 +154,15 @@ export function ThreadLosses({ threadRef }: { readonly threadRef: ScopedThreadRe
   const paths = fileLossPaths(losses);
   const ignored = work && ignoredFilesText(work, m);
   const shown = isOnVm ? live : copy;
-  const offered =
-    amount !== null && shown !== null && threadWorkAction(shown, isOnVm) === "branch"
-      ? shown
-      : null;
   const savedIn =
-    !isUncertain && offered && branch && hasAllWork(branch, offered) ? branch.branch : null;
-  const others = otherLossTexts(losses, m);
-  if (amount === null && others.length === 0 && !isUncertain && ignored === null) return null;
+    !isUncertain && shown && branch && hasAllWork(branch, shown) ? branch.branch : null;
+  const offered = shown !== null && threadWorkAction(shown, isOnVm) === "branch" ? shown : null;
+  const others = otherLossTexts(
+    savedIn && work ? { ...losses, work: withoutLargeFiles(work) } : losses,
+    m,
+  );
+  const showBranch = amount !== null || savedIn !== null;
+  if (!showBranch && others.length === 0 && !isUncertain && ignored === null) return null;
   const heading = (
     <h3 className="font-medium text-muted-foreground text-xs">
       {paths !== null || copy?.source === "empty" ? (
@@ -175,14 +177,14 @@ export function ThreadLosses({ threadRef }: { readonly threadRef: ScopedThreadRe
   return (
     <section className="flex flex-col gap-1.5 text-sm">
       {amount !== null && savedIn === null ? heading : null}
-      {amount === null ? null : (
+      {showBranch ? (
         <div className="flex items-center gap-2">
           <span className="min-w-0 truncate">
             {savedIn === null ? amount : gt`In your branch ${{ branch: savedIn }}`}
           </span>
           {offered ? <BranchButton shown={offered} isOutlined /> : null}
         </div>
-      )}
+      ) : null}
       {others.length > 0 ? (
         <>
           {amount === null || savedIn !== null ? heading : null}

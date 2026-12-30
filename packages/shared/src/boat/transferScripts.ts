@@ -326,7 +326,11 @@ vm update-ref refs/t3b/head "$head"
 {
   printf 'kind=%s\nbranch=%s\nstart=%s\nhead=%s\nprefix=%s\n' "$kind" "$branch" "$start" "$head" "$prefix"
   echo "commits=$commits"
-  echo "changes=$(vm diff --name-only --no-renames "$start" "$head" | wc -l)"
+  if [ "$kind" = folder ]; then
+    vm ls-tree -rl "$head" | awk '{bytes+=$4} END {printf "files=%d\nfileBytes=%.0f\n",NR,bytes}'
+  else
+    echo "changes=$(vm diff --name-only --no-renames "$start" "$head" | wc -l)"
+  fi
   stayed
 } >"$tmp/report"
 vm update-ref refs/t3b/report "$(vm hash-object -w "$tmp/report")"

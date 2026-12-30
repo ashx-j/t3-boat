@@ -182,13 +182,17 @@ export const ThreadBranch = Schema.Struct({
 export type ThreadBranch = typeof ThreadBranch.Type;
 
 /** Counts and turn times cannot distinguish edits made in a terminal. */
-export function hasAllWork(branch: ThreadBranch, { work }: ShownThreadWork): boolean {
-  return (
-    work?.state === "saved" &&
-    !hasLargeWork(work) &&
-    !!work.fingerprint &&
-    branch.fingerprint === work.fingerprint
-  );
+export function hasAllWork(branch: ThreadBranch | null, shown: ShownThreadWork): boolean {
+  if (!branch || branch.threadId !== shown.threadId) return false;
+  if ("freshness" in shown && shown.freshness !== "current") return false;
+  const { work } = shown;
+  if (!work || work.state === "unreadable") return false;
+  const fingerprint = hasLargeWork(work)
+    ? work.resultFingerprint
+    : work.state === "saved"
+      ? work.fingerprint
+      : undefined;
+  return !!fingerprint && branch.fingerprint === fingerprint;
 }
 
 /** Why the work that came home may not be all of it. Null when it is, or nothing came home. */
