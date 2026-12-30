@@ -371,6 +371,22 @@ it.effect(
         });
         assert.isFalse((yield* store.getTurnStartContext(threadId, runId)).hasConversation);
       }
+      yield* putRun({ ...run, id: oldRunId, ordinal: 1, status: "completed", commandReply: true });
+      yield* store.apply({
+        id: EventId.make("plugin-input"),
+        type: "message.updated",
+        threadId,
+        runId: oldRunId,
+        occurredAt: now,
+        payload: {
+          ...message,
+          runId: oldRunId,
+          id: MessageId.make("old-compact"),
+          text: "/plugin",
+        },
+      });
+      assert.isFalse((yield* store.getTurnStartContext(threadId, runId)).hasConversation);
+      yield* putRun({ ...run, id: oldRunId, ordinal: 1, status: "completed" });
       const marker = {
         ...message,
         id: MessageId.make("old-compact"),

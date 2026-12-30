@@ -483,14 +483,40 @@ describe("presentRunStop", () => {
       state: null,
     },
     {
-      name: "a settled run whose background work ignored Stop",
-      runs: [{ ...running, status: "completed" as const, completedAt: now }],
+      name: "a settled run whose background work ignored Stop before a command reply",
+      runs: [
+        { ...running, status: "completed" as const, completedAt: now },
+        { ...run("reply", 2, "completed"), commandReply: true },
+      ],
       turnItems: [{ ...request, unresponsiveAt: now }],
       state: "unresponsive",
     },
   ])("presents $name", ({ runs, turnItems, state }) => {
-    expect(presentRunStop({ runs, turnItems })?.state ?? null).toBe(state);
+    expect(presentRunStop({ ...v2Projection, runs, turnItems })?.state ?? null).toBe(state);
   });
+
+  it.each([true, false])(
+    "shows Force stop after a reply rewind only if work survived (%s)",
+    (kept) => {
+      const id = ProviderThreadId.make("background-owner");
+      const stop = presentRunStop({
+        thread: { ...v2Projection.thread, activeProviderThreadId: id },
+        providerThreads: [
+          {
+            id,
+            lastRunOrdinal: running.ordinal,
+            ...(kept ? { rollbackKeptBackgroundWork: true as const } : {}),
+          },
+        ],
+        runs: [
+          { ...running, status: "completed", completedAt: now, providerThreadId: id },
+          { ...run("reply", 2, "rolled_back"), commandReply: true },
+        ],
+        turnItems: [{ ...request, unresponsiveAt: now }],
+      });
+      expect(stop?.runId).toBe(kept ? running.id : undefined);
+    },
+  );
 });
 
 describe("isBackgroundWorkStopPending", () => {

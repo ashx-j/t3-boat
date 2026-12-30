@@ -5,6 +5,7 @@ import {
   CheckpointScopeId,
   MessageId,
   NodeId,
+  ProviderThreadId,
   RunId,
   ThreadId,
   TurnItemId,
@@ -18,7 +19,7 @@ import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 
-import { findBaselineSourceOrdinal } from "./ProviderTurnStartService.ts";
+import { findBaselineSourceOrdinal, scheduledResponseSource } from "./ProviderTurnStartService.ts";
 
 const now = DateTime.makeUnsafe(0);
 const threadId = ThreadId.make("baseline");
@@ -51,6 +52,26 @@ function run(
 const checkpointId = CheckpointId.make("checkpoint-1");
 const completed = run(1, "completed", checkpointId);
 const cancelled = run(2, "cancelled");
+
+it("finds a scheduled answer across command replies and retries but not missing history", () => {
+  const reply = { ...run(2, "completed"), commandReply: true };
+  const providerThreadId = ProviderThreadId.make("conversation");
+  const failed = { ...run(3, "failed"), providerThreadId };
+  const followUp = run(5, "starting");
+  const later = { ...run(4, "completed"), commandReply: true };
+  const source = (runs: OrchestrationV2Run[]) =>
+    scheduledResponseSource(runs, followUp, providerThreadId, () => new Set());
+  assert.deepEqual(source([completed, reply, failed, later]), {
+    previous: completed,
+    firstSend: failed,
+  });
+  assert.isUndefined(source([completed, failed, later]).previous);
+  assert.equal(
+    source([completed, { ...reply, status: "rolled_back" }, failed, later]).previous?.status,
+    "rolled_back",
+  );
+});
+
 const checkpoint: OrchestrationV2Checkpoint = {
   id: checkpointId,
   threadId,

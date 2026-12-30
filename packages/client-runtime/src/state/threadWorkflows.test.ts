@@ -102,6 +102,13 @@ describe("thread workflows", () => {
       }),
     ).toBe(true);
     expect(threadSupportsProviderHandoff({ ...projection, providerThreads: [] })).toBe(false);
+    expect(
+      threadSupportsProviderHandoff({
+        ...projection,
+        runs: [{ ...projection.runs[0]!, commandReply: true }],
+        providerThreads: [],
+      }),
+    ).toBe(true);
   });
 
   it("keeps provider switching after the next-turn selection moved to another provider", () => {
@@ -457,7 +464,13 @@ describe("thread workflows", () => {
 
   it("allows native, portable, and capability-unknown exact-run forks", () => {
     const projectedItem = {
-      item: { type: "assistant_message", runId: "run", status: "completed" },
+      item: {
+        type: "assistant_message",
+        runId: "run",
+        status: "completed",
+        providerThreadId: null,
+        nodeId: null,
+      },
     } as never;
 
     expect(
@@ -480,11 +493,26 @@ describe("thread workflows", () => {
         } as never,
       }),
     ).toBe(false);
+    expect(
+      canForkProjectedAssistantItem({
+        projectedItem: {
+          item: {
+            type: "assistant_message",
+            runId: "reply",
+            status: "completed",
+            commandReply: true,
+            providerThreadId: null,
+            nodeId: null,
+          },
+        } as never,
+      }),
+    ).toBe(false);
   });
 
   it("merges the newest provider-finished run while checkpoint capture is pending", () => {
     const projection = {
       runs: [
+        { id: "plugin-reply", status: "completed", ordinal: 4, commandReply: true },
         { id: "newest-queued", status: "queued", ordinal: 3 },
         { id: "older-completed", status: "completed", ordinal: 1 },
         { id: "newest-finished", status: "waiting", ordinal: 2 },

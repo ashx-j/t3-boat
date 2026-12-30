@@ -78,6 +78,7 @@ function threadActivityAtMs(thread: ProjectionStore.ProjectionSettlementCandidat
   return (
     latestMillis([
       toMillis(thread.latestUserMessageAt),
+      toMillis(thread.latestResumingMessageAt),
       toMillis(thread.latestRunRequestedAt),
       toMillis(thread.latestRunStartedAt),
       toMillis(thread.latestRunCompletedAt),

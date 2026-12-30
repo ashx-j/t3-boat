@@ -1966,6 +1966,7 @@ it.effect("reads a delegated child's recent, unfinished and task runs without it
       // Unstarted cancelled runs are outside the window's index: one ends after the floor.
       [4, { ...unstartedCancel, completedAt: at(20) }],
       [5, { ...unstartedCancel, completedAt: at(1) }],
+      [13, { commandReply: true }],
       ...[2, 6, 7, 8, 9, 10, 11, 12].map((ordinal) => [ordinal, {}] as const),
     ] as const) {
       yield* store.apply({
@@ -1986,6 +1987,25 @@ it.effect("reads a delegated child's recent, unfinished and task runs without it
         },
       });
     }
+    for (const ordinal of [12, 13]) {
+      yield* store.apply(
+        messageUpdatedEvent(
+          `event:report:${ordinal}`,
+          makeMessage(threadId, MessageId.make(`report:${ordinal}`), at(ordinal), {
+            runId: id(ordinal),
+          }),
+        ),
+      );
+    }
+    const report = yield* store.getThreadRecords(threadId, ["messages"], {
+      messageRoles: ["assistant"],
+      recentMessageLimit: 1,
+      excludeCommandReplies: true,
+    });
+    assert.deepEqual(
+      report.messages.map((message) => message.runId),
+      [id(12)],
+    );
     const taskIds = [NodeId.make("node:delegated-child-runs:task:2")];
     const bounded = yield* store.getDelegatedChildControls(threadId, { taskIds, windowSize: 3 });
     assert.equal(bounded.runsFloor?.id, id(11));
@@ -1997,7 +2017,9 @@ it.effect("reads a delegated child's recent, unfinished and task runs without it
     assert.isUndefined(whole.runsFloor);
     assert.deepEqual(
       whole.runs.map((run) => run.id),
-      (yield* store.getThreadRecords(threadId, ["runs"])).runs.map((run) => run.id),
+      (yield* store.getThreadRecords(threadId, ["runs"])).runs
+        .filter((run) => run.id !== id(13))
+        .map((run) => run.id),
     );
   }).pipe(Effect.provide(layerTest)),
 );
@@ -3023,10 +3045,19 @@ it.effect("lists as idle only the delegated children Stop has nothing to do for"
     const states: Record<string, (id: ThreadId) => ReadonlyArray<OrchestrationV2DomainEvent>> = {
       finished: () => [],
       unreadable: () => [],
+      "unreadable-run": () => [],
       "unreadable-link": () => [],
       running: (id) => [laterRun(id, { status: "running" })],
       queued: (id) => [laterRun(id, { status: "queued" })],
       failed: (id) => [laterRun(id, { status: "failed" })],
+      "reply-after-failure": (id) => [
+        laterRun(id, { status: "failed", restartContinuationOfRunId: RunId.make(`run:${id}`) }),
+        runEvent(
+          `reply:${id}`,
+          "run.created",
+          makeRun(id, RunId.make(`reply:${id}`), now, { ordinal: 3, commandReply: true }),
+        ),
+      ],
       cancelled: (id) => [laterRun(id, { status: "cancelled" })],
       "owed-wake": (id) => [
         laterRun(id, {
@@ -3095,6 +3126,8 @@ it.effect("lists as idle only the delegated children Stop has nothing to do for"
     }
     yield* sql`UPDATE orchestration_v2_projection_threads SET payload_json = '{'
       WHERE thread_id = ${childId("unreadable")}`;
+    yield* sql`UPDATE orchestration_v2_projection_runs SET payload_json = '{'
+      WHERE thread_id = ${childId("unreadable-run")}`;
     yield* sql`UPDATE orchestration_v2_projection_threads
       SET payload_json = json_set(payload_json, '$.pullRequests', json('["bad"]'))
       WHERE thread_id = ${childId("unreadable-link")}`;
@@ -9685,6 +9718,38 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
       yield* sql`DELETE FROM orchestration_v2_projection_runs WHERE run_id = ${queuedRunId}`;
       yield* assertSummary("Plan limit reached.", "usage_limit");
       yield* sql`DELETE FROM orchestration_v2_projection_runs WHERE run_id = ${cancelledRunId}`;
+      const reply = makeRun(
+        threadId,
+        RunId.make("run:limit-shell:reply"),
+        DateTime.add(now, { seconds: 1 }),
+        {
+          ordinal: original.ordinal + 1,
+          commandReply: true,
+        },
+      );
+      yield* store.apply(runEvent("event:limit-shell:reply", "run.created", reply));
+      yield* assertSummary("Plan limit reached.", "usage_limit");
+      for (const filter of [
+        { includeLatestExecutedRun: true, runStatuses: [] },
+        { includeLatestRun: true, runStatuses: [] },
+        { latestStartedRunOnly: true },
+        { latestRunLimit: 1, excludeCommandReplies: true },
+        { stopRunIds: [] },
+      ] as const) {
+        const { runs } = yield* store.getThreadRecords(threadId, ["runs"], filter);
+        assert.deepEqual(
+          runs.map((run) => run.id),
+          [original.id],
+        );
+      }
+      yield* store.apply(
+        runEvent("event:limit-shell:rewind", "run.updated", {
+          ...reply,
+          status: "rolled_back",
+        }),
+      );
+      yield* assertSummary(null, null);
+      yield* sql`DELETE FROM orchestration_v2_projection_runs WHERE run_id = ${reply.id}`;
       const [originalRow] = yield* sql<{
         payload_json: string;
       }>`SELECT payload_json FROM orchestration_v2_projection_threads WHERE thread_id = ${threadId}`;
@@ -11161,12 +11226,29 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         digest(prContext.history),
         digestible.filter((message) => !unread.has(message)),
       );
+      assert.sameMembers(
+        prContext.runs.map((run) => run.id),
+        [sourceRun1Id, sourceRun2Id, targetRunId],
+      );
+      // A fork can still display a command exchange after its source was rewound.
+      yield* sql`
+        UPDATE orchestration_v2_projection_runs
+        SET payload_json = json_set(payload_json, '$.commandReply', json('true'))
+        WHERE run_id = ${sourceRun2Id}
+      `;
+      const filtered = yield* projectionStore.getPullRequestThreadContext(nestedThreadId);
+      assert.equal(filtered.unreadItems, 0);
       assert.deepEqual(
-        prContext.visibleItems,
-        fullNested.visibleTurnItems.map(({ item }) => ({
-          threadId: item.threadId,
-          runId: item.runId,
-        })),
+        digest(filtered.history),
+        digest(
+          fullNested.visibleTurnItems.flatMap(({ item }) =>
+            item.runId === sourceRun2Id ? [] : [item],
+          ),
+        ),
+      );
+      assert.sameMembers(
+        filtered.runs.map((run) => run.id),
+        [sourceRun1Id, targetRunId],
       );
       const messagePage = yield* projectionStore.getTimelinePage(nestedThreadId, {
         view: "messages",
@@ -13708,6 +13790,17 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
 
         const run1 = yield* writeCompletedLongRun({ runIndex: 1 });
 
+        yield* store.apply(
+          runEvent(
+            nextEventId(),
+            "run.created",
+            makeRun(threadId, RunId.make("run:defer-v2:reply"), now, {
+              ordinal: 2,
+              commandReply: true,
+            }),
+          ),
+        );
+
         // Legacy deferWork="work" keeps intermediate replies, subagents, and checkpoint turn items.
         const legacyWindow = yield* store.getThreadSnapshotWindow(threadId, {
           rowLimit: THREAD_HISTORY_SNAPSHOT_ROW_LIMIT,
@@ -13783,7 +13876,7 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
             nextEventId(),
             "run.created",
             makeRun(threadId, followupRunId, now, {
-              ordinal: 2,
+              ordinal: 3,
               userMessageId: followupPromptId,
               rootNodeId: followupRootNodeId,
             }),
@@ -13952,7 +14045,7 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
             nextEventId(),
             "run.updated",
             makeRun(threadId, followupRunId, now, {
-              ordinal: 2,
+              ordinal: 3,
               userMessageId: followupPromptId,
               rootNodeId: followupRootNodeId,
               status: "rolled_back",
@@ -13982,7 +14075,7 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
 
         // An idle/live subagent in a completed run prevents subagent deferral and keeps its subagent record,
         // even once a newer run has started so run3 is no longer the latest started run.
-        const run3 = yield* writeCompletedLongRun({ runIndex: 3, liveSubagent: true });
+        const run3 = yield* writeCompletedLongRun({ runIndex: 4, liveSubagent: true });
         const run4Id = RunId.make("run:defer-v2:after-live");
         const run4RootNodeId = NodeId.make("node:defer-v2:after-live:root");
         const run4PromptId = MessageId.make("msg:defer-v2:after-live:prompt");
@@ -13992,7 +14085,7 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
             nextEventId(),
             "run.created",
             makeRun(threadId, run4Id, now, {
-              ordinal: 4,
+              ordinal: 5,
               userMessageId: run4PromptId,
               rootNodeId: run4RootNodeId,
             }),

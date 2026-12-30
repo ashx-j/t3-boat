@@ -12,6 +12,8 @@ import {
   type OrchestrationV2DomainEvent,
 } from "@t3tools/contracts/orchestrationV2";
 import { VcsProcessExitError } from "@t3tools/contracts/vcs";
+import { isPullRequestWatchTask } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
+import { isCommandReplyRun } from "@t3tools/shared/orchestrationV2ThreadError";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -525,13 +527,26 @@ export const layer: Layer.Layer<
           },
         };
       };
-      const nothingToDiscard = runsToRollback.length === 0;
-      // Work an earlier rewind to this point left running could overwrite the restored files.
+      const nothingToDiscard = runsToRollback.every(isCommandReplyRun);
+      // The shell already excludes stale rosters from an earlier native rollback.
+      const replyLeavesWork =
+        nothingToDiscard &&
+        runsToRollback.length > 0 &&
+        (yield* projections.getThreadShell(input.threadId))?.pendingBackgroundTasks?.some(
+          (task) => !isPullRequestWatchTask(task),
+        ) === true;
+      // Work left running at this point could overwrite the restored files.
       const endsKeptWork =
-        nothingToDiscard && restoreFiles && providerThread.rollbackKeptBackgroundWork === true;
+        nothingToDiscard &&
+        restoreFiles &&
+        (replyLeavesWork || providerThread.rollbackKeptBackgroundWork === true);
       const snapshot =
         (nothingToDiscard && !endsKeptWork) || providerNeverStarted
-          ? { providerThread }
+          ? {
+              providerThread: replyLeavesWork
+                ? { ...providerThread, rollbackKeptBackgroundWork: true as const }
+                : providerThread,
+            }
           : session === undefined
             ? clearedNonTruncatingThread()
             : yield* session.rollbackThread({
@@ -700,7 +715,12 @@ export const layer: Layer.Layer<
               );
             }
           }
-          yield* eventSink.write({ events });
+          // The idle provider can finish tasks while the rewind is in progress.
+          yield* eventSink.write({
+            events,
+            keepStoredBackgroundTasks:
+              nothingToDiscard && runsToRollback.length > 0 && !endsKeptWork,
+          });
           return freshContext;
         }),
       );

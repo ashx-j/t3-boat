@@ -1913,12 +1913,16 @@ it.layer(layerTest)("EventSinkV2 streaming, guards, and atomicity", (it) => {
         events: [
           providerThreadUpdatedEvent("event:foundation-provider-thread-owner:clear", {
             ...baseProviderThread,
+            rollbackKeptBackgroundWork: true,
             pendingBackgroundTasks: [],
           }),
         ],
       });
       assert.isTrue(ownedClear.committed);
       assert.lengthOf(ownedClear.storedEvents, 1);
+      const cleared = (yield* projectionStore.getThreadRecords(threadId, ["providerThreads"]))
+        .providerThreads[0]!;
+      assert.isUndefined(cleared.rollbackKeptBackgroundWork);
 
       const afterReplacement = yield* DateTime.now;
       yield* eventSink.write({

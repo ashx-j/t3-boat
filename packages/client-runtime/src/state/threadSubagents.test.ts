@@ -48,12 +48,17 @@ function subagent(
 const run = (
   id: string,
   status: "queued" | "running" | "completed" | "cancelled" | "rolled_back",
-  overrides: { readonly ordinal?: number; readonly started?: boolean } = {},
+  overrides: {
+    readonly ordinal?: number;
+    readonly started?: boolean;
+    readonly commandReply?: boolean;
+  } = {},
 ) =>
   ({
     id: RunId.make(id),
     status,
     ordinal: overrides.ordinal ?? Number(id.slice("run-".length)),
+    commandReply: overrides.commandReply,
     startedAt: overrides.started === false ? null : at("2026-06-20T00:00:00.000Z"),
   }) as never;
 const activeRun = run("run-1", "running");
@@ -206,7 +211,7 @@ describe("deriveThreadTurnSubagents", () => {
 
   it("keeps the finished agents reachable while their turn is the latest", () => {
     const turn = deriveThreadTurnSubagents({
-      runs: [finishedRun],
+      runs: [finishedRun, run("run-2", "completed", { commandReply: true })],
       subagents: [
         subagent({ id: "a", status: "completed" }),
         subagent({ id: "b", status: "failed" }),

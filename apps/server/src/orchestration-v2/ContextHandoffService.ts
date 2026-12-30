@@ -131,6 +131,20 @@ function compactText(text: string, maxLength = 240): string {
   return `${graphemePrefix(compacted, maxLength - 3)}...`;
 }
 
+/** Select runs before budgeting history, keeping imported rows until the first /clear. */
+export function providerHandoffHistory(runs: ReadonlyArray<OrchestrationV2Run>, boundary: number) {
+  const runIds: Array<RunId | null> = [];
+  const from = Math.max(1, boundary);
+  let to = from;
+  for (const run of runs) {
+    if (run.ordinal < boundary || run.commandReply === true) continue;
+    runIds.push(run.id);
+    to = Math.max(to, run.ordinal);
+  }
+  if (boundary === 0) runIds.push(null);
+  return { runIds, coveredRunOrdinals: { from, to } };
+}
+
 export function visibleDeltaRunOrdinals(
   projection: { readonly runs: ReadonlyArray<Pick<OrchestrationV2Run, "id" | "ordinal">> },
   items: ReadonlyArray<Pick<OrchestrationV2TurnItem, "runId">>,
@@ -186,7 +200,7 @@ const readOwnHistoryItems = Effect.fn("orchestrationV2.contextHandoff.readOwnHis
           : run,
       );
     const items = yield* projectionStore.getBoundedHandoffItems(source.thread.id, [
-      ...throughRuns.map((run) => run.id),
+      ...throughRuns.filter((run) => !run.commandReply).map((run) => run.id),
       ...(source.thread.historyOrigin === "v1_import" ? [null] : []),
     ]);
     const { boundary, turnItems } = turnItemsSinceContextBoundary({

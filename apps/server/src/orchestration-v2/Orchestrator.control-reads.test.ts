@@ -52,6 +52,7 @@ import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
+import { makeRun, runEvent } from "../../testkit/PersistenceFixtures.ts";
 import * as ProviderReplayHarness from "../../testkit/ProviderReplayHarness.ts";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import { CodexProviderCapabilities } from "./Adapters/CodexAdapterSupport.ts";
@@ -3322,6 +3323,26 @@ it.effect("background work blocks settling when an automatic message is queued a
       .pipe(Effect.flip);
     assert.include(String(blocked.cause), "still running background agents or commands");
     assert.isNull((yield* projections.getThread(threadId)).settledOverride);
+
+    // A later rollback ended the session work. A command still advances the concurrency guard.
+    const rollback = makeRun(threadId, RunId.make("discarded"), now, {
+      ordinal: 3,
+      status: "rolled_back",
+    });
+    const reply = makeRun(threadId, RunId.make("reply"), now, { ordinal: 4, commandReply: true });
+    yield* projections.apply(runEvent("discarded", "run.updated", rollback));
+    yield* projections.apply(runEvent("reply", "run.created", reply));
+    const settle = (expectedLatestRunId: RunId) =>
+      orchestrator.dispatch({
+        type: "thread.settle",
+        commandId: CommandId.make(`settle-after-${expectedLatestRunId}`),
+        threadId,
+        expectedLatestRunId,
+      });
+    const stale = yield* settle(rollback.id).pipe(Effect.flip);
+    assert.include(String(stale.cause), "another run before settlement");
+    yield* settle(reply.id);
+    assert.equal((yield* projections.getThread(threadId)).settledOverride, "settled");
   }).pipe(Effect.provide(layerTest)),
 );
 

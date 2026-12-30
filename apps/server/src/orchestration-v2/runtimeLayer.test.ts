@@ -100,9 +100,13 @@ import * as EventSink from "./EventSink.ts";
 import * as ProviderRuntimeRecoveryService from "./ProviderRuntimeRecoveryService.ts";
 import * as EventStore from "./EventStore.ts";
 import {
+  makeMessage,
+  makeProviderSession,
   makeRun,
   makeThread,
   makeTurnItem,
+  messageUpdatedEvent,
+  providerThreadUpdatedEvent,
   runEvent,
   threadCreatedEvent,
   turnItemUpdatedEvent,
@@ -1467,12 +1471,107 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
           );
           const checkpoint = captured.checkpoints.find((candidate) => candidate.runId === run.id)!;
           assert.equal(checkpoint.status, "missing");
-          return { run, checkpoint };
+          return { run, checkpoint, providerThread };
         });
 
       const first = yield* completeMessage("non-git-first");
       const second = yield* completeMessage("non-git-second");
+      const reply = makeRun(threadId, RunId.make("non-git-reply"), yield* DateTime.now, {
+        ordinal: second.run.ordinal + 1,
+        commandReply: true,
+      });
+      const tasks = [
+        { taskId: "review", kind: "subagent" },
+        { taskId: "finished", kind: "command" },
+        { taskId: "during", kind: "command" },
+      ] as const;
+      const reportTasks = (count: number) =>
+        eventSink.writeIfProviderThreadOwner({
+          providerThreadId: second.providerThread.id,
+          runId: second.run.id,
+          activeAttemptId: second.run.activeAttemptId!,
+          expectedLastRunOrdinal: second.run.ordinal,
+          events: [
+            providerThreadUpdatedEvent(`non-git-tasks-${count}`, {
+              ...second.providerThread,
+              status: "idle",
+              lastRunOrdinal: second.run.ordinal,
+              pendingBackgroundTasks: tasks.slice(0, count),
+            }),
+          ],
+        });
+      yield* eventSink.write({
+        events: [
+          providerThreadUpdatedEvent("non-git-working", {
+            ...second.providerThread,
+            pendingBackgroundTasks: tasks,
+          }),
+          runEvent("non-git-reply", "run.created", reply),
+        ],
+      });
+      const write = eventSink.write;
+      using _write = vi
+        .spyOn(eventSink, "write")
+        .mockImplementation((input) =>
+          input.events.some(
+            (event) =>
+              event.type === "run.updated" &&
+              event.payload.id === reply.id &&
+              event.payload.status === "rolled_back",
+          )
+            ? Effect.andThen(reportTasks(2), write(input))
+            : write(input),
+        );
+      yield* orchestrator.dispatch({
+        type: "checkpoint.rollback",
+        commandId: CommandId.make("non-git-rewind-reply"),
+        threadId,
+        checkpointId: second.checkpoint.id,
+        scopeId: second.checkpoint.scopeId,
+        restoreFiles: false,
+      });
+      yield* worker.drain();
+      assert.equal(rollbackThread.mock.calls.length, 0);
       const before = yield* orchestrator.getThreadProjection(threadId);
+      assert.equal(before.runs.find((run) => run.id === reply.id)?.status, "rolled_back");
+      assert.deepEqual(
+        before.providerThreads
+          .find((thread) => thread.id === second.providerThread.id)
+          ?.pendingBackgroundTasks?.map((task) => task.taskId),
+        ["review", "finished"],
+      );
+      // The idle provider still reports the snapshot it took before the reply was rewound.
+      assert.isTrue((yield* reportTasks(1)).committed);
+      const shell = yield* orchestrator.getThreadShell(threadId);
+      assert.equal(shell?.latestRunId, reply.id);
+      assert.deepEqual(
+        shell?.pendingBackgroundTasks?.map((task) => task.taskId),
+        ["review"],
+      );
+      const stopId = CommandId.make("non-git-stop-after-reply-rewind");
+      const providerSessionId = second.providerThread.providerSessionId!;
+      using _get = vi.spyOn(sessions, "get").mockReturnValueOnce(
+        Effect.succeedSome({
+          providerSession: makeProviderSession(providerSessionId, yield* DateTime.now),
+        } as ProviderAdapter.ProviderAdapterSessionRuntime),
+      );
+      yield* orchestrator.dispatch({ type: "thread.stop", threadId, commandId: stopId });
+      assert.deepEqual(
+        (yield* outbox.listByCommandId(stopId)).map(({ request }) => request),
+        [
+          {
+            type: "provider-turn.interrupt",
+            providerSessionId,
+            providerThreadId: second.providerThread.id,
+            providerTurnId: ProviderTurnId.make("non-git-second-turn"),
+          },
+        ],
+      );
+      yield* outbox.cancelUnsettled({
+        threadId,
+        effectTypes: ["provider-turn.interrupt"],
+        reason: "fixture has no provider process",
+      });
       assert.equal(
         before.checkpoints.find((checkpoint) => checkpoint.id === first.checkpoint.id)?.runId,
         first.run.id,
@@ -3989,13 +4088,13 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
       }),
   );
 
-  it.effect(
-    "applies an agent's settle of its own thread after a queued message was cancelled",
-    () =>
+  it.effect.each(["settle", "archive"] as const)(
+    "applies an agent's %s of its own thread after a queued message was cancelled",
+    (action) =>
       Effect.gen(function* () {
         const orchestrator = yield* Orchestrator.OrchestratorV2;
         const threadManagement = yield* ThreadManagementService.ThreadManagementService;
-        const threadId = ThreadId.make("runtime-layer-settle-after-queue-cancel");
+        const threadId = ThreadId.make(`runtime-layer-${action}-after-queue-cancel`);
         const thread = yield* queueTestThread(threadId);
         yield* thread.send("finish", "user", true);
         yield* thread.send("dropped", "user", false);
@@ -4009,7 +4108,7 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
         // closeThread runs this in the background; joining it here ends the test on a dropped request.
         const close = yield* threadManagement
           .closeAfterRun({
-            action: "settle",
+            action,
             projectId,
             threadId,
             runId: (yield* thread.runFor("finish")).id,
@@ -4018,8 +4117,12 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
         yield* thread.end("finish", "completed");
         yield* Fiber.join(close);
 
-        const settled = (yield* orchestrator.getThreadProjection(threadId)).thread;
-        assert.equal(settled.settledOverride, "settled");
+        const closed = (yield* orchestrator.getThreadProjection(threadId)).thread;
+        if (action === "archive") {
+          assert.isNotNull(closed.archivedAt);
+        } else {
+          assert.equal(closed.settledOverride, "settled");
+        }
       }),
   );
 
@@ -4238,6 +4341,7 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
   it.effect.each([
     { name: "blank", text: "blank", settled: false },
     { name: "chip", text: "chip", settled: false },
+    { name: "after-command", text: "blank", settled: false },
     { name: "settled", text: "blank", settled: true },
   ] as const)(
     "titles a voice-only thread again once its first turn completes ($name)",
@@ -4274,6 +4378,23 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
           branch: null,
           worktreePath: "/tmp/runtime-layer-voice-title",
         });
+        if (name === "after-command") {
+          const now = yield* DateTime.now;
+          const reply = makeRun(threadId, RunId.make("voice-command"), now, { commandReply: true });
+          yield* eventSink.write({
+            events: [
+              runEvent("voice-command", "run.created", reply),
+              messageUpdatedEvent(
+                "voice-command-message",
+                makeMessage(threadId, reply.userMessageId, now, {
+                  role: "user",
+                  runId: reply.id,
+                  text: "/plugin",
+                }),
+              ),
+            ],
+          });
+        }
         yield* orchestrator.dispatch({
           type: "message.dispatch",
           createdBy: "user",
@@ -4304,7 +4425,7 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
           modelSelection,
           dispatchMode: { type: "start_immediately" },
         });
-        const run = (yield* orchestrator.getThreadProjection(threadId)).runs[0];
+        const run = (yield* orchestrator.getThreadProjection(threadId)).runs.at(-1);
         if (run === undefined) return yield* Effect.die(new Error("Run missing."));
         const requestId = `command:voice-thread-title:${run.id}`;
         if (settled) {
@@ -4895,32 +5016,45 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
       }).pipe(Effect.provide(Layer.fresh(layerTest))),
   );
 
-  it.effect("[#60350] a planned restart sends the first message once, up to three attempts", () =>
-    Effect.gen(function* () {
-      const recovery = yield* ProviderRuntimeRecoveryService.ProviderRuntimeRecoveryService;
-      const outbox = yield* EffectOutbox.EffectOutboxV2;
-      const threadId = ThreadId.make("restart-first-send");
-      const thread = yield* queueTestThread(threadId);
-      yield* thread.send("first", "user", true);
-      const first = yield* thread.runFor("first");
-      const restart = Effect.gen(function* () {
-        yield* recovery.prepareForShutdown;
-        yield* recovery.reconcile("shutdown");
-        yield* TestClock.adjust("1 second");
-        yield* recovery.recover;
-      });
-      const claim = outbox.claimNext({ workerId: "restart-worker", lane: "turns" });
-      for (let attempt = 0; attempt < 3; attempt++) {
+  it.effect.each([0, 2])(
+    "[#60350] a planned restart sends the first message after %i command replies once, up to three attempts",
+    (replyCount) =>
+      Effect.gen(function* () {
+        const recovery = yield* ProviderRuntimeRecoveryService.ProviderRuntimeRecoveryService;
+        const outbox = yield* EffectOutbox.EffectOutboxV2;
+        const threadId = ThreadId.make("restart-first-send");
+        const thread = yield* queueTestThread(threadId);
+        const now = yield* DateTime.now;
+        for (let ordinal = 1; ordinal <= replyCount; ordinal++) {
+          const reply = makeRun(threadId, RunId.make(`reply-${ordinal}`), now, {
+            ordinal,
+            commandReply: true,
+          });
+          yield* (yield* EventSink.EventSinkV2).write({
+            events: [runEvent(`reply-${ordinal}`, "run.created", reply)],
+          });
+        }
+        yield* thread.send("first", "user", true);
+        const first = yield* thread.runFor("first");
+        assert.equal(first.ordinal, replyCount + 1);
+        const restart = Effect.gen(function* () {
+          yield* recovery.prepareForShutdown;
+          yield* recovery.reconcile("shutdown");
+          yield* TestClock.adjust("1 second");
+          yield* recovery.recover;
+        });
+        const claim = outbox.claimNext({ workerId: "restart-worker", lane: "turns" });
+        for (let attempt = 0; attempt < 3; attempt++) {
+          yield* restart;
+          assert.deepEqual(yield* thread.runFor("first"), first);
+          const start = Option.getOrThrow(yield* claim);
+          assert.deepEqual(start.request, { type: "provider-turn.start", runId: first.id });
+          // Another shutdown cuts the worker before it reaches the provider.
+        }
         yield* restart;
-        assert.deepEqual(yield* thread.runFor("first"), first);
-        const start = Option.getOrThrow(yield* claim);
-        assert.deepEqual(start.request, { type: "provider-turn.start", runId: first.id });
-        // Another shutdown cuts the worker before it reaches the provider.
-      }
-      yield* restart;
-      assert.include(yield* thread.runFor("first"), { status: "queued", queueHeld: true });
-      assert.isTrue(Option.isNone(yield* claim));
-    }).pipe(Effect.provide(Layer.fresh(layerTest))),
+        assert.include(yield* thread.runFor("first"), { status: "queued", queueHeld: true });
+        assert.isTrue(Option.isNone(yield* claim));
+      }).pipe(Effect.provide(Layer.fresh(layerTest))),
   );
 
   it.effect.each([
@@ -4931,6 +5065,8 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
     "stop",
     "started",
     "follow-up",
+    "missing-history",
+    "rewound-reply",
   ] as const)("keeps an unsent user message held on restart after %s", (scenario) =>
     Effect.gen(function* () {
       const recovery = yield* ProviderRuntimeRecoveryService.ProviderRuntimeRecoveryService;
@@ -4940,6 +5076,16 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
       if (scenario === "follow-up") {
         yield* thread.send("earlier", "user", true);
         yield* thread.end("earlier", "completed");
+      }
+      if (scenario === "missing-history" || scenario === "rewound-reply") {
+        const reply = makeRun(threadId, RunId.make(`${threadId}:reply`), yield* DateTime.now, {
+          ordinal: scenario === "missing-history" ? 2 : 1,
+          status: scenario === "missing-history" ? "completed" : "rolled_back",
+          commandReply: true,
+        });
+        yield* (yield* EventSink.EventSinkV2).write({
+          events: [runEvent(`${threadId}:reply`, "run.created", reply)],
+        });
       }
       yield* thread.send("prompt", "user", true);
       const run = yield* thread.runFor("prompt");

@@ -5337,7 +5337,10 @@ export function finalizePromotedDraftThreadByRef(threadRef: ScopedThreadRef): vo
   clearBackgroundDraftSubmissionByRef(threadRef);
 }
 
-type DraftPromotionShell = Pick<EnvironmentThreadShell, "latestRun" | "latestUserMessageAt">;
+type DraftPromotionShell = Pick<
+  EnvironmentThreadShell,
+  "latestRun" | "latestUserMessageAt" | "latestUserAuthoredMessageAt"
+>;
 
 /** The server owns a draft's send once its message persisted or its run started or stopped. */
 export function resolveDraftPromotionNavigationTarget(input: {
@@ -5354,7 +5357,9 @@ export function resolveDraftPromotionNavigationTarget(input: {
     latestRun?.status === "failed" ||
     latestRun?.status === "interrupted" ||
     latestRun?.status === "cancelled";
-  const messagePersisted = input.serverThread?.latestUserMessageAt != null;
+  const messagePersisted =
+    input.serverThread?.latestUserMessageAt != null ||
+    input.serverThread?.latestUserAuthoredMessageAt != null;
   return runStarted || startupStopped || messagePersisted ? input.serverThreadRef : null;
 }
 

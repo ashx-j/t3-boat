@@ -60,12 +60,19 @@ export function threadErrorSummary(
   };
 }
 
+// Rolled-back replies still mark a rewind like any other rolled-back run.
+export function isCommandReplyRun(
+  run: Pick<OrchestrationV2Run, "status" | "commandReply">,
+): boolean {
+  return run.status === "completed" && run.commandReply === true;
+}
+
 export function latestExecutedRun(
   runs: ReadonlyArray<OrchestrationV2Run>,
 ): OrchestrationV2Run | null {
   let latest: OrchestrationV2Run | null = null;
   for (const run of runs) {
-    if (run.status === "queued") continue;
+    if (run.status === "queued" || isCommandReplyRun(run)) continue;
     if (run.status === "cancelled" && run.startedAt === null) continue;
     if (latest === null || runRanAfter(run, latest)) latest = run;
   }
@@ -223,7 +230,9 @@ export function latestUnheldRun(
       .sort((left, right) => right.ordinal - left.ordinal)
       .find(
         (run) =>
-          !(run.status === "queued" && run.queueHeld === true) && !outlivedBeforeStart(run, runs),
+          !(run.status === "queued" && run.queueHeld === true) &&
+          !isCommandReplyRun(run) &&
+          !outlivedBeforeStart(run, runs),
       ) ?? null
   );
 }
@@ -240,6 +249,7 @@ function outlivedBeforeStart(
     (earlier) =>
       earlier.ordinal < run.ordinal &&
       earlier.status !== "queued" &&
+      !isCommandReplyRun(earlier) &&
       (!earlier.completedAt || DateTime.toEpochMillis(earlier.completedAt) >= cancelledAt),
   );
 }

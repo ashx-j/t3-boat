@@ -318,10 +318,11 @@ it("keeps the report when a run queued behind it ends without assistant text", (
     ordinal: 1,
     now: childCreatedAt,
   });
+  const reply = { ...run, id: RunId.make("command-reply"), ordinal: 2, commandReply: true };
   const queued: OrchestrationV2Run = {
     ...run,
     id: RunId.make("queued-after-report"),
-    ordinal: 2,
+    ordinal: 3,
     userMessageId: MessageId.make("queued-message"),
     startedAt: DateTime.makeUnsafe("2026-07-24T10:00:00.000Z"),
     completedAt: DateTime.makeUnsafe("2026-07-24T10:00:01.000Z"),
@@ -336,9 +337,10 @@ it("keeps the report when a run queued behind it ends without assistant text", (
   ]) {
     const child = {
       ...projection,
-      runs: [run, queued],
+      runs: [run, reply, queued],
       messages: [
         { ...report.message, runId: run.id },
+        { ...report.message, id: MessageId.make("plugin"), runId: reply.id, text: "PLUGIN-OUTPUT" },
         {
           ...report.message,
           id: MessageId.make("queued-message"),
@@ -350,6 +352,7 @@ it("keeps the report when a run queued behind it ends without assistant text", (
       ],
       turnItems: [{ ...report.turnItem, runId: run.id }],
     };
+    assert.equal(delegatedTaskProgress({ ...child, runs: [run, reply] }).resultRun?.id, run.id);
     const progress = delegatedTaskProgress(child);
     assert.equal(progress.state, "result_available");
     assert.equal(subagentResultForRun(child, progress.resultRun!).text, "REPORT-OK");

@@ -3383,6 +3383,11 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
           const store = yield* ProjectionStore.ProjectionStoreV2;
           const completedRun = run(1, "completed");
           const abandonedRun = run(2, "rolled_back");
+          const reply = {
+            ...run(3, "completed"),
+            commandReply: true,
+            modelSelection: { instanceId: providerInstanceId, model: "plugin-only-model" },
+          };
           yield* store.apply({
             id: EventId.make("event:pr-thread-context:thread"),
             type: "thread.created",
@@ -3417,7 +3422,7 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
               deletedAt: null,
             },
           });
-          for (const payload of [completedRun, abandonedRun]) {
+          for (const payload of [completedRun, abandonedRun, reply]) {
             yield* store.apply({
               id: EventId.make(`event:pr-thread-context:run:${payload.ordinal}`),
               type: "run.updated",
@@ -3479,6 +3484,23 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
               text: "Unreadable reasoning",
               streaming: false,
             },
+            {
+              ...itemBase(9, reply.id),
+              type: "user_message" as const,
+              messageId: reply.userMessageId,
+              createdBy: "user" as const,
+              creationSource: "web" as const,
+              inputIntent: "turn_start" as const,
+              text: "/plugin-status",
+              attachments: [],
+            },
+            {
+              ...itemBase(10, reply.id),
+              type: "assistant_message" as const,
+              messageId: MessageId.make("message:pr-thread-context:reply"),
+              text: "Private plugin reply",
+              streaming: false,
+            },
           ];
           for (const payload of items) {
             yield* store.apply({
@@ -3516,6 +3538,9 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
       expect(generatedPrompt.isWellFormed()).toBe(true);
       expect(generatedPrompt).not.toContain("vp run abandoned");
       expect(generatedPrompt).not.toContain("abandoned output");
+      expect(generatedPrompt).not.toContain("/plugin-status");
+      expect(generatedPrompt).not.toContain("Private plugin reply");
+      expect(generatedPrompt).not.toContain("plugin-only-model");
       expect(Buffer.byteLength(generatedThreadContext ?? "")).toBeLessThanOrEqual(16_000);
     }),
   );
@@ -3542,6 +3567,7 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
       readonly modelSelection: ModelSelection;
       readonly text: string;
       readonly status?: "rolled_back";
+      readonly commandReply?: true;
     }>;
   }) {
     const store = yield* ProjectionStore.ProjectionStoreV2;
@@ -3599,6 +3625,7 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
           rootNodeId: null,
           activeAttemptId: null,
           status: spec.status ?? "completed",
+          ...(spec.commandReply ? { commandReply: true } : {}),
           requestedAt: createdAt,
           startedAt: createdAt,
           completedAt: createdAt,
@@ -3720,6 +3747,34 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
       expect(prompt).not.toContain("claude_removed");
       expect(prompt).not.toContain("claude-haiku-5-5");
     }),
+  );
+
+  it.effect.each(["rolled_back", "command"] as const)(
+    "create_pr uses the thread model as fallback only for ordinary history (%s)",
+    (kind) =>
+      Effect.gen(function* () {
+        const threadId = ThreadId.make(`thread:pr-fallback:${kind}`);
+        const prompt = yield* createPrPrompt(
+          (worktreePath) =>
+            seedPrThread({
+              threadId,
+              worktreePath,
+              runs: [
+                {
+                  modelSelection: {
+                    instanceId: claudeWorkProvider.instanceId,
+                    model: "fallback-model",
+                  },
+                  text: "Excluded history",
+                  ...(kind === "command" ? { commandReply: true } : { status: "rolled_back" }),
+                },
+              ],
+            }),
+          threadId,
+        );
+        expect(prompt).not.toContain("Excluded history");
+        expect(prompt.includes("fallback-model")).toBe(kind === "rolled_back");
+      }),
   );
 
   it.effect("creates a PR against the default branch with a legacy commit base setting", () =>

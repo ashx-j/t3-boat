@@ -5,7 +5,7 @@ import {
   type OrchestrationV2TurnItem,
 } from "@t3tools/contracts/orchestrationV2";
 import { modelSelectionsEqual } from "@t3tools/shared/model";
-import { runRanAfter } from "@t3tools/shared/orchestrationV2ThreadError";
+import { isCommandReplyRun, runRanAfter } from "@t3tools/shared/orchestrationV2ThreadError";
 
 /**
  * Clients hide pending queued messages, fold async answers into their question, and replace
@@ -21,7 +21,7 @@ type ModelSwitchRun = OrchestrationV2ThreadProjection["runs"][number];
 
 /** A run that has not been undone and has started or can start. */
 export const isModelSwitchCandidate = (run: ModelSwitchRun): boolean =>
-  run.status !== "rolled_back" && run.status !== "queued";
+  run.status !== "rolled_back" && run.status !== "queued" && !isCommandReplyRun(run);
 
 /** A run `modelSwitchSince` can measure from: its prompt is shown, or its handoff row shows it. */
 export const anchorsModelSwitch = (run: ModelSwitchRun, shownMessageIds: ReadonlySet<string>) =>

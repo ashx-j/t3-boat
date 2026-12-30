@@ -58,6 +58,10 @@ type Outcome =
   | { readonly status: "unchanged" }
   | { readonly status: "failed"; readonly message: string };
 
+const titleHistoryFilter = {
+  messageRoles: ["user", "assistant"],
+  excludeCommandReplies: true,
+} as const;
 const MAX_FAILURE_MESSAGE_LENGTH = 300;
 // Bounds all initial-title attempts; runners otherwise wait minutes each, keeping the shimmer on.
 const INITIAL_TITLE_TIMEOUT = "45 seconds";
@@ -111,9 +115,11 @@ const make = Effect.gen(function* () {
 
   const messagesThroughRun = Effect.fn("ThreadTitleRegenerationService.messagesThroughRun")(
     function* (threadId: ThreadId, runId: RunId, forkCreatedAt: DateTime.Utc) {
-      const source = yield* threads.getThreadRecords(threadId, ["messages", "runs"], {
-        messageRoles: ["user", "assistant"],
-      });
+      const source = yield* threads.getThreadRecords(
+        threadId,
+        ["messages", "runs"],
+        titleHistoryFilter,
+      );
       const ordinals = forkInheritedRunOrdinals(source.runs, forkCreatedAt);
       const forkOrdinal = ordinals.get(runId);
       if (forkOrdinal === undefined) return undefined;
@@ -160,9 +166,7 @@ const make = Effect.gen(function* () {
       const projection = yield* threads.getThreadRecords(
         input.threadId,
         ["messages"],
-        input.kind.type === "initial"
-          ? { messageIds: [input.kind.messageId] }
-          : { messageRoles: ["user", "assistant"] },
+        input.kind.type === "initial" ? { messageIds: [input.kind.messageId] } : titleHistoryFilter,
       );
       if (projection.thread.titleRegeneration?.requestId !== input.requestId) {
         return { status: "stale" as const };

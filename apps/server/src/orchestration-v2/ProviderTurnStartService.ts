@@ -32,6 +32,7 @@ import {
   classifyCodexManagedError,
   isCodexRejectedAudioInput,
 } from "../provider/CodexManagedErrors.ts";
+import { isCommandReplyRun } from "@t3tools/shared/orchestrationV2ThreadError";
 import { modelSelectionsEqual } from "@t3tools/shared/model";
 import { resolveT3McpToolId } from "@t3tools/shared/t3McpToolPresentation";
 import { projectComposerContextForProvider } from "@t3tools/shared/composerContextReferences";
@@ -149,6 +150,35 @@ class WorktreeSetupScriptFailedError extends Schema.TaggedError<WorktreeSetupScr
   override get message(): string {
     return `Setup script exited with ${this.exitCode ?? "no exit code"} in '${this.worktreePath}'.`;
   }
+}
+
+// A gap in a bounded read can hide an ordinary turn. Only cross known replies and unsent retries.
+export function scheduledResponseSource(
+  runs: ReadonlyArray<OrchestrationV2Run>,
+  followUp: OrchestrationV2Run,
+  providerThreadId: OrchestrationV2ProviderThread["id"],
+  deliveredRunIds: () => ReadonlySet<RunId>,
+) {
+  let firstSend = followUp;
+  let ordinal = followUp.ordinal - 1;
+  for (
+    let i = runs.findLastIndex((run) => run.ordinal < followUp.ordinal);
+    i >= 0;
+    i--, ordinal--
+  ) {
+    const previous = runs[i]!;
+    if (previous.ordinal !== ordinal) break;
+    if (isCommandReplyRun(previous)) continue;
+    if (
+      previous.status !== "failed" ||
+      previous.freshContext ||
+      previous.providerThreadId !== providerThreadId ||
+      deliveredRunIds().has(previous.id)
+    )
+      return { previous, firstSend };
+    firstSend = previous;
+  }
+  return { previous: undefined, firstSend };
 }
 
 /** Runs that ended without completing: their provider turn may still project as running. */
@@ -2101,21 +2131,12 @@ export const layer: Layer.Layer<
           ? promptText
           : `${promptText}\n\n${outputInstructions(run.outputSchema)}`;
       // A scheduled side session can leave the last visible answer outside the conversation we resume.
-      // An undelivered send stays in the retry handoff until a prompt reaches the provider.
-      const earlierRuns = projection.runs.filter((source) => source.ordinal < followUp.ordinal);
-      let firstSend = followUp;
-      let previous = earlierRuns.pop();
-      while (
-        previous !== undefined &&
-        previous.ordinal === firstSend.ordinal - 1 &&
-        previous.status === "failed" &&
-        !previous.freshContext &&
-        previous.providerThreadId === providerThread.id &&
-        !deliveredRunIds().has(previous.id)
-      ) {
-        firstSend = previous;
-        previous = earlierRuns.pop();
-      }
+      const { firstSend, previous } = scheduledResponseSource(
+        projection.runs,
+        followUp,
+        providerThread.id,
+        deliveredRunIds,
+      );
       const eligibleReply = (reply: typeof message) =>
         reply.createdBy === "user" &&
         reply.scheduledTaskId === undefined &&
@@ -2136,7 +2157,6 @@ export const layer: Layer.Layer<
       let previousIsScheduled = false;
       if (
         previous !== undefined &&
-        previous.ordinal === firstSend.ordinal - 1 &&
         previous.status === "completed" &&
         previous.providerThreadId !== providerThread.id &&
         // An answer continuing the session that asked replies to its question, not to this report.
@@ -2502,21 +2522,12 @@ export const layer: Layer.Layer<
             { turnItemTypes: ["user_message"] },
           );
           const boundary = contextBoundaryOrdinal({ runs, turnItems: prompts });
-          const from = Math.max(1, boundary);
-          // One kept-run predicate feeds both the stored range and the item filter below, so
-          // coverage cannot claim a run the filter excludes. Seeding at `from` preserves
-          // `to >= from` when no kept run exists.
-          const isIncludedRun = (source: OrchestrationV2Run) =>
-            source.ordinal >= boundary &&
-            source.ordinal < run.ordinal &&
-            source.status !== "rolled_back";
-          const includedRunIds = new Set<OrchestrationV2Run["id"]>();
-          let to = from;
-          for (const source of runs) {
-            if (!isIncludedRun(source)) continue;
-            includedRunIds.add(source.id);
-            to = Math.max(to, source.ordinal);
-          }
+          const { runIds, coveredRunOrdinals } = ContextHandoffService.providerHandoffHistory(
+            runs.filter(
+              (source) => source.ordinal < run.ordinal && source.status !== "rolled_back",
+            ),
+            boundary,
+          );
           const items = [
             ...(boundary === 0
               ? yield* ContextHandoffService.readInheritedHandoffItems(
@@ -2525,10 +2536,9 @@ export const layer: Layer.Layer<
                 )
               : []),
             ...historyWithPromptReference(
-              (yield* projectionStore.getProviderSwitchHistory(input.threadId, [
-                ...includedRunIds,
-                ...(boundary === 0 ? [null] : []),
-              ])).flatMap((item) => ("skipped" in item ? [] : [item])),
+              (yield* projectionStore.getProviderSwitchHistory(input.threadId, runIds)).flatMap(
+                (item) => ("skipped" in item ? [] : [item]),
+              ),
             ),
           ];
           // Rolling back every earlier run (editing the only message) leaves nothing to carry
@@ -2548,7 +2558,7 @@ export const layer: Layer.Layer<
             toProviderThreadId: providerThread.id,
             fromProviderInstanceId: providerThread.providerInstanceId,
             toProviderInstanceId: run.providerInstanceId,
-            coveredRunOrdinals: { from, to },
+            coveredRunOrdinals,
             strategy: "full_thread_summary",
             runs,
             items,

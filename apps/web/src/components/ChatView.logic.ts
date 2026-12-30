@@ -1,4 +1,5 @@
 import { isProviderCheckPending } from "@t3tools/client-runtime/state/provider-instance-display";
+import { isCommandReplyRun } from "@t3tools/shared/orchestrationV2ThreadError";
 import { toServerClock } from "@t3tools/client-runtime/clock";
 import { deriveThreadTitleSeed } from "@t3tools/client-runtime/operations";
 import { replaceComposerContextReferences } from "@t3tools/shared/composerContextReferences";
@@ -1115,6 +1116,7 @@ export async function waitForRevertedMessage(
 }
 
 export interface LocalDispatchSnapshot {
+  messageId: MessageId | null;
   startedAt: string;
   preparingWorktree: boolean;
   submissionIntent: ComposerSubmissionIntent;
@@ -1134,6 +1136,7 @@ export function createLocalDispatchSnapshot(
   options?: {
     environmentId?: EnvironmentId;
     preparingWorktree?: boolean;
+    messageId?: MessageId;
     latestUserMessageId?: ChatMessage["id"] | null;
     submissionIntent?: ComposerSubmissionIntent;
     providerInstanceId?: ProviderInstanceId;
@@ -1146,6 +1149,7 @@ export function createLocalDispatchSnapshot(
     startedAt: new Date(
       environmentId === undefined ? Date.now() : toServerClock(environmentId, Date.now()),
     ).toISOString(),
+    messageId: options?.messageId ?? null,
     preparingWorktree: Boolean(options?.preparingWorktree),
     submissionIntent: options?.submissionIntent ?? "foreground",
     providerInstanceId: options?.providerInstanceId ?? null,
@@ -1171,29 +1175,15 @@ export function deriveCommittedServerUserMessageIds(
   );
 }
 
-/**
- * The server checks the full history, but the first page of an
- * agent-started thread or a long turn can hold no user message.
- */
-export function hasCompactableConversation(input: {
-  readonly visibleTurnItems: ReadonlyArray<ThreadStructureRow>;
-  readonly hasMoreHistory: boolean;
-  readonly latestUserMessageAt: string | null;
-}): boolean {
-  return (
-    input.visibleTurnItems.some(
-      ({ item }) =>
-        item.type === "user_message" &&
-        (item.text.trim().toLowerCase() !== "/compact" || item.attachments.length > 0),
-    ) ||
-    (input.hasMoreHistory && input.latestUserMessageAt !== null)
-  );
-}
-
 export function hasServerAcknowledgedLocalDispatch(input: {
   localDispatch: LocalDispatchSnapshot | null;
   phase: SessionPhase;
   latestRun: Thread["latestRun"] | null;
+  serverRuns?:
+    | ReadonlyArray<
+        Pick<ThreadOutline["runs"][number], "userMessageId" | "commandReply" | "status">
+      >
+    | undefined;
   latestUserMessageId?: ChatMessage["id"] | null;
   runtime: Thread["runtime"] | null;
   hasPendingApproval: boolean;
@@ -1241,10 +1231,15 @@ export function hasServerAcknowledgedLocalDispatch(input: {
     return true;
   }
 
+  const { messageId } = input.localDispatch;
   return (
     latestRunChanged ||
     input.localDispatch.runtimeStatus !== (runtime?.status ?? null) ||
-    input.localDispatch.runtimeUpdatedAt !== (runtime?.updatedAt ?? null)
+    input.localDispatch.runtimeUpdatedAt !== (runtime?.updatedAt ?? null) ||
+    (messageId !== null &&
+      input.serverRuns?.findLast(
+        (run) => run.userMessageId === messageId && isCommandReplyRun(run),
+      ) !== undefined)
   );
 }
 
