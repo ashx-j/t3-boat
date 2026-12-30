@@ -134,10 +134,15 @@ it.layer(layer)("plugin providers", (it) => {
               snapshot: {
                 ...base.snapshot,
                 get getSnapshot() {
-                  return ++reads === 1 ? Effect.never : base.snapshot.getSnapshot;
+                  if (++reads === 1) return Effect.never;
+                  if (reads === 2) throw new Error("snapshot getter failed");
+                  return base.snapshot.getSnapshot;
                 },
-                get refresh() {
-                  return ++refreshes === 1 ? Effect.never : base.snapshot.refresh;
+                get refresh(): typeof base.snapshot.refresh {
+                  if (++refreshes === 1) return Effect.never;
+                  // @ts-expect-error A JavaScript plugin can return a plain value instead of an Effect.
+                  if (refreshes === 2) return {};
+                  return base.snapshot.refresh;
                 },
               },
             }),
@@ -156,6 +161,12 @@ it.layer(layer)("plugin providers", (it) => {
           displayName: "Local example",
           availability: "unavailable",
           unavailableReason: expect.stringContaining("within 20 seconds"),
+        });
+        expect(yield* read).toMatchObject({
+          ...client,
+          instanceId,
+          availability: "unavailable",
+          unavailableReason: expect.stringContaining("could not report its status"),
         });
         expect(yield* read).toMatchObject({ ...client, status: "ready" });
       }

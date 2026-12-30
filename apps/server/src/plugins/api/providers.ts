@@ -77,20 +77,23 @@ const PROVIDER_RUNTIME: PluginProviderRuntime = {
 const CREATE_DEADLINE = Duration.seconds(20);
 const SNAPSHOT_DEADLINE = Duration.seconds(20);
 
-const withSnapshotDeadline = (instance: ProviderInstance): ProviderInstance => {
+const guardedInstance = (instance: ProviderInstance): ProviderInstance => {
   const { snapshot, driverKind, instanceId, displayName, accentColor } = instance;
+  const unavailable = (reason: string) =>
+    buildUnavailableProviderSnapshot({ driverKind, instanceId, displayName, accentColor, reason });
+  const failed = () => unavailable("The plugin's provider could not report its status.");
   const read = (method: "getSnapshot" | "refresh") =>
-    Effect.suspend(() => snapshot[method]).pipe(
+    Effect.suspend(() => {
+      const result = snapshot[method];
+      return Effect.isEffect(result) ? result : failed();
+    }).pipe(
+      Effect.catchCauseIf((cause) => !Cause.hasInterruptsOnly(cause), failed),
       Effect.timeoutOrElse({
         duration: SNAPSHOT_DEADLINE,
         orElse: () =>
-          buildUnavailableProviderSnapshot({
-            driverKind,
-            instanceId,
-            displayName,
-            accentColor,
-            reason: `The plugin's provider did not report its status within ${Duration.toSeconds(SNAPSHOT_DEADLINE)} seconds.`,
-          }),
+          unavailable(
+            `The plugin's provider did not report its status within ${Duration.toSeconds(SNAPSHOT_DEADLINE)} seconds.`,
+          ),
       }),
     );
   // Spreading the plugin's snapshot here would invoke its getters during registration.
@@ -132,7 +135,7 @@ const guardedDriver = <Config>(
               }),
             );
       }).pipe(
-        Effect.map(withSnapshotDeadline),
+        Effect.map(guardedInstance),
         Effect.catchDefect((cause) =>
           Effect.fail(
             new ProviderDriverError({
