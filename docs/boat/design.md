@@ -1514,8 +1514,7 @@ Proposed:
 - `boat.getThreadWork` asks the starter for the work, and the starter asks the VM with
   `boat.serveThreadWork`. The VM packs it by the rules of the stop and without its limits. The answer is a
   ticket for the script on another machine. If the project is on the starter, `boat.takeThreadWork` has the
-  starter use that ticket itself. The `mode` says what to make of the work, and `branch` is the only one so
-  far.
+  starter use that ticket itself. The `mode` is `branch` for a repository and `folder` for plain files.
 - No fixed limit stops a user who asks for the work. The VM measures it after packing and puts the number
   on the ticket. The number is the download and what the files add to a checkout. Above 1 GB the app shows
   it and asks before the download.
@@ -1528,16 +1527,31 @@ Proposed:
 - A repository gets a new branch, named as above, and T3 never moves a branch. That also holds for a project
   on GitHub that only a machine with the official server has.
 - The files of a plain folder come back into a new folder next to the original. Those of a "No project"
-  thread go to a folder that the user can find. This comes first, because it cannot damage anything and a
-  merge that has a conflict needs it as well.
-- For a plain folder the starter keeps the id of the commit that went to the VM. For an official
-  server it learns that id only from the VM. Before merging, the sender must verify the base
-  against its own snapshot of what it sent.
-- The question before the merge says how many files change, are new and go away, and how large the
-  result is. The script checks everything before it writes. After a conflict, or with a file in the way,
-  it writes nothing and the user still has the new folder.
-- A write that fails halfway is rolled back. The old versions of the changed files stay on the user's machine
-  until the user confirms the result, and never go to the VM.
+  thread go into the home folder on the connected machine the user picks. The name is `t3code-`,
+  the thread title as for a branch and the first 8 characters of the try id, so another download
+  gets its own folder. The app shows the path and offers to copy it.
+- A folder download takes the current files by the plain folder rules above, even if the agent
+  started a repository there. Inside a plain folder or a "No project" thread, repositories contribute
+  their files even before the first commit. The panel and delete question name the folders whose Git
+  history stays on the VM. In a Git project a nested repository still stays behind.
+- The VM names files and folders it cannot read and sends the rest. The row still warns about those
+  paths. The delete question uses its own fresh count, even during a turn. It also asks when a plain
+  folder has only ignored files or Git history. After each download the panel says to keep the original
+  folder, because the VM never received files such as `.env`.
+- The VM lists the files and what stays at a stop
+  too. Both reads compare names, modes, sizes and nanosecond modification and change times, so an
+  edit with the same file count brings the warning back without reading every file at each stop.
+- Editor and agent settings travel like other files, including `.envrc`. The receiving machine checks
+  link targets itself. A link may point up only at the start of its relative target and at most as
+  many times as the depth of its folder. Otherwise a chain could climb out through an earlier link.
+  The script creates links last, so no file is ever written through a link.
+- The script reserves names on the destination disk. When two names coincide there it keeps the
+  first, without combining directories. It skips names the disk cannot store and links it cannot
+  safely create. The panel names the first few and the row and delete question still warn about
+  the skipped files. A newer edit brings back the warning for the whole folder.
+- An invalid tree, control characters or excluded names in the download stop the transfer.
+  The script works in a temporary folder on the destination disk and moves the finished folder
+  into place without replacing anything. A conflict leaves the work on the VM.
 - For Git without GitHub, Create branch targets only the original project on the machine that sent it.
   The project machine checks that it already has the sent commit and that the result descends
   from it. A shallow checkout lends the download its history boundary along with its objects.
@@ -1545,7 +1559,6 @@ Proposed:
   If the user made a first local commit meanwhile, the two branches have no common history.
   The VM counts the whole checkout for a repository sent without a commit, even with a GitHub
   remote, because the project lacks the first commit. A plain folder has no branch to receive.
-  Until fetching a folder is available the thread and delete question warn that its work is only on the VM.
 - After a stop, only the VM has work on code that is not on GitHub. The copy at home has the conversation
   and not the work. The thread's row and the question before a delete say so, with the date until which Boat promises to keep the
   disk. Fetching the work wakes the VM.
@@ -1585,7 +1598,6 @@ These cases could cost a message, work or the original of a thread.
 | The original cannot be settled                              | Both threads, with a link between them. The app checks the original again before another try                 |
 | The VM of a moved thread is gone                            | The original. A new message brings it back. The cloud conversation is at home only if a copy came home first |
 | Boat drops the disk of a stopped VM                         | Only a copy that came home before the loss. Work outside GitHub is lost unless it came home too              |
-| A merge into a plain folder fails                           | The folder as it was, and the new folder with the result                                                     |
 | The result is larger than the VM said                       | The work on the VM. Nothing is written at home                                                               |
 | Upstream closes the way through the terminal                | Threads without a project and clones from GitHub still work. That machine cannot send files                  |
 
@@ -1689,5 +1701,4 @@ yes in a discussion first. That discussion is drafted and not posted.
 - A stop that Boat cannot finish within 10 minutes. The VM's server then takes new work, and Boat may
   still freeze it.
 - Closing the agent's card on an official server. In the code, declining it only records the answer.
-- The rollback of a merge on Windows, such as with a file that another program holds open.
-- The oldest Git that works. By its release notes that is 2.31 for sending and 2.38 for a merge.
+- The oldest Git that works. By its release notes that is 2.31 for sending.

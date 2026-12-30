@@ -259,7 +259,7 @@ export const checkTransfer = Effect.fn("checkBoat.transfer")(function* ({
         action,
       },
     ).pipe(Effect.timeout("3 minutes"));
-    yield* Console.log(action.mode, result);
+    yield* Console.log(action.mode, result.status === "folder" ? result.status : result);
     return result;
   });
   yield* git(root, "init", "-q", "--bare", vm);
@@ -406,24 +406,89 @@ export const checkTransfer = Effect.fn("checkBoat.transfer")(function* ({
     (yield* answer()) === "done" && (yield* names()) === ".gitattributes\nmixed.txt\nsub/notes.txt",
     "Wrong folder snapshot",
   );
-  yield* git(vm, "update-ref", "refs/t3b/result", "refs/t3b/head");
+  // Construct names on the VM that the runner itself might not be able to create.
+  yield* git(vm, "read-tree", "refs/t3b/head");
+  const content = yield* git(vm, "rev-parse", "refs/t3b/head:sub/notes.txt");
+  for (const name of ["AUX.txt", "Sub/other.txt"]) {
+    yield* git(
+      vm,
+      "-c",
+      "core.protectNTFS=false",
+      "-c",
+      "core.ignoreCase=false",
+      "update-index",
+      "--add",
+      "--cacheinfo",
+      "100644",
+      content,
+      name,
+    );
+  }
+  const tree = yield* git(vm, "write-tree");
+  yield* git(
+    vm,
+    "update-ref",
+    "refs/t3b/result",
+    yield* git(vm, "commit-tree", tree, "-m", "folder"),
+  );
   const sent = receiver.pushes();
-  const folderResult = yield* perform(folder, {
+  const download = {
     ...remote,
     mode: "folder",
     name: "result",
     bytes: 0,
+  } as const;
+  const folderResult = yield* perform(folder, download);
+  const atDestination = Effect.fnUntraced(function* (actual: string, name: string) {
+    const expected = yield* fs.realPath(path.join(root, name));
+    return path.isAbsolute(actual) && path.relative(expected, yield* fs.realPath(actual)) === "";
   });
   yield* check(
-    folderResult.status === "taken" &&
-      (yield* fs.readFileString(path.join(root, "result", "mixed.txt"))) === "a\r\nb\n" &&
-      sent === receiver.pushes(),
-    "Folder failed to round trip",
+    folderResult.status === "folder" && (yield* atDestination(folderResult.folder, "result")),
+    "The result is not next to the original",
+  );
+  yield* check(
+    (yield* fs.readFileString(path.join(root, "result", "mixed.txt"))) === plainFiles["mixed.txt"],
+    "The download changed line endings",
+  );
+  const windows = descriptor.platform.os === "windows";
+  const foldsCase = yield* fs.exists(path.join(folder, "SUB"));
+  const expectedSkipped = [
+    ...(windows ? ["AUX.txt"] : []),
+    ...(foldsCase ? ["sub/notes.txt"] : []),
+  ];
+  const result = path.join(root, "result");
+  yield* check(
+    folderResult.status === "folder" &&
+      (folderResult.skipped?.paths ?? []).join("\n") === expectedSkipped.join("\n") &&
+      (yield* fs.readDirectory(result)).includes("AUX.txt") === !windows &&
+      (yield* fs.exists(path.join(result, "Sub", "other.txt"))) &&
+      (yield* fs.exists(path.join(result, "sub", "notes.txt"))) === !foldsCase,
+    "The download lost a valid file or combined incompatible names",
+  );
+  yield* check(sent === receiver.pushes(), "The download sent files back");
+  const duplicate = yield* perform(folder, download);
+  yield* check(
+    duplicate.status === "refused" && duplicate.reason === "folder-exists",
+    "Reused an existing folder",
+  );
+  const scratch = yield* perform(
+    root,
+    { ...download, name: "notes", inHome: true },
+    { HOME: root },
+  );
+  yield* check(
+    scratch.status === "folder" &&
+      (yield* atDestination(scratch.folder, "notes")) &&
+      !(yield* fs.exists(path.join(root, "notes", ".git"))),
+    "No project result went to the wrong folder",
   );
   yield* perform(root, { ...send, base: null, folder }, changingFile(folder));
   yield* check((yield* answer()) === "refused=changing", "Sent a file that kept changing");
   yield* check(
-    !(yield* fs.readDirectory(root)).some((name) => name.startsWith("t3b-")),
+    !(yield* fs.readDirectory(root)).some(
+      (name) => name.startsWith("t3b-") || name.startsWith(".t3b-partial-"),
+    ),
     "Temporary files remained",
   );
   yield* Console.log("Transfer passed");
