@@ -1313,17 +1313,21 @@ export const makeMuseAdapter = Effect.fn("makeMuseAdapter")(function* (
         turn: ActiveTurn | undefined,
       ) {
         switch (method) {
+          case "approval/updated": {
+            const previous = [...pending.values()].find(
+              (entry) =>
+                entry.native.type === "approval" &&
+                entry.native.value.approvalId === params.approvalId,
+            );
+            if (previous?.native.type !== "approval") return;
+            // Stage updates omit the original tool arguments, turn and permission flags.
+            const update = yield* decode(MuseApproval, params);
+            return yield* publishRequest({
+              type: "approval",
+              value: { ...previous.native.value, ...update },
+            });
+          }
           case "approval/requested":
-          case "approval/updated":
-            if (
-              method === "approval/updated" &&
-              ![...pending.values()].some(
-                (entry) =>
-                  entry.native.type === "approval" &&
-                  entry.native.value.approvalId === params.approvalId,
-              )
-            )
-              return;
             return yield* publishRequest({
               type: "approval",
               value: yield* decode(MuseApproval, params),
