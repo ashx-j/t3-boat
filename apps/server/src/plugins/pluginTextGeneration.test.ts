@@ -86,6 +86,8 @@ it.effect("asks active plugins in id order and falls back to T3 when none answer
         throw new Error("Unreadable title");
       },
     }));
+    writer.api.register("threadTitle", () => ({ title: ' "Title" ' }));
+    writer.api.register("threadTitle", () => ({ title: '" "' }));
     writer.api.register("threadTitle", () => ({ title: "Writer title" }));
     assert.deepStrictEqual(yield* title, { title: "T3 title" });
     markStarted(writer.activation);

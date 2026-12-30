@@ -70,6 +70,7 @@ export const withPluginTextGeneration = (
         (answer) =>
           decodeTitle(answer).pipe(
             Option.map(({ title }) => ({ title: sanitizeThreadTitle(title) })),
+            Option.filter(({ title }) => title.toLowerCase() !== "title" && title !== "New thread"),
           ),
         () => base.generateThreadTitle(input),
       ),
