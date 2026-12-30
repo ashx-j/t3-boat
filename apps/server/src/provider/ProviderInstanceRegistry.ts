@@ -920,36 +920,43 @@ export const makeProviderInstanceRegistry = Effect.fn(
       });
       if (references.length > 0 && (yield* FiberSet.size(driverReads)) > 0) return undefined;
 
-      const previousUnavailable = yield* Ref.get(unavailable);
+      const registrations = new Map(driverScopes);
       const apply = Effect.fn("ProviderInstanceRegistry.applyReload")(function* (
         values: ReadonlyArray<string | undefined>,
       ) {
         if (revision !== vaultRevision) return [];
         const latest = (yield* Ref.get(config)).configMap;
         const currentEntries = yield* Ref.get(entries);
-        const currentUnavailable = yield* Ref.get(unavailable);
         const resolved: ResolvedSecret = (ref) =>
           checked && sameReference(ref, checked.reference)
             ? checked.value
             : values[references.findIndex((other) => sameReference(ref, other))];
         const ids: ProviderInstanceId[] = [];
-        const rebuild = new Set<ProviderInstanceId>();
+        const retry = new Set<ProviderInstanceId>();
         const carried = new Map<ProviderInstanceId, InstanceSecrets>();
         for (const [rawInstanceId, original] of targets) {
           const id = ProviderInstanceId.make(rawInstanceId);
           const entry = latest[id];
           const current = currentEntries.get(id);
-          // A prompt can outlast a disable, driver replacement, or a more recent credential update.
+          // A catalog edit can replace the instance using cached secrets before invalidation runs.
           if (
             !entry ||
-            !runtimeEqual(original, entry) ||
-            current?.instance !== live.get(id)?.instance ||
-            currentUnavailable.get(id) !== previousUnavailable.get(id)
+            entry.driver !== original.driver ||
+            driverScopes.get(entry.driver) !== registrations.get(entry.driver) ||
+            input.blockedReason?.(entry.driver) !== undefined ||
+            (entry !== original &&
+              (!Equal.equals(
+                secretReferencesOf(driversById, entry),
+                secretReferencesOf(driversById, original),
+              ) ||
+                !(yield* isEntryEnabled(driversById, entry))))
           )
             continue;
+          // A check skipped companion reads for live instances, so it cannot rebuild a parked one.
+          if (checked && !current && live.has(id)) continue;
           ids.push(id);
           if (!current) {
-            rebuild.add(id);
+            retry.add(id);
             continue;
           }
           const driver = driversById.get(entry.driver);
@@ -961,16 +968,15 @@ export const makeProviderInstanceRegistry = Effect.fn(
             : yield* readInstanceSecrets(driver, entry, resolved);
           // A failed re-read keeps the working instance and the value it already holds.
           if (unreadable.length === 0 && !Equal.equals(secrets, current.secrets)) {
-            rebuild.add(id);
             carried.set(id, secrets);
           }
         }
-        if (rebuild.size > 0) {
+        if (retry.size > 0 || carried.size > 0) {
           yield* reconcileEntries({
-            rebuild,
+            rebuild: new Set(carried.keys()),
             carried,
             resolved,
-            retryUnavailable: (id) => rebuild.has(id),
+            retryUnavailable: (id) => retry.has(id),
           });
         }
         return ids;

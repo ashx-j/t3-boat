@@ -377,15 +377,19 @@ describe("ProviderInstanceRegistry — multi-instance codex slice", () => {
     "failed swap",
     "access change",
     "rotated secret",
+    "reload with rotation",
+    "reload without rotation",
     "pending vault read",
   ];
   it.effect.each(drainCases)("drains old catalogs on %s", (reason) =>
     Effect.gen(function* () {
       const instanceId = ProviderInstanceId.make("account-a");
       let failCreate = false;
+      const keys: Array<string | undefined> = [];
       const driver: typeof CodexDriver = {
         ...CodexDriver,
         create: (input) => {
+          keys.push(input.environment[0]?.value);
           if (failCreate) {
             return Effect.fail(
               new ProviderDriverError({
@@ -408,12 +412,17 @@ describe("ProviderInstanceRegistry — multi-instance codex slice", () => {
       };
       const rotate = reason === "rotated secret";
       const pending = reason === "pending vault read";
+      const duringReload =
+        reason === "reload with rotation" || reason === "reload without rotation";
+      const invalidating = yield* Deferred.make<void>();
+      const release = yield* Deferred.make<void>();
+      let key = "old-key";
       let gate: Deferred.Deferred<void> | undefined;
       const secret = { provider: SecretProviderId.make("personal"), reference: "key" };
       const entry = {
         driver: driver.driverKind,
-        enabled: rotate || pending,
-        ...((rotate || pending) && {
+        enabled: rotate || pending || duringReload,
+        ...((rotate || pending || duringReload) && {
           environment: [{ name: "KEY", value: secret, sensitive: true }],
         }),
         ...(reason !== "last session" && { config: { customModels: ["old"] } }),
@@ -424,11 +433,14 @@ describe("ProviderInstanceRegistry — multi-instance codex slice", () => {
       }).pipe(
         Effect.provideService(SecretResolver.SecretResolver, {
           label: (provider) => Effect.succeed(provider),
-          read: () =>
-            (gate ? Deferred.await(gate) : Effect.void).pipe(
-              Effect.as([rotate && failCreate ? "new-key" : "old-key"]),
-            ),
-          invalidate: () => Effect.void,
+          read: () => (gate ? Deferred.await(gate) : Effect.void).pipe(Effect.as([key])),
+          // A cached read can complete while another resolver consumer holds up invalidation.
+          invalidate: () =>
+            Effect.gen(function* () {
+              yield* Deferred.succeed(invalidating, undefined);
+              yield* Deferred.await(release);
+              if (reason === "reload with rotation") key = "new-key";
+            }),
         }),
       );
       yield* mutator.reconcile({ [instanceId]: entry });
@@ -447,6 +459,7 @@ describe("ProviderInstanceRegistry — multi-instance codex slice", () => {
       const b = yield* open("b").pipe(Effect.forkChild({ startImmediately: true }));
       const next = { ...entry, config: { customModels: ["new"] } };
       if (reason === "failed swap" || rotate) {
+        if (rotate) key = "new-key";
         failCreate = true;
         yield* mutator.reconcile({ [instanceId]: next });
         expect(yield* registry.getInstance(instanceId)).toBeUndefined();
@@ -463,7 +476,23 @@ describe("ProviderInstanceRegistry — multi-instance codex slice", () => {
         const remove = yield* addDriver({ ...driver, driverKind: other });
         yield* Effect.addFinalizer(() => remove);
       }
+      const reload = duringReload
+        ? yield* mutator.reloadSecrets().pipe(Effect.forkChild)
+        : undefined;
+      if (reload) yield* Deferred.await(invalidating);
       yield* mutator.reconcile({ [instanceId]: next });
+      if (reload) {
+        const changes = yield* registry.subscribeChanges;
+        if (!(yield* registry.getInstance(instanceId))) yield* PubSub.take(changes);
+        expect(keys).toEqual(["old-key", "old-key"]);
+        yield* Deferred.succeed(release, undefined);
+        yield* Fiber.join(reload);
+        if (reason === "reload with rotation") {
+          expect(keys).toEqual(["old-key", "old-key", "new-key"]);
+          return yield* Fiber.join(ended);
+        }
+        expect(keys).toEqual(["old-key", "old-key"]);
+      }
       if (gate) {
         const changes = yield* registry.subscribeChanges;
         yield* Deferred.succeed(gate, undefined);
