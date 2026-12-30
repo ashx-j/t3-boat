@@ -6,6 +6,7 @@ import type {
 import type { SecretReference } from "@t3tools/contracts/secretReference";
 import * as Context from "effect/Context";
 import type * as Effect from "effect/Effect";
+import type * as Scope from "effect/Scope";
 
 export interface ProviderInstanceRegistryMutatorShape {
   readonly reconcile: (
@@ -18,12 +19,16 @@ export interface ProviderInstanceRegistryMutatorShape {
   /** Rebuilds these live instances from their current configuration and the host environment. */
   readonly rebuild: (instanceIds: ReadonlyArray<ProviderInstanceId>) => Effect.Effect<void>;
   /**
-   * Prepare before reading the vault so the checked value cannot cross an account change.
+   * Scope the permit to the vault read and update. Account changes invalidate the checked value.
    * Live instances keep their other secrets. Parked instances read theirs from the resolver.
    */
   readonly prepareSecretUpdate: (
     reference: SecretReference,
-  ) => Effect.Effect<(value: string) => Effect.Effect<ReadonlyArray<ProviderInstanceId>>>;
+  ) => Effect.Effect<
+    (value: string) => Effect.Effect<ReadonlyArray<ProviderInstanceId>>,
+    never,
+    Scope.Scope
+  >;
 }
 
 export class ProviderInstanceRegistryMutator extends Context.Service<

@@ -93,10 +93,14 @@ export class ProviderRegistry extends Context.Service<
      */
     readonly rebuildMissingAndRefresh: Effect.Effect<ReadonlyArray<ServerProvider>>;
 
-    /** Prepare before reading the secret, then refresh its dependents with that same value. */
+    /** Prepare before the fresh read. Closing the scope releases the permit if the read fails. */
     readonly prepareSecretRefresh: (
       reference: SecretReference,
-    ) => Effect.Effect<(value: string) => Effect.Effect<ReadonlyArray<ServerProvider>>>;
+    ) => Effect.Effect<
+      (value: string) => Effect.Effect<ReadonlyArray<ServerProvider>>,
+      never,
+      Scope.Scope
+    >;
 
     /** Runs each instance's `beforeUpdate` so nothing T3 keeps idle holds the binary being replaced. */
     readonly prepareUpdate: (instanceIds: ReadonlyArray<ProviderInstanceId>) => Effect.Effect<void>;
@@ -1080,9 +1084,13 @@ export const layer = Layer.effect(
     const prepareSecretRefresh = Effect.fn("ProviderRegistry.prepareSecretRefresh")(function* (
       reference: SecretReference,
     ) {
-      const apply = yield* instanceRegistryMutator.prepareSecretUpdate(reference);
+      const updateScope = yield* Scope.fork(yield* Effect.scope);
+      const apply = yield* instanceRegistryMutator
+        .prepareSecretUpdate(reference)
+        .pipe(Scope.provide(updateScope));
       return Effect.fn("applySecretAndRefresh")(function* (value: string) {
         const instanceIds = yield* apply(value);
+        yield* Scope.close(updateScope, Exit.void);
         yield* Effect.forEach(instanceIds, refreshInstance, { discard: true });
         return yield* Ref.get(providersRef);
       }, Effect.catchCause(recoverRefreshFailure));

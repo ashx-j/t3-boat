@@ -59,6 +59,7 @@ const providerSnapshot = (instanceId: ProviderInstanceId): ServerProvider => ({
  */
 const setup = Effect.fn("SecretCheckTest.setup")(function* (
   vault: Map<string, Array<string | undefined | Effect.Effect<string>>>,
+  ...companions: SecretReference[]
 ) {
   let account = "original";
   const reads: Array<string> = [];
@@ -129,10 +130,14 @@ const setup = Effect.fn("SecretCheckTest.setup")(function* (
         } satisfies ProviderInstance;
       }),
   };
-  const instanceConfig = (secret: SecretReference) => ({
+  const instanceConfig = (...secrets: SecretReference[]) => ({
     driver: driverKind,
     config: {},
-    environment: [{ name: "API_KEY", value: secret, sensitive: true }],
+    environment: secrets.map((value, index) => ({
+      name: `API_KEY_${index}`,
+      value,
+      sensitive: true,
+    })),
   });
 
   const resolverContext = yield* Layer.build(
@@ -144,7 +149,7 @@ const setup = Effect.fn("SecretCheckTest.setup")(function* (
     }),
   );
   const configMap = {
-    [dependent]: instanceConfig(wanted),
+    [dependent]: instanceConfig(wanted, ...companions),
     [unrelated]: instanceConfig(other),
   };
   const { registry, mutator } = yield* ProviderInstanceRegistry.makeProviderInstanceRegistry({
@@ -173,7 +178,15 @@ const setup = Effect.fn("SecretCheckTest.setup")(function* (
     yield* mutator.reconcile(configMap, undefined, true);
     yield* mutator.reloadSecrets();
   });
-  return { secretCheck, registry, reads, created, refreshed, switchAccount };
+  return {
+    secretCheck,
+    registry,
+    reads,
+    created,
+    refreshed,
+    switchAccount,
+    reload: mutator.reloadSecrets(),
+  };
 });
 
 const layerTest = Layer.mergeAll(
@@ -190,33 +203,45 @@ const layerTest = Layer.mergeAll(
 ).pipe(Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)));
 
 it.layer(layerTest)("SecretCheck", (it) => {
-  it.effect("discards a fresh check when the vault account changes during its read", () =>
-    Effect.gen(function* () {
-      const reading = yield* Deferred.make<void>();
-      const release = yield* Deferred.make<void>();
-      const oldRead = Deferred.succeed(reading, undefined).pipe(
-        Effect.andThen(Deferred.await(release)),
-        Effect.as("old-check"),
-      );
-      const server = yield* setup(
-        new Map([
-          [wanted.reference, ["initial", oldRead, "new-key"]],
-          [other.reference, ["other-key"]],
-        ]),
-      );
-      const createdBefore = server.created.length;
-      const check = yield* server.secretCheck.check(wanted).pipe(Effect.forkChild);
-      yield* Deferred.await(reading);
-      const reload = yield* server.switchAccount.pipe(Effect.forkChild({ startImmediately: true }));
-      yield* Deferred.succeed(release, undefined);
-      yield* Fiber.join(check);
-      yield* Fiber.join(reload);
+  it.effect.each(["reload", "switchAccount"] as const)(
+    "applies the latest values after %s during a fresh check",
+    (update) =>
+      Effect.gen(function* () {
+        const reading = yield* Deferred.make<void>();
+        const release = yield* Deferred.make<void>();
+        const oldRead = Deferred.succeed(reading, undefined).pipe(
+          Effect.andThen(Deferred.await(release)),
+          Effect.as("old-check"),
+        );
+        const server = yield* setup(
+          new Map([
+            [wanted.reference, ["initial", oldRead, "new-key"]],
+            [other.reference, ["initial-other", "new-other"]],
+          ]),
+          other,
+        );
+        const createdBefore = server.created.length;
+        const check = yield* server.secretCheck.check(wanted).pipe(Effect.forkChild);
+        yield* Deferred.await(reading);
+        const reload = yield* server[update].pipe(Effect.forkChild({ startImmediately: true }));
+        yield* Deferred.succeed(release, undefined);
+        yield* Fiber.join(check);
+        yield* Fiber.join(reload);
 
-      assert.deepStrictEqual(server.created.slice(createdBefore), [
-        { instanceId: dependent, secrets: ["new-key"] },
-      ]);
-      assert.deepStrictEqual(server.refreshed, []);
-    }),
+        assert.deepStrictEqual(
+          server.created
+            .slice(createdBefore)
+            .filter((entry) => entry.instanceId === dependent)
+            .map((entry) => entry.secrets),
+          update === "switchAccount"
+            ? [["new-key", "new-other"]]
+            : [
+                ["old-check", "initial-other"],
+                ["new-key", "new-other"],
+              ],
+        );
+        assert.deepStrictEqual(server.refreshed, update === "switchAccount" ? [] : [dependent]);
+      }),
   );
 
   it.effect(

@@ -850,6 +850,8 @@ export const makeProviderInstanceRegistry = Effect.fn(
     parentScope,
   });
   const semaphore = yield* Semaphore.make(1);
+  // Serialize checks and reloads through application without blocking registry edits on vault prompts.
+  const secretUpdates = yield* Semaphore.make(1);
   // A vault prompt can outlive every instance that requested it.
   const driverReads = yield* FiberSet.make<void | ReadonlyArray<ProviderInstanceId>>();
   let vaultRevision = 0;
@@ -1001,7 +1003,7 @@ export const makeProviderInstanceRegistry = Effect.fn(
       reloadWhere(
         (rawInstanceId) => instanceId === undefined || rawInstanceId === instanceId,
         undefined,
-      ).pipe(Effect.asVoid);
+      ).pipe(Effect.asVoid, secretUpdates.withPermits(1));
   const rebuild: ProviderInstanceRegistryMutator.ProviderInstanceRegistryMutatorShape["rebuild"] = (
     instanceIds,
   ) =>
@@ -1011,18 +1013,20 @@ export const makeProviderInstanceRegistry = Effect.fn(
         Effect.provideContext(driverContext),
       ),
     );
-  const prepareSecretUpdate = (reference: SecretReference) =>
-    Effect.sync(() => {
-      const revision = vaultRevision;
-      return (value: string) =>
-        reloadWhere(
-          (_, entry) =>
-            secretReferencesOf(driversById, entry).some((candidate) =>
-              sameReference(candidate, reference),
-            ),
-          { reference, value, vaultRevision: revision },
-        );
-    });
+  const prepareSecretUpdate = Effect.fn("ProviderInstanceRegistry.prepareSecretUpdate")(function* (
+    reference: SecretReference,
+  ) {
+    yield* secretUpdates.takeScoped(1);
+    const revision = vaultRevision;
+    return (value: string) =>
+      reloadWhere(
+        (_, entry) =>
+          secretReferencesOf(driversById, entry).some((candidate) =>
+            sameReference(candidate, reference),
+          ),
+        { reference, value, vaultRevision: revision },
+      );
+  });
 
   yield* reconcileWithR({ deferSecrets: true }).pipe(Effect.provideContext(driverContext));
 

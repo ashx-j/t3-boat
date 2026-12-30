@@ -1565,8 +1565,9 @@ describe("ProviderInstanceRegistry secret environment", () => {
         metadata: { ...fixture.driver.metadata, hasDefaultInstance: false },
       });
       yield* Deferred.await(fixture.reading);
-      const apply = yield* mutator.prepareSecretUpdate(secret);
-      const check = yield* apply("previous-checked").pipe(
+      const check = yield* mutator.prepareSecretUpdate(secret).pipe(
+        Effect.flatMap((apply) => apply("previous-checked")),
+        Effect.scoped,
         Effect.forkChild({ startImmediately: true }),
       );
       expect(check.pollUnsafe()).toBeUndefined();

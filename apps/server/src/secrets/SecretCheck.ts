@@ -33,7 +33,7 @@ const make = Effect.gen(function* () {
     }
     yield* apply(value);
     return { _tag: "Resolved" } as const;
-  });
+  }, Effect.scoped);
 
   return SecretCheck.of({ check });
 });
