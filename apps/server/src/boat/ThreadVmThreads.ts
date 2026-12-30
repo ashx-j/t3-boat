@@ -6,6 +6,7 @@ import {
   type OrchestrationV2ThreadShell,
 } from "@t3tools/contracts/orchestrationV2";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
@@ -15,6 +16,7 @@ import { ProjectionStoreThreadNotFoundError } from "../orchestration-v2/Projecti
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import { scratchFolderRoot } from "../project/ManagedProjectFolders.ts";
 import * as ProjectService from "../project/ProjectService.ts";
+import * as CheckoutWork from "./CheckoutWork.ts";
 import type { ThreadVmRequest } from "./ThreadVmRequest.ts";
 import * as ThreadWorkPack from "./ThreadWorkPack.ts";
 
@@ -53,10 +55,36 @@ export const makeThreadVmThreads = Effect.fn("ThreadVmThreads.make")(function* (
   request: ThreadVmRequest,
 ) {
   const path = yield* Path.Path;
+  const fs = yield* FileSystem.FileSystem;
+  const { find, readWorktrees } = yield* CheckoutWork.make;
   const root = scratchFolderRoot((yield* ServerConfig.ServerConfig).baseDir, path);
   const pack = yield* ThreadWorkPack.make;
   const threads = yield* ThreadManagement.ThreadManagementService;
   const projects = yield* ProjectService.ProjectService;
+
+  const workFolder = Effect.fnUntraced(function* ({
+    projectId,
+    worktreePath,
+  }: OrchestrationV2ThreadShell) {
+    if (worktreePath && (yield* fs.exists(worktreePath))) return worktreePath;
+    const project = Option.getOrUndefined(yield* projects.getById(projectId));
+    if (!project || !worktreePath) return project?.workspaceRoot ?? null;
+
+    // A rename can remove the project's subfolder. Never climb out of its registered worktree.
+    if (request.project.id !== projectId || request.project.source === "empty") return null;
+    const prefix =
+      request.project.subdirectory ??
+      (yield* find(project.workspaceRoot, ["rev-parse", "--show-prefix"]));
+    if (!prefix) return null;
+    const [, ...linked] = yield* readWorktrees(project.workspaceRoot);
+    const checkout = linked.find(({ folder }) => path.resolve(folder, prefix) === worktreePath);
+    if (!checkout || checkout.isGone || !(yield* fs.exists(path.join(checkout.folder, ".git"))))
+      return null;
+    let cwd = path.dirname(worktreePath);
+    while (cwd !== checkout.folder && !(yield* fs.exists(cwd))) cwd = path.dirname(cwd);
+    return (yield* fs.realPath(cwd)) === cwd ? cwd : null;
+  });
+
   return {
     /**
      * The first is the thread the VM was made for, unless somebody deleted that one here. A user can
@@ -72,18 +100,18 @@ export const makeThreadVmThreads = Effect.fn("ThreadVmThreads.make")(function* (
         .toSorted((a, b) => a.createdAt.epochMilliseconds - b.createdAt.epochMilliseconds);
     }),
     readWork: Effect.fn("ThreadVmThreads.readWork")(function* (
-      { id, projectId, worktreePath }: OrchestrationV2ThreadShell,
+      thread: OrchestrationV2ThreadShell,
       folder: string | null,
       previous: ThreadWorkPack.PackedWork | null,
       result?: string,
     ) {
+      const { id, projectId, worktreePath } = thread;
       const plain = request.project.source === "empty" && projectId === request.project.id;
       if (plain && (worktreePath === null || path.dirname(path.resolve(worktreePath)) !== root)) {
         return ThreadWorkPack.unreadableWork("no-scratch-folder");
       }
-      const cwd =
-        worktreePath ?? Option.getOrUndefined(yield* projects.getById(projectId))?.workspaceRoot;
-      if (cwd === undefined) return ThreadWorkPack.unreadableWork("no-checkout");
+      const cwd = plain ? worktreePath : yield* workFolder(thread);
+      if (cwd === null) return ThreadWorkPack.unreadableWork("no-checkout");
       return yield* pack({
         cwd,
         plain,

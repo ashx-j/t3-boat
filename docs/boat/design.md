@@ -381,9 +381,11 @@ Proposed:
   sent. This lets T3 use its normal worktrees and setup scripts. The original folder stays outside Git.
 - For "No project", the VM prepares the project independently and checks out the files in the
   thread's own folder during import.
-- A cloud thread with a project uses T3's normal worktree. That names the branch, runs the project's setup
-  script and feeds the pull request flow without new code. The setup therefore starts with the send.
-  Measure that delay before running setup earlier.
+- A new thread on a GitHub project starts at the root of its worktree, as in T3 Code. A new
+  thread on a project sent as files starts in the selected project folder after the VM restores
+  its changes. A moved thread keeps the selected folder with either source.
+- T3's normal worktree setup names the branch, runs the project's setup script and feeds the pull
+  request flow. Setup starts with the send. Measure that delay before running setup earlier.
 - A Git bundle or a push carries what GitHub does not have, see [Local work](#local-work).
 - The values of an `.env` that stays at home belong in Boat's environment variables.
 
@@ -1415,6 +1417,9 @@ Proposed:
   converts stays on the VM, because its raw content could be a secret that git-crypt was to hide. Ignored
   files such as `.env` never travel. The summary names them, and the app shows that quietly, because
   almost every VM has some.
+- If the agent renames or removes the selected subfolder, the saved copy, the warning before
+  deletion and Create branch read the work from the nearest remaining parent in the thread's
+  checkout. If the checkout itself is gone, the VM reports that it cannot read the work.
 - Only the checkout of the VM's thread travels. Other branches, stashes, submodules, changes in other
   worktrees and staged versions of files that changed again stay there, and the summary names them. It
   does not know of repositories that the agent cloned elsewhere on the VM.

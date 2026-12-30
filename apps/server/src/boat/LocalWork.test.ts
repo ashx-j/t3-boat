@@ -1,5 +1,5 @@
 import { assert, it } from "@effect/vitest";
-import { CommandId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { CommandId, EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
@@ -26,9 +26,15 @@ import * as ProcessRunner from "../processRunner.ts";
 import { makeCheckouts, PROJECT } from "./checkouts.testkit.ts";
 import * as LocalWork from "./LocalWork.ts";
 import * as ThreadTransfer from "./ThreadTransfer.ts";
+import { ThreadVm } from "./ThreadVm.ts";
 import * as ThreadVmLocalWork from "./ThreadVmLocalWork.ts";
 
 const THREAD = ThreadId.make("thread-1");
+const vmRequest = {
+  version: 1,
+  environmentId: EnvironmentId.make("cloud"),
+  project: { id: PROJECT, title: "App", scripts: [], subdirectory: null },
+} as const;
 const layerTest = Layer.mergeAll(
   LocalWork.layer,
   Layer.effect(ThreadVmLocalWork.ThreadVmLocalWork, ThreadVmLocalWork.make),
@@ -73,8 +79,11 @@ const makeTravel = Effect.gen(function* () {
     const worktreePath = path.join(home, name);
     yield* git(vm, "worktree", "add", "--quiet", "-b", name, worktreePath, base);
     const { restore } = yield* ThreadVmLocalWork.ThreadVmLocalWork;
-    yield* restore({ threadId: THREAD, worktreePath });
-    return worktreePath;
+    return yield* restore({
+      threadId: THREAD,
+      worktreePath,
+      project: { id: PROJECT, workspaceRoot: path.join(vm, "in") },
+    });
   });
   return { ...checkouts, arrive, pack, take };
 });
@@ -84,7 +93,8 @@ it.effect(
   () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
-      const { arrive, commit, git, gitHub, look, mine, pack, take, vm, write } = yield* makeTravel;
+      const { arrive, commit, git, gitHub, home, look, mine, pack, take, vm, write } =
+        yield* makeTravel;
       yield* git(mine, "config", "core.splitIndex", "true");
       yield* git(mine, "sparse-checkout", "set", "in");
       yield* write(mine, { edited: "stashed\n" });
@@ -115,7 +125,7 @@ it.effect(
       // GitHub went on since, and the VM has `main` checked out.
       yield* commit(gitHub, { "only on GitHub": "1\n" });
       yield* git(gitHub, "clone", "--quiet", "--no-local", gitHub, vm);
-      yield* arrive(packed, "first");
+      assert.strictEqual(yield* arrive(packed, "first"), `${home}/first`);
       // The launch got no answer, or the machine died before it left.
       const again = yield* arrive(packed, "second");
       assert.strictEqual(yield* git(again, "log", "--format=%s", "main..HEAD"), "");
@@ -158,7 +168,17 @@ it.effect(
         yield* git(vm, "rev-parse", "feature"),
         yield* git(gitHub, "rev-parse", "feature"),
       );
-    }).pipe(Effect.provide(layerTest)),
+    }).pipe(
+      Effect.provide(layerTest),
+      Effect.provideService(ThreadVm, {
+        ...vmRequest,
+        project: {
+          ...vmRequest.project,
+          repositoryUrl: "https://github.com/me/app",
+          subdirectory: "in",
+        },
+      }),
+    ),
 );
 
 it.effect(
@@ -283,7 +303,11 @@ it.effect("starts a project from a folder, its first files, then its committed h
     const worktreePath = home + "/thread";
     yield* git(checkout, "worktree", "add", "--quiet", worktreePath, "main");
     const { restore } = yield* ThreadVmLocalWork.ThreadVmLocalWork;
-    const cwd = yield* restore({ threadId: THREAD, worktreePath, projectRoot: checkout + "/new" });
+    const cwd = yield* restore({
+      threadId: THREAD,
+      worktreePath,
+      project: { id: PROJECT, workspaceRoot: checkout + "/new" },
+    });
     assert.equal(cwd, worktreePath + "/new");
     assert.equal(yield* fs.readFileString(cwd + "/extra"), "new");
     yield* git(checkout, "fsck", "--connectivity-only");
@@ -291,7 +315,13 @@ it.effect("starts a project from a folder, its first files, then its committed h
     assert.equal(yield* git(checkout, "show", `${transfer.head}:.env`), "committed");
     assert.equal(yield* git(checkout, "show", `${transfer.head}:note`), "third");
     assert.equal(yield* git(checkout, "show", `${transfer.head}:new/extra`), "new");
-  }).pipe(Effect.provide(layerTest)),
+  }).pipe(
+    Effect.provide(layerTest),
+    Effect.provideService(ThreadVm, {
+      ...vmRequest,
+      project: { ...vmRequest.project, source: "files" },
+    }),
+  ),
 );
 
 it.effect("leaves the files of an unfinished merge behind, and says what can go without them", () =>

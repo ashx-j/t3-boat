@@ -119,11 +119,11 @@ const make = Effect.gen(function* () {
         }
         return { worktreePath, branch: null, undo, commit: clearMarker };
       }
-      const { workspaceRoot: cwd } = yield* projects.getById(projectId).pipe(
+      const project = yield* projects.getById(projectId).pipe(
         Effect.flatMap(Effect.fromOption),
         Effect.mapError(() => refused("The cloud project was not found.")),
       );
-      const subdirectory = request?.project.subdirectory ?? null;
+      const cwd = project.workspaceRoot;
       const start = ThreadVmLocalWork.startRef(threadId);
       const tip = (yield* read(cwd, [
         "rev-parse",
@@ -221,8 +221,8 @@ const make = Effect.gen(function* () {
         const worktreePath = yield* restore({
           threadId,
           worktreePath: checkout,
-          projectRoot: cwd,
-          subdirectory,
+          project,
+          isMove: true,
         });
         const actual = yield* find(checkout, ["symbolic-ref", "--quiet", "--short", "HEAD"]);
         yield* setup.markSetupPending(worktreePath);

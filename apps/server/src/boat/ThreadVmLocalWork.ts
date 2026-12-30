@@ -1,5 +1,6 @@
 import type { ThreadId } from "@t3tools/contracts/baseSchemas";
 import { GitCommandError } from "@t3tools/contracts/git";
+import type { Project } from "@t3tools/contracts/project";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -50,14 +51,15 @@ export class ThreadVmLocalWork extends Context.Reference<{
   readonly restore: (input: {
     readonly threadId: ThreadId;
     readonly worktreePath: string;
-    readonly projectRoot?: string;
-    readonly subdirectory?: string | null;
+    readonly project: Pick<Project, "id" | "workspaceRoot"> | null;
+    readonly isMove?: boolean;
   }) => Effect.Effect<string, GitCommandError>;
 }>("t3/boat/ThreadVmLocalWork", {
   defaultValue: () => ({ restore: unchanged }),
 }) {}
 
 export const make = Effect.gen(function* () {
+  const vmProject = (yield* ThreadVm.ThreadVm)?.project;
   const git = yield* GitVcsDriver.GitVcsDriver;
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -65,8 +67,8 @@ export const make = Effect.gen(function* () {
     restore: Effect.fn("ThreadVmLocalWork.restore")(function* ({
       threadId,
       worktreePath,
-      projectRoot,
-      subdirectory,
+      project,
+      isMove,
     }) {
       const run = (args: ReadonlyArray<string>, allowNonZeroExit = false, cwd = worktreePath) =>
         git.execute({
@@ -85,10 +87,12 @@ export const make = Effect.gen(function* () {
         yield* run(["read-tree", "-m", "-u", `${ref}^`, ref]).pipe(Effect.retry(LOCK_RETRY));
         yield* run(["reset", "--quiet"]).pipe(Effect.retry(LOCK_RETRY));
       }
-      if (!projectRoot) return worktreePath;
+      if (!project || vmProject?.id !== project.id || vmProject.source === "empty")
+        return worktreePath;
+      if (!isMove && vmProject.source !== "files") return worktreePath;
       const prefix =
-        subdirectory ??
-        (yield* run(["rev-parse", "--show-prefix"], false, projectRoot)).stdout.replace(
+        vmProject.subdirectory ??
+        (yield* run(["rev-parse", "--show-prefix"], false, project.workspaceRoot)).stdout.replace(
           /\r?\n$/,
           "",
         );
