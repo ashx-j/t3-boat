@@ -17050,6 +17050,18 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
           );
         });
 
+        const holdsConversationWork = Effect.fnUntraced(function* (live: ClaudeLiveQueryContext) {
+          return (
+            (yield* liveProcessRunsBackgroundWork(live)) ||
+            (yield* holdsScheduledWork(live.nativeThreadId)) ||
+            (yield* holdsBufferedWake(
+              live.nativeThreadId,
+              (yield* Ref.get(wakeBuffers)).get(live.nativeThreadId)?.messages ?? [],
+            )) ||
+            openAppToolCalls.size > 0
+          );
+        });
+
         const routedCatalogFor = (live: ClaudeLiveQueryContext) =>
           routeModelCatalog(modelCatalog, live.settingsCwd, live.launchArgSettings);
 
@@ -17350,8 +17362,6 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             }
           }
 
-          const pluginsChanged =
-            existing !== null && !Equal.equals(existing.plugins, turnInput.plugins);
           // Replacing this thread's process kills its background work, even with a new native identity.
           if (
             existing !== null &&
@@ -17360,14 +17370,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               existing.lastTurn?.input.threadId === turnInput.threadId) &&
             !hasClaudeQueryEnded(existing) &&
             ((yield* liveProcessRunsBackgroundWork(existing)) ||
-              (pluginsChanged &&
-                (openAppToolCalls.size > 0 ||
-                  (yield* holdsBufferedWake(
-                    existing.nativeThreadId,
-                    (yield* Ref.get(wakeBuffers)).get(existing.nativeThreadId)?.messages ?? [],
-                  )))) ||
-              ((pluginsChanged ||
-                existing.query.lostStdioRoute?.() ||
+              ((existing.query.lostStdioRoute?.() ||
                 existing.mcpToolsFingerprint !== mcpSession?.tools?.fingerprint) &&
                 (yield* holdsScheduledWork(existing.nativeThreadId))))
           ) {
@@ -17413,6 +17416,16 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               ? Effect.succeed(false)
               : Effect.map(Deferred.isDone(closingExisting.closed), (handled) => !handled),
           );
+          if (
+            closingExisting !== null &&
+            !hasClaudeQueryEnded(closingExisting) &&
+            (closingExisting.nativeThreadId === nativeThreadId ||
+              closingExisting.lastTurn?.input.threadId === turnInput.threadId) &&
+            !Equal.equals(closingExisting.plugins, turnInput.plugins) &&
+            (yield* holdsConversationWork(closingExisting))
+          ) {
+            return yield* new ClaudeBackgroundWorkBlocksQueryReplacementError();
+          }
           for (const [originId, adoptedId] of clearedNativeSessions) {
             if (
               originId === nativeThreadId ||
@@ -20165,8 +20178,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                 // rewind, closing the process would only end its background and scheduled work.
                 if (
                   cursor !== null &&
-                  ((yield* liveProcessRunsBackgroundWork(live)) ||
-                    (yield* holdsScheduledWork(live.nativeThreadId))) &&
+                  (yield* holdsConversationWork(live)) &&
                   (yield* transcriptGoesPast(live, new Set([cursor]))) === false
                 ) {
                   // Background updates resend this row, which still names the refused run.

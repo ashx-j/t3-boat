@@ -6010,9 +6010,11 @@ describe("ClaudeAdapter MCP apps, startup status & elicitations", () => {
     overrides?: FakeClaudeQueryOptions["mcp"],
     toolName = "mcp__probe_server__show_weather",
     toolUseResult: unknown = { content: '{"tempC":21}', structuredContent: { tempC: 21 } },
+    launch: Pick<ClaudeHarnessOptions, "settings" | "fileSystem"> = {},
   ) {
     const mcpRequests: Array<unknown> = [];
     const h = yield* makeClaudeHarness({
+      ...launch,
       query: {
         mcp: {
           mcpServerStatus: Effect.sync(() => {
@@ -6299,13 +6301,44 @@ describe("ClaudeAdapter MCP apps, startup status & elicitations", () => {
     Effect.gen(function* () {
       const calling = yield* Deferred.make<void>();
       const finishCall = yield* Deferred.make<void>();
-      const { h } = yield* runMcpAppTurn({
-        callMcpTool: () =>
-          Deferred.succeed(calling, undefined).pipe(
-            Effect.andThen(Deferred.await(finishCall)),
-            Effect.as({ content: [{ type: "text", text: "refreshed" }] }),
-          ),
-      });
+      const fs = yield* FileSystem.FileSystem;
+      const reading = yield* Deferred.make<void>();
+      const resume = yield* Deferred.make<void>();
+      let replacing = false;
+      const { h } = yield* runMcpAppTurn(
+        {
+          callMcpTool: () =>
+            Deferred.succeed(calling, undefined).pipe(
+              Effect.andThen(Deferred.await(finishCall)),
+              Effect.as({ content: [{ type: "text", text: "refreshed" }] }),
+            ),
+        },
+        undefined,
+        undefined,
+        {
+          settings: {
+            ...DEFAULT_CLAUDE_SETTINGS,
+            launchArgs: "--append-system-prompt-file rules.md",
+          },
+          fileSystem: {
+            ...fs,
+            readFileString: (file, encoding) =>
+              !file.endsWith("rules.md")
+                ? fs.readFileString(file, encoding)
+                : replacing
+                  ? Deferred.succeed(reading, undefined).pipe(
+                      Effect.andThen(Deferred.await(resume)),
+                      Effect.as("Rules"),
+                    )
+                  : Effect.succeed("Rules"),
+          },
+        },
+      );
+      replacing = true;
+      const replacement = yield* h
+        .startTurn("Continue", { plugins: { instructions: ["Use pnpm."], skillFolders: [] } })
+        .pipe(Effect.flip, Effect.forkScoped);
+      yield* Deferred.await(reading);
       const call = yield* h.runtime
         .mcpApps!.callTool({
           providerThread: h.providerThread,
@@ -6332,9 +6365,8 @@ describe("ClaudeAdapter MCP apps, startup status & elicitations", () => {
       assert.deepInclude(card.turnItem, { runId: null, prompt: "Refresh now?" });
       assert.isTrue(yield* h.runtime.hasPendingBackgroundWork!);
       assert.isTrue(yield* h.runtime.preparedCompactionBlocked!(h.lastProviderThread()));
-      const blocked = yield* h
-        .startTurn("Continue", { plugins: { instructions: ["Use pnpm."], skillFolders: [] } })
-        .pipe(Effect.flip);
+      yield* Deferred.succeed(resume, undefined);
+      const blocked = yield* Fiber.join(replacement);
       assert.instanceOf(
         blocked.cause,
         ClaudeAdapter.ClaudeBackgroundWorkBlocksQueryReplacementError,
@@ -10715,7 +10747,7 @@ describe("ClaudeAdapter background tasks, wakes, ScheduleWakeup, Monitor, Stop &
         assert.equal(h.claude.closeCount(), 0);
 
         // Reverting the refused message, which Claude never got, leaves the wakeup scheduled.
-        const reverted = yield* h.runtime.rollbackThread({
+        const revertRefused = h.runtime.rollbackThread({
           providerThread: h.lastProviderThread(),
           target: {
             type: "provider_turn",
@@ -10726,7 +10758,7 @@ describe("ClaudeAdapter background tasks, wakes, ScheduleWakeup, Monitor, Stop &
           providerThreadTurns: [keptTurn],
           restoreFiles: false,
         });
-        assert.isTrue(reverted.providerThread.rollbackKeptBackgroundWork);
+        assert.isTrue((yield* revertRefused).providerThread.rollbackKeptBackgroundWork);
         assert.equal(h.claude.closeCount(), 0);
         assert.isTrue(backgroundWorkHoldsCompletion(h.publishedRoster()));
 
@@ -10741,6 +10773,7 @@ describe("ClaudeAdapter background tasks, wakes, ScheduleWakeup, Monitor, Stop &
             pending.cause,
             ClaudeAdapter.ClaudeBackgroundWorkBlocksQueryReplacementError,
           );
+          assert.isTrue((yield* revertRefused).providerThread.rollbackKeptBackgroundWork);
           assert.equal(h.claude.closeCount(), 0);
         }
         assert.isFalse(yield* h.runtime.releaseOnNetworkChange!);
