@@ -166,6 +166,10 @@ it.effect.each(PREFLIGHT_PRIMARY_STATES)("text generation preflight: %s", (prima
             }
           : {}),
       };
+      const { generateText, ...tasks } = makeRecordingTextGeneration(
+        calls,
+        JSON.stringify({ title: "Generated title", text: "Generated text" }),
+      );
       return {
         instanceId,
         driverKind: driver,
@@ -174,10 +178,10 @@ it.effect.each(PREFLIGHT_PRIMARY_STATES)("text generation preflight: %s", (prima
         enabled: true,
         snapshot: makeStaticSnapshot(snapshot),
         orchestrationAdapter: makeTestOrchestrationAdapter(instanceId, driver),
-        textGeneration: makeRecordingTextGeneration(
-          calls,
-          JSON.stringify({ title: "Generated title" }),
-        ),
+        textGeneration:
+          instanceId === fallback && primaryState === "not installed"
+            ? { ...tasks, generateText }
+            : tasks,
       };
     });
     const settingsLayer = ServerSettings.layerTest({
@@ -244,6 +248,48 @@ it.effect.each(PREFLIGHT_PRIMARY_STATES)("text generation preflight: %s", (prima
             }
           : threadDefault,
     ]);
+    const answer = service.generateText!({
+      cwd: "/tmp",
+      prompt: "hello",
+      modelSelection: selection,
+    });
+    if (primaryState === "not installed") {
+      expect(yield* answer).toEqual({ text: "Generated text" });
+      expect(calls.at(-1)).toEqual(threadDefault);
+    } else {
+      expect(yield* Effect.flip(answer)).toMatchObject(
+        primaryState.startsWith("disabled")
+          ? { _tag: "TextGenerationError" }
+          : { _tag: "TextGenerationUnsupportedError", instanceId: primary },
+      );
+    }
+  }),
+);
+
+it.effect("uses a configured text generator for free-form prompts without an agent", () =>
+  Effect.gen(function* () {
+    const modelSelection = { instanceId: ProviderInstanceId.make("router"), model: "some/model" };
+    const runner: TextGenerationOperations.Runner = (request) => {
+      expect(request.modelSelection).toEqual(modelSelection);
+      expect(request.prompt).toContain("Summarize the week.\n\nReturn JSON");
+      return TextGenerationOperations.decodeJsonReply(request, "Test", '{"text":"Two commits."}');
+    };
+    const service = yield* TextGeneration.make.pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          ProviderInstanceRegistry.layerEmpty,
+          Layer.succeed(TextGenerators.TextGenerators, {
+            runner: (id) => Effect.succeed(id === modelSelection.instanceId ? runner : undefined),
+            listModels: () => Effect.die("unexpected model list"),
+          }),
+          layerEmptySourceControlRegistry,
+          ProviderInstallationGate.layer,
+        ).pipe(Layer.provideMerge(ServerSettings.layerTest({}))),
+      ),
+    );
+    expect(
+      yield* service.generateText!({ cwd: "/tmp", prompt: "Summarize the week.", modelSelection }),
+    ).toEqual({ text: "Two commits." });
   }),
 );
 

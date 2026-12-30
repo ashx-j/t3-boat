@@ -288,6 +288,7 @@ it.effect(
           const unsupported = (operation: string) =>
             Effect.fail(new TextGenerationError({ operation, detail: "unused" }));
           return {
+            generateText: (input) => Effect.succeed({ text: input.prompt }),
             generateCommitMessage: () => unsupported("generateCommitMessage"),
             generatePrContent: () => unsupported("generatePrContent"),
             generateBranchName: () => unsupported("generateBranchName"),
@@ -321,12 +322,12 @@ it.effect(
       assert.deepStrictEqual(finalized, ["attempt-1"]);
 
       const [r1, r2] = yield* Effect.all(
-        [textGen.generateThreadTitle(input), textGen.generateThreadTitle(input)],
+        [textGen.generateThreadTitle(input), textGen.generateText({ ...input, prompt: "hello" })],
         { concurrency: "unbounded" },
       );
       assert.strictEqual(loadAttempts, 2);
       assert.deepStrictEqual(r1, { title: "title:tg-service" });
-      assert.deepStrictEqual(r2, { title: "title:tg-service" });
+      assert.deepStrictEqual(r2, { text: "hello" });
       assert.deepStrictEqual(finalized, ["attempt-1"]);
 
       yield* Scope.close(ownerScope, Exit.void);

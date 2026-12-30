@@ -442,6 +442,15 @@ export class TextGenerationError extends Schema.TaggedError<TextGenerationError>
   }
 }
 
+export class TextGenerationUnsupportedError extends Schema.TaggedError<TextGenerationUnsupportedError>()(
+  "TextGenerationUnsupportedError",
+  { instanceId: Schema.String },
+) {
+  override get message(): string {
+    return `The provider of ${this.instanceId} cannot generate free-form text. Choose another text generation model.`;
+  }
+}
+
 /** Why GitManager, not the host, refused to open a pull request. Reported in analytics. */
 export const GitManagerFailureReason = Schema.Literals([
   "branch-missing",

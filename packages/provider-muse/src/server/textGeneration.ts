@@ -24,6 +24,7 @@ import { museModelCapabilities, resolveMuseReasoningEffort } from "./modelCatalo
 import { isMuseUsageLimitFailure } from "./usageLimits.ts";
 import type { ProviderTextGeneration } from "@t3tools/provider-core/server/textGeneration";
 import {
+  fromRunner,
   generatedThreadTitle,
   investigationUnsupported,
   timeoutResponse,
@@ -401,6 +402,8 @@ export const makeMuseTextGeneration = Effect.fn("makeMuseTextGeneration")(functi
   const generateReviewGuide: ProviderTextGeneration["generateReviewGuide"] = () =>
     Effect.fail(investigationUnsupported("generateReviewGuide", "Muse Code"));
   return {
+    generateText: fromRunner("MuseTextGeneration", runMuseJson, { enforcesOutputSchema: true })
+      .generateText,
     generateCommitMessage,
     generatePrContent,
     generateBranchName,

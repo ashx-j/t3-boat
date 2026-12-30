@@ -3,7 +3,7 @@ import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import type { ProjectId } from "@t3tools/contracts/baseSchemas";
-import { TextGenerationError } from "@t3tools/contracts/git";
+import { TextGenerationError, TextGenerationUnsupportedError } from "@t3tools/contracts/git";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { isProviderAvailable, isProviderTextGenerationCapable } from "@t3tools/contracts/server";
@@ -31,27 +31,22 @@ export type {
   PrContentGenerationResult,
   ReviewGuideGenerationInput,
   ReviewGuideGenerationResult,
+  TextGenerationInput,
+  TextGenerationResult,
   ThreadTitleGenerationInput,
   ThreadTitleGenerationResult,
   TranscriptionPostProcessingInput,
   TranscriptionPostProcessingResult,
 } from "@t3tools/provider-core/server/textGeneration";
 
-export class TextGeneration extends Context.Service<TextGeneration, ProviderTextGeneration>()(
-  "t3/textGeneration/TextGeneration",
-) {}
-
-type TextGenerationOp =
-  | "generateCommitMessage"
-  | "generatePrContent"
-  | "generateBranchName"
-  | "generateThreadTitle"
-  | "generateReviewGuide"
-  | "generateTranscriptionPostProcessing";
+export class TextGeneration extends Context.Service<
+  TextGeneration,
+  ProviderTextGeneration<TextGenerationUnsupportedError>
+>()("t3/textGeneration/TextGeneration") {}
 
 const resolveInstance = (
   registry: ProviderInstanceRegistry.ProviderInstanceRegistry["Service"],
-  operation: TextGenerationOp,
+  operation: TextGenerationOperations.Operation,
   instanceId: ProviderInstanceId,
 ): Effect.Effect<ProviderInstance["textGeneration"], TextGenerationError> =>
   registry.getInstance(instanceId).pipe(
@@ -74,14 +69,14 @@ export const make = Effect.gen(function* () {
   const serverSettings = yield* ServerSettings.ServerSettingsService;
   const installationGate = yield* ProviderInstallationGate.ProviderInstallationGate;
   const textGenerators = yield* TextGenerators.TextGenerators;
-  const generate = Effect.fn("TextGeneration.generate")(function* <A>(
-    operation: TextGenerationOp,
+  const generate = Effect.fn("TextGeneration.generate")(function* <A, E = never>(
+    operation: TextGenerationOperations.Operation,
     selection: ModelSelection,
     projectId: ProjectId | null | undefined,
     invoke: (
       service: ProviderTextGeneration,
       modelSelection: ModelSelection,
-    ) => Effect.Effect<A, TextGenerationError>,
+    ) => Effect.Effect<A, TextGenerationError | E>,
   ) {
     const textGenerator = yield* textGenerators.runner(selection.instanceId);
     const rejectedId = selection.instanceId;
@@ -144,6 +139,12 @@ export const make = Effect.gen(function* () {
               provider.models.find((candidate) => candidate.slug === model)
                 ?.supportsTextGeneration !== false &&
               (operation !== "generateReviewGuide" || investigates(instanceId)) &&
+              (operation !== "generateText" ||
+                instances.some(
+                  (instance) =>
+                    instance.instanceId === instanceId &&
+                    instance.textGeneration.generateText !== undefined,
+                )) &&
               !exhaustedUsageWindow(provider, now, model)
             );
           },
@@ -174,6 +175,15 @@ export const make = Effect.gen(function* () {
     );
   });
   return TextGeneration.of({
+    generateText: Effect.fn("TextGeneration.generateText")(function (input) {
+      return generate("generateText", input.modelSelection, null, (service, modelSelection) =>
+        service.generateText === undefined
+          ? Effect.fail(
+              new TextGenerationUnsupportedError({ instanceId: modelSelection.instanceId }),
+            )
+          : service.generateText({ ...input, modelSelection }),
+      );
+    }),
     generateCommitMessage: Effect.fn("TextGeneration.generateCommitMessage")(function (input) {
       return generate(
         "generateCommitMessage",
