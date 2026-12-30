@@ -27,7 +27,7 @@ export const ThreadVmRecord = Schema.Struct({
   reason: Schema.NullOr(Schema.String),
   projectId: ProjectId,
   checkout: Schema.optionalKey(GitHubCheckout),
-  source: Schema.optionalKey(Schema.Literals(["github", "empty"])),
+  source: Schema.optionalKey(Schema.Literals(["github", "empty", "files"])),
   /** The project's folder once the phase is `ready`. */
   workspacePath: Schema.NullOr(Schema.String),
   /** Whether Boat has hosted T3's port since the server started. Independent of the phase. */

@@ -191,7 +191,10 @@ export class BoatThreadSends extends Context.Service<
     readonly sourceOf: (
       environmentId: EnvironmentId,
       threadId: ThreadId,
-    ) => Effect.Effect<BoatStartThreadVmInput | null>;
+    ) => Effect.Effect<
+      | (BoatStartThreadVmInput & { readonly baseCommit?: string; readonly unbornFolder?: string })
+      | null
+    >;
     /** The thread that this server started the VM for. Null when it does not know of one. */
     readonly threadOf: (environmentId: EnvironmentId) => Effect.Effect<ThreadId | null>;
     /**
@@ -290,6 +293,7 @@ function listed(
     keptVms: _keptVms,
     leftBranches: _leftBranches,
     checkout: _checkout,
+    files: _files,
     payload: _payload,
     state,
     ...send
@@ -645,8 +649,19 @@ const make = Effect.gen(function* () {
         },
       },
     };
+    const unbornFolder = saved.local
+      ? record.localWork?.unborn && record.localWork.checkout
+      : work.unborn && payload.project?.source === "files" && payload.project.originalFolder;
     const next = {
       ...record,
+      ...(record.source === "files" && {
+        files: {
+          commit: start,
+          plain: received.plain,
+          ...(unbornFolder && { unbornFolder }),
+          ...(received.subdirectory && { subdirectory: received.subdirectory }),
+        },
+      }),
       ...(transfer.from && { localWork: work }),
       transfer: { ...transfer, tryId, phase: "arrived" as const, bytes },
       payload: updated,
@@ -665,11 +680,29 @@ const make = Effect.gen(function* () {
     const { driver, launch, launched } = payload;
     // A VM that may have the message is only woken. A start could fork a second one.
     if (!launched) {
-      yield* vms.ready({
+      const request = {
         environmentId,
         projectId,
         ...(payload.project && { project: payload.project }),
-      });
+      };
+      if (record.source === "files") {
+        const { start, branch } = payload.localWork ?? {};
+        if (!start?.transfer || !record.files)
+          return yield* ThreadTransfer.failure("snapshot-lost");
+        const vm = yield* vms.transferVm(request);
+        yield* vm.ready;
+        yield* ThreadDelivery.takeOnVm(vm, {
+          projectFiles: { ...record.files, environmentId },
+          unborn: !!record.localWork?.unborn,
+          threadId,
+          start,
+          branch: record.original ? null : (branch ?? null),
+          base: branch ?? start.commit,
+          bundleFile: null,
+          formerBranches: [],
+        });
+      }
+      yield* vms.ready(request, record.source === "files");
     }
     yield* put(threadId, (send) => ({ ...send, delivering: true }));
     const folder = yield* folderOf(threadId);
@@ -708,6 +741,8 @@ const make = Effect.gen(function* () {
         read: fs.readFile(path.join(folder, ATTACHMENTS, String(index))),
       })),
       localWork: {
+        prepared: record.source === "files",
+        unborn: !!record.localWork?.unborn,
         branch: payload.localWork?.branch ?? null,
         start: payload.localWork?.start ?? null,
         bundle: bundle && {
@@ -1035,10 +1070,19 @@ const make = Effect.gen(function* () {
     if (
       from &&
       (input.project?.environmentId !== from ||
-        (input.project.source !== "github" && !scratch) ||
         (input.conversation && input.conversation.source.environmentId !== from))
     ) {
       return yield* failed("invalid-workspace");
+    }
+    if (input.project?.source === "files" && !from) return yield* failed("invalid-workspace");
+    if (
+      input.launch.creationSource === "mcp" &&
+      !scratch &&
+      !input.project &&
+      !input.localWork &&
+      (yield* localWork.needsFiles(projectId))
+    ) {
+      input = { ...input, localWork: { includeUncommitted: false } };
     }
     // Can take a minute, so other threads' sends do not wait for it.
     const packed =
@@ -1060,7 +1104,7 @@ const make = Effect.gen(function* () {
     // A user who takes the message back gets only the launch, which has to name the branch.
     const baseRef =
       workspaceStrategy.type === "worktree"
-        ? (workspaceStrategy.baseRef ?? input.localBase ?? packed?.branch)
+        ? (workspaceStrategy.baseRef ?? (input.localWork && input.localBase) ?? packed?.branch)
         : null;
     const launch = {
       ...input.launch,
@@ -1101,6 +1145,7 @@ const make = Effect.gen(function* () {
       }),
       ...(input.project?.environmentId && { projectEnvironmentId: input.project.environmentId }),
       ...(input.project && { projectTitle: input.project.title, source: input.project.source }),
+      ...(packed?.files && { source: "files" }),
       ...(workspaceStrategy.type === "root" && { source: "empty" }),
       threadId,
       title: launch.title,
@@ -1648,6 +1693,7 @@ const make = Effect.gen(function* () {
                     projectId,
                     source: source ?? "github",
                     ...(projectEnvironmentId && { projectEnvironmentId }),
+                    ...(record.files && !record.files.plain && { baseCommit: record.files.commit }),
                     ...(checkout && {
                       repository: checkout.repositoryUrl
                         .slice("https://github.com/".length)
@@ -1790,6 +1836,22 @@ const make = Effect.gen(function* () {
       const record = yield* current(threadId);
       if (record?.state.phase !== "sent" || record.environmentId !== environmentId) return null;
       const { projectId, projectEnvironmentId, projectTitle, checkout } = record;
+      if (record.files) {
+        if (record.files.plain) return null;
+        return {
+          environmentId,
+          projectId,
+          baseCommit: record.files.commit,
+          ...(record.files.unbornFolder && { unbornFolder: record.files.unbornFolder }),
+          ...(projectTitle && {
+            project: {
+              source: "files" as const,
+              title: projectTitle,
+              ...(projectEnvironmentId && { environmentId: projectEnvironmentId }),
+            },
+          }),
+        };
+      }
       if (!projectTitle) return { environmentId, projectId };
       if (!checkout) return null;
       return {

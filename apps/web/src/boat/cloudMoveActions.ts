@@ -174,11 +174,7 @@ async function moveToCloud(input: {
       return running ? null : translatableError(msg("This thread is already on its way to Cloud."));
     }
     let failure = error instanceof Error ? error : new Error(String(error));
-    if (
-      project.isScratch &&
-      isSendError(error) &&
-      error.failure.reason === "local-work-unreadable"
-    ) {
+    if (isSendError(error) && error.failure.reason === "local-work-unreadable") {
       const { message, transferProblem } = error.failure;
       failure = transferProblem
         ? new Error(
@@ -293,10 +289,12 @@ export function remindWhenReady(
   stopWaiting?.();
   const { environmentId, projectId } = thread;
   stopWaiting = appAtomRegistry.subscribe(cloudHostsAtom, (hostsFor) => {
+    const project = readProject({ environmentId, projectId });
     const { step } = selectMoveHost(
       hostsFor({ environmentId, projectId }),
       environmentId,
-      readProject({ environmentId, projectId })?.isScratch,
+      project?.isScratch,
+      !!project && cloudProjectWithSettings(project).source === "files",
     );
     if (step !== "ready") return;
     stopWaiting?.();

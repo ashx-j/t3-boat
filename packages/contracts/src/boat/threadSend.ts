@@ -340,9 +340,9 @@ export class BoatThreadSendError extends Schema.TaggedError<BoatThreadSendError>
       case "project-not-found":
         return "This project is no longer on your machine.";
       case "project-not-on-github":
-        return "The project's `origin` remote is not on GitHub, so a cloud VM cannot clone it.";
+        return "Update T3 Code on the starter and update Cloud in Settings.";
       case "no-commit-on-github":
-        return "This branch shares no commit with GitHub. Push it, then try again.";
+        return "Include uncommitted files to send a repository without commits.";
       case "local-work-conflicts":
         return "The checkout has an unfinished merge. Resolve its conflicts and commit it, or send without the uncommitted changes.";
       case "local-work-too-large":

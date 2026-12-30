@@ -666,6 +666,11 @@ export function createSentThreadAtoms<E>(input: {
 export const needsNewVm = ({ reason }: BoatThreadSendFailure) =>
   reason === "vm-failed" || reason === "project-failed" || needsAgentSignIn({ reason });
 
+// A file checkout belongs to the discarded thread id. Other VMs can still have a usable agent.
+export const canReuseVmAfterEdit = ({ source, state }: BoatThreadSend) =>
+  source !== "files" &&
+  (state.phase !== "failed" || !needsNewVm(state.failure) || needsAgentSignIn(state.failure));
+
 /** Whether the user can only solve it where Boat has the agents' sign-ins. */
 export const needsAgentSignIn = ({ reason }: Pick<BoatThreadSendFailure, "reason">) =>
   reason === "agent-unavailable";
@@ -741,7 +746,7 @@ export function threadSendFailureText(
     case "project-not-found":
       return resolve(msg("This project is no longer on the machine that starts it."));
     case "project-not-on-github":
-      return resolve(msg("This project has no GitHub repository."));
+      return resolve(msg("Cloud needs an update."));
     case "template-missing":
       return resolve(msg("Cloud is not set up."));
     case "template-outdated":
@@ -790,9 +795,9 @@ export function threadSendFailureText(
           return resolve(msg("Shorten the Windows project path to 240 characters or fewer."));
         case "too-large": {
           if (failure.bytes === undefined || failure.maxBytes === undefined)
-            return resolve(msg("Send fewer files or push the branch."));
+            return resolve(msg("The files are too large for the cloud machine."));
           return resolve(
-            msg`The files need ${{ bytes: failure.bytes.toLocaleString() }} bytes. The limit is ${{ limit: failure.maxBytes.toLocaleString() }} bytes. Send fewer files or push the branch.`,
+            msg`The files need ${{ bytes: failure.bytes.toLocaleString() }} bytes. The limit is ${{ limit: failure.maxBytes.toLocaleString() }} bytes.`,
           );
         }
         case "conflicts":

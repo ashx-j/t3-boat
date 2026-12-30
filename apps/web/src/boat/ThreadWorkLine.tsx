@@ -127,6 +127,7 @@ const threadWork = createThreadWorkAtoms({
 });
 
 export const useLiveWork = (ref: ScopedThreadRef) => useAtomValue(threadWork.liveAtom(ref));
+export const useWorkSource = (ref: ScopedThreadRef) => useAtomValue(threadWork.sourceAtom(ref));
 
 function readBranches(): ReadonlyArray<ThreadBranch> {
   try {
@@ -176,7 +177,7 @@ function ThreadWorkLine({ shown }: { readonly shown: ShownThreadWork }) {
     action === "wake" && !isConnected && sleep?.power !== "failed" && !(sleep && isWaking(sleep));
   const hasDetails = work !== null && namedLeftOut(work).some(({ paths }) => paths.length > 0);
   const amount = work && threadWorkAmount(work, m);
-  const noProject = shown.source === "empty";
+  const noProject = shown.source === "empty" || shown.source === "files";
   let label;
   if (noProject && amount === null) {
     label = gt`T3 Code cannot tell what is only on the cloud machine.`;
@@ -245,9 +246,11 @@ export const useBranch = (copy: ScopedThreadRef | null) =>
 
 /** Null when the VM cannot hand over the work. */
 function useSource(shown: ShownThreadWork) {
-  const source = useAtomValue(threadWork.sourceAtom(shown));
+  const source = useWorkSource(shown);
   const power = useAtomValue(powerAtom(shown.environmentId));
-  return canFetchWork(shown, power) ? source : null;
+  return canFetchWork(shown, power) && (source?.source !== "files" || source.baseCommit)
+    ? source
+    : null;
 }
 
 /** Makes a branch of the thread's work, or shows the one that has it. */
@@ -348,7 +351,7 @@ export function BranchButton(props: {
           )}
           {isComplete ? null : (
             <div className="flex flex-col gap-1">
-              <MiddleTruncate value={shown.repository} />
+              {shown.repository && <MiddleTruncate value={shown.repository} />}
               <p className="text-muted-foreground text-xs">
                 <T>T3 Code did not check this work. Look through it before you run it.</T>
               </p>

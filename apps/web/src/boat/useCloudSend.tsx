@@ -176,7 +176,7 @@ export function useSendProgress(entry: CloudThreadSend | null) {
           icon: <Spinner size="xs" aria-hidden="true" />,
           title: <span aria-live="polite">{progress}</span>,
           description:
-            send.localWork && !isEnding ? sentLocalWorkText(send.localWork, m) : undefined,
+            send.localWork && !isEnding ? sentLocalWorkText(send.localWork, isMove, m) : undefined,
           actions: isEnding ? null : takeBackButton,
         }
       : {

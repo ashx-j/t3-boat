@@ -304,7 +304,7 @@ const makeWith = Effect.fnUntraced(function* (
       [git.readCommits(checkout, head, REMOTES), git.readStatus(checkout, config)],
       { concurrency: 2 },
     );
-    if (count > 0 && parents.length === 0) return unreadableWork("no-common-commit");
+    if (count > 0 && parents.length === 0 && !start) return unreadableWork("no-common-commit");
 
     const chosen = yield* choose(checkout, status);
     const store = yield* makeStore(checkout, scratch);
@@ -352,7 +352,9 @@ const makeWith = Effect.fnUntraced(function* (
       uncommitted !== null && (yield* treeOf(uncommitted)) !== (yield* treeOf(before));
 
     const detached = (yield* git.readWorktrees(checkout)).flatMap((worktree) =>
-      worktree.branch === null && !/^0*$/.test(worktree.head ?? "") ? [worktree.head!] : [],
+      worktree.branch === null && worktree.head !== sentChanges && !/^0*$/.test(worktree.head ?? "")
+        ? [worktree.head!]
+        : [],
     );
     const branches = Number(
       yield* find(checkout, [
@@ -368,7 +370,14 @@ const makeWith = Effect.fnUntraced(function* (
     );
     const stashes = (yield* find(checkout, ["stash", "list", "--format=%H"]))?.split("\n") ?? [];
     const last = hasChanges ? uncommitted : head;
-    const lfs = commits > 0 ? yield* git.readLfsPaths(store, parents, head) : [];
+    const lfs =
+      commits > 0
+        ? yield* git.readLfsPaths(
+            store,
+            parents.length === 0 && isAfterStart ? [start] : parents,
+            head,
+          )
+        : [];
     const leftOut = (
       [
         ["too-large", chosen?.["too-large"]],
@@ -491,9 +500,14 @@ const makeWith = Effect.fnUntraced(function* (
     };
     if (input.result) {
       const packed = yield* packResult(store, checkout, last);
-      const [onGitHub = head] =
-        (yield* find(checkout, ["merge-base", "--independent", ...parents]))?.split("\n") ?? [];
-      const bytes = packed + (yield* weigh(store, onGitHub, last));
+      const base =
+        parents.length === 0
+          ? start
+          : (yield* find(checkout, ["merge-base", "--independent", ...parents]))?.split("\n")[0];
+      const unborn =
+        (yield* find(checkout, ["config", "--local", "--bool", "t3boat.unborn"])) === "true";
+      const bytes =
+        packed + (yield* weigh(store, unborn ? CheckoutWork.EMPTY_TREE : (base ?? head), last));
       yield* fs.rename(store, input.result);
       return { work: { ...found, state: "saved" as const }, file: null, bytes };
     }

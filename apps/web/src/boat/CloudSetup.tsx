@@ -9,10 +9,11 @@ import {
   boatTemplateFailureText,
   boatTemplatePhaseText,
 } from "@t3tools/client-runtime/state/boat";
+import { AuthFilesystemReadScope } from "@t3tools/contracts/auth";
 import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { Link } from "@tanstack/react-router";
-import { useGT, useMessages } from "gt-react";
+import { msg, part, plural, useGT, useMessages } from "gt-react";
 import { CloudIcon } from "lucide-react";
 import type { ReactNode } from "react";
 
@@ -23,10 +24,11 @@ import type { ComposerBannerStackItem } from "../components/chat/ComposerBannerS
 import { Button } from "../components/ui/button";
 import { Spinner } from "../components/ui/spinner";
 import { type DraftId, useComposerDraftStore } from "../composerDraftStore";
-import { useScratchProject } from "../hooks/useScratchProject";
-import { moveDraftToProject } from "../lib/moveDraftToProject";
+import { formatBytes } from "../lib/formatBytes";
+import { localWorkQuery } from "./localWork";
 import { boatEnvironment } from "../state/boat";
 import { useEnvironment, useEnvironmentLabel } from "../state/environments";
+import { useEnvironmentScopeDenied } from "../state/session";
 import { useEnvironmentQuery } from "../state/query";
 import { resolveServerSelfUpdateCapability, supportsDesktopAppUpdate } from "../versionSkew";
 import { cloudHostsAtom, pickCloudModel } from "./pickCloud";
@@ -40,17 +42,6 @@ function SetupButton({ environmentId, label }: { environmentId: EnvironmentId; l
       {button(label, "outline", () => void setUp())}
     </>
   );
-}
-
-function MoveToScratch({ draftId, cloud }: { draftId: DraftId; cloud: CloudDraft }) {
-  const gt = useGT();
-  const { openScratchProject } = useScratchProject();
-  const move = async () => {
-    const project = await openScratchProject(cloud.source.environmentId);
-    if (project && useComposerDraftStore.getState().getDraftSession(draftId)?.cloud === cloud)
-      moveDraftToProject(draftId, { ...project, isScratch: true });
-  };
-  return <Button size="xs" variant="outline" onClick={() => void move()}>{gt`No project`}</Button>;
 }
 
 const notice = (title: string, actions?: ReactNode, children?: ReactNode, busy = false) => ({
@@ -185,24 +176,28 @@ export function useCloudSetup(
         : hosts.find((h) => !h.supportsProjects)) ?? null
     );
   });
+  const files = cloud?.project?.source === "files";
   const remote =
-    cloud?.project?.source === "github" && host?.environmentId !== cloud.source.environmentId;
-  const setup = useHostSetup(
-    host,
-    remote && host?.supportsTransfers === false ? "update-server" : cloudSetupStep(host),
+    (cloud?.project?.source === "github" || files) &&
+    host?.environmentId !== cloud.source.environmentId;
+  const setup = useHostSetup(host, cloudSetupStep(host, cloud ?? undefined));
+  const isDenied = useEnvironmentScopeDenied(
+    cloud?.source.environmentId ?? null,
+    AuthFilesystemReadScope,
   );
   const source = useEnvironmentLabel(cloud?.source.environmentId ?? null);
   const baseRef = useComposerDraftStore((store) =>
     draftId ? (store.getDraftSession(draftId)?.branch ?? null) : null,
   );
-  const onlyCommits = useProjectWork(cloud, baseRef).work?.onlyCommits;
+  const m = useMessages();
+  const { work, status } = useProjectWork(cloud, baseRef);
+  const local = useEnvironmentQuery(
+    files && !remote && !isDenied && host?.supportsFileProjects
+      ? localWorkQuery(cloud, baseRef)
+      : null,
+  );
+  const onlyCommits = work?.onlyCommits;
   if (!draftId || !cloud) return null;
-  if (cloud.project?.source === "files") {
-    return notice(
-      gt`Sending this project’s files to Cloud needs a later version.`,
-      <MoveToScratch draftId={draftId} cloud={cloud} />,
-    );
-  }
   if (setup || !host) return setup;
   if (!host.agents.some((agent) => agent.instanceId === instanceId)) {
     return notice(
@@ -213,6 +208,23 @@ export function useCloudSetup(
         onClick={() => pickCloudModel(draftId, cloud)}
       >{gt`Switch model`}</Button>,
     );
+  }
+  if (files) {
+    const folder = local.data?.folder;
+    const count = folder?.files;
+    const machine = source ?? cloud.project.title;
+    const summary =
+      folder && count !== undefined
+        ? `${m(msg`${plural({ count }, { one: part`${{ count }} file`, other: part`${{ count }} files` })}`)} · ${formatBytes(folder.bytes)}`
+        : null;
+    const known = remote ? work : local.data;
+    const plain = remote ? status.data?.isRepo === false : folder && !known?.unborn;
+    const title = plain
+      ? gt`Cloud sends project files from ${{ machine }}. Ignored files, node_modules, known credential files and .env files stay there.`
+      : !known || known.unborn
+        ? gt`Cloud sends local work from ${{ machine }}. Ignored files and changes to .env files stay there.`
+        : gt`Cloud sends the branch and its commits from ${{ machine }}. Ignored files and uncommitted changes to .env files stay there.`;
+    return { ...notice(summary ? `${summary} · ${title}` : title), reason: null };
   }
   if (!remote || !cloud.project) return null;
   return {

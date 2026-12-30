@@ -12,6 +12,8 @@ export const BoatThreadSource = Schema.Struct({
   /** Omitted for a project on the starter. */
   projectEnvironmentId: Schema.optionalKey(EnvironmentId),
   source: Schema.Literals(["github", "empty", "files"]),
+  /** For a Git project sent as files. Absent for a plain folder. */
+  baseCommit: Schema.optionalKey(Schema.String),
   /** `<owner>/<repository>` on GitHub. */
   repository: Schema.optionalKey(Schema.String),
 });
@@ -61,6 +63,9 @@ export type BoatServedThreadWork = typeof BoatServedThreadWork.Type;
 
 /** What one try of the script on the project's machine needs. */
 export const BoatThreadWorkTicket = Schema.Struct({
+  /** For Git projects sent as files, the starter pins the branch to the sent history. */
+  baseCommit: Schema.optionalKey(Schema.String.check(Schema.isPattern(/^[a-f0-9]{40}$/))),
+  unbornFolder: Schema.optionalKey(Schema.String),
   ...WorkTry,
   url: Schema.String,
   name: Schema.String,

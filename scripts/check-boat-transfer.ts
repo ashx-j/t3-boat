@@ -364,6 +364,18 @@ export const checkTransfer = Effect.fn("checkBoat.transfer")(function* ({
       (yield* git(vm, "rev-list", "--count", "refs/t3b/head")) === "1",
     "Wrong snapshot of a repository without a commit",
   );
+  yield* git(vm, "update-ref", "refs/t3b/result", "refs/t3b/head");
+  const baseCommit = yield* git(vm, "rev-parse", "refs/t3b/head");
+  const wrong = yield* perform(repo, { ...taken, baseCommit });
+  yield* check(
+    wrong.status === "refused" && wrong.reason === "other-repository",
+    "Accepted a branch in an unrelated repository",
+  );
+  const first = yield* perform(unborn, { ...taken, baseCommit, unbornFolder: unborn });
+  yield* check(
+    first.status === "branch" && (yield* git(unborn, "rev-parse", branch)) === baseCommit,
+    "The first commit did not return to its original repository",
+  );
   yield* git(root, "init", "-q", folder);
   yield* write(folder, { ...plainFiles, ...plainRepoFiles });
   const count = yield* perform(root, { mode: "count", folder });

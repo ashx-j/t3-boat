@@ -6,8 +6,7 @@ import {
 } from "@t3tools/client-runtime/boat/cloud-draft";
 import {
   type CloudThreadSend,
-  needsAgentSignIn,
-  needsNewVm,
+  canReuseVmAfterEdit,
 } from "@t3tools/client-runtime/boat/thread-sends";
 import { isThreadMachine } from "@t3tools/client-runtime/boat/thread-machines";
 import { cancelledMoveDraft } from "@t3tools/client-runtime/boat/thread-move";
@@ -48,6 +47,7 @@ import type { AppRouter } from "../router";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { assetEnvironment } from "../state/assets";
 import { boatEnvironment } from "../state/boat";
+import { cloudProjectWithSettings } from "./pickCloud";
 import { readProject } from "../state/entities";
 import { environmentPresentations } from "../state/presentation";
 import { buildThreadRouteParams, isThreadRoutePathname } from "../threadRoutes";
@@ -125,7 +125,7 @@ function setTakeBacks(entries: ReadonlyArray<TakeBack>) {
 
 /** Asks for the message back into a draft. Goes on in the background and after a reload. */
 export function takeBack({ hostId, send }: CloudThreadSend) {
-  const { environmentId, projectId, state, threadId } = send;
+  const { environmentId, projectId, threadId } = send;
   if (appAtomRegistry.get(isTakingBackAtom(environmentId))) return;
   setTakeBacks([
     ...appAtomRegistry.get(takeBacksAtom),
@@ -136,9 +136,7 @@ export function takeBack({ hostId, send }: CloudThreadSend) {
       projectId,
       draftId: newDraftId(),
       newThreadId: newThreadId(),
-      // After an agent that cannot run, the user likely picks another one, which the VM can have.
-      keepsVm:
-        state.phase !== "failed" || !needsNewVm(state.failure) || needsAgentSignIn(state.failure),
+      keepsVm: canReuseVmAfterEdit(send),
       openFrom: window.location.href,
     },
   ]);
@@ -201,8 +199,10 @@ async function putInDraft(
   const isResumed = store.getDraftSession(draftId) !== null;
   if (!isResumed) {
     const source = { environmentId: project?.environmentId ?? hostId, projectId };
+    const original = readProject(source);
     const description =
       project ??
+      (original && cloudProjectWithSettings(original)) ??
       (launch.workspaceStrategy.type === "root"
         ? {
             source: "empty" as const,

@@ -75,8 +75,12 @@ export const BoatThreadProject = Schema.Union([
     subdirectory: Schema.optionalKey(Schema.NullOr(BoatCheckoutSubdirectory)),
   }),
   Schema.Struct({ ...ProjectDetails, source: Schema.Literal("empty") }),
-  /** Reserved for a transfer. A starter that cannot take files refuses it. */
-  Schema.Struct({ ...ProjectDetails, source: Schema.Literal("files") }),
+  Schema.Struct({
+    ...ProjectDetails,
+    source: Schema.Literal("files"),
+    originalFolder: Schema.optionalKey(Schema.String),
+    subdirectory: Schema.optionalKey(Schema.NullOr(BoatCheckoutSubdirectory)),
+  }),
 ]);
 export type BoatThreadProject = typeof BoatThreadProject.Type;
 

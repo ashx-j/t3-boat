@@ -187,11 +187,14 @@ export function selectMoveHost<
     readonly supportsTransfers: boolean;
     readonly supportsFolderMoves: boolean;
   },
->(hosts: ReadonlyArray<Host>, sourceId: EnvironmentId, scratch = false) {
+>(hosts: ReadonlyArray<Host>, sourceId: EnvironmentId, scratch = false, files = false) {
   const able = hosts.map((host) => ({
     ...host,
     supportsProjects:
-      host.supportsProjects && host.supportsMoves && (!scratch || host.supportsFolderMoves),
+      host.supportsProjects &&
+      host.supportsMoves &&
+      (!scratch || host.supportsFolderMoves) &&
+      (!files || host.supportsFileProjects === true),
   }));
   const host = selectCloudHost(able, sourceId) ?? able[0] ?? null;
   const lacksTransfers = host?.environmentId !== sourceId && host?.supportsTransfers === false;

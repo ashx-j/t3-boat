@@ -31,7 +31,7 @@ import * as HttpClientRequest from "effect/http/HttpClientRequest";
 
 import { attachmentRelativePath } from "../attachmentStore.ts";
 import * as OrchestratorMcp from "../mcp/OrchestratorMcpService.ts";
-import { quote, type BoatVmSession } from "./BoatThreadVms.ts";
+import { quote, type BoatVmSession, type TransferVm } from "./BoatThreadVms.ts";
 import {
   BASE_MISSING,
   COMMIT_MISSING,
@@ -230,6 +230,8 @@ const upload = Effect.fn("ThreadDelivery.upload")(
 
 /** The local work of a message, as `takeLocalWork` needs it. */
 interface DeliveryLocalWork {
+  readonly prepared?: boolean;
+  readonly unborn?: boolean;
   readonly branch: string | null;
   readonly start: LocalWorkStart | null;
   readonly bundle: DeliveryFile | null;
@@ -240,13 +242,15 @@ interface DeliveryLocalWork {
 /** 507 is a full disk. Any other 5xx can come from Boat's proxy while the VM is away. */
 const refusesUpload = (status: number) => (status >= 400 && status < 500) || status === 507;
 
-const takeOnVm = Effect.fn("ThreadDelivery.takeOnVm")(function* (
-  session: BoatVmSession,
+export const takeOnVm = Effect.fn("ThreadDelivery.takeOnVm")(function* (
+  session: Pick<TransferVm, "run">,
   input: Parameters<typeof takeLocalWork>[0],
 ) {
-  const { exitCode, stdout, stderr, timedOut } = yield* session
-    .run(takeLocalWork(input))
+  const result = yield* session
+    .run(takeLocalWork(input), 180)
     .pipe(Effect.mapError(({ failure }) => new ThreadDeliveryError({ failure })));
+  if (!result) return yield* noAnswer(null);
+  const { exitCode, stdout, stderr, timedOut } = result;
   if (timedOut) return yield* new ThreadDeliveryError({ failure: { reason: "timed-out" } });
   if (exitCode === 0) return;
   yield* Effect.logWarning("A cloud VM did not take the local work", { exitCode });
@@ -267,7 +271,7 @@ const takeOnVm = Effect.fn("ThreadDelivery.takeOnVm")(function* (
   if (exitCode === BASE_MISSING) return yield* notOnGitHub(input.base);
   return yield* refused(
     exitCode === COMMIT_MISSING
-      ? "GitHub did not give the cloud VM a commit that this branch builds on. Push the branch, then try again."
+      ? "GitHub could not supply a required commit. Refresh the checkout and try again."
       : `The cloud VM could not take the local work. ${stderr.trim().split("\n").at(-1)}`,
   );
 });
@@ -388,7 +392,11 @@ export const deliver = Effect.fn("ThreadDelivery.deliver")(
         }),
       );
     const attachments = yield* Effect.forEach(input.files, send);
-    if (baseRef !== null && (localWork.start !== null || localWork.formerBranches !== null)) {
+    if (
+      !localWork.prepared &&
+      baseRef !== null &&
+      (localWork.start !== null || localWork.formerBranches !== null)
+    ) {
       const bundle = localWork.bundle && (yield* send(localWork.bundle));
       yield* takeOnVm(session, {
         ...localWork,

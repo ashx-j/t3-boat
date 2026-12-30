@@ -23,7 +23,7 @@ export function useProjectWork(cloud: CloudDraft | null, baseRef: string | null)
   const remoteName = githubRemote(project?.repositoryIdentity);
   const branch = projectBase(baseRef, remoteName);
   const canRead =
-    cloud?.project?.source === "github" &&
+    (cloud?.project?.source === "github" || cloud?.project?.source === "files") &&
     cloud.starterId !== environmentId &&
     environmentId !== null &&
     isConnected &&
@@ -43,6 +43,13 @@ export function useProjectWork(cloud: CloudDraft | null, baseRef: string | null)
     cwd: canRead ? cwd : null,
     branch,
     remoteName,
-    work: projectLocalWork(status.data, baseRef, cwd ?? "", refs.data, remoteName),
+    work: projectLocalWork(
+      status.data,
+      baseRef,
+      cwd ?? "",
+      refs.data,
+      remoteName,
+      cloud?.project?.source === "files",
+    ),
   };
 }

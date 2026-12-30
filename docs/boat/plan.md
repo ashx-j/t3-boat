@@ -419,13 +419,13 @@ a started thread" and "Results". It comes in 3 parts, and each one is useful wit
 
 ### Part 3: code that is not on GitHub
 
-- [ ] **6.19 Git without GitHub.** For the source `files`, the VM accepts the transfer before
+- [x] **6.19 Git without GitHub.** For the source `files`, the VM accepts the transfer before
       `BoatThreadSends` waits for the finished project. The VM makes the project from the commit that
       arrived. This works for new threads and moves from both kinds of server, and for
       `t3_cloud_thread_start` with any repository on its machine. A repository without a commit and a
       branch with no history in common with GitHub's go as files too.
 
-- [ ] **6.20 Plain folders.** New threads and moves. The composer says what goes and what stays before the send.
+- [x] **6.20 Plain folders.** New threads and moves. The composer says what goes and what stays before the send.
       Cloud is now there for every project.
 
 - [ ] **6.21 A repository that Boat may not read.** The failure offers the link to Boat and to send the code from
@@ -436,7 +436,9 @@ a started thread" and "Results". It comes in 3 parts, and each one is useful wit
       and the question before a delete say that only the VM has the work, and until when.
 
 - [ ] **6.23 The merge into the original folder.** The only base for the merge is the commit the starter
-      recorded at the send. Without it the script refuses the merge. Verify the counts before confirmation,
+      recorded at the send. Check it against the sender's own snapshot. For an official server the
+      starter knows the commit only from the VM. Refuse the merge without a verified base.
+      Verify the counts before confirmation,
       the checks before the first write, the rollback and the old versions, also on Windows.
 
 - [ ] **6.24 Check on real VMs.** A large plain folder there and back, and a stop that only leaves the
