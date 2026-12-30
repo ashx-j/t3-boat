@@ -186,6 +186,7 @@ export function ComposerControlsBar(props: {
   const composerModelPicker = (
     <ComposerModelPicker
       environmentId={environmentId}
+      workspaceEnvironmentId={routeThreadRef.environmentId}
       workspaceCwd={props.workspaceCwd}
       compact={false}
       isComposerOwned
