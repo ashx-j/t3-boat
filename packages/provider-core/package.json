@@ -12,6 +12,7 @@
     "./server/auth": "./src/server/auth.ts",
     "./server/collectStreamText": "./src/server/collectStreamText.ts",
     "./server/driver": "./src/server/driver.ts",
+    "./server/elicitationNumber": "./src/server/elicitationNumber.ts",
     "./server/errors": "./src/server/errors.ts",
     "./server/failure": "./src/server/failure.ts",
     "./server/handoffBudget": "./src/server/handoffBudget.ts",

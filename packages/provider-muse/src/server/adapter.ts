@@ -1271,7 +1271,7 @@ export const makeMuseAdapter = Effect.fn("makeMuseAdapter")(function* (
                     description: option.description || option.label,
                   })),
                   multiSelect: question.selection.mode === "multiple",
-                  choiceOrTextLimits: {
+                  answerLimits: {
                     minSelections: Math.max(0, question.selection.minSelections ?? 0),
                     ...(question.selection.maxSelections === undefined
                       ? {}

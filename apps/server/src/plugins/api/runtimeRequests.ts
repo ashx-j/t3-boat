@@ -12,6 +12,7 @@ import type {
   PluginRuntimeRequest,
   PluginRuntimeRequestAnswer,
 } from "@t3tools/plugin-sdk/server";
+import { parseElicitationNumber } from "@t3tools/provider-core/server/elicitationNumber";
 import * as Clock from "effect/Clock";
 import type * as Context from "effect/Context";
 import type * as SecureRandom from "effect/crypto/SecureRandom";
@@ -125,9 +126,15 @@ const questionResponse = (
       if (previous !== undefined && previous !== value && labels.includes(label)) return undefined;
       options.set(label, value);
     }
-    const limits = question.choiceOrTextLimits;
+    const limits = question.answerLimits;
     if (typeof answer === "string" && !options.has(answer)) {
-      if (limits && answer.length > limits.maxTextLength) return undefined;
+      if (limits?.maxTextLength !== undefined && answer.length > limits.maxTextLength)
+        return undefined;
+      if (
+        limits?.numeric &&
+        parseElicitationNumber(answer, limits.numeric === "integer") === undefined
+      )
+        return undefined;
       if (question.allowCustomAnswer === false || answer.trim().length === 0) return undefined;
       if (question.multiSelect && question.required && question.minSelections) return undefined;
       entries.push([question.id, answer]);
@@ -153,7 +160,8 @@ const questionResponse = (
     }
     if (
       limits &&
-      (selected.size < limits.minSelections || selected.size > (limits.maxSelections ?? Infinity))
+      (selected.size < (limits.minSelections ?? 0) ||
+        selected.size > (limits.maxSelections ?? Infinity))
     ) {
       return undefined;
     }

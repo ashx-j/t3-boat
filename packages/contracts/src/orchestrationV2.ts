@@ -1885,11 +1885,12 @@ export const OrchestrationV2UserInputQuestion = Schema.Struct({
   /** The fewest options a non-empty multi-select answer may check. */
   minSelections: Schema.optional(PositiveInt),
   // Some providers accept either a bounded set of choices or a standalone text answer.
-  choiceOrTextLimits: Schema.optional(
+  answerLimits: Schema.optional(
     Schema.Struct({
-      minSelections: NonNegativeInt,
+      minSelections: Schema.optional(NonNegativeInt),
       maxSelections: Schema.optional(NonNegativeInt),
-      maxTextLength: NonNegativeInt,
+      maxTextLength: Schema.optional(NonNegativeInt),
+      numeric: Schema.optional(Schema.Literals(["integer", "number"])),
     }),
   ),
   allowCustomAnswer: Schema.optional(Schema.Boolean),

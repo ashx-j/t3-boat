@@ -871,7 +871,7 @@ describe("MuseAdapter", () => {
       assert.strictEqual(turnItem.type, "user_input_request");
       if (turnItem.type !== "user_input_request") return;
       assert.deepInclude(turnItem.questions[1], {
-        choiceOrTextLimits: { minSelections: 2, maxSelections: 2, maxTextLength: 500 },
+        answerLimits: { minSelections: 2, maxSelections: 2, maxTextLength: 500 },
       });
       yield* assertFails(
         turn.respond({
