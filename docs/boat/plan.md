@@ -441,7 +441,7 @@ a started thread" and "Results". It comes in 3 parts, and each one is useful wit
   files first, move the earlier versions into a folder next to the original and undo any failed move.
   Never swap the folders. The download lacks files such as `.env` and folders such as `node_modules`.
 
-- [ ] **6.24 Check on real VMs.** A large plain folder there and back, and a stop that only leaves the
+- [x] **6.24 Check on real VMs.** A large plain folder there and back, and a stop that only leaves the
       conversation at home.
 
 ## Later milestones
