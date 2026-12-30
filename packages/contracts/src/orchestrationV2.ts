@@ -1884,6 +1884,18 @@ export const OrchestrationV2UserInputQuestion = Schema.Struct({
   multiSelect: Schema.optional(Schema.Boolean),
   /** The fewest options a non-empty multi-select answer may check. */
   minSelections: Schema.optional(PositiveInt),
+  // Some providers accept either a bounded set of choices or a standalone text answer.
+  answerLimits: Schema.optional(
+    Schema.Struct({
+      minSelections: Schema.optional(NonNegativeInt),
+      maxSelections: Schema.optional(NonNegativeInt),
+      maxTextLength: Schema.optional(NonNegativeInt),
+      numeric: Schema.optional(Schema.Literals(["integer", "number"])),
+      // One card can combine two independently required fields.
+      requiresSelection: Schema.optional(Schema.Boolean),
+      requiresText: Schema.optional(Schema.Boolean),
+    }),
+  ),
   allowCustomAnswer: Schema.optional(Schema.Boolean),
   initialAnswer: Schema.optional(Schema.String),
   required: Schema.optional(Schema.Boolean),

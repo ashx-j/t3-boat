@@ -337,10 +337,31 @@ export const extractAntigravityElicitationForm: NonNullable<
     : [];
   const labelToConstByQuestion = new Map<string, ReadonlyMap<string, string>>();
   const answerByLabel = isAskQuestion && builtOptions.every((built) => built !== undefined);
+  const rawRequired = (request.requestedSchema as { readonly required?: unknown }).required;
+  const required = new Set(
+    Array.isArray(rawRequired)
+      ? rawRequired.filter((id): id is string => typeof id === "string")
+      : [],
+  );
   const questions = ordered.map((parsed, index) => {
-    let question = multiSelectValues.has(parsed.id)
-      ? { ...parsed, allowCustomAnswer: true }
-      : parsed;
+    let question = parsed;
+    if (multiSelectValues.has(parsed.id)) {
+      const requiresSelection = required.has(parsed.id);
+      const requiresText = required.has(`${parsed.id}_other`);
+      question = {
+        ...parsed,
+        allowCustomAnswer: true,
+        ...(requiresSelection || requiresText
+          ? {
+              answerLimits: {
+                ...parsed.answerLimits,
+                ...(requiresSelection ? { requiresSelection } : {}),
+                ...(requiresText ? { requiresText } : {}),
+              },
+            }
+          : {}),
+      };
+    }
     const field = properties[question.id];
     const built = answerByLabel ? builtOptions[index] : undefined;
     if (built !== undefined) {
@@ -353,12 +374,6 @@ export const extractAntigravityElicitationForm: NonNullable<
     return { ...question, header: `Question ${index + 1}`, question: field.title.trim() };
   });
   if (answerByLabel) {
-    const rawRequired = (request.requestedSchema as { readonly required?: unknown }).required;
-    const required = new Set(
-      Array.isArray(rawRequired)
-        ? rawRequired.filter((id): id is string => typeof id === "string")
-        : [],
-    );
     return {
       questions,
       respond: (answers) => {
