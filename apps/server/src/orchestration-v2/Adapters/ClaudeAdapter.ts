@@ -6115,6 +6115,9 @@ function trackClaudeReplyProgress(
         isClaudeTaskNotificationOriginResult(message))
     ) {
       progress.notice = isClaudeEmptyTaskNotificationSuccess(message) ? "emptyResult" : undefined;
+    } else if (progress.notice === "waiting") {
+      // A notice received during this turn belongs to the next result, even if its wake omits init.
+      progress.notice = "awaitingResult";
     }
     progress.inTurn = false;
   } else if (
@@ -18500,6 +18503,9 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                               nativeThreadId: context.nativeThreadId,
                             },
                           );
+                          if (querySession.replyProgress.notice === "awaitingResult") {
+                            querySession.replyProgress.notice = "emptyResult";
+                          }
                           const completedAt = yield* DateTime.now;
                           yield* finalizeActiveTurn({ context, status: "completed", completedAt });
                         }),

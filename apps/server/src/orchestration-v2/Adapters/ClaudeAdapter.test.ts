@@ -12903,6 +12903,33 @@ describe("ClaudeAdapter subagents, workflows & native goals", () => {
       }).pipe(Effect.provide(layerAdapterTest)),
   );
 
+  it.effect.each(["result", "timeout"] as const)(
+    "applies changed plugins after a subagent wake settles by %s without init",
+    (end) =>
+      Effect.gen(function* () {
+        const h = yield* makeClaudeHarness();
+        const task = { taskId: "task-no-init", toolUseId: "toolu-no-init" };
+        yield* h.startTurn("Audit in the background.");
+        yield* h.claude.emitAndWait(subagentStarted(task));
+        if (end === "timeout") yield* h.finishTurn();
+        yield* h.claude.emitAndWait(F.taskNotification({ ...task, summary: "Done." }));
+        if (end === "result") {
+          yield* h.finishTurn();
+          yield* h.claude.emitAndWait(F.result({ result: "The audit finished." }));
+        }
+        yield* h.awaitContinuation(1);
+        yield* h.startWakeTurn("Background task completed.", { providerTurnOrdinal: 2 });
+        if (end === "timeout") yield* TestClock.adjust("2 minutes");
+        yield* h.awaitTerminal(2);
+        yield* h.startTurn("Continue.", {
+          providerTurnOrdinal: 3,
+          plugins: { instructions: ["Use pnpm."], skillFolders: [] },
+        });
+        assert.equal(h.claude.closeCount(), 1);
+        yield* h.finishTurn();
+      }).pipe(Effect.provide(layerAdapterTest)),
+  );
+
   it.effect("keeps a nested subagent's launch in order while the root turn is idle", () =>
     Effect.gen(function* () {
       const OUTER_TASK = "task-idle-outer";
