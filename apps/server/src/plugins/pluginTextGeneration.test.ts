@@ -1,4 +1,4 @@
-import { assert, it } from "@effect/vitest";
+import { assert, expect, it } from "@effect/vitest";
 import { TextGenerationError } from "@t3tools/contracts/git";
 import { PluginId } from "@t3tools/contracts/plugins";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
@@ -8,8 +8,9 @@ import * as Fiber from "effect/Fiber";
 import * as PubSub from "effect/PubSub";
 import * as TestClock from "effect/testing/TestClock";
 
+import * as ServerSettings from "../serverSettings.ts";
 import { makeFacadeContext } from "./api/facade.ts";
-import { makeTextGenerationApi } from "./api/textGeneration.ts";
+import { makeGenerateText, makeTextGenerationApi } from "./api/textGeneration.ts";
 import { makePluginActivation, markStarted, type PluginPublication } from "./PluginApi.ts";
 import * as PluginHooks from "./PluginHooks.ts";
 import { withPluginTextGeneration } from "./pluginTextGeneration.ts";
@@ -37,8 +38,59 @@ const setup = Effect.fn(function* (pluginId = "writer") {
     onFailure: (error) => failures.push(error),
   });
   const api = makeTextGenerationApi(facade, { hooks });
-  return { activation, api, failures, generation: withPluginTextGeneration(hooks, own) };
+  return { activation, facade, api, failures, generation: withPluginTextGeneration(hooks, own) };
 });
+
+it.effect("uses the plugin root and current text model and preserves unsupported errors", () =>
+  Effect.gen(function* () {
+    const { facade } = yield* setup();
+    const serverSettings = yield* ServerSettings.ServerSettingsService;
+    const request = { prompt: "Summarize the week." };
+    const textGeneration: ProviderTextGeneration = {
+      ...own,
+      generateText: (input) => {
+        expect(input).toMatchObject({ cwd: "/plugin", modelSelection, ...request });
+        return Effect.succeed({ text: "Two commits." });
+      },
+    };
+    const generate = makeGenerateText(facade, { textGeneration, serverSettings }, "/plugin");
+    yield* serverSettings.updateSettings({ textGenerationModelSelection: modelSelection });
+    assert.strictEqual(yield* Effect.promise(() => generate(request)), "Two commits.");
+    const unsupported = makeGenerateText(
+      facade,
+      { textGeneration: own, serverSettings },
+      "/plugin",
+    );
+    yield* Effect.promise(() =>
+      expect(unsupported(request)).rejects.toMatchObject({
+        code: "TextGenerationUnsupportedError",
+      }),
+    );
+  }).pipe(Effect.provide(ServerSettings.layerTest())),
+);
+
+it.effect.each(["stop", "cancel"] as const)(
+  "interrupts a pending plugin prompt on %s",
+  (reason) => {
+    const caller = new AbortController();
+    return Effect.gen(function* () {
+      const { facade, activation } = yield* setup();
+      const serverSettings = yield* ServerSettings.ServerSettingsService;
+      const started = Promise.withResolvers<AbortSignal>();
+      const textGeneration = {
+        ...own,
+        generateText: () => Effect.callback<never>((_, signal) => started.resolve(signal)),
+      };
+      const generate = makeGenerateText(facade, { textGeneration, serverSettings }, "/plugin");
+      const pending = generate({ prompt: "Summarize", signal: caller.signal });
+      const signal = yield* Effect.promise(() => started.promise);
+      if (reason === "stop") activation.controller.abort();
+      else caller.abort();
+      yield* Effect.promise(() => expect(pending).rejects.toThrow());
+      assert.isTrue(signal.aborted);
+    }).pipe(Effect.provide(ServerSettings.layerTest()));
+  },
+);
 
 it.effect("aborts slow generators and skips unusable answers before formatting the branch", () =>
   Effect.gen(function* () {
