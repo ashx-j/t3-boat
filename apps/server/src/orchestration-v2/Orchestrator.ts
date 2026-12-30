@@ -30,6 +30,7 @@ import {
   type OrchestrationV2ThreadHistoryPage,
   type ThreadGroup,
   type OrchestrationV2InternalCommand,
+  type OrchestrationV2LimitRecovery,
   type OrchestrationV2LimitRecoveryUpdate,
   type OrchestrationV2Notification,
   type OrchestrationV2ServerCommand,
@@ -609,7 +610,9 @@ function withQueuedContextLinks(
 
 export interface OrchestratorV2DispatchResult {
   readonly sequence: number;
-  readonly storedEvents: ReadonlyArray<OrchestrationV2StoredEvent>;
+  readonly storedEvents: ReadonlyArray<
+    OrchestrationV2StoredEvent & { readonly mcpSendDigest?: string }
+  >;
   /** The command id was already accepted; analytics skip it. */
   readonly replayed?: true;
 }
@@ -658,6 +661,11 @@ export interface OrchestratorV2Shape {
     readonly commandId: CommandId;
     readonly threadId: ThreadId;
     readonly limitRecovery: OrchestrationV2LimitRecoveryUpdate;
+  }) => Effect.Effect<void, OrchestratorV2Error>;
+  readonly disarmLimitRecoveryIfUnchanged: (input: {
+    readonly commandId: CommandId;
+    readonly threadId: ThreadId;
+    readonly expected: OrchestrationV2LimitRecovery;
   }) => Effect.Effect<void, OrchestratorV2Error>;
   /** Recheck explicit unsettle and new PR watches under the thread lock before settling or archiving. */
   readonly closeThreadIfUnchanged: (input: {
@@ -22252,6 +22260,38 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         }),
       );
     }),
+    disarmLimitRecoveryIfUnchanged: Effect.fn("OrchestratorV2.disarmLimitRecoveryIfUnchanged")(
+      function ({ commandId, threadId, expected }) {
+        return threadDispatch.withLock(
+          threadId,
+          Effect.gen(function* () {
+            const { limitRecovery } = yield* projectionStore
+              .getThread(threadId)
+              .pipe(
+                Effect.mapError((cause) => new OrchestratorProjectionError({ threadId, cause })),
+              );
+            if (
+              !limitRecovery?.autoResume ||
+              limitRecovery.runId !== expected.runId ||
+              limitRecovery.resetAt !== expected.resetAt ||
+              limitRecovery.requestId !== expected.requestId
+            )
+              return;
+            yield* dispatchWithReceiptEffect({
+              type: "thread.metadata.update",
+              commandId,
+              threadId,
+              limitRecovery: {
+                runId: expected.runId,
+                resetAt: expected.resetAt,
+                autoResume: false,
+                snooze: false,
+              },
+            });
+          }),
+        );
+      },
+    ),
     closeThreadIfUnchanged: Effect.fn("OrchestratorV2.closeThreadIfUnchanged")(function (input) {
       return threadDispatch.withLock(
         input.threadId,

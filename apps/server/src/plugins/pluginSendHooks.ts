@@ -9,6 +9,7 @@ import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 
 import * as CommandReceiptStore from "../orchestration-v2/CommandReceiptStore.ts";
+import { McpSendIdentity, mcpSendDigest } from "../orchestration-v2/mcpSendIdentity.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as PluginHooks from "./PluginHooks.ts";
 
@@ -217,12 +218,12 @@ export const makePluginSendHooks = Effect.gen(function* () {
     if (threadId === undefined && command.type !== "delegated_task.request") {
       return yield* orchestrator.dispatch(command);
     }
+    const launch = command.type === "thread.create" || command.type === "delegated_task.request";
     // The last plugin can stop while a send or launch is still in progress.
     if (
       !hooks.handlesMessages() &&
       (threadId === undefined || !(yield* sends.activeKeys).includes(threadId)) &&
-      (command.type !== "thread.create" ||
-        !(yield* launches.activeKeys).includes(command.commandId))
+      (!launch || !(yield* launches.activeKeys).includes(command.commandId))
     ) {
       return yield* orchestrator.dispatch(command);
     }
@@ -239,12 +240,27 @@ export const makePluginSendHooks = Effect.gen(function* () {
                   cause,
                 }),
             ),
-            Effect.flatMap((next) => orchestrator.dispatch(next)),
+            Effect.flatMap((next) => {
+              const dispatch = orchestrator.dispatch(next);
+              if (
+                command.type !== "message.dispatch" ||
+                command.creationSource !== "mcp" ||
+                next.type !== "message.dispatch" ||
+                command.text === next.text
+              )
+                return dispatch;
+              return dispatch.pipe(
+                Effect.provideService(McpSendIdentity, {
+                  commandId: command.commandId,
+                  messageId: command.messageId,
+                  digest: mcpSendDigest(command.text),
+                }),
+              );
+            }),
           ),
     );
     // Concurrent retries can allocate different thread ids before the first launch commits.
-    const dispatch =
-      command.type === "thread.create" ? launches.withLock(command.commandId, send) : send;
+    const dispatch = launch ? launches.withLock(command.commandId, send) : send;
     // A command handler may await a send to the very thread whose lock it holds.
     return yield* threadId !== undefined && origin === undefined
       ? sends.withLock(threadId, dispatch)

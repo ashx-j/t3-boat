@@ -35,6 +35,7 @@ import * as Schema from "effect/Schema";
 import * as SchemaAST from "effect/SchemaAST";
 import * as Stream from "effect/Stream";
 
+import { McpSendIdentity } from "../orchestration-v2/mcpSendIdentity.ts";
 import { replayAndBufferProjectedLiveEvents } from "../orchestration-v2/LiveStreamBudget.ts";
 import { makeShellChangeLog, type ShellChanges } from "../orchestration-v2/ShellChangeLog.ts";
 
@@ -341,7 +342,10 @@ function metadataForV2Event(event: OrchestrationV2DomainEvent): Record<string, u
 }
 
 // Replay decodes rows one by one; a span per row would trace every replayed event.
-const rowToV2StoredEvent = Effect.fnUntraced(function* (row: ApplicationEventRow) {
+const rowToV2StoredEvent = Effect.fnUntraced(function* (
+  row: ApplicationEventRow,
+  commandReplay = false,
+) {
   const payload = yield* parseJson(row.payload_json);
   const metadata = yield* parseJson(row.metadata_json);
   const values =
@@ -365,6 +369,9 @@ const rowToV2StoredEvent = Effect.fnUntraced(function* (row: ApplicationEventRow
     sequence: row.sequence,
     commandId: row.command_id,
   });
+  if (commandReplay && typeof values.mcpSendDigest === "string") {
+    return { sequence, commandId, event, mcpSendDigest: values.mcpSendDigest };
+  }
   return { sequence, commandId, event };
 });
 
@@ -649,6 +656,13 @@ const makeEventStore = Effect.gen(function* () {
     const encoded = decoded
       ? { occurredAt: DateTime.formatIso(event.occurredAt), payload: event.payload }
       : yield* encodeV2EventJson(event);
+    const metadata = metadataForV2Event(event);
+    if (event.type === "message.updated" && event.payload.creationSource === "mcp") {
+      const identity = yield* McpSendIdentity;
+      if (identity && identity.commandId === commandId && identity.messageId === event.payload.id) {
+        metadata.mcpSendDigest = identity.digest;
+      }
+    }
     const hint = promptKey === undefined ? undefined : promptHints.get(promptKey);
     const payloadJson = yield* encodeJson(encoded.payload);
     // Deduplicate repeated progress prompts via anchor rows; pruning keeps anchors that retained rows reference.
@@ -705,7 +719,7 @@ const makeEventStore = Effect.gen(function* () {
         ${commandId ?? null},
         ${event.rawEventId === undefined ? "server" : "provider"},
         ${compareNode !== undefined ? sql`incoming.payload` : ordinal ? sql`json_set(${storedPayload}, '$.ordinal', ${ordinal})` : storedPayload},
-        ${yield* encodeJson(metadataForV2Event(event))},
+        ${yield* encodeJson(metadata)},
         2
       ${
         compareNode === undefined
@@ -818,7 +832,7 @@ const makeEventStore = Effect.gen(function* () {
         ? Stream.filterEffect(keepKnownEventTypeRow)
         : Function.identity,
       Stream.mapEffect((row) =>
-        rowToV2StoredEvent(row).pipe(
+        rowToV2StoredEvent(row, input?.commandId !== undefined).pipe(
           Effect.mapError(
             toPersistenceDecodeError("OrchestrationEventStore.readAgentEvents:decode"),
           ),

@@ -363,10 +363,14 @@ it.effect(
           ...create,
           initialMessage: { messageId: MessageId.make("message:first"), text, attachments: [] },
         });
+      const releaseChild = yield* Deferred.make<void>();
       const seen: Array<unknown> = [];
       yield* Effect.asVoid(
         hooks.addBeforeDispatch(PluginId.make("guard"), (message) => {
           seen.push(message);
+          if (message.text === "Child") {
+            return Deferred.await(releaseChild).pipe(Effect.as({ text: "Child checked" }));
+          }
           return Effect.succeed(
             message.text.includes("token")
               ? { block: "Remove the token first.", pluginName: "Guard" }
@@ -421,7 +425,7 @@ it.effect(
       );
       expect(edited).toMatchObject({ text: "Edited checked", attachments: queued.attachments });
       const commandId = CommandId.make("delegate:hooks");
-      yield* threads.dispatch({
+      const delegate = threads.dispatch({
         type: "delegated_task.request",
         commandId,
         parentThreadId: threadId,
@@ -434,6 +438,12 @@ it.effect(
         createdBy: "agent",
         creationSource: "mcp",
       });
+      const attempts = yield* Effect.all([delegate, delegate], { concurrency: "unbounded" }).pipe(
+        Effect.forkChild,
+      );
+      yield* TestClock.adjust(0);
+      yield* Deferred.succeed(releaseChild, undefined);
+      yield* Fiber.join(attempts);
       const childId = IdAllocator.derive.delegatedTaskThread({ commandId });
       const child = yield* threads.getThreadProjection(childId);
       expect(child.messages[0]?.text).toBe("Child checked");

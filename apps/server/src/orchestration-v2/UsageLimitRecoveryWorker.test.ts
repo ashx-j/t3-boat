@@ -9,6 +9,7 @@ import {
   TurnItemId,
 } from "@t3tools/contracts/baseSchemas";
 import type { OrchestrationV2DomainEvent } from "@t3tools/contracts/orchestrationV2";
+import { PluginId } from "@t3tools/contracts/plugins";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import { checkpointWorkspace } from "@t3tools/provider-testing/replayWorkspace";
@@ -27,6 +28,7 @@ import * as OrchestratorMcpService from "../mcp/OrchestratorMcpService.ts";
 import type { McpInvocationScope } from "../mcp/McpInvocationContext.ts";
 import { descriptorOf } from "../peer/PeerLinks.testkit.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import * as PluginHooks from "../plugins/PluginHooks.ts";
 import * as Scheduler from "../scheduling/Scheduler.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { ClaudeProviderCapabilities } from "./Adapters/ClaudeAdapter.ts";
@@ -209,6 +211,7 @@ describe("limitRecoveryCommand arming", () => {
   it.effect.each([
     { cancel: "after its limit", cancelStatus: "failed", resumed: false },
     { cancel: "as its limit lands", cancelStatus: "cancel_requested", resumed: false },
+    { cancel: "by a plugin", cancelStatus: null, resumed: false },
     { cancel: "never", cancelStatus: null, resumed: true },
   ] as const)(
     "a delegated child whose task is cancelled $cancel resumes at the reset: $resumed",
@@ -253,7 +256,7 @@ describe("limitRecoveryCommand arming", () => {
               }),
             ),
           ),
-        ).pipe(Layer.provideMerge(base));
+        ).pipe(Layer.provideMerge(base), Layer.provideMerge(PluginHooks.layer));
 
         yield* Effect.gen(function* () {
           const service = yield* OrchestratorMcpService.OrchestratorMcpService;
@@ -435,7 +438,47 @@ describe("limitRecoveryCommand arming", () => {
           }
           assert.equal(cancelled, cancelStatus);
           if (cancel !== "never") yield* TestClock.adjust("1 minute");
-          yield* sweep;
+          if (cancel === "by a plugin") {
+            const hooks = yield* PluginHooks.PluginHooks;
+            let attempts = 0;
+            const rearm = CommandId.make("manual-rearm");
+            yield* Effect.asVoid(
+              hooks.addBeforeDispatch(PluginId.make("guard"), () =>
+                Effect.gen(function* () {
+                  attempts++;
+                  if (attempts === 1) {
+                    yield* orchestrator
+                      .dispatch({
+                        type: "thread.metadata.update",
+                        threadId: childThreadId,
+                        commandId: rearm,
+                        limitRecovery: {
+                          runId: child.turn.runId,
+                          resetAt: DateTime.formatIso(DateTime.add(now, { minutes: 1 })),
+                          autoResume: true,
+                        },
+                      })
+                      .pipe(Effect.orDie);
+                  }
+                  return { block: "No continuation", pluginName: "Guard" };
+                }),
+              ),
+            );
+            yield* sweep;
+            const rearmed = (yield* orchestrator.getThreadProjection(childThreadId)).thread
+              .limitRecovery;
+            assert.equal(rearmed?.requestId, rearm);
+            assert.isTrue(rearmed?.autoResume);
+            yield* sweep;
+            assert.isFalse(
+              (yield* orchestrator.getThreadProjection(childThreadId)).thread.limitRecovery
+                ?.autoResume,
+            );
+            yield* sweep;
+            assert.equal(attempts, 2);
+          } else {
+            yield* sweep;
+          }
           const childAfter = yield* orchestrator.getThreadProjection(childThreadId);
           assert.deepEqual(
             childAfter.messages.flatMap((message) =>
