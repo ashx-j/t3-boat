@@ -1237,10 +1237,12 @@ const layerBase: Layer.Layer<
           const rows = yield* sql<{
             readonly active_attempt_id: string | null;
             readonly last_run_ordinal: number | null;
+            readonly kept_work: number | null;
           }>`
             SELECT
               json_extract(r.payload_json, '$.activeAttemptId') AS active_attempt_id,
-              p.last_run_ordinal
+              p.last_run_ordinal,
+              json_extract(p.payload_json, '$.rollbackKeptBackgroundWork') AS kept_work
             FROM orchestration_v2_projection_provider_threads p
             JOIN orchestration_v2_projection_runs r
               ON r.run_id = ${input.runId}
@@ -1254,7 +1256,23 @@ const layerBase: Layer.Layer<
           const events = !owned
             ? []
             : current.last_run_ordinal === input.expectedLastRunOrdinal
-              ? input.events
+              ? input.events.map((event) => {
+                  // A provider can resend its pre-rewind snapshot when a background task ends.
+                  if (
+                    event.type !== "provider-thread.updated" ||
+                    event.payload.id !== input.providerThreadId
+                  )
+                    return event;
+                  const kept = current.kept_work === 1;
+                  if (kept === (event.payload.rollbackKeptBackgroundWork === true)) return event;
+                  const { rollbackKeptBackgroundWork: _previous, ...payload } = event.payload;
+                  return {
+                    ...event,
+                    payload: kept
+                      ? { ...payload, rollbackKeptBackgroundWork: true as const }
+                      : payload,
+                  };
+                })
               : yield* rosterBeforeNewerTurn(input);
           if (events.length === 0) {
             return {

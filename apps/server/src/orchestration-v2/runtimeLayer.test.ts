@@ -101,6 +101,7 @@ import * as ProviderRuntimeRecoveryService from "./ProviderRuntimeRecoveryServic
 import * as EventStore from "./EventStore.ts";
 import {
   makeMessage,
+  makeProviderSession,
   makeRun,
   makeThread,
   makeTurnItem,
@@ -1483,7 +1484,10 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
         events: [
           providerThreadUpdatedEvent("non-git-working", {
             ...second.providerThread,
-            pendingBackgroundTasks: [{ taskId: "review", kind: "subagent" }],
+            pendingBackgroundTasks: [
+              { taskId: "review", kind: "subagent" },
+              { taskId: "finished", kind: "command" },
+            ],
           }),
           runEvent("non-git-reply", "run.created", reply),
         ],
@@ -1500,11 +1504,52 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
       assert.equal(rollbackThread.mock.calls.length, 0);
       const before = yield* orchestrator.getThreadProjection(threadId);
       assert.equal(before.runs.find((run) => run.id === reply.id)?.status, "rolled_back");
-      const shell = yield* (yield* ProjectionStore.ProjectionStoreV2).getThreadShell(threadId);
+      // The idle provider still reports the snapshot it took before the reply was rewound.
+      const roster = yield* eventSink.writeIfProviderThreadOwner({
+        providerThreadId: second.providerThread.id,
+        runId: second.run.id,
+        activeAttemptId: second.run.activeAttemptId!,
+        expectedLastRunOrdinal: second.run.ordinal,
+        events: [
+          providerThreadUpdatedEvent("non-git-task-ended", {
+            ...second.providerThread,
+            status: "idle",
+            lastRunOrdinal: second.run.ordinal,
+            pendingBackgroundTasks: [{ taskId: "review", kind: "subagent" }],
+          }),
+        ],
+      });
+      assert.isTrue(roster.committed);
+      const shell = yield* orchestrator.getThreadShell(threadId);
+      assert.equal(shell?.latestRunId, reply.id);
       assert.deepEqual(
         shell?.pendingBackgroundTasks?.map((task) => task.taskId),
         ["review"],
       );
+      const stopId = CommandId.make("non-git-stop-after-reply-rewind");
+      const providerSessionId = second.providerThread.providerSessionId!;
+      using _get = vi.spyOn(sessions, "get").mockReturnValueOnce(
+        Effect.succeedSome({
+          providerSession: makeProviderSession(providerSessionId, yield* DateTime.now),
+        } as ProviderAdapter.ProviderAdapterSessionRuntime),
+      );
+      yield* orchestrator.dispatch({ type: "thread.stop", threadId, commandId: stopId });
+      assert.deepEqual(
+        (yield* outbox.listByCommandId(stopId)).map(({ request }) => request),
+        [
+          {
+            type: "provider-turn.interrupt",
+            providerSessionId,
+            providerThreadId: second.providerThread.id,
+            providerTurnId: ProviderTurnId.make("non-git-second-turn"),
+          },
+        ],
+      );
+      yield* outbox.cancelUnsettled({
+        threadId,
+        effectTypes: ["provider-turn.interrupt"],
+        reason: "fixture has no provider process",
+      });
       assert.equal(
         before.checkpoints.find((checkpoint) => checkpoint.id === first.checkpoint.id)?.runId,
         first.run.id,

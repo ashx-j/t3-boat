@@ -5623,6 +5623,15 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           forStop
             ? sql`
         UNION
+        -- A reply-only rewind leaves Stop targeting the retained provider turn.
+        SELECT run_id FROM orchestration_v2_projection_runs
+        WHERE thread_id = ${threadId} AND ordinal = (
+          SELECT p.last_run_ordinal FROM orchestration_v2_projection_threads AS t
+          JOIN orchestration_v2_projection_provider_threads AS p
+            ON p.provider_thread_id = t.active_provider_thread_id
+          WHERE t.thread_id = ${threadId} AND json_extract(p.payload_json, '$.rollbackKeptBackgroundWork') = 1
+        )
+        UNION
         SELECT run_id
         FROM orchestration_v2_projection_runs
         WHERE thread_id = ${threadId}

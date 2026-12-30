@@ -1804,6 +1804,41 @@ function reportRunsRead(
   );
 }
 
+function backgroundWorkInterruptTarget(
+  projection: Pick<
+    OrchestrationV2ThreadProjection,
+    "thread" | "runs" | "providerThreads" | "turnItems"
+  >,
+) {
+  const latestRun = projection.runs.findLast(
+    (run) => run.status !== "queued" && !isCommandReplyRun(run),
+  );
+  if (
+    !latestRun ||
+    derivePendingBackgroundWork({
+      latestRun,
+      providerThreads: projection.providerThreads,
+      turnItems: projection.turnItems,
+      activeProviderThreadId: projection.thread.activeProviderThreadId,
+      runs: projection.runs,
+    }).length === 0
+  )
+    return undefined;
+  if (!latestRun.commandReply) return latestRun;
+  // A rewound reply marks the rollback but has no provider turn to interrupt.
+  const owner = projection.providerThreads.find(
+    (thread) => thread.id === projection.thread.activeProviderThreadId,
+  );
+  if (!owner?.rollbackKeptBackgroundWork) return undefined;
+  return projection.runs.find(
+    (run) =>
+      run.ordinal === owner.lastRunOrdinal &&
+      run.providerThreadId === owner.id &&
+      run.status !== "rolled_back" &&
+      !run.commandReply,
+  );
+}
+
 function providerThreadForRun(
   projection: Pick<OrchestrationV2ThreadProjection, "providerThreads">,
   run: OrchestrationV2Run,
@@ -17268,18 +17303,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           .map((attempt) => attempt.id),
       ],
     });
-    const hasBackgroundWork =
-      run?.id ===
-        projection.runs.findLast(
-          (candidate) => candidate.status !== "queued" && !isCommandReplyRun(candidate),
-        )?.id &&
-      derivePendingBackgroundWork({
-        latestRun: run,
-        providerThreads: projection.providerThreads,
-        turnItems: projection.turnItems,
-        activeProviderThreadId: projection.thread.activeProviderThreadId,
-        runs: projection.runs,
-      }).length > 0;
+    const hasBackgroundWork = backgroundWorkInterruptTarget(projection)?.id === run.id;
     const latestProviderTurn = (providerThreadId: ProviderThreadId) =>
       loadProjectionForCommand(command, ["providerTurns"], {
         providerTurnThreadIds: [providerThreadId],
@@ -17961,23 +17985,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       )
         ? Effect.void
         : Ref.update(effects, (existing) => [...existing, delegatedTasksStopEffect(command)]);
-    const latestRun = projection.runs.findLast(
-      (run) => run.status !== "queued" && !isCommandReplyRun(run),
-    );
-    const target =
-      projection.runs.findLast(
-        (run) =>
-          run.status === "preparing" || run.status === "starting" || run.status === "running",
-      ) ??
-      (derivePendingBackgroundWork({
-        latestRun,
-        providerThreads: projection.providerThreads,
-        turnItems: projection.turnItems,
-        activeProviderThreadId: projection.thread.activeProviderThreadId,
-        runs: projection.runs,
-      }).length > 0
-        ? latestRun
-        : undefined);
+    const target = projection.runs.findLast(isLiveRun) ?? backgroundWorkInterruptTarget(projection);
     if (target !== undefined) {
       const interruptEvents = yield* Ref.make<Array<OrchestrationV2DomainEvent>>([]);
       const interruptEffects = yield* Ref.make<Array<PendingOrchestrationEffectV2>>([]);
