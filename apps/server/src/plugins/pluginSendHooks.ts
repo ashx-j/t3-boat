@@ -30,6 +30,7 @@ export const makePluginSendHooks = Effect.gen(function* () {
   const orchestrator = yield* Orchestrator.OrchestratorV2;
   const receipts = yield* CommandReceiptStore.CommandReceiptStoreV2;
   const sends = yield* KeyedLock.make<ThreadId>();
+  const launches = yield* KeyedLock.make<CommandId>();
 
   const hasReceipt = (commandId: CommandId) =>
     receipts.getByCommandId(commandId).pipe(
@@ -130,23 +131,32 @@ export const makePluginSendHooks = Effect.gen(function* () {
       case "thread.create": {
         const message = command.initialMessage;
         if (message === undefined || command.createdBy === "system") return command;
-        const result = yield* hooks.beforeDispatch(
-          {
-            sentByPlugin,
-            threadId: command.threadId,
-            messageId: message.messageId,
-            text: message.text,
-            createdBy: command.createdBy,
-            creationSource: command.creationSource,
-            attachments: attachmentsSeen(message.attachments),
-            ...modelSeen(command.modelSelection),
-          },
-          hasReceipt(command.commandId),
-          Effect.succeed({
-            projectId: command.projectId,
-            providerInstanceId: command.modelSelection.instanceId,
-          }),
-        );
+        const outgoing = {
+          sentByPlugin,
+          threadId: command.threadId,
+          messageId: message.messageId,
+          text: message.text,
+          createdBy: command.createdBy,
+          creationSource: command.creationSource,
+          attachments: attachmentsSeen(message.attachments),
+          ...modelSeen(command.modelSelection),
+        };
+        const accepted = hasReceipt(command.commandId);
+        const remoteTask = command.linkOrigin !== undefined && command.delegatedFrom !== undefined;
+        const result = yield* remoteTask
+          ? hooks.beforeRewrite(
+              message.text,
+              Effect.succeed({ ...outgoing, projectId: command.projectId }),
+              accepted,
+            )
+          : hooks.beforeDispatch(
+              outgoing,
+              accepted,
+              Effect.succeed({
+                projectId: command.projectId,
+                providerInstanceId: command.modelSelection.instanceId,
+              }),
+            );
         if (result === message.text) return command;
         return {
           ...command,
@@ -196,6 +206,7 @@ export const makePluginSendHooks = Effect.gen(function* () {
       command.type === "queued-run.edit" ||
       (command.type === "message.dispatch" &&
         command.notification === undefined &&
+        command.delegatedCompletion === undefined &&
         command.guestMessageId === undefined &&
         command.createdBy !== "system") ||
       (command.type === "thread.create" &&
@@ -206,10 +217,12 @@ export const makePluginSendHooks = Effect.gen(function* () {
     if (threadId === undefined && command.type !== "delegated_task.request") {
       return yield* orchestrator.dispatch(command);
     }
-    // The last plugin can stop while a send is still holding the thread lock.
+    // The last plugin can stop while a send or launch is still in progress.
     if (
       !hooks.handlesMessages() &&
-      (threadId === undefined || !(yield* sends.activeKeys).includes(threadId))
+      (threadId === undefined || !(yield* sends.activeKeys).includes(threadId)) &&
+      (command.type !== "thread.create" ||
+        !(yield* launches.activeKeys).includes(command.commandId))
     ) {
       return yield* orchestrator.dispatch(command);
     }
@@ -229,9 +242,12 @@ export const makePluginSendHooks = Effect.gen(function* () {
             Effect.flatMap((next) => orchestrator.dispatch(next)),
           ),
     );
+    // Concurrent retries can allocate different thread ids before the first launch commits.
+    const dispatch =
+      command.type === "thread.create" ? launches.withLock(command.commandId, send) : send;
     // A command handler may await a send to the very thread whose lock it holds.
     return yield* threadId !== undefined && origin === undefined
-      ? sends.withLock(threadId, send)
-      : send;
+      ? sends.withLock(threadId, dispatch)
+      : dispatch;
   });
 });

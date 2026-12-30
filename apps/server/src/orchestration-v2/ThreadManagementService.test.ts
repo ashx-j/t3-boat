@@ -467,6 +467,65 @@ it.effect(
 );
 
 it.effect(
+  "remote delegated prompts can be rewritten or blocked but never run plugin commands",
+  () =>
+    Effect.gen(function* () {
+      const threads = yield* ThreadManagementService.ThreadManagementService;
+      const hooks = yield* PluginHooks.PluginHooks;
+      const handle = vi.fn(() => Effect.succeed({ reply: "All green." }));
+      yield* Effect.asVoid(
+        hooks.addSlashCommand(
+          { pluginId: PluginId.make("ops"), pluginName: "Ops", name: "status" },
+          handle,
+        ),
+      );
+      yield* Effect.asVoid(
+        hooks.addBeforeDispatch(PluginId.make("guard"), ({ text }) =>
+          Effect.succeed(
+            text === "token"
+              ? { block: "Remove the token first.", pluginName: "Guard" }
+              : { text: `${text} checked` },
+          ),
+        ),
+      );
+      const parent = {
+        environmentId: EnvironmentId.make("environment:other"),
+        threadId: ThreadId.make("thread:parent"),
+        title: "Other",
+      };
+      const launch = (id: string, text: string, delegated: boolean) => {
+        const create = pluginThread(id);
+        return threads
+          .dispatch({
+            ...create,
+            createdBy: "agent",
+            creationSource: "mcp",
+            linkOrigin: { sessionId: "peer", label: "Other" },
+            ...(delegated ? { delegatedFrom: parent } : {}),
+            initialMessage: {
+              messageId: MessageId.make(id),
+              text,
+              attachments: [],
+              linkedSender: parent,
+            },
+          })
+          .pipe(Effect.andThen(threads.getThreadProjection(create.threadId)));
+      };
+      const blocked = yield* Effect.flip(launch("blocked", "token", true));
+      expect(userFacingDispatchErrorMessage(blocked)).toBe("Guard: Remove the token first.");
+      const ordinary = yield* launch("ordinary", "Child", true);
+      expect(ordinary.messages[0]?.text).toBe("Child checked");
+      const delegated = yield* launch("delegated", "/status", true);
+      expect(delegated.messages.map((message) => message.text)).toEqual(["/status"]);
+      expect(delegated.runs[0]?.status).toBe("starting");
+      expect(handle).not.toHaveBeenCalled();
+      const linked = yield* launch("linked", "/status", false);
+      expect(linked.messages.map((message) => message.text)).toEqual(["/status", "All green."]);
+      expect(handle).toHaveBeenCalledTimes(1);
+    }).pipe(Effect.provide(makeLayer().pipe(Layer.provideMerge(PluginHooks.layer)))),
+);
+
+it.effect(
   "plugin replies retain the linked sender and retries and missed steers skip callbacks",
   () =>
     Effect.gen(function* () {
@@ -515,6 +574,27 @@ it.effect(
       const { run } = yield* startRunningTurn(active.threadId);
       const hook = vi.fn(() => Effect.undefined);
       yield* Effect.asVoid(hooks.addBeforeDispatch(PluginId.make("guard"), hook));
+      const sink = yield* EventSink.EventSinkV2;
+      const completion = pluginMessage(active.threadId, "completion", "Task finished");
+      const delivery = {
+        generation: 1,
+        messageId: completion.messageId,
+        taskIds: [NodeId.make("task")],
+      };
+      yield* sink.write({
+        events: [
+          runEvent("parent:delivery", "run.updated", {
+            ...run,
+            delegatedCompletion: { disposition: "open", nextGeneration: 2, delivery },
+          }),
+        ],
+      });
+      yield* threads.dispatch({
+        ...completion,
+        createdBy: "agent",
+        creationSource: "server",
+        delegatedCompletion: { parentRunId: run.id, generation: 1, taskIds: delivery.taskIds },
+      });
       yield* threads.dispatch({
         ...pluginMessage(active.threadId, "again", "Running turn"),
         messageId: run.userMessageId,

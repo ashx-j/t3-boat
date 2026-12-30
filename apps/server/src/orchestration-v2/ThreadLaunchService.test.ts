@@ -8,6 +8,7 @@ import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -304,6 +305,63 @@ it.live.each([false, true])(
           ["/status", "All green."],
         );
         assert.equal(messages[1]?.id, `${input.initialMessage?.messageId}:reply`);
+      }).pipe(Effect.provide(fixture.layer.pipe(Layer.provideMerge(PluginHooks.layer))));
+    }),
+);
+
+it.live(
+  "concurrent launch retries with different allocated thread ids run a plugin command once",
+  () =>
+    withGitRepo("launch-plugin-retry-", ({ repo }) => {
+      const fixture = makeLaunchFixture({ workspaceRoot: repo });
+      return Effect.gen(function* () {
+        const launches = yield* ThreadLaunch.ThreadLaunchService;
+        const threads = yield* ThreadManagement.ThreadManagementService;
+        const hooks = yield* PluginHooks.PluginHooks;
+        const entered = yield* Deferred.make<void>();
+        const retryStarted = yield* Deferred.make<void>();
+        const handle = vi.fn(() =>
+          Deferred.succeed(entered, undefined).pipe(
+            Effect.andThen(Deferred.await(retryStarted)),
+            Effect.as({ reply: "Deployed." }),
+          ),
+        );
+        yield* Effect.asVoid(
+          hooks.addSlashCommand(
+            { pluginId: PluginId.make("ops"), pluginName: "Ops", name: "deploy" },
+            handle,
+          ),
+        );
+        const request = launchInput({ command: "command:launch:retry", message: "/deploy" });
+        const first = yield* launches.launch(request).pipe(Effect.result, Effect.forkChild);
+        yield* Deferred.await(entered);
+        // Keep the first callback open until the retry has allocated its own thread id.
+        const dispatch = threads.dispatch;
+        using _retry = vi.spyOn(threads, "dispatch").mockImplementationOnce((command) =>
+          Effect.gen(function* () {
+            const retry = yield* dispatch(command).pipe(
+              Effect.forkChild({ startImmediately: true }),
+            );
+            yield* Deferred.succeed(retryStarted, undefined);
+            return yield* Fiber.join(retry);
+          }),
+        );
+        const retried = yield* Effect.result(launches.launch(request));
+        const initial = yield* Fiber.join(first);
+        assert.equal(handle.mock.calls.length, 1);
+        const accepted = Result.getOrThrow(initial);
+        const conflict = Result.getOrThrow(Result.flip(retried));
+        assert.instanceOf(conflict, ThreadLaunch.ThreadLaunchError);
+        assert.notEqual(conflict.threadId, accepted.threadId);
+        assert.deepInclude(conflict.cause, {
+          _tag: "OrchestratorCommandIdConflictError",
+          receiptThreadId: accepted.threadId,
+          commandThreadId: conflict.threadId,
+        });
+        const replay = yield* launches.launch(request);
+        assert.isTrue(replay.resumed);
+        assert.equal(replay.threadId, accepted.threadId);
+        assert.equal(handle.mock.calls.length, 1);
       }).pipe(Effect.provide(fixture.layer.pipe(Layer.provideMerge(PluginHooks.layer))));
     }),
 );

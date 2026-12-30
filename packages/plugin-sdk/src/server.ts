@@ -83,7 +83,7 @@ export interface PluginOutgoingMessage {
   readonly createdBy: "user" | "agent";
   /**
    * Where the message came from. `server` is text T3 or a plugin wrote, such as "Continue where
-   * you left off." after a usage limit, a delegated task's report or a plugin's `sendMessage`.
+   * you left off." after a usage limit or a plugin's `sendMessage`.
    */
   readonly creationSource: "web" | "mobile" | "mcp" | "provider" | "server";
   /** What is attached; the files themselves stay with the server. */
