@@ -12,6 +12,7 @@ import type {
   PluginRuntimeRequest,
   PluginRuntimeRequestAnswer,
 } from "@t3tools/plugin-sdk/server";
+import * as Clock from "effect/Clock";
 import type * as Context from "effect/Context";
 import type * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Duration from "effect/Duration";
@@ -251,8 +252,11 @@ export const makeRuntimeRequestHooks = (input: {
     item: RequestItem,
   ) {
     const request = toPluginRuntimeRequest(runtimeRequest, item);
+    const clock = yield* Clock.Clock;
     for (const hook of hooks) {
       if (!hooks.includes(hook)) continue;
+      const expiresAt =
+        clock.monotonicTimeNanosUnsafe() + Duration.toNanosUnsafe(RUNTIME_REQUEST_DEADLINE);
       const answer = yield* Effect.tryPromise({
         // A plugin must not change the decisions used for validation or the next hook's input.
         try: (signal) => hook.answer(structuredClone(request), signal),
@@ -267,7 +271,13 @@ export const makeRuntimeRequestHooks = (input: {
           }).pipe(Effect.as(undefined)),
         ),
       );
-      if (answer === undefined || !hooks.includes(hook)) continue;
+      // A synchronous hook can block the timer and resolve before the timeout runs.
+      if (
+        answer === undefined ||
+        clock.monotonicTimeNanosUnsafe() >= expiresAt ||
+        !hooks.includes(hook)
+      )
+        continue;
       const response = responseFor(request, item, answer);
       if (response === undefined) {
         yield* Effect.logWarning("plugin answered a runtime request with an unusable answer", {

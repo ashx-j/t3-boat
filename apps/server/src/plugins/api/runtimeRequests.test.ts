@@ -15,6 +15,7 @@ import type {
 } from "@t3tools/contracts/orchestrationV2";
 import { PluginId } from "@t3tools/contracts/plugins";
 import type { PluginRuntimeRequest, PluginRuntimeRequestAnswer } from "@t3tools/plugin-sdk/server";
+import * as Clock from "effect/Clock";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -152,7 +153,11 @@ const harness = Effect.fn(function* (
 it.layer(NodeCrypto.layer)("runtime request hooks", (it) => {
   it.effect("takes the first valid answer in plugin id order after timeout and failure", () =>
     Effect.gen(function* () {
-      const { events, responded, asked, hook } = yield* harness();
+      const clock = yield* Clock.Clock;
+      let nanos = 0n;
+      const { events, responded, asked, hook } = yield* harness().pipe(
+        Effect.provideService(Clock.Clock, { ...clock, monotonicTimeNanosUnsafe: () => nanos }),
+      );
       hook("e-never-asked", async () => ({ decision: "decline" }));
       hook("d-answers", async () => ({ decision: "accept", feedback: "ignored" }));
       const hangs = Promise.withResolvers<AbortSignal>();
@@ -162,6 +167,10 @@ it.layer(NodeCrypto.layer)("runtime request hooks", (it) => {
       });
       hook("b-fails", async () => {
         throw new Error("failed");
+      });
+      hook("c-late", async () => {
+        nanos += 11_000_000_000n;
+        return { decision: "decline" };
       });
       hook("c-unfit", async () => ({ decision: "acceptAlways" }));
 
@@ -174,7 +183,7 @@ it.layer(NodeCrypto.layer)("runtime request hooks", (it) => {
       assert.deepInclude(command, { ...response, decision: "accept" });
       assert.notProperty(command, "feedback");
       assert.match(command.commandId, /^command:plugin:d-answers:/);
-      assert.deepStrictEqual(asked, ["a-hangs", "b-fails", "c-unfit", "d-answers"]);
+      assert.deepStrictEqual(asked, ["a-hangs", "b-fails", "c-late", "c-unfit", "d-answers"]);
     }),
   );
 
