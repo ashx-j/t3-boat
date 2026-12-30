@@ -367,10 +367,16 @@ Proposed:
 - “Give Boat access” opens [Environment](https://boat.dev/dashboard?tab=environment) in Boat.
   “Try again” starts another GitHub VM. Sending the branch from a machine uses the saved message
   or conversation and the same base and uncommitted work choice. The machine packs the branch at
-  retry time unless the starter already saved a complete push. A move needs the original machine’s
-  checkout. A new thread can use another connected checkout of the same GitHub repository when the
-  original is unavailable or the agent gave only a URL. Without a checkout the app says why it
-  cannot offer that choice.
+  retry time unless the starter already saved a complete push for that checkout. If an agent
+  asked from a worktree without naming a branch, a files retry uses the branch of that worktree
+  at the time of the request.
+- A move needs the original checkout. A new thread can use any connected checkout that identifies
+  itself as the same GitHub repository. A missing identity cannot establish that match. The starter
+  checks its own repository again when packing. Another machine needs permission to read and operate
+  terminals. If several copies share a machine, the buttons name their folders. Without an eligible
+  checkout the app says why.
+- Two windows can choose different checkouts and still name the same replacement VM. The first
+  choice the starter saves wins. Only that machine and project can claim the transfer.
 - A GitHub project sent as files has the branch history and a working Git checkout. The agent can
   edit, test and commit. There is no GitHub remote in that checkout. A link to an existing pull
   request gives no access to it. Without access the agent cannot push, open a pull request or

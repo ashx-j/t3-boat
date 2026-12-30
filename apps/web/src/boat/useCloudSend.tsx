@@ -24,6 +24,7 @@ import {
   runAtomCommand,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
+import { AuthTerminalOperateScope, AuthTerminalReadScope } from "@t3tools/contracts/auth";
 import { BOAT_GITHUB_URL } from "@t3tools/contracts/boat/threadVm";
 import type { BoatRetrySendInput } from "@t3tools/contracts/boat/threadSend";
 import { ChatAttachmentId } from "@t3tools/contracts/chatAttachment";
@@ -44,6 +45,7 @@ import { appAtomRegistry } from "../rpc/atomRegistry";
 import { boatEnvironment } from "../state/boat";
 import { useEnvironmentLabel } from "../state/environments";
 import { cancelMove, isCancellingAtom, moveAgain } from "./cloudMoveActions";
+import { useEnvironmentsWithScope } from "../state/session";
 import { useProjects } from "../state/entities";
 import { environmentPresentations } from "../state/presentation";
 import { cloudProjectWithSettings } from "./pickCloud";
@@ -75,7 +77,9 @@ function SendFromMachine({
   const m = useMessages();
   const projects = useProjects();
   const machines = useAtomValue(environmentPresentations.presentationsAtom);
-  const sources = fileSources(
+  const read = useEnvironmentsWithScope(projects, AuthTerminalReadScope);
+  const operate = useEnvironmentsWithScope(projects, AuthTerminalOperateScope);
+  const { sources, needsPermission } = fileSources(
     entry,
     projects,
     new Set(
@@ -83,9 +87,12 @@ function SendFromMachine({
         .filter(([, machine]) => machine.connection.phase === "connected")
         .map(([id]) => id),
     ),
+    (id) => read.has(id) && operate.has(id),
   );
   if (!sources.length)
-    return (
+    return needsPermission ? (
+      <p>{m(msg("Connect with permission to use terminals."))}</p>
+    ) : (
       <p>
         <T>None of your connected machines has this project</T>
       </p>
@@ -102,11 +109,17 @@ function SendFromMachine({
       <div className="flex flex-wrap justify-end gap-1">
         {sources.map((project) => {
           const { id, environmentId } = project;
-          const machine = machines.get(environmentId)?.entry.target.label ?? project.title;
+          const label = machines.get(environmentId)?.entry.target.label ?? project.title;
+          const machine = sources.some(
+            (other) => other.environmentId === environmentId && other.id !== id,
+          )
+            ? `${label} · ${project.workspaceRoot}`
+            : label;
           return (
             <Button
               key={environmentId + id}
-              size="xs"
+              size="xs-multiline"
+              className="max-w-full"
               variant="outline"
               disabled={disabled}
               onClick={() =>
@@ -118,7 +131,9 @@ function SendFromMachine({
                 })
               }
             >
-              {m(msg`Send from ${{ machine }}`)}
+              <span className="min-w-0 whitespace-normal wrap-anywhere">
+                {m(msg`Send from ${{ machine }}`)}
+              </span>
             </Button>
           );
         })}
@@ -170,16 +185,8 @@ export function useSendProgress(entry: CloudThreadSend | null) {
       filesFrom,
       newVm,
       retry: (input) => run(boatEnvironment.retrySend, { environmentId: hostId, input }),
-      moved: (vm) =>
-        waitForAtomValue({
-          registry: appAtomRegistry,
-          atom: threadSends.vmOfThreadAtom(threadId),
-          predicate: (vmId) => vmId === vm,
-          timeoutMs: LIST_TIMEOUT_MS,
-        }),
-      startFiles: async () => {
-        if (!newVm || !filesFrom) return sendProjectFiles(entry);
-        const atom = threadSends.sendAtom(newVm);
+      moved: async (vm) => {
+        const atom = threadSends.sendAtom(vm);
         await waitForAtomValue({
           registry: appAtomRegistry,
           atom,
@@ -187,8 +194,15 @@ export function useSendProgress(entry: CloudThreadSend | null) {
           timeoutMs: LIST_TIMEOUT_MS,
         });
         const next = appAtomRegistry.get(atom);
-        if (next?.send.threadId === threadId && next.send.transfer)
-          sendProjectFiles(next, next.send.transfer.tryId);
+        return next?.send.threadId === threadId ? next.send : null;
+      },
+      startFiles: () => {
+        const from = filesFrom?.project?.environmentId;
+        if (!filesFrom || !from) return sendProjectFiles(entry);
+        sendProjectFiles({
+          hostId,
+          send: { ...send, projectId: filesFrom.projectId, transfer: { from } },
+        });
       },
     });
     if (error) {

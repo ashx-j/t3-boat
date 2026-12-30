@@ -93,14 +93,22 @@ const layerLocalWork = (beforePack: Effect.Effect<void>) =>
     Effect.map(FileSystem.FileSystem, (fs) => ({
       needsFiles: () => Effect.succeed(false),
       read: () => Effect.never,
-      pack: () =>
+      pack: ({ files, baseRef }) =>
         Effect.gen(function* () {
           yield* beforePack;
           const bundlePath = yield* fs.makeTempFileScoped();
           yield* fs.writeFileString(bundlePath, "bundle");
           return {
             sent: LOCAL_WORK,
-            branch: "main",
+            branch: baseRef ?? "main",
+            ...(files && {
+              files,
+              push: {
+                repository: yield* fs.makeTempDirectoryScoped(),
+                bytes: 1,
+                head: "a".repeat(40),
+              },
+            }),
             start: { commit: "a", parents: ["b"], hasBundle: true, hasUncommitted: true },
             bundlePath,
           };
@@ -965,6 +973,43 @@ const move = {
   conversation,
 };
 
+it.effect("a files retry packs the agent's original worktree branch even without local work", () =>
+  Effect.gen(function* () {
+    yield* saveNotes;
+    const { server } = yield* fakeVms;
+    const repositoryUrl = fromAnotherMachine.project.repositoryUrl;
+    const denied = Effect.fail(
+      new BoatThreadVmError({
+        failure: {
+          reason: "project-failed",
+          githubAccess: true,
+          repositoryUrl,
+          message: "No access",
+        },
+      }),
+    );
+    const vm = server(denied, { transferVm: () => templateMissing });
+    yield* Effect.gen(function* () {
+      const sends = yield* BoatThreadSends.BoatThreadSends;
+      const request = { ...input(), localBase: "feature" };
+      yield* sends.send(request);
+      assert.equal((yield* awaitSend("failed"))?.repositoryUrl, repositoryUrl);
+      const failure = yield* sends.deliver({ ...request, files: true, localBase: "renamed" });
+      assert.equal(failure?.reason, "template-missing");
+      const fs = yield* FileSystem.FileSystem;
+      const record = yield* decodeThreadSendRecord(
+        yield* fs.readFileString((yield* folder) + "/send.json"),
+      );
+      assert.equal(record.payload?.localWork?.branch, "feature");
+      assert.deepStrictEqual(record.payload?.launch.workspaceStrategy, {
+        type: "worktree",
+        baseRef: "feature",
+      });
+      assert.equal((yield* sends.detailsOf(THREAD))?.source, "files");
+    }).pipe(Effect.provide(vm));
+  }).pipe(Effect.provide(layerServerDisk)),
+);
+
 it.effect.each([false, true])(
   "switches a refused clone to files on a fresh VM, move=%s",
   (moving) =>
@@ -978,13 +1023,16 @@ it.effect.each([false, true])(
       );
       const newEnvironmentId = EnvironmentId.make("replacement");
       const { project, projectId, launch } = fromAnotherMachine;
+      let missing = !moving;
       const vm = server(denied, {
         transferVm: (input) =>
-          Effect.succeed({
-            address: "https://vm.example",
-            ready: input.project?.source === "files" ? Effect.never : denied,
-            run: () => Effect.never,
-          }),
+          missing
+            ? templateMissing
+            : Effect.succeed({
+                address: "https://vm.example",
+                ready: input.project?.source === "files" ? Effect.never : denied,
+                run: () => Effect.never,
+              }),
       });
       yield* Effect.gen(function* () {
         const sends = yield* BoatThreadSends.BoatThreadSends;
@@ -1000,10 +1048,15 @@ it.effect.each([false, true])(
                 project,
                 projectId,
                 environmentId: ENVIRONMENT,
-                localWorkChoice: "all",
+                localWork: fromAnotherMachine.localWork,
                 launch: { ...launch, workspaceStrategy: { type: "worktree", baseRef: "feature" } },
               },
         );
+        if (missing) {
+          yield* awaitSend("failed");
+          missing = false;
+          yield* sends.retry({ threadId: THREAD, environmentId: ENVIRONMENT });
+        }
         const first = (yield* awaitSend("failed"))!;
         const filesFrom = {
           projectId,
@@ -1012,7 +1065,16 @@ it.effect.each([false, true])(
         const retry = { threadId: first.threadId, environmentId: ENVIRONMENT, filesFrom };
         assert.equal(yield* reasonOf(sends.retry(retry)), "invalid-workspace");
         yield* sends.retry({ ...retry, newEnvironmentId });
-        const ticket = yield* sends.readTransfer(first.threadId);
+        const claim = (environmentId: EnvironmentId, id: ProjectId) =>
+          sends.readTransfer(first.threadId, {
+            claim: true,
+            source: { environmentId, projectId: id },
+          });
+        assert.isNull(yield* claim(EnvironmentId.make("other"), projectId));
+        assert.isNull(yield* claim(source, ProjectId.make("other")));
+        assert.isNull(yield* sends.readTransfer(first.threadId, { claim: true }));
+        const ticket = yield* claim(source, projectId);
+        assert.isDefined(ticket?.claimId);
         assert.isUndefined(ticket?.canUseGitHub);
         assert.equal(ticket?.includeUncommitted, !moving);
         assert.equal(ticket?.baseRef, moving ? undefined : "feature");

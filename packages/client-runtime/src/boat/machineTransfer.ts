@@ -10,7 +10,7 @@ import type {
 } from "@t3tools/contracts/environment";
 import { BOAT_WS_METHODS } from "@t3tools/contracts/boat/rpc";
 import * as Effect from "effect/Effect";
-import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { VcsStatusResult } from "@t3tools/contracts/git";
 import { WS_METHODS } from "@t3tools/contracts/rpc";
 
@@ -135,6 +135,7 @@ export const prepareProjectWork = (input: Parameters<typeof readProjectWork>[0])
 export const sendProjectFiles = Effect.fn("Boat.sendProjectFiles")(function* (input: {
   readonly starter: EnvironmentId;
   readonly source: EnvironmentId;
+  readonly projectId: ProjectId;
   readonly threadId: ThreadId;
   readonly machine: ProjectMachine | "disconnected" | "permission";
   readonly recoverTryId?: string;
@@ -145,6 +146,7 @@ export const sendProjectFiles = Effect.fn("Boat.sendProjectFiles")(function* (in
   const ticket = yield* runEnvironmentRpcCommand(starter, BOAT_WS_METHODS.readTransfer, {
     threadId,
     claim: true,
+    source: { environmentId: source, projectId: input.projectId },
     acceptsFolder: typeof machine === "string" || machine.folder !== undefined,
     ...(input.recoverTryId && { recoverTryId: input.recoverTryId }),
   });

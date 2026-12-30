@@ -32,6 +32,7 @@ import {
   PROVIDER_SEND_TURN_MAX_FILE_BYTES,
   type ChatAttachment,
 } from "@t3tools/contracts/chatAttachment";
+import type { ScopedProjectRef } from "@t3tools/contracts/environment";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
 import { remapComposerContextAttachments } from "@t3tools/shared/composerContextReferences";
@@ -169,6 +170,7 @@ export class BoatThreadSends extends Context.Service<
       threadId: ThreadId,
       options?: {
         claim?: boolean;
+        source?: ScopedProjectRef;
         acceptsFolder?: boolean;
         recoverTryId?: string;
         startedTryId?: string;
@@ -189,7 +191,7 @@ export class BoatThreadSends extends Context.Service<
     /** The current VM and local work, also after a retry on another VM. */
     readonly detailsOf: (
       threadId: ThreadId,
-    ) => Effect.Effect<Pick<BoatThreadSend, "environmentId" | "localWork"> | null>;
+    ) => Effect.Effect<Pick<BoatThreadSend, "environmentId" | "localWork" | "source"> | null>;
     /** What the VM of a sent thread was started with, until the user deletes the thread. */
     readonly sourceOf: (
       environmentId: EnvironmentId,
@@ -295,7 +297,7 @@ function listed(
     replacedVms: _replacedVms,
     keptVms: _keptVms,
     leftBranches: _leftBranches,
-    checkout,
+    checkout: _checkout,
     files: _files,
     payload: _payload,
     state,
@@ -307,13 +309,7 @@ function listed(
     case "failed":
       if (send.transfer && canUseGitHub(record))
         send.transfer = { ...send.transfer, canUseGitHub: true };
-      return {
-        ...send,
-        state,
-        ...(checkout &&
-          state.failure.reason === "project-failed" &&
-          state.failure.githubAccess && { repositoryUrl: checkout.repositoryUrl }),
-      };
+      return { ...send, state };
     case "sent":
       return {
         ...send,
@@ -812,7 +808,16 @@ const make = Effect.gen(function* () {
         failure.reason !== "refused" || failure.transferProblem !== "invalid-report";
       yield* vms.clearTransfer(record.environmentId, record.transfer.tryId, keepArrived);
     }
-    const next = { ...record, payload, state: { phase: "failed" as const, failure } };
+    const repositoryUrl =
+      failure.reason === "project-failed" && failure.githubAccess
+        ? (record.checkout?.repositoryUrl ?? failure.repositoryUrl)
+        : undefined;
+    const next = {
+      ...record,
+      ...(repositoryUrl && { repositoryUrl }),
+      payload,
+      state: { phase: "failed" as const, failure },
+    };
     yield* save(next).pipe(
       Effect.catch((cause) =>
         Effect.logError("Could not save a failed send", { cause }).pipe(
@@ -1175,6 +1180,7 @@ const make = Effect.gen(function* () {
       payload: {
         ...(input.project && { project: input.project }),
         launch,
+        ...(input.localBase && !baseRef && { localBase: input.localBase }),
         ...(input.conversation && { conversation: input.conversation }),
         driver,
         launched: false,
@@ -1289,14 +1295,15 @@ const make = Effect.gen(function* () {
     if (
       strategy.type !== "worktree" ||
       (project && (project.source !== "files" || !from)) ||
-      (payload.transfer?.local && projectId !== record.projectId) ||
+      !record.repositoryUrl ||
       (record.original && (projectId !== record.projectId || from !== record.projectEnvironmentId))
     )
       return yield* failed("invalid-workspace");
     const includeUncommitted =
       payload.localWork?.includeUncommitted ?? payload.localWorkChoice === "all";
     const next = yield* newTransfer(from);
-    let local = payload.transfer?.local;
+    const baseRef = strategy.baseRef ?? payload.localBase;
+    let local = !from && projectId === record.projectId ? payload.transfer?.local : undefined;
     let work = record.localWork;
     let branch = payload.localWork?.branch ?? null;
     if (!from && !local) {
@@ -1304,7 +1311,8 @@ const make = Effect.gen(function* () {
         projectId,
         includeUncommitted,
         files: true,
-        baseRef: strategy.baseRef ?? null,
+        baseRef: baseRef ?? null,
+        repositoryUrl: record.repositoryUrl,
         ...(payload.conversation && { original: payload.conversation.source }),
       });
       if (!packed.push) return yield* failed("invalid-workspace");
@@ -1335,6 +1343,9 @@ const make = Effect.gen(function* () {
       transfer: next.transfer,
       payload: {
         ...kept,
+        ...(payload.localBase && {
+          launch: { ...payload.launch, workspaceStrategy: { ...strategy, baseRef } },
+        }),
         ...(project && { project }),
         localWork: {
           includeUncommitted,
@@ -1373,7 +1384,7 @@ const make = Effect.gen(function* () {
         const denied =
           state.failure.reason === "project-failed" &&
           state.failure.githubAccess &&
-          !payload.transfer?.previous &&
+          !payload.localWork?.start?.transfer &&
           payload.transfer?.lastActivity === undefined &&
           record.transfer?.phase !== "arrived";
         if (
@@ -1843,7 +1854,7 @@ const make = Effect.gen(function* () {
     ),
     send,
     readTransfer: Effect.fn("BoatThreadSends.readTransfer")(function* (threadId, options) {
-      const { claim, recoverTryId, startedTryId } = options ?? {};
+      const { claim, source, recoverTryId, startedTryId } = options ?? {};
       yield* Deferred.await(loaded);
       if (startedTryId !== undefined) {
         const claimed = yield* SubscriptionRef.modify(sends, (all) => {
@@ -1860,6 +1871,10 @@ const make = Effect.gen(function* () {
           const send = all.get(threadId);
           if (
             !send?.record.transfer?.from ||
+            (claim &&
+              (source || send.record.repositoryUrl) &&
+              (source?.environmentId !== send.record.transfer.from ||
+                source.projectId !== send.record.projectId)) ||
             (send.record.source === "empty" && !options?.acceptsFolder) ||
             (recoverTryId !== undefined && recoverTryId !== send.record.transfer.tryId) ||
             send.record.state.phase !== "pending" ||
@@ -1940,7 +1955,13 @@ const make = Effect.gen(function* () {
     deliver,
     detailsOf: Effect.fn("BoatThreadSends.detailsOf")(function* (threadId) {
       const record = yield* current(threadId);
-      return record ? { environmentId: record.environmentId, localWork: record.localWork } : null;
+      return record
+        ? {
+            environmentId: record.environmentId,
+            localWork: record.localWork,
+            ...(record.source && { source: record.source }),
+          }
+        : null;
     }),
     sourceOf: Effect.fn("BoatThreadSends.sourceOf")(function* (environmentId, threadId) {
       yield* Deferred.await(loaded);

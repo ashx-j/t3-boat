@@ -702,28 +702,38 @@ export const threadSendFailureTitle = (
 export const needsGitHubAccess = (failure: BoatThreadSendFailure) =>
   failure.reason === "project-failed" && failure.githubAccess === true;
 
+export function matchesSendRepository(project: EnvironmentProject, url: string) {
+  return isCheckoutOf(
+    project.repositoryIdentity,
+    url.replace(/^https:\/\/github\.com\//, "").replace(/\.git$/, ""),
+  );
+}
+
 export function fileSources(
   { hostId, send }: CloudThreadSend,
   projects: ReadonlyArray<EnvironmentProject>,
   connected: ReadonlySet<EnvironmentId>,
+  canUseTerminal: (id: EnvironmentId) => boolean,
 ) {
   const home = send.projectEnvironmentId ?? hostId;
-  const repository = send.repositoryUrl
-    ?.replace(/^https:\/\/github\.com\//, "")
-    .replace(/\.git$/, "");
-  const available = projects.filter(
-    (project) =>
-      !project.threadMachine &&
-      !project.isScratch &&
-      !project.archivedAt &&
-      connected.has(project.environmentId),
-  );
-  const original = available.find(
-    (project) => project.environmentId === home && project.id === send.projectId,
-  );
-  if (original) return [original];
-  if (send.original || !repository) return [];
-  return available.filter((project) => isCheckoutOf(project.repositoryIdentity, repository));
+  let needsPermission = false;
+  const sources = projects.filter((project) => {
+    const { environmentId, id } = project;
+    if (
+      project.threadMachine ||
+      project.isScratch ||
+      project.archivedAt ||
+      !connected.has(environmentId) ||
+      !send.repositoryUrl ||
+      !matchesSendRepository(project, send.repositoryUrl) ||
+      (send.original && (environmentId !== home || id !== send.projectId))
+    )
+      return false;
+    if (environmentId === hostId || canUseTerminal(environmentId)) return true;
+    needsPermission = true;
+    return false;
+  });
+  return { sources, needsPermission };
 }
 
 export function canRetryFromGitHub({ original, transfer, state }: BoatThreadSend) {
@@ -873,7 +883,7 @@ export async function retryCloudSend(input: {
   readonly filesFrom?: BoatRetrySendInput["filesFrom"];
   readonly newVm: EnvironmentId | undefined;
   readonly retry: (args: BoatRetrySendInput) => Promise<AtomCommandResult<unknown, unknown>>;
-  readonly moved: (vm: EnvironmentId) => Promise<boolean>;
+  readonly moved: (vm: EnvironmentId) => Promise<BoatThreadSend | null>;
   readonly startFiles: () => void | Promise<void>;
 }) {
   const {
@@ -901,8 +911,17 @@ export async function retryCloudSend(input: {
     if (!filesFrom && staysOnVm && newVm) {
       const again = await retry();
       if (again._tag === "Failure") return again;
-    } else if (reason !== "not-found" || !newVm || !(await input.moved(newVm))) {
-      return result;
+    } else {
+      if (reason !== "not-found" || !newVm) return result;
+      const moved = await input.moved(newVm);
+      if (!moved) return result;
+      // Two windows can choose different checkouts but compute the same replacement VM id.
+      if (
+        moved.source !== (filesFrom ? "files" : input.send.source) ||
+        moved.projectId !== (filesFrom?.projectId ?? input.send.projectId) ||
+        moved.transfer?.from !== (filesFrom ? filesFrom.project?.environmentId : transfer?.from)
+      )
+        return null;
     }
   }
   if (!github && (filesFrom ? filesFrom.project?.environmentId : transfer?.from))

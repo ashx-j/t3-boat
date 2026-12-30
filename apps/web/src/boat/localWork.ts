@@ -1,6 +1,9 @@
 import { takesLocalWork, type CloudDraft } from "@t3tools/client-runtime/boat/cloud-draft";
 import { projectMachine } from "@t3tools/client-runtime/boat/machine-transfer";
-import type { CloudThreadSend } from "@t3tools/client-runtime/boat/thread-sends";
+import {
+  matchesSendRepository,
+  type CloudThreadSend,
+} from "@t3tools/client-runtime/boat/thread-sends";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { BoatThreadSend } from "@t3tools/contracts/boat/threadSend";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
@@ -37,7 +40,7 @@ export function sendProjectFiles(
     hostId,
     send,
   }: Pick<CloudThreadSend, "hostId"> & {
-    readonly send: Pick<BoatThreadSend, "threadId" | "projectId" | "original"> & {
+    readonly send: Pick<BoatThreadSend, "threadId" | "projectId" | "original" | "repositoryUrl"> & {
       readonly transfer?: { readonly from?: EnvironmentId };
     };
   },
@@ -52,7 +55,9 @@ export function sendProjectFiles(
   const session = appAtomRegistry.get(environmentSession.sessionStateAtom(source));
   const machine = projectMachine(
     // The project's own folder can have the files of another thread.
-    project && thread !== null
+    project &&
+      thread !== null &&
+      (!send.repositoryUrl || matchesSendRepository(project, send.repositoryUrl))
       ? project.isScratch
         ? project
         : { ...project, workspaceRoot: thread?.worktreePath ?? project.workspaceRoot }
@@ -64,6 +69,7 @@ export function sendProjectFiles(
   void runAtomCommand(appAtomRegistry, boatEnvironment.sendProjectFiles, {
     starter: hostId,
     source,
+    projectId,
     threadId,
     machine,
     ...(recoverTryId && { recoverTryId }),

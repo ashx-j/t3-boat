@@ -243,7 +243,9 @@ const handlers = {
       const environmentId = details?.environmentId ?? initialVm;
       const localWork = details?.localWork;
       const hint = repositoryUrl
-        ? " This starts from GitHub. Local work on other machines was not included."
+        ? details?.source === "files"
+          ? " This starts from files sent from a connected machine. Use Create branch to bring the work back."
+          : " This starts from GitHub. Local work on other machines was not included."
         : input.localWork === "all" && localWork?.checkout === null && !localWork.folder
           ? " No uncommitted files went along, because no checkout here has that branch open."
           : "";

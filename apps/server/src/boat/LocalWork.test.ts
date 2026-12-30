@@ -452,14 +452,19 @@ it.effect("the script leaves a clean start to GitHub, but only if GitHub's branc
     assert.strictEqual(yield* answer("main"), nothing);
     assert.match(yield* answer("remote-only"), /^nothing\nbranch=remote-only\n/);
     const remoteCommit = yield* git(mine, "rev-parse", "origin/remote-only");
-    const packed = yield* LocalWork.LocalWork.use((work) =>
-      work.pack({
-        projectId: PROJECT,
-        files: true,
-        baseRef: "remote-only",
-        includeUncommitted: true,
-      }),
-    );
+    const pack = (repositoryUrl: string) =>
+      LocalWork.LocalWork.use((work) =>
+        work.pack({
+          projectId: PROJECT,
+          files: true,
+          repositoryUrl,
+          baseRef: "remote-only",
+          includeUncommitted: true,
+        }),
+      );
+    const mismatch = yield* Effect.flip(pack("https://github.com/me/other"));
+    assert.equal(mismatch.failure.reason, "invalid-workspace");
+    const packed = yield* pack("https://github.com/me/app");
     assert.equal(packed.start?.commit, remoteCommit);
     assert.isDefined(packed.push);
     assert.strictEqual(yield* answer("remote-only", false), "done");

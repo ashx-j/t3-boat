@@ -493,22 +493,74 @@ it("offers the original checkout for a move and only connected copies of a URL f
       repositoryUrl: "https://github.com/example/app",
     },
   };
-  const connected = new Set([hostId]);
-  expect(fileSources(entry, [project], new Set())).toEqual([]);
-  expect(fileSources(entry, [project], connected)).toEqual([project]);
-  expect(
-    fileSources(
-      {
-        ...entry,
-        send: {
-          ...entry.send,
-          original: { environmentId: remote, threadId, handoffId: "move", lastPosition: 1 },
-        },
+  const connected = new Set([hostId, remote]);
+  const original = { ...project, environmentId: remote };
+  const changed = {
+    ...original,
+    repositoryIdentity: {
+      ...original.repositoryIdentity,
+      canonicalKey: "github.com/example/other",
+    },
+  };
+  const unknown = { ...original, repositoryIdentity: null };
+  const both = [original, project];
+  const allow = () => true;
+  expect(fileSources(entry, both, new Set(), allow).sources).toEqual([]);
+  expect(fileSources(entry, both, connected, allow).sources).toEqual(both);
+  expect(fileSources(entry, [changed, unknown, project], connected, allow).sources).toEqual([
+    project,
+  ]);
+  expect(fileSources(entry, [original], connected, () => false)).toEqual({
+    sources: [],
+    needsPermission: true,
+  });
+  expect(fileSources(entry, both, connected, () => false).sources).toEqual([project]);
+  const move = {
+    ...entry,
+    send: {
+      ...entry.send,
+      original: { environmentId: remote, threadId, handoffId: "move", lastPosition: 1 },
+    },
+  };
+  expect(fileSources(move, both, connected, allow).sources).toEqual([original]);
+  expect(fileSources(move, [changed, project], connected, allow).sources).toEqual([]);
+});
+
+it("does not start another window's transfer when both retries chose the same VM", async () => {
+  const newVm = EnvironmentId.make("next");
+  const source = EnvironmentId.make("chosen");
+  const selected = {
+    projectId,
+    project: { source: "files" as const, title: "Repo", environmentId: source },
+  };
+  const started: string[] = [];
+  for (const [from, id] of [
+    [hostId, projectId],
+    [source, ProjectId.make("other")],
+    [source, projectId],
+  ] as const) {
+    await retryCloudSend({
+      send: delivering,
+      github: false,
+      newVm,
+      filesFrom: selected,
+      retry: async () =>
+        AsyncResult.failure(
+          Cause.fail(new BoatThreadSendError({ failure: { reason: "not-found" } })),
+        ),
+      moved: async () => ({
+        ...delivering,
+        environmentId: newVm,
+        projectId: id,
+        source: "files",
+        transfer: { from, tryId: "winner", phase: "waiting", bytes: 0 },
+      }),
+      startFiles: () => {
+        started.push(`${from}/${id}`);
       },
-      [project],
-      connected,
-    ),
-  ).toEqual([]);
+    });
+  }
+  expect(started).toEqual(["chosen/project"]);
 });
 
 it("starts the script when a repeated retry finds the same thread already moved", async () => {
@@ -529,7 +581,14 @@ it("starts the script when a repeated retry finds the same thread already moved"
         Cause.fail(new BoatThreadSendError({ failure: { reason: "not-found" } })),
       );
     },
-    moved: async (id) => id === newVm,
+    moved: async (id) =>
+      id === newVm
+        ? {
+            ...delivering,
+            environmentId: newVm,
+            transfer: { from: hostId, tryId: "new", phase: "waiting", bytes: 0 },
+          }
+        : null,
     startFiles: () => {
       started.push("files");
     },

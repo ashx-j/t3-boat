@@ -13,7 +13,7 @@ import {
   BoatStartThreadVmInput,
   BoatThreadProject,
 } from "@t3tools/contracts/boat/threadVm";
-import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { EnvironmentId, GitRefName } from "@t3tools/contracts/baseSchemas";
 import type { ChatAttachment } from "@t3tools/contracts/chatAttachment";
 import * as Schema from "effect/Schema";
 
@@ -72,6 +72,7 @@ export const ThreadSendRecord = Schema.Struct({
   payload: Schema.NullOr(
     Schema.Struct({
       launch: BoatKeptLaunch,
+      localBase: Schema.optionalKey(GitRefName),
       conversation: Schema.optionalKey(BoatConversation),
       localWorkChoice: BoatSendMessageInput.fields.localWorkChoice,
       project: BoatStartThreadVmInput.fields.project,

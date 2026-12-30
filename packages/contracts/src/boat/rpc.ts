@@ -12,6 +12,7 @@ import {
   AuthStandardClientScopes,
   EnvironmentAuthorizationError,
 } from "../auth.ts";
+import { ScopedProjectRef } from "../environment.ts";
 import { MessageId, ThreadId } from "../baseSchemas.ts";
 import { OrchestrationV2GetShellSnapshotError } from "../orchestrationV2.ts";
 import { BoatAccountInput, BoatAccountStatus } from "./account.ts";
@@ -152,6 +153,7 @@ const BoatReadTransferRpc = Rpc.make(BOAT_WS_METHODS.readTransfer, {
   payload: Schema.Struct({
     threadId: ThreadId,
     claim: Schema.optionalKey(Schema.Boolean),
+    source: Schema.optionalKey(ScopedProjectRef),
     acceptsFolder: Schema.optionalKey(Schema.Boolean),
     recoverTryId: Schema.optionalKey(Schema.String),
     startedTryId: Schema.optionalKey(Schema.String),

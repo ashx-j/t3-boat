@@ -228,12 +228,12 @@ type PlainFailure = Exclude<
 >["reason"];
 const failed = (reason: PlainFailure) => new BoatThreadVmError({ failure: { reason } });
 /** Can quote the VM, which sets its record and its labels itself. */
-const projectFailed = (message: string, githubAccess?: true) =>
+const projectFailed = (message: string, githubAccess?: true, repositoryUrl?: string) =>
   new BoatThreadVmError({
     failure: {
       reason: "project-failed",
       message: message.slice(0, MAX_MESSAGE_CHARS),
-      ...(githubAccess && { githubAccess }),
+      ...(githubAccess && { githubAccess, ...(repositoryUrl && { repositoryUrl }) }),
     },
   });
 
@@ -931,6 +931,7 @@ const make = Effect.gen(function* () {
             return yield* projectFailed(
               record.reason ?? "The project could not be set up.",
               record.githubAccess,
+              record.checkout?.repositoryUrl,
             );
           }
           // An earlier attempt failed. Only a start of the server tries again.

@@ -25,6 +25,7 @@ import * as ProjectEnrichmentService from "../project/ProjectEnrichmentService.t
 import * as ProjectService from "../project/ProjectService.ts";
 import { gitHubRepository, quote } from "./BoatThreadVms.ts";
 import * as CheckoutWork from "./CheckoutWork.ts";
+import { normalizeGitHubUrl } from "./ThreadVmRequest.ts";
 import { SENDS_FOLDER, UNFINISHED_PREFIX } from "./ThreadSendRecord.ts";
 import * as ThreadTransfer from "./ThreadTransfer.ts";
 import { TRANSFERS_FOLDER } from "./transfer.ts";
@@ -62,6 +63,7 @@ export class LocalWork extends Context.Service<
         readonly includeUncommitted: boolean;
         readonly plain?: boolean;
         readonly files?: boolean;
+        readonly repositoryUrl?: string;
         readonly original?: BoatConversation["source"];
       },
     ) => Effect.Effect<PackedLocalWork, BoatThreadSendError, Scope.Scope>;
@@ -304,8 +306,9 @@ const make = Effect.gen(function* () {
     );
     const { workspaceRoot } = project;
     const identity = yield* enrichment.readRepositoryIdentity(workspaceRoot);
-    const remotes = identity && gitHubRepository(identity) ? cloneRemotes(identity) : [];
-    return { cwd: workspaceRoot, remotes };
+    const repository = gitHubRepository(identity);
+    const remotes = identity && repository ? cloneRemotes(identity) : [];
+    return { cwd: workspaceRoot, remotes, repository };
   });
 
   const findBase = Effect.fn("BoatLocalWork.findBase")(function* (
@@ -451,11 +454,20 @@ const make = Effect.gen(function* () {
     original,
     threadId,
     files,
+    repositoryUrl,
   }: BoatReadLocalWorkInput & {
+    readonly repositoryUrl?: string;
     readonly original?: BoatConversation["source"];
     readonly files?: boolean;
   }) {
-    const { cwd: root, remotes: github } = yield* readProject(projectId);
+    const { cwd: root, remotes: github, repository } = yield* readProject(projectId);
+    if (
+      repositoryUrl &&
+      (!repository ||
+        normalizeGitHubUrl(repositoryUrl) !==
+          normalizeGitHubUrl(`https://github.com/${repository}`))
+    )
+      return yield* failed({ reason: "invalid-workspace" });
     const remotes = files ? [] : github;
     let cwd = root;
     if (original && original.environmentId !== (yield* environment.getEnvironmentId))
