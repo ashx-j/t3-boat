@@ -139,8 +139,7 @@ export function branchPlan(input: {
     attempt.state === "failed" &&
     attempt.fromCopy &&
     isBranchError(attempt.error) &&
-    (attempt.error.failure.reason === "not-accepted" ||
-      attempt.error.failure.reason === "not-here-yet");
+    ["not-accepted", "not-here-yet", "checkout-behind"].includes(attempt.error.failure.reason);
   const fetches = source !== null && !isFallback;
   const keyOf = ({ hostId, project }: ThreadWorkTarget) => `${hostId}:${project.id}`;
   const withCopy = new Map(copies.map((target) => [keyOf(target), target.copy]));

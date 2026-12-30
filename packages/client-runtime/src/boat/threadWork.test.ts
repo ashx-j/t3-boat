@@ -283,7 +283,13 @@ describe("the work of a cloud thread that GitHub lacks", () => {
     const { copyId: _copyId, ...live } = input.shown;
     const running = { ...input, shown: { ...live, disk: "kept", source: "github" } as const };
     const failedWith = (
-      reason: "network" | "unreadable" | "route-missing" | "no-space" | "not-accepted",
+      reason:
+        | "network"
+        | "unreadable"
+        | "route-missing"
+        | "no-space"
+        | "not-accepted"
+        | "checkout-behind",
     ) => ({
       state: "failed" as const,
       shown: running.shown,
@@ -344,12 +350,14 @@ describe("the work of a cloud thread that GitHub lacks", () => {
         expect(fallback.isFallback).toBe(savedAt !== null);
         expect(fallback.copy).toBe(savedAt ? coming : null);
       }
-      const attempt = { ...failedWith("not-accepted"), fromCopy: true };
-      expect(branchPlan({ ...asleep, attempt })).toMatchObject({
-        fetches: true,
-        isFallback: false,
-        copy: null,
-      });
+      for (const reason of ["not-accepted", "checkout-behind"] as const) {
+        const attempt = { ...failedWith(reason), fromCopy: true };
+        expect(branchPlan({ ...asleep, attempt })).toMatchObject({
+          fetches: true,
+          isFallback: false,
+          copy: null,
+        });
+      }
     });
 
     it("tells checkouts of one name apart, and says when the original is gone", () => {
