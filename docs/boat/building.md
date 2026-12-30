@@ -200,9 +200,11 @@ the `Mobile Native Static Analysis` job, because at busy hours no Mac runner tak
   minutes or less. Delete it when the check ends. List sandboxes by that label, and never touch
   one without it.
 - Start your dev server with `T3_BOAT_LABELS=t3boat=dev`, which puts that label on every sandbox it
-  creates. It then ignores templates without the label, and an install without it ignores yours.
-  It wakes only VMs with the label, while an install with the same key also wakes yours. Set its
-  machine size in Settings > Cloud to the small one before you start a thread.
+  creates. It then ignores templates and VMs without the label, and an install without it ignores
+  yours. An install from before that rule lists your VMs in its user's sidebar, wakes them and keeps
+  copies after you delete them, so use another Boat account until each install on it is updated. Never
+  change `t3boat` for a state folder with threads, because the server then loses their VMs. Set your
+  server's machine size in Settings > Cloud to the small one before you start a thread.
 - A dev server's own version has no release. `T3_BOAT_SERVER_VERSION=0.1.18-boat.1.rc.7` names the
   one to put on the template, and the server then compares templates with that version.
 - Fork a template, never resume one. If a template has to boot for an update, T3 must not start
