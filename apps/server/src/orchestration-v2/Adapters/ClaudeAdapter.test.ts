@@ -11268,15 +11268,59 @@ describe("ClaudeAdapter background tasks, wakes, ScheduleWakeup, Monitor, Stop &
     }).pipe(Effect.provide(layerAdapterTest)),
   );
 
+  it.effect.each(["external stop", "TaskStop"])(
+    "keeps the query until Claude reports a background agent stopped by %s",
+    (stop) =>
+      Effect.gen(function* () {
+        const agent = { taskId: "task-stopped-agent", toolUseId: "toolu_stopped_agent" };
+        const notice = F.taskNotification({ ...agent, status: "stopped", summary: "Agent B" });
+        const h = yield* makeClaudeHarness({
+          query: { onStopTask: (_, claude) => claude.emit(notice) },
+        });
+        yield* h.startTurn("Start an agent in the background.");
+        yield* h.claude.emitAndWait(
+          F.taskStarted({ ...agent, taskType: "local_agent", isBackgrounded: true }),
+        );
+        if (stop === "TaskStop") {
+          yield* h.claude.emitAll([
+            F.assistantToolUse({ id: "stop", name: "TaskStop", input: { task_id: agent.taskId } }),
+            notice,
+            F.toolResult({ toolUseId: "stop", content: "Stopped Agent B." }),
+          ]);
+        } else {
+          yield* h.runtime.stopSubagent!({
+            providerThread: h.providerThread,
+            nativeTaskId: agent.taskId,
+          });
+        }
+        yield* h.finishTurn("B_STOPPED");
+        yield* assertPluginChangeBlocked(h);
+        yield* h.claude.emitAndWait(F.init());
+        yield* h.awaitContinuation(1);
+        yield* h.startWakeTurn();
+        yield* h.claude.emitAndWait(
+          F.result({ result: "Agent B was killed.", origin: { kind: "task-notification" } }),
+        );
+        yield* h.awaitTerminal(2);
+        yield* h.startTurn("Continue.", {
+          plugins: { instructions: ["Use pnpm."], skillFolders: [] },
+        });
+        assert.equal(h.claude.closeCount(), 1);
+        yield* h.finishTurn();
+      }).pipe(Effect.provide(layerAdapterTest)),
+  );
+
   it.effect.each([
     { timing: "buffered", first: "local_bash", second: "local_bash" },
     { timing: "buffered", first: "local_agent", second: "local_agent" },
     { timing: "active", first: "local_agent", second: "local_agent" },
     { timing: "active", first: "local_bash", second: "local_agent" },
+    { timing: "active", first: "local_bash", second: "local_workflow" },
     { timing: "active", first: "local_agent", second: "local_bash" },
     { timing: "idle", first: "local_bash", second: "local_bash" },
     { timing: "idle", first: "local_agent", second: "local_agent" },
     { timing: "idle", first: "local_bash", second: "local_agent" },
+    { timing: "idle", first: "local_bash", second: "local_workflow" },
     { timing: "idle", first: "local_agent", second: "local_bash" },
   ] as const)("keeps both wakes when $timing ($first, $second)", ({ timing, first, second }) =>
     Effect.gen(function* () {
@@ -11294,7 +11338,7 @@ describe("ClaudeAdapter background tasks, wakes, ScheduleWakeup, Monitor, Stop &
           F.taskStarted({
             ...task,
             description: WAKE_TASK_DESCRIPTION,
-            isBackgrounded: true,
+            ...(task.taskType === "local_workflow" ? {} : { isBackgrounded: true }),
           }),
         ),
         ...(timing === "idle" ? [] : notices),
