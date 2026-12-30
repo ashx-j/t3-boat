@@ -23,6 +23,7 @@ const make = Effect.gen(function* () {
   const providerRegistry = yield* ProviderRegistry.ProviderRegistry;
 
   const check = Effect.fn("SecretCheck.check")(function* (reference: SecretReference) {
+    const apply = yield* providerRegistry.prepareSecretRefresh(reference);
     const [value] = yield* resolver.read([reference], { fresh: true });
     if (value === undefined || value.trim() === "") {
       return {
@@ -30,7 +31,7 @@ const make = Effect.gen(function* () {
         detail: `Could not read this secret from "${yield* resolver.label(reference.provider)}". Check the provider's settings and that its store is unlocked.`,
       } as const;
     }
-    yield* providerRegistry.applySecretAndRefresh(reference, value);
+    yield* apply(value);
     return { _tag: "Resolved" } as const;
   });
 

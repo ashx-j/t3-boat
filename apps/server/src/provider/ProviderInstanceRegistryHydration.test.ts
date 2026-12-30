@@ -76,7 +76,7 @@ describe("layerSettingsWatcher", () => {
         reconcile: (_, __, vaultsChanged) => Queue.offer(reconciled, vaultsChanged === true),
         reloadSecrets: () => Effect.sync(() => void reloads++),
         rebuild: () => Effect.void,
-        applySecret: () => Effect.succeed([]),
+        prepareSecretUpdate: () => Effect.succeed(() => Effect.succeed([])),
       });
       yield* Layer.build(
         layerSettingsWatcher(Stream.fromQueue(changes), initial).pipe(Layer.provide(mutator)),

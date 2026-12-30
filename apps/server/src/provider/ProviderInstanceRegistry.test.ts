@@ -1565,9 +1565,10 @@ describe("ProviderInstanceRegistry secret environment", () => {
         metadata: { ...fixture.driver.metadata, hasDefaultInstance: false },
       });
       yield* Deferred.await(fixture.reading);
-      const check = yield* mutator
-        .applySecret(secret, "previous-checked")
-        .pipe(Effect.forkChild({ startImmediately: true }));
+      const apply = yield* mutator.prepareSecretUpdate(secret);
+      const check = yield* apply("previous-checked").pipe(
+        Effect.forkChild({ startImmediately: true }),
+      );
       expect(check.pollUnsafe()).toBeUndefined();
       fixture.vault.delete(secret.reference);
       fixture.vault.set(companion.reference, "new-companion");

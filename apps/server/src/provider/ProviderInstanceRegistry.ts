@@ -1011,15 +1011,18 @@ export const makeProviderInstanceRegistry = Effect.fn(
         Effect.provideContext(driverContext),
       ),
     );
-  const applySecret: ProviderInstanceRegistryMutator.ProviderInstanceRegistryMutatorShape["applySecret"] =
-    (reference, value) =>
-      reloadWhere(
-        (_, entry) =>
-          secretReferencesOf(driversById, entry).some((candidate) =>
-            sameReference(candidate, reference),
-          ),
-        { reference, value, vaultRevision },
-      );
+  const prepareSecretUpdate = (reference: SecretReference) =>
+    Effect.sync(() => {
+      const revision = vaultRevision;
+      return (value: string) =>
+        reloadWhere(
+          (_, entry) =>
+            secretReferencesOf(driversById, entry).some((candidate) =>
+              sameReference(candidate, reference),
+            ),
+          { reference, value, vaultRevision: revision },
+        );
+    });
 
   yield* reconcileWithR({ deferSecrets: true }).pipe(Effect.provideContext(driverContext));
 
@@ -1085,7 +1088,7 @@ export const makeProviderInstanceRegistry = Effect.fn(
     reconcile,
     reloadSecrets,
     rebuild,
-    applySecret,
+    prepareSecretUpdate,
   };
 
   return { registry, mutator, addDriver };

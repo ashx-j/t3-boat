@@ -18,13 +18,12 @@ export interface ProviderInstanceRegistryMutatorShape {
   /** Rebuilds these live instances from their current configuration and the host environment. */
   readonly rebuild: (instanceIds: ReadonlyArray<ProviderInstanceId>) => Effect.Effect<void>;
   /**
-   * Rebuilds the instances that read `reference` with `value`, keeping the other secrets a live
-   * instance holds, and returns them. A parked instance reads its other secrets from the resolver.
+   * Prepare before reading the vault so the checked value cannot cross an account change.
+   * Live instances keep their other secrets. Parked instances read theirs from the resolver.
    */
-  readonly applySecret: (
+  readonly prepareSecretUpdate: (
     reference: SecretReference,
-    value: string,
-  ) => Effect.Effect<ReadonlyArray<ProviderInstanceId>>;
+  ) => Effect.Effect<(value: string) => Effect.Effect<ReadonlyArray<ProviderInstanceId>>>;
 }
 
 export class ProviderInstanceRegistryMutator extends Context.Service<

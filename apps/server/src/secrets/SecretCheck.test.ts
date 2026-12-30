@@ -12,7 +12,9 @@ import * as ProviderLatestVersions from "@t3tools/provider-core/server/ProviderL
 import * as SecretResolver from "@t3tools/secret-provider-core/server/SecretResolver";
 import { defineSecretProviderDriver } from "@t3tools/secret-provider-core/server/driver";
 import { defineSecretProvider } from "@t3tools/secret-provider-core/shared/definition";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientResponse from "effect/http/HttpClientResponse";
 import * as Layer from "effect/Layer";
@@ -56,8 +58,9 @@ const providerSnapshot = (instanceId: ProviderInstanceId): ServerProvider => ({
  * reference with the next queued value, repeating the last one.
  */
 const setup = Effect.fn("SecretCheckTest.setup")(function* (
-  vault: Map<string, Array<string | undefined>>,
+  vault: Map<string, Array<string | undefined | Effect.Effect<string>>>,
 ) {
+  let account = "original";
   const reads: Array<string> = [];
   const created: Array<{ instanceId: ProviderInstanceId; secrets: ReadonlyArray<unknown> }> = [];
   const refreshed: Array<ProviderInstanceId> = [];
@@ -67,17 +70,18 @@ const setup = Effect.fn("SecretCheckTest.setup")(function* (
     definition: defineSecretProvider({
       kind: FAKE_KIND,
       label: "Fake",
-      configSchema: Schema.Struct({}),
+      configSchema: Schema.Struct({ account: Schema.String }),
       isReference: (value) => value.startsWith("fake://"),
       referencePlaceholder: "fake://item",
       invalidReferenceMessage: "Use fake://item.",
     }),
     read: (_config, references) =>
       Effect.forEach(references, (reference) =>
-        Effect.sync(() => {
+        Effect.suspend(() => {
           reads.push(reference);
           const answers = vault.get(reference) ?? [];
-          return answers.length > 1 ? answers.shift() : answers[0];
+          const answer = answers.length > 1 ? answers.shift() : answers[0];
+          return Effect.isEffect(answer) ? answer : Effect.succeed(answer);
         }),
       ),
   });
@@ -134,17 +138,18 @@ const setup = Effect.fn("SecretCheckTest.setup")(function* (
   const resolverContext = yield* Layer.build(
     SecretResolver.layer({
       drivers: [secretDriver],
-      secretProviders: Effect.succeed({
-        [secretProvider]: { kind: FAKE_KIND, label: "Personal", config: {} },
-      }),
+      secretProviders: Effect.sync(() => ({
+        [secretProvider]: { kind: FAKE_KIND, label: "Personal", config: { account } },
+      })),
     }),
   );
+  const configMap = {
+    [dependent]: instanceConfig(wanted),
+    [unrelated]: instanceConfig(other),
+  };
   const { registry, mutator } = yield* ProviderInstanceRegistry.makeProviderInstanceRegistry({
     drivers: [driver],
-    configMap: {
-      [dependent]: instanceConfig(wanted),
-      [unrelated]: instanceConfig(other),
-    },
+    configMap,
   }).pipe(Effect.provide(resolverContext));
   // Secrets are read after startup, so wait for the change that applies them.
   const changes = yield* registry.subscribeChanges;
@@ -163,7 +168,12 @@ const setup = Effect.fn("SecretCheckTest.setup")(function* (
     ),
   );
   const secretCheck = yield* SecretCheck.SecretCheck.pipe(Effect.provide(services));
-  return { secretCheck, registry, reads, created, refreshed };
+  const switchAccount = Effect.gen(function* () {
+    account = "replacement";
+    yield* mutator.reconcile(configMap, undefined, true);
+    yield* mutator.reloadSecrets();
+  });
+  return { secretCheck, registry, reads, created, refreshed, switchAccount };
 });
 
 const layerTest = Layer.mergeAll(
@@ -180,6 +190,35 @@ const layerTest = Layer.mergeAll(
 ).pipe(Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)));
 
 it.layer(layerTest)("SecretCheck", (it) => {
+  it.effect("discards a fresh check when the vault account changes during its read", () =>
+    Effect.gen(function* () {
+      const reading = yield* Deferred.make<void>();
+      const release = yield* Deferred.make<void>();
+      const oldRead = Deferred.succeed(reading, undefined).pipe(
+        Effect.andThen(Deferred.await(release)),
+        Effect.as("old-check"),
+      );
+      const server = yield* setup(
+        new Map([
+          [wanted.reference, ["initial", oldRead, "new-key"]],
+          [other.reference, ["other-key"]],
+        ]),
+      );
+      const createdBefore = server.created.length;
+      const check = yield* server.secretCheck.check(wanted).pipe(Effect.forkChild);
+      yield* Deferred.await(reading);
+      const reload = yield* server.switchAccount.pipe(Effect.forkChild({ startImmediately: true }));
+      yield* Deferred.succeed(release, undefined);
+      yield* Fiber.join(check);
+      yield* Fiber.join(reload);
+
+      assert.deepStrictEqual(server.created.slice(createdBefore), [
+        { instanceId: dependent, secrets: ["new-key"] },
+      ]);
+      assert.deepStrictEqual(server.refreshed, []);
+    }),
+  );
+
   it.effect(
     "a readable secret rebuilds and refreshes only the instances that read it, from that one read",
     () =>
