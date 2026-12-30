@@ -73,7 +73,11 @@ export function createThreadCopyAtoms<E>(input: {
         const best = newest.get(copy.environmentId);
         if (best?.copy.copyId === copy.copyId) {
           best.hostIds.push(hostId);
-          if (Date.parse(copy.savedAt) > Date.parse(best.copy.savedAt)) best.copy = copy;
+          if (Date.parse(copy.savedAt) > Date.parse(best.copy.savedAt)) {
+            // The machine that asked Boat last knows best whether the VM went on.
+            const { disk, freshness, unknownBecause } = best.copy;
+            best.copy = { ...copy, disk, freshness, unknownBecause };
+          }
         } else if (!best || Date.parse(copy.savedAt) > Date.parse(best.copy.savedAt)) {
           newest.set(copy.environmentId, { copy, hostIds: [hostId] });
         }
