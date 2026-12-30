@@ -4,11 +4,11 @@ import {
   branchPlan,
   type BranchTarget,
   createThreadWorkAtoms,
-  isWholeBranch,
 } from "@t3tools/client-runtime/boat/thread-result";
 import {
   canFetchWork,
   createShownWorkAtom,
+  hasAllWork,
   ignoredFilesText,
   leftOutText,
   namedLeftOut,
@@ -165,7 +165,7 @@ function ThreadWorkLine({ shown }: { readonly shown: ShownThreadWork }) {
   const branch = useBranch(shown);
   const canFetch = useSource(shown) !== null;
   const attempt = useAtomValue(threadWork.attemptAtom(shown.threadId));
-  const isComplete = isWholeBranch(branch, shown, attempt);
+  const isComplete = hasAllWork(branch, shown);
   const sleep = useAtomValue(
     environmentPresentations.connectionAtom(environmentId),
     (connection) => connection?.sleep,
@@ -333,6 +333,10 @@ export function BranchButton(props: {
     <Popover
       onOpenChange={(open) => {
         if (!open && !isPending) setAttempt({ state: "idle" });
+        if (open && isConnected && branch) {
+          const query = boatEnvironment.threadLosses({ environmentId, input: { threadId } });
+          if (!appAtomRegistry.get(query).waiting) appAtomRegistry.refresh(query);
+        }
       }}
     >
       <PopoverTrigger

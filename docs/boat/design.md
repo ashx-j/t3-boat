@@ -1089,7 +1089,8 @@ Proposed:
   sets it to 1 hour, and the server on the VM moves it back to that every 10 minutes, so 5 failed calls
   in a row do no harm and a trial's limit of 2 hours is not reached. Once a stop is due, the server
   leaves it alone. Boat reports its time as `archiveAfter`, which is null while a VM sleeps. A wake sends
-  no length, because Boat then counts the stored hour from the moment of the wake.
+  no length, because Boat counts the stored duration from the moment of the wake. When the starter
+  sets `T3_BOAT_VM_AUTO_STOP_MINUTES`, the VM renews that duration instead of 1 hour.
 - Just before the stop, the server holds new commands from clients and looks once more. The hold lasts
   until Boat reports how the stop ended, at most 10 minutes. A stop takes 11 to 80 seconds, but Boat
   retries a failed save for 5 minutes, and one stop stayed open for more than 7. The server does not
@@ -1457,7 +1458,9 @@ Proposed:
   machine refuses the bundle, the next try fetches from the VM. The panel names the project, its
   machine and the repository, because the VM names that one, and says that nobody checked the work.
 - After that the line and the delete question name the branch while the commits and file tree match.
-  When the VM skips large files, the app cannot tell and keeps the warning. T3 does not
+  To compare a full fetch with a stop without rereading large files, both fingerprint the commits and
+  smaller changes with each large file’s path, size, mode and nanosecond modification and change times.
+  If that comparison is missing or uncertain, the app keeps the warning. T3 does not
   look whether the user pushed or deleted it, so the panel can always make it again. The panel also
   offers work of an earlier branch that is at home when the VM's own branch has nothing new.
 - When only the VM has the work, making the branch wakes it, and the panel says so first. For a failed

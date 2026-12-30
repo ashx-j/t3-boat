@@ -141,6 +141,24 @@ describe("the work of a cloud thread that GitHub lacks", () => {
       change: { leftOut: [{ reason: "too-large", count: 1, paths: ["video"] }] },
       has: false,
     },
+    {
+      given: "a direct fetch including the large file",
+      change: {
+        fingerprint: "b".repeat(64),
+        resultFingerprint: work.fingerprint!,
+        leftOut: [{ reason: "too-large", count: 1, paths: ["video"] }],
+      },
+      has: true,
+    },
+    {
+      given: "only a large file, fetched and then edited without a turn",
+      change: {
+        state: "none",
+        resultFingerprint: "b".repeat(64),
+        leftOut: [{ reason: "too-large", count: 1, paths: ["video"] }],
+      },
+      has: false,
+    },
     { given: "newer work on its way", change: { state: "coming" }, has: false },
     { given: "newer work that is too large", change: { state: "too-large" }, has: false },
     {

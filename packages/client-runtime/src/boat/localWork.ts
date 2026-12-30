@@ -194,8 +194,26 @@ export function localWorkText(
       );
 }
 
+export function sentFolderText(count: number, isMove: boolean, resolve: M = mSource) {
+  const amount = resolve(
+    msg`${plural({ count }, { one: part`${{ count }} file`, other: part`${{ count }} files` })}`,
+  );
+  return isMove ? `${resolve(msg("The conversation"))} · ${amount}` : amount;
+}
+
 /** What a send took along, and the files whose contents the VM lacks. Null when there was nothing. */
-export function sentLocalWorkText(work: BoatLocalWork, resolve: M = mSource): string | null {
+export function sentLocalWorkText(
+  work: BoatLocalWork,
+  isMove: boolean,
+  resolve: M = mSource,
+): string | null {
+  if (work.folder) {
+    const taken = sentFolderText(work.folder.files, isMove, resolve);
+    const { ignoredPaths, submodulePaths, more } = work.leftBehind;
+    const [first, second] = [...ignoredPaths, ...submodulePaths];
+    if (!first) return taken;
+    return `${taken} · ${resolve(msg("Excluded files"))}: ${first}${second || more ? "…" : ""}`;
+  }
   const taken = hasLocalWork(work) ? localWorkText(work, "all", resolve) : null;
   const files = work.leftBehind.lfsPaths.length;
   if (files === 0)

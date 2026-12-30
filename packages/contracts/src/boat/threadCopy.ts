@@ -20,6 +20,8 @@ import { readUnknownAs } from "./unknown.ts";
 export const BoatThreadWork = Schema.Struct({
   /** Identifies the commits and file tree in the summary, excluding what stayed on the VM. */
   fingerprint: Schema.optionalKey(Schema.String),
+  /** Identifies the result of a direct fetch when the stop cannot include all the files. */
+  resultFingerprint: Schema.optionalKey(Schema.String),
   state: readUnknownAs(
     Schema.Literals([
       /** GitHub has all of the checkout's branch. `leftOut` can still have entries. */

@@ -389,12 +389,13 @@ const make = Effect.gen(function* () {
   const locks = yield* KeyedLock.make<EnvironmentId>();
   const labels = yield* extraLabels;
   const version = yield* boatServerVersion;
-  const ttlSeconds = yield* Config.schema(
+  const autoStopSeconds = yield* Config.schema(
     Schema.NumberFromString.check(Schema.isGreaterThan(0)),
     "T3_BOAT_VM_AUTO_STOP_MINUTES",
   ).pipe(
-    Config.withDefault(Duration.toMinutes(DEFAULT_AUTO_STOP)),
     Config.map((minutes) => Math.ceil(minutes * 60)),
+    Config.option,
+    Config.map(Option.getOrUndefined),
   );
 
   /**
@@ -671,6 +672,7 @@ const make = Effect.gen(function* () {
     const request = yield* encodeThreadVmRequest({
       version: 1,
       environmentId: input.environmentId,
+      ...(autoStopSeconds !== undefined && { autoStopSeconds }),
       project:
         repository === null
           ? { ...details, source: "empty" }
@@ -711,7 +713,7 @@ const make = Effect.gen(function* () {
         [BOAT_LABEL.version]: version,
       },
       size,
-      ttlSeconds,
+      ttlSeconds: autoStopSeconds ?? Duration.toSeconds(DEFAULT_AUTO_STOP),
     } as const;
     const { id } = yield* (
       template.environment === null
@@ -1122,6 +1124,9 @@ const make = Effect.gen(function* () {
     });
   });
 
+  // For the readers of `onBoat`, which else hear of the wake minutes later.
+  const refreshList = Effect.forkIn(Effect.ignore(list), scope);
+
   /** Runs `use` with the VM awake and nothing else working on it. */
   const withVm = Effect.fn("BoatThreadVms.withVm")(
     function* <A, E>(
@@ -1139,6 +1144,7 @@ const make = Effect.gen(function* () {
       });
       // Another machine can have begun to wake it.
       if (reached.woke || !ACCEPTS_COMMANDS.has(sandbox.state)) {
+        yield* refreshList;
         yield* unlessForgotten(environmentId, refreshAgentFiles(reached, sandbox)).pipe(
           Effect.ignore,
           Effect.forkIn(scope),
@@ -1182,8 +1188,7 @@ const make = Effect.gen(function* () {
     const running = wakes.get(key);
     if (running !== undefined) return yield* Fiber.join(running);
     const fiber = yield* withVm(environmentId, () => Effect.void, repairs).pipe(
-      // For the readers of `onBoat`, which else hear of the wake minutes later.
-      Effect.tap(() => Effect.forkIn(Effect.ignore(list), scope)),
+      Effect.tap(() => refreshList),
       Effect.ensuring(Effect.sync(() => wakes.delete(key))),
       Effect.forkIn(scope),
     );

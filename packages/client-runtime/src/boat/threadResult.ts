@@ -91,19 +91,6 @@ function pathEnds(paths: ReadonlyArray<string>): ReadonlyArray<string> {
   return paths;
 }
 
-/** Whether the branch has everything that is known of the work. */
-export function isWholeBranch(
-  branch: ThreadBranch | null,
-  shown: ShownThreadWork,
-  attempt: BranchAttempt,
-): boolean {
-  if (branch === null) return false;
-  // Nothing is known of a sleeping machine's work, so a branch counts right after the fetch.
-  return shown.work === null
-    ? attempt.state === "done" && attempt.shown.work === null
-    : hasAllWork(branch, shown);
-}
-
 /**
  * Where a branch of the work can go, and what it is made from. With `source` that is every connected
  * checkout, and a machine whose copy has all of the work uses that. Without it, or after the VM
@@ -172,7 +159,7 @@ export function branchPlan(input: {
     const end = pathEnds(same.map(({ project }) => project.workspaceRoot))[same.indexOf(target)];
     return { ...target, place: `${target.place} · ${end}` };
   });
-  const isComplete = isWholeBranch(branch, shown, attempt);
+  const isComplete = hasAllWork(branch, shown);
   const target =
     (attempt.state === "asking" ? attempt.target : undefined) ??
     targets.find(({ key }) => key === input.picked) ??
@@ -266,7 +253,8 @@ export const makeThreadBranch = Effect.fn("Boat.makeThreadBranch")(function* (in
             }),
           );
     if (isBranchError(branch)) return yield* branch;
-    return { ...branch, savedAt, ...(work.fingerprint && { fingerprint: work.fingerprint }) };
+    const fingerprint = work.resultFingerprint ?? work.fingerprint;
+    return { ...branch, savedAt, ...(fingerprint && { fingerprint }) };
   });
 
   const useCopy = runEnvironmentRpcCommand(hostId, BOAT_WS_METHODS.createThreadBranch, {

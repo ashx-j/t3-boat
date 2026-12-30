@@ -66,6 +66,7 @@ const projectFields = {
  */
 export const ThreadVmRequest = Schema.Struct({
   version: Schema.Literal(1),
+  autoStopSeconds: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThan(0))),
   /** The id this VM's server answers under. Also in Boat's idempotency key, so a repeated request finds the same VM. */
   environmentId: EnvironmentId,
   project: Schema.Union([
