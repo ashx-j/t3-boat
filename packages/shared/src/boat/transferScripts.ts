@@ -206,7 +206,7 @@ case "$(pwd -W 2>/dev/null || pwd -P)" in /|[a-zA-Z]:/) refuse root ;; esac
 ancestor=$(cd "$HOME" && pwd -P)
 while :; do
   [ ! "$ancestor" -ef . ] || refuse home
-  parent=$(cd "$ancestor/.." && pwd -P)
+  parent=$(dirname "$ancestor")
   [ "$parent" != "$ancestor" ] || break
   ancestor=$parent
 done
