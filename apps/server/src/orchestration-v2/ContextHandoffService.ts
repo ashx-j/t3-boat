@@ -38,7 +38,6 @@ import {
   collectComposerContextReferences,
   formatComposerContextProviderPayload,
 } from "@t3tools/shared/composerContextReferences";
-import { isCommandReplyRun } from "@t3tools/shared/orchestrationV2ThreadError";
 import { createOrchestrationV2TurnItemVisibility } from "@t3tools/shared/orchestrationV2Timeline";
 import { turnItemsSinceContextBoundary } from "./contextBoundary.ts";
 import type {
@@ -138,7 +137,7 @@ export function providerHandoffHistory(runs: ReadonlyArray<OrchestrationV2Run>, 
   const from = Math.max(1, boundary);
   let to = from;
   for (const run of runs) {
-    if (run.ordinal < boundary || isCommandReplyRun(run)) continue;
+    if (run.ordinal < boundary || run.commandReply === true) continue;
     runIds.push(run.id);
     to = Math.max(to, run.ordinal);
   }
@@ -201,7 +200,7 @@ const readOwnHistoryItems = Effect.fn("orchestrationV2.contextHandoff.readOwnHis
           : run,
       );
     const items = yield* projectionStore.getBoundedHandoffItems(source.thread.id, [
-      ...throughRuns.filter((run) => !isCommandReplyRun(run)).map((run) => run.id),
+      ...throughRuns.filter((run) => !run.commandReply).map((run) => run.id),
       ...(source.thread.historyOrigin === "v1_import" ? [null] : []),
     ]);
     const { boundary, turnItems } = turnItemsSinceContextBoundary({

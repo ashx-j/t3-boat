@@ -625,7 +625,9 @@ export type ProjectionRuntimeRecoveryState = Pick<
   | "runtimeRequests"
   | "messages"
   | "turnItems"
->;
+> & {
+  readonly startsAfterOnlyCommandReplies: boolean;
+};
 
 export type ProjectionPendingNativeRequests = Pick<
   OrchestrationV2ThreadProjection,
@@ -3342,12 +3344,22 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       ) THEN 1 ELSE 0 END
     `;
 
+    // Mirrors isCommandReplyRun, including after a rollback.
+    const isCommandReplyRunRow = (alias = "orchestration_v2_projection_runs") => {
+      const run = sql.literal(alias);
+      return sql`(
+        ${run}.status = 'completed'
+        AND json_type(${run}.payload_json, '$.commandReply') IS 'true'
+      )`;
+    };
+
     const readLatestStartedRunId = (threadId: ThreadId) =>
       sql<{ readonly run_id: string }>`
         SELECT run_id FROM orchestration_v2_projection_runs
         WHERE thread_id = ${threadId}
           AND status <> 'rolled_back'
           AND json_extract(payload_json, '$.startedAt') IS NOT NULL
+          AND NOT ${isCommandReplyRunRow()}
         ORDER BY ordinal DESC LIMIT 1
       `.pipe(Effect.map((rows) => rows[0]?.run_id ?? null));
 
@@ -5503,15 +5515,6 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
     // every row of the thread to find the few ids.
     const threadColumn = (ids: ReadonlyArray<unknown> | undefined, column = "thread_id") =>
       sql.literal(ids === undefined ? column : `+${column}`);
-
-    // Mirrors isCommandReplyRun, including after a rollback.
-    const isCommandReplyRunRow = (alias = "orchestration_v2_projection_runs") => {
-      const run = sql.literal(alias);
-      return sql`(
-        ${run}.status = 'completed'
-        AND json_extract(${run}.payload_json, '$.commandReply') IS 1
-      )`;
-    };
 
     const runIdsMatch = (
       threadId: ThreadId,
@@ -9051,7 +9054,18 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
               WHERE thread_id = ${threadId}
             `,
             runs: sql<PayloadRow>`
-              SELECT payload_json FROM orchestration_v2_projection_runs AS run
+              SELECT payload_json,
+                -- Recovery omits ended runs, so verify all preceding ordinals before resending.
+                CASE WHEN run.status = 'starting' AND run.ordinal > 1 AND NOT EXISTS (
+                  SELECT 1 FROM orchestration_v2_projection_runs AS earlier
+                  WHERE earlier.thread_id = run.thread_id AND earlier.ordinal < run.ordinal
+                    AND CASE WHEN json_valid(earlier.payload_json)
+                      THEN NOT ${isCommandReplyRunRow("earlier")} ELSE 1 END
+                ) THEN (
+                  SELECT COUNT(*) FROM orchestration_v2_projection_runs AS prior
+                  WHERE prior.thread_id = run.thread_id AND prior.ordinal BETWEEN 1 AND run.ordinal - 1
+                ) = run.ordinal - 1 ELSE 0 END AS after_only_replies
+              FROM orchestration_v2_projection_runs AS run
               WHERE run.rowid IN (
                 SELECT rowid FROM orchestration_v2_projection_runs
                   INDEXED BY orchestration_v2_projection_runs_recovery_idx
@@ -9351,12 +9365,17 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             ([section, query]) => sql`
               SELECT ${section} AS section, payload_json,
                 ${section === "thread" ? sql`updated_at` : sql`NULL AS updated_at`},
+                ${section === "runs" ? sql`after_only_replies` : sql`0 AS after_only_replies`},
                 row_number() OVER () AS position
               FROM (${query})
             `,
           );
           const rows = yield* sql<
-            PayloadRow & { readonly section: string; readonly updated_at: string | null }
+            PayloadRow & {
+              readonly section: string;
+              readonly updated_at: string | null;
+              readonly after_only_replies: number;
+            }
           >`
             ${sql.join(" UNION ALL ", false)(sections)}
             ORDER BY section, position
@@ -9405,6 +9424,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             runtimeRequests,
             messages,
             turnItems,
+            startsAfterOnlyCommandReplies:
+              runs.length === 1 && readRows("runs")[0]?.after_only_replies === 1,
           } satisfies ProjectionRuntimeRecoveryState;
         },
         (effect, threadId) =>

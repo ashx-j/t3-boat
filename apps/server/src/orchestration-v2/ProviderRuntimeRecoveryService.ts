@@ -539,7 +539,7 @@ export const make = Effect.gen(function* () {
             if (retryableMessageIds.has(run.userMessageId)) {
               // Only the first send, before even a speculative start that recovery rewound.
               return (
-                run.ordinal === 1 &&
+                (run.ordinal === 1 || stored.startsAfterOnlyCommandReplies) &&
                 stored.runs.length === 1 &&
                 stored.runs[0]?.status === "starting" &&
                 stored.runs[0].startedAt === null &&

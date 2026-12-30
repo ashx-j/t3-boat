@@ -627,10 +627,11 @@ it("keeps plugin replies out of provider history and its covered range", () => {
     ...clearRun(RunId.make("active"), clearSourceId, 3),
     status: "running" as const,
   };
-  assert.deepEqual(ContextHandoffService.providerHandoffHistory([prior, reply, active], 1).runIds, [
-    prior.id,
-    active.id,
-  ]);
+  const rewound = { ...reply, status: "rolled_back" as const };
+  assert.deepEqual(
+    ContextHandoffService.providerHandoffHistory([prior, rewound, active], 1).runIds,
+    [prior.id, active.id],
+  );
 });
 
 function clearUserItem(

@@ -13753,6 +13753,17 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
 
         const run1 = yield* writeCompletedLongRun({ runIndex: 1 });
 
+        yield* store.apply(
+          runEvent(
+            nextEventId(),
+            "run.created",
+            makeRun(threadId, RunId.make("run:defer-v2:reply"), now, {
+              ordinal: 2,
+              commandReply: true,
+            }),
+          ),
+        );
+
         // Legacy deferWork="work" keeps intermediate replies, subagents, and checkpoint turn items.
         const legacyWindow = yield* store.getThreadSnapshotWindow(threadId, {
           rowLimit: THREAD_HISTORY_SNAPSHOT_ROW_LIMIT,
@@ -13828,7 +13839,7 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
             nextEventId(),
             "run.created",
             makeRun(threadId, followupRunId, now, {
-              ordinal: 2,
+              ordinal: 3,
               userMessageId: followupPromptId,
               rootNodeId: followupRootNodeId,
             }),
@@ -13997,7 +14008,7 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
             nextEventId(),
             "run.updated",
             makeRun(threadId, followupRunId, now, {
-              ordinal: 2,
+              ordinal: 3,
               userMessageId: followupPromptId,
               rootNodeId: followupRootNodeId,
               status: "rolled_back",
@@ -14027,7 +14038,7 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
 
         // An idle/live subagent in a completed run prevents subagent deferral and keeps its subagent record,
         // even once a newer run has started so run3 is no longer the latest started run.
-        const run3 = yield* writeCompletedLongRun({ runIndex: 3, liveSubagent: true });
+        const run3 = yield* writeCompletedLongRun({ runIndex: 4, liveSubagent: true });
         const run4Id = RunId.make("run:defer-v2:after-live");
         const run4RootNodeId = NodeId.make("node:defer-v2:after-live:root");
         const run4PromptId = MessageId.make("msg:defer-v2:after-live:prompt");
@@ -14037,7 +14048,7 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
             nextEventId(),
             "run.created",
             makeRun(threadId, run4Id, now, {
-              ordinal: 4,
+              ordinal: 5,
               userMessageId: run4PromptId,
               rootNodeId: run4RootNodeId,
             }),

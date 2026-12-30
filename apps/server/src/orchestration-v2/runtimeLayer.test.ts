@@ -4911,32 +4911,45 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
       }).pipe(Effect.provide(Layer.fresh(layerTest))),
   );
 
-  it.effect("[#60350] a planned restart sends the first message once, up to three attempts", () =>
-    Effect.gen(function* () {
-      const recovery = yield* ProviderRuntimeRecoveryService.ProviderRuntimeRecoveryService;
-      const outbox = yield* EffectOutbox.EffectOutboxV2;
-      const threadId = ThreadId.make("restart-first-send");
-      const thread = yield* queueTestThread(threadId);
-      yield* thread.send("first", "user", true);
-      const first = yield* thread.runFor("first");
-      const restart = Effect.gen(function* () {
-        yield* recovery.prepareForShutdown;
-        yield* recovery.reconcile("shutdown");
-        yield* TestClock.adjust("1 second");
-        yield* recovery.recover;
-      });
-      const claim = outbox.claimNext({ workerId: "restart-worker", lane: "turns" });
-      for (let attempt = 0; attempt < 3; attempt++) {
+  it.effect.each([0, 2])(
+    "[#60350] a planned restart sends the first message after %i command replies once, up to three attempts",
+    (replyCount) =>
+      Effect.gen(function* () {
+        const recovery = yield* ProviderRuntimeRecoveryService.ProviderRuntimeRecoveryService;
+        const outbox = yield* EffectOutbox.EffectOutboxV2;
+        const threadId = ThreadId.make("restart-first-send");
+        const thread = yield* queueTestThread(threadId);
+        const now = yield* DateTime.now;
+        for (let ordinal = 1; ordinal <= replyCount; ordinal++) {
+          const reply = makeRun(threadId, RunId.make(`reply-${ordinal}`), now, {
+            ordinal,
+            commandReply: true,
+          });
+          yield* (yield* EventSink.EventSinkV2).write({
+            events: [runEvent(`reply-${ordinal}`, "run.created", reply)],
+          });
+        }
+        yield* thread.send("first", "user", true);
+        const first = yield* thread.runFor("first");
+        assert.equal(first.ordinal, replyCount + 1);
+        const restart = Effect.gen(function* () {
+          yield* recovery.prepareForShutdown;
+          yield* recovery.reconcile("shutdown");
+          yield* TestClock.adjust("1 second");
+          yield* recovery.recover;
+        });
+        const claim = outbox.claimNext({ workerId: "restart-worker", lane: "turns" });
+        for (let attempt = 0; attempt < 3; attempt++) {
+          yield* restart;
+          assert.deepEqual(yield* thread.runFor("first"), first);
+          const start = Option.getOrThrow(yield* claim);
+          assert.deepEqual(start.request, { type: "provider-turn.start", runId: first.id });
+          // Another shutdown cuts the worker before it reaches the provider.
+        }
         yield* restart;
-        assert.deepEqual(yield* thread.runFor("first"), first);
-        const start = Option.getOrThrow(yield* claim);
-        assert.deepEqual(start.request, { type: "provider-turn.start", runId: first.id });
-        // Another shutdown cuts the worker before it reaches the provider.
-      }
-      yield* restart;
-      assert.include(yield* thread.runFor("first"), { status: "queued", queueHeld: true });
-      assert.isTrue(Option.isNone(yield* claim));
-    }).pipe(Effect.provide(Layer.fresh(layerTest))),
+        assert.include(yield* thread.runFor("first"), { status: "queued", queueHeld: true });
+        assert.isTrue(Option.isNone(yield* claim));
+      }).pipe(Effect.provide(Layer.fresh(layerTest))),
   );
 
   it.effect.each([
@@ -4947,6 +4960,8 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
     "stop",
     "started",
     "follow-up",
+    "missing-history",
+    "rewound-reply",
   ] as const)("keeps an unsent user message held on restart after %s", (scenario) =>
     Effect.gen(function* () {
       const recovery = yield* ProviderRuntimeRecoveryService.ProviderRuntimeRecoveryService;
@@ -4956,6 +4971,16 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
       if (scenario === "follow-up") {
         yield* thread.send("earlier", "user", true);
         yield* thread.end("earlier", "completed");
+      }
+      if (scenario === "missing-history" || scenario === "rewound-reply") {
+        const reply = makeRun(threadId, RunId.make(`${threadId}:reply`), yield* DateTime.now, {
+          ordinal: scenario === "missing-history" ? 2 : 1,
+          status: scenario === "missing-history" ? "completed" : "rolled_back",
+          commandReply: true,
+        });
+        yield* (yield* EventSink.EventSinkV2).write({
+          events: [runEvent(`${threadId}:reply`, "run.created", reply)],
+        });
       }
       yield* thread.send("prompt", "user", true);
       const run = yield* thread.runFor("prompt");

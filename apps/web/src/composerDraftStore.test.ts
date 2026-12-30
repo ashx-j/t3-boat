@@ -1649,6 +1649,20 @@ describe("composerDraftStore draft promotion", () => {
     expect(draftFor(threadId, TEST_ENVIRONMENT_ID)?.prompt).toBe("typed during setup");
   });
 
+  it("promotes a command-only draft from the persisted authored timestamp", async () => {
+    const h = draftPromotionHarness();
+    useComposerDraftStore.getState().setProjectDraftThreadId(projectRef, draftId, { threadId });
+    h.flush();
+    h.arrive(threadRef, { latestRun: null, latestUserMessageAt: null });
+    h.updateShell(threadRef, {
+      latestRun: null,
+      latestUserMessageAt: null,
+      latestUserAuthoredMessageAt: "2026-03-29T00:00:00.000Z",
+    });
+    await waitForDraftHeroTransition();
+    expect(useComposerDraftStore.getState().getPromotedDraftRedirect(draftId)).toEqual(threadRef);
+  });
+
   it("holds a background submission on its draft until the send settles", async () => {
     const h = draftPromotionHarness();
     const store = useComposerDraftStore.getState();

@@ -8747,7 +8747,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       const contextBoundary = contextBoundaryOrdinal(input.projection);
       const localItems = yield* readBoundedHandoffItems(
         input.command.threadId,
-        contextBoundary === 0 && !input.projection.runs.some(isCommandReplyRun)
+        contextBoundary === 0 && !input.projection.runs.some((run) => run.commandReply)
           ? undefined
           : providerHandoffHistory(input.projection.runs, contextBoundary).runIds,
       );
@@ -9002,7 +9002,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     if (restartHandoff !== null) {
       const covered = restartHandoff.coveredRunOrdinals;
       const coveredRuns = input.projection.runs.filter(
-        (run) => run.ordinal >= covered.from && run.ordinal <= covered.to,
+        (run) => !run.commandReply && run.ordinal >= covered.from && run.ordinal <= covered.to,
       );
       yield* emitEvent({
         type: "turn-item.updated",
@@ -11729,7 +11729,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     let mergeBackDeltaItems: ReturnType<typeof visibleConversationItems> = [];
     if (mergeBackSourceProjection !== null && mergeBackSourceRun !== null) {
       const sourceRuns = mergeBackSourceProjection.runs.filter(
-        (run) => run.ordinal <= mergeBackSourceRun.ordinal && !isCommandReplyRun(run),
+        (run) => run.ordinal <= mergeBackSourceRun.ordinal && !run.commandReply,
       );
       const rawItems = yield* readHandoffItems(
         mergeBackSourceProjection.thread.id,
