@@ -76,6 +76,7 @@ export const makeBoatRpcLayer = Effect.gen(function* () {
       [BOAT_WS_METHODS.startThreadVm]: (input) => vms.start(input),
       [BOAT_WS_METHODS.pairThreadVm]: (input) => vms.pair(input),
       [BOAT_WS_METHODS.importThread]: (input) => moves.importThread(input, sessionId),
+      [BOAT_WS_METHODS.confirmMove]: (input) => sends.confirmMove(input),
       [BOAT_WS_METHODS.discardMove]: (input) => sends.discardMove(input),
       [BOAT_WS_METHODS.sendThread]: (input) => sends.send(input),
       [BOAT_WS_METHODS.readTransfer]: ({ threadId, ...options }) =>

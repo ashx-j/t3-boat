@@ -13,6 +13,7 @@ import type { SettingsSecretValue } from "@t3tools/contracts/settingsSecretValue
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
+import type * as HttpClient from "effect/http/HttpClient";
 import type * as Atom from "effect/reactivity/Atom";
 import { mSource, msg, type M } from "gt-i18n";
 
@@ -21,6 +22,7 @@ import {
   refreshProjectWork,
   sendProjectFiles,
 } from "../boat/machineTransfer.ts";
+import { readConversation, settleOriginal } from "../boat/threadMove.ts";
 import { makeThreadBranch } from "../boat/threadResult.ts";
 import type { EnvironmentSessions } from "./environmentSessions.ts";
 import type { EnvironmentRegistry } from "../connection/registry.ts";
@@ -30,6 +32,7 @@ import type * as Persistence from "../platform/persistence.ts";
 import { request, requestGuarded } from "../rpc/client.ts";
 import { secretRequestReference, type SecretRequestSource } from "../secretRequest.ts";
 import {
+  createEnvironmentCommand,
   createEnvironmentRpcCommand,
   createRuntimeCommand,
   createEnvironmentRpcQueryAtomFamily,
@@ -69,7 +72,11 @@ export const BOAT_KEY_COMMAND = `boat api-key create t3-code --ttl 365d --action
 
 export function createBoatEnvironmentAtoms<R, E>(
   runtime: Atom.AtomRuntime<
-    EnvironmentRegistry | EnvironmentSessions | Persistence.EnvironmentCacheStore | R,
+    | EnvironmentRegistry
+    | EnvironmentSessions
+    | Persistence.EnvironmentCacheStore
+    | HttpClient.HttpClient
+    | R,
     E
   >,
 ) {
@@ -135,6 +142,19 @@ export function createBoatEnvironmentAtoms<R, E>(
       label: "environment-data:boat:retry-send",
       tag: BOAT_WS_METHODS.retrySend,
       execute: (input) => sendRequest(requestGuarded(BOAT_WS_METHODS.retrySend, input)),
+    }),
+    /** The conversation of a thread that moves to Cloud. Null while the thread works. */
+    readConversation: createEnvironmentCommand(runtime, {
+      label: "environment-data:boat:read-conversation",
+      execute: readConversation,
+    }),
+    settleOriginal: createEnvironmentCommand(runtime, {
+      label: "environment-data:boat:settle-original",
+      execute: settleOriginal,
+    }),
+    confirmMove: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:boat:confirm-move",
+      tag: BOAT_WS_METHODS.confirmMove,
     }),
     discardMove: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:boat:discard-move",

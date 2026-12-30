@@ -179,6 +179,7 @@ export class BoatThreadVms extends Context.Service<
     ) => Effect.Effect<void>;
     /** Every VM of a thread that is not deleted. Asks Boat only, so it wakes none. */
     readonly read: Effect.Effect<BoatReadThreadVmsResult, BoatThreadVmError>;
+    readonly exists: (environmentId: EnvironmentId) => Effect.Effect<boolean, BoatThreadVmError>;
     /** Returns once T3 Code answers on the VM. Calls for one VM join. */
     readonly wake: (input: BoatWakeThreadVmInput) => Effect.Effect<void, BoatThreadVmError>;
     /** What the last answer to `read` listed. Null before the first. */
@@ -1338,6 +1339,10 @@ const make = Effect.gen(function* () {
     start,
     pair,
     read: list,
+    exists: Effect.fn("BoatThreadVms.exists")(function* (environmentId) {
+      const sandbox = yield* find(environmentId);
+      return sandbox !== undefined && !isLost(sandbox) && !(yield* isForgotten(environmentId));
+    }),
     onBoat: SubscriptionRef.changes(onBoat),
     wake,
     ready,

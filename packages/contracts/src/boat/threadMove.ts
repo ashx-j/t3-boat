@@ -3,6 +3,7 @@ import * as Schema from "effect/Schema";
 import {
   EnvironmentId,
   GitRefName,
+  IsoDateTime,
   NonNegativeInt,
   ProjectId,
   ThreadId,
@@ -29,8 +30,11 @@ export function boatMessageBytes(message: OrchestratorMcpImportedMessage) {
   return encoder.encode(JSON.stringify(message)).length + 1;
 }
 
+const unsettledAt = Schema.optionalKey(Schema.NullOr(IsoDateTime));
+
 export const BoatOriginal = Schema.Struct({
   ...fields.source.fields,
+  unsettledAt,
   lastPosition: NonNegativeInt,
 });
 
@@ -38,6 +42,7 @@ export type BoatOriginal = typeof BoatOriginal.Type;
 
 export const BoatConversation = Schema.Struct({
   source: fields.source,
+  unsettledAt,
   lastPosition: NonNegativeInt,
   title: fields.title,
   modelSelection: fields.modelSelection,

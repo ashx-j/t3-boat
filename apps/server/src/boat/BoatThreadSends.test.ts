@@ -121,6 +121,7 @@ const fakeVms = Effect.gen(function* () {
       beforePack = Effect.void,
       removed = Effect.never,
       onBoat = null,
+      exists = () => Effect.succeed(true),
     }: {
       readonly ready?: Effect.Effect<void, BoatThreadVmError>;
       readonly signIn?: ReturnType<BoatThreadVms.BoatThreadVms["Service"]["signIn"]>;
@@ -128,6 +129,7 @@ const fakeVms = Effect.gen(function* () {
       readonly clearTransfer?: BoatThreadVms.BoatThreadVms["Service"]["clearTransfer"];
       readonly beforePack?: Effect.Effect<void>;
       readonly removed?: ReturnType<BoatThreadVms.BoatThreadVms["Service"]["remove"]>;
+      readonly exists?: BoatThreadVms.BoatThreadVms["Service"]["exists"];
       readonly onBoat?: Stream.Success<BoatThreadVms.BoatThreadVms["Service"]["onBoat"]>;
     } = {},
   ) =>
@@ -147,6 +149,7 @@ const fakeVms = Effect.gen(function* () {
           changes: Stream.make([]).pipe(Stream.concat(Stream.never)),
           onBoat: Stream.make(onBoat).pipe(Stream.concat(Stream.never)),
           read: Effect.never,
+          exists,
           wake: () => Effect.never,
           start: () => Effect.void,
           pair: () => Effect.never,
@@ -982,9 +985,69 @@ it("rejects oversized conversations at the RPC boundary without trimming them", 
   assert.isFalse(accepts(7, "界".repeat(200_000)));
 });
 
-it.effect("keeps a move on disk through restart and takes it back without restoring a draft", () =>
+it.effect("admits only one move of an original across windows until it is cancelled", () =>
   Effect.gen(function* () {
     const { server, calls } = yield* fakeVms;
+    const second = {
+      ...move,
+      environmentId: EnvironmentId.make("cloud-2"),
+      conversation: { ...conversation, source: { ...conversation.source, handoffId: "move-2" } },
+    };
+    yield* Effect.gen(function* () {
+      const sends = yield* BoatThreadSends.BoatThreadSends;
+      const results = yield* Effect.forEach(
+        [move, second],
+        (request) =>
+          sends.send(request).pipe(
+            Effect.match({
+              onSuccess: () => "accepted",
+              onFailure: (error) => error.failure.reason,
+            }),
+          ),
+        { concurrency: 2 },
+      );
+      assert.deepStrictEqual(results.toSorted(), ["accepted", "other-send"]);
+      yield* Queue.take(calls);
+      const send = (yield* awaitSend("waiting"))!;
+      assert.isFalse(yield* sends.confirmMove(send));
+      yield* sends.discardMove(send);
+      yield* sends.send(send.environmentId === ENVIRONMENT ? second : move);
+      yield* Queue.take(calls);
+    }).pipe(Effect.provide(server(Effect.never)));
+  }).pipe(Effect.provide(layerServerDisk)),
+);
+
+it.effect("reports a machine Boat kept after cancellation even to a client that reconnects", () =>
+  Effect.gen(function* () {
+    const { server } = yield* fakeVms;
+    const kept = { environmentId: ENVIRONMENT, keptBecause: "key-not-allowed" as const };
+    const reported = BoatThreadSends.BoatThreadSends.use(({ changes }) =>
+      changes.pipe(
+        Stream.map(({ keptVms }) => keptVms),
+        Stream.filter((vms) => !!vms?.length),
+        Stream.runHead,
+        Effect.map(Option.getOrThrow),
+      ),
+    );
+    yield* Effect.gen(function* () {
+      const sends = yield* BoatThreadSends.BoatThreadSends;
+      yield* sends.send(move);
+      yield* sends.discardMove((yield* awaitSend("failed"))!);
+      assert.deepStrictEqual(yield* reported, [kept]);
+    }).pipe(
+      Effect.provide(
+        server(templateMissing, {
+          removed: Effect.succeed({ vm: "kept", keptBecause: kept.keptBecause }),
+        }),
+      ),
+    );
+    assert.deepStrictEqual(yield* reported.pipe(Effect.provide(server(Effect.never))), [kept]);
+  }).pipe(Effect.provide(layerServerDisk)),
+);
+
+it.effect("keeps a move through restart and deletes its VM on cancellation without a client", () =>
+  Effect.gen(function* () {
+    const { server, calls, removals } = yield* fakeVms;
     const fs = yield* FileSystem.FileSystem;
     yield* Effect.gen(function* () {
       const sends = yield* BoatThreadSends.BoatThreadSends;
@@ -1009,13 +1072,18 @@ it.effect("keeps a move on disk through restart and takes it back without restor
       yield* awaitSend("failed");
       const target = { environmentId: ENVIRONMENT, threadId: send.threadId };
       assert.deepStrictEqual(yield* sends.discardMove(target), { mayHaveArrived: false });
+      assert.equal(yield* Queue.take(removals), ENVIRONMENT);
       assert.deepStrictEqual(yield* sends.discardMove(target), { mayHaveArrived: false });
       assert.equal(yield* reasonOf(sends.send(move)), "discarded");
       assert.notInclude(
         yield* fs.readFileString((yield* folder) + "/send.json"),
         "The first snapshot",
       );
-    }).pipe(Effect.provide(server(templateMissing)));
+    }).pipe(
+      Effect.provide(
+        server(templateMissing, { removed: Effect.succeed({ vm: "deleted", keptBecause: null }) }),
+      ),
+    );
   }).pipe(Effect.provide(layerServerDisk)),
 );
 
@@ -1041,8 +1109,9 @@ it.effect("publishes the original after the send expires until the cloud thread 
     yield* TestClock.adjust("31 days");
     yield* Effect.gen(function* () {
       const { changes } = yield* BoatThreadSends.BoatThreadSends;
-      const { sources } = yield* Stream.runHead(changes).pipe(Effect.map(Option.getOrThrow));
+      const { sources, moves } = yield* Stream.runHead(changes).pipe(Effect.map(Option.getOrThrow));
       assert.deepStrictEqual(sources, []);
+      assert.deepStrictEqual(moves, []);
     }).pipe(
       // Boat no longer has the VM.
       Effect.provide(
@@ -1051,6 +1120,7 @@ it.effect("publishes the original after the send expires until the cloud thread 
         }),
       ),
     );
+    let present = true;
     yield* Effect.gen(function* () {
       const sends = yield* BoatThreadSends.BoatThreadSends;
       const read = Stream.runHead(sends.changes).pipe(Effect.map(Option.getOrThrow));
@@ -1074,10 +1144,13 @@ it.effect("publishes the original after the send expires until the cloud thread 
       assert.deepStrictEqual(state.moves, [
         { ...target, original: { ...conversation.source, lastPosition: 17 } },
       ]);
+      assert.isTrue(yield* sends.confirmMove(target));
+      present = false;
+      assert.isFalse(yield* sends.confirmMove(target));
       yield* sends.end(target, Effect.void);
       assert.deepStrictEqual((yield* read).moves, []);
       assert.deepStrictEqual((yield* read).sources, []);
-    }).pipe(Effect.provide(server(Effect.never)));
+    }).pipe(Effect.provide(server(Effect.never, { exists: () => Effect.succeed(present) })));
   }).pipe(Effect.provide(layerServerDisk)),
 );
 
@@ -1156,6 +1229,12 @@ it.effect.each([
         if (confirmed) assert.equal(yield* reasonOf(sends.discardMove(target)), "sent");
         else assert.deepStrictEqual(yield* sends.discardMove(target), { mayHaveArrived: true });
       }
+      const state = yield* Stream.runHead(sends.changes).pipe(Effect.map(Option.getOrThrow));
+      assert.deepStrictEqual(
+        state.cancelledMoves,
+        confirmed ? [] : [{ ...conversation.source, lastPosition: 17 }],
+      );
+      if (!confirmed) assert.deepStrictEqual(state.moves, []);
       assert.equal(presence.mock.calls.length, confirmed === null ? 0 : 1);
       assert.deepStrictEqual(yield* Queue.clear(calls), ["sign in", "sign in"]);
     }).pipe(Effect.provide(server(templateMissing, { signIn })));
@@ -1182,7 +1261,13 @@ it.effect("issues the first ticket on retry when a move failed before reaching t
     yield* Effect.gen(function* () {
       const sends = yield* BoatThreadSends.BoatThreadSends;
       const { project, projectId, localWork } = fromAnotherMachine;
-      yield* sends.send({ ...move, project, projectId, localWork });
+      yield* sends.send({
+        ...move,
+        project,
+        projectId,
+        localWork,
+        baseRef: "branch-at-dialog-open",
+      });
       const send = (yield* awaitSend("failed"))!;
       assert.isUndefined(send.transfer?.canUseGitHub);
       const githubInsteadOf = send.transfer!.tryId;
@@ -1193,6 +1278,7 @@ it.effect("issues the first ticket on retry when a move failed before reaching t
       yield* sends.retry({ environmentId: ENVIRONMENT });
       const ticket = yield* sends.readTransfer(send.threadId);
       assert.isNotNull(ticket);
+      assert.isUndefined(ticket?.baseRef);
       assert.notEqual(ticket?.tryId, send.transfer?.tryId);
     }).pipe(Effect.provide(vm));
   }).pipe(Effect.provide(layerServerDisk)),

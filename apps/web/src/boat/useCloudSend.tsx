@@ -2,12 +2,16 @@ import { useAtomValue } from "@effect/atom-react";
 import { nextVmId } from "@t3tools/client-runtime/boat/cloud-draft";
 import { sentLocalWorkText } from "@t3tools/client-runtime/boat/local-work";
 import {
+  type CloudThreadSend,
+  canRetryFromGitHub,
+  lostSnapshot,
   needsAgentSignIn,
   needsCloudSettings,
   needsNewVm,
   retryCloudSend,
   threadSendFailureText,
   threadSendFailureTitle,
+  threadSendProgressText,
 } from "@t3tools/client-runtime/boat/thread-sends";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { BOAT_AGENTS_URL } from "@t3tools/client-runtime/state/boat";
@@ -30,71 +34,48 @@ import type { ComposerBannerStackItem } from "../components/chat/ComposerBannerS
 import { Button } from "../components/ui/button";
 import { Spinner } from "../components/ui/spinner";
 import { stackedThreadToast, toastManager } from "../components/ui/toast";
+import { useComposerDraftStore } from "../composerDraftStore";
+import { saveDraftFile } from "../lib/voiceRecordingStore";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { boatEnvironment } from "../state/boat";
-import { useEnvironmentConnectedWithConfig, useEnvironmentLabel } from "../state/environments";
+import { useEnvironmentLabel } from "../state/environments";
+import { cancelMove, isCancellingAtom, moveAgain } from "./cloudMoveActions";
 import { sendProjectFiles } from "./localWork";
 import { serverEnvironment } from "../state/server";
 import { sentThreads } from "../state/threads";
 import { waitForAtomValue } from "../state/waitForAtomValue";
+import { buildThreadRouteParams } from "../threadRoutes";
 import type { ChatMessage } from "../types";
 import { isTakingBackAtom, takeBack } from "./takeBack";
 import { isCopyOnlyAtom, threadSends } from "./threadSends";
 import { useAgentFilesNotice } from "./useAgentFilesNotice";
 
 const LIST_TIMEOUT_MS = 5_000;
+const savedFiles = new WeakMap<File, string>();
 
 const run = <W, A, E>(command: AtomCommand<W, A, E>, input: W) =>
   runAtomCommand(appAtomRegistry, command, input, { reportFailure: false, reportDefect: false });
 
-/** What a cloud thread shows while the user's machine still keeps its first message. */
-export function useCloudSend(threadRef: ScopedThreadRef) {
-  const { environmentId, threadId } = threadRef;
+/** How a message or a moved thread gets to its VM, with a way to try again or to take it back. */
+export function useSendProgress(entry: CloudThreadSend | null) {
   const m = useMessages();
   const [isRetrying, setIsRetrying] = useState(false);
-  const isTakingBack = useAtomValue(isTakingBackAtom(environmentId));
-  const listed = useAtomValue(threadSends.sendAtom(environmentId));
-  const entry = listed?.send.threadId === threadId ? listed : null;
-  const standsIn = useAtomValue(
-    sentThreads.standsInAtom(environmentId),
-    (shown) => shown?.send.threadId === threadId,
+  const isTakingBack = useAtomValue(isTakingBackAtom(entry?.send.environmentId ?? null));
+  const isCancelling = useAtomValue(isCancellingAtom(entry?.send.environmentId ?? null));
+  const wasDeleted = useAtomValue(
+    threadSends.deletedAtom,
+    (ids) => entry !== null && ids.includes(entry.send.threadId),
   );
-  const hasCopy = useAtomValue(
-    threadSends.copyAtom(environmentId),
-    (copied) => copied?.copy.threadId === threadId,
-  );
-  const isCopyOnly = useAtomValue(isCopyOnlyAtom(environmentId));
-  const hostId = useAtomValue(threadSends.hostAtom(environmentId));
-  const start = useAtomValue(sentThreads.messageStartAtom(environmentId));
-  const agentFilesNotice = useAgentFilesNotice(environmentId);
-  const hasConfig = useAtomValue(
-    serverEnvironment.configValueAtom(environmentId),
-    (config) => config !== null,
-  );
-  const state = entry?.send.state ?? null;
-  const failure = state?.phase === "failed" ? state.failure : null;
-  const localWork = entry?.send.localWork ?? null;
-  const transfer = entry?.send.transfer;
-  const source = transfer?.from;
-  const connected = useEnvironmentConnectedWithConfig(source ?? null);
-  const projectId = entry?.send.projectId;
-  const recoverTryId =
-    transfer?.phase === "waiting" && !transfer.started && !failure ? transfer.tryId : null;
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- A window can close after claiming the transfer but before starting its terminal.
-  useEffect(() => {
-    if (!connected || !hostId || !projectId || !source || !recoverTryId) return;
-    const timer = setInterval(
-      () => sendProjectFiles(hostId, source, projectId, threadId, recoverTryId),
-      60_000,
-    );
-    return () => clearInterval(timer);
-  }, [connected, hostId, projectId, source, threadId, recoverTryId]);
-  const machine = useEnvironmentLabel(source ?? null) ?? entry?.send.projectTitle ?? "";
-  const transferring = source && transfer?.phase !== "arrived";
-  const canUseGitHub =
-    transfer?.canUseGitHub &&
-    (transferring || (failure?.reason === "refused" && failure.transferProblem !== undefined));
-  const isUnsent = standsIn && state?.phase !== "sent";
+  const machine = useEnvironmentLabel(entry?.send.transfer?.from ?? null);
+  if (entry === null) return null;
+  const { send, hostId } = entry;
+  const { environmentId, threadId, state, transfer } = send;
+  const failure = state.phase === "failed" ? state.failure : null;
+  const isMove = send.original !== undefined;
+  const isEnding = isTakingBack || isCancelling;
+  const transferring = transfer?.from !== undefined && transfer.phase !== "arrived";
+  const startsOver = failure && (lostSnapshot(failure) || (isMove && wasDeleted));
+  const canUseGitHub = !startsOver && canRetryFromGitHub(send);
 
   const showError = (title: string, result: AtomCommandResult<unknown, unknown>) => {
     if (result._tag === "Success" || isAtomCommandInterrupted(result)) return;
@@ -108,13 +89,13 @@ export function useCloudSend(threadRef: ScopedThreadRef) {
   };
 
   const retry = async (github = false) => {
-    if (entry === null || failure === null) return;
+    if (failure === null) return;
     setIsRetrying(true);
     const error = await retryCloudSend({
-      send: entry.send,
+      send,
       github,
       newVm: needsNewVm(failure) ? nextVmId(environmentId) : undefined,
-      retry: (input) => run(boatEnvironment.retrySend, { environmentId: entry.hostId, input }),
+      retry: (input) => run(boatEnvironment.retrySend, { environmentId: hostId, input }),
       moved: (vm) =>
         waitForAtomValue({
           registry: appAtomRegistry,
@@ -122,55 +103,36 @@ export function useCloudSend(threadRef: ScopedThreadRef) {
           predicate: (vmId) => vmId === vm,
           timeoutMs: LIST_TIMEOUT_MS,
         }),
-      startFiles: () => {
-        if (source) sendProjectFiles(entry.hostId, source, entry.send.projectId, threadId);
-      },
+      startFiles: () => sendProjectFiles(entry),
     });
-    if (error) showError(m(msg("The message could not be sent again")), error);
+    if (error) {
+      showError(
+        isMove
+          ? m(msg("The thread could not be moved again"))
+          : m(msg("The message could not be sent again")),
+        error,
+      );
+    }
     setIsRetrying(false);
   };
 
-  const message: ChatMessage | null =
-    start?.threadId === threadId
-      ? {
-          id: MessageId.make(`boat-send:${threadId}`),
-          role: "user",
-          text: start.text,
-          attachments: start.attachments.map(({ name, sizeBytes }, index) => ({
-            type: "file",
-            id: ChatAttachmentId.make(`boat-send-${threadId}-${index}`),
-            name,
-            mimeType: "application/octet-stream",
-            sizeBytes,
-          })),
-          runId: null,
-          streaming: false,
-          createdAt: start.createdAt,
-          updatedAt: start.createdAt,
-        }
-      : null;
-
   const progress = isTakingBack
     ? m(msg("Taking the message back"))
-    : transferring && transfer && state?.phase !== "sent"
-      ? transfer.bytes === 0
-        ? m(msg`Preparing files on ${{ machine }}`)
-        : m(
-            msg`Sending files from ${{ machine }} · ${{ bytes: transfer.bytes.toLocaleString() }} bytes`,
-          )
-      : state?.phase === "waiting"
-        ? m(msg("Starting Cloud"))
-        : state?.phase === "sent"
-          ? m(msg("Connecting to Cloud"))
-          : m(msg("Sending"));
+    : isCancelling
+      ? m(msg("Cancelling the move"))
+      : threadSendProgressText(send, machine ?? send.projectTitle ?? "", m);
   const takeBackButton = (
     <Button
       size="xs"
       variant="ghost"
       disabled={isRetrying}
-      onClick={() => entry !== null && takeBack(entry)}
+      onClick={() => (isMove ? void cancelMove(entry) : takeBack(entry))}
     >
-      {failure === null ? m(msg("Cancel")) : m(msg("Edit message"))}
+      {isMove
+        ? m(msg("Cancel move"))
+        : failure === null
+          ? m(msg("Cancel"))
+          : m(msg("Edit message"))}
     </Button>
   );
   const failureActions = failure ? (
@@ -195,39 +157,126 @@ export function useCloudSend(threadRef: ScopedThreadRef) {
           {m(msg("Use GitHub branch"))}
         </Button>
       ) : null}
-      <Button size="xs" variant="outline" disabled={isRetrying} onClick={() => void retry()}>
-        {m(msg("Try again"))}
+      <Button
+        size="xs"
+        variant="outline"
+        disabled={isRetrying}
+        onClick={() => void (startsOver ? moveAgain(entry) : retry())}
+      >
+        {startsOver ? m(msg("Move again")) : m(msg("Try again"))}
       </Button>
     </>
   ) : null;
-  const bannerItem: ComposerBannerStackItem | null = !isUnsent
-    ? null
-    : failure === null || isTakingBack
+  const title = failure && threadSendFailureTitle(failure, m, isMove);
+  const item: ComposerBannerStackItem =
+    failure === null || isEnding
       ? {
           id: "cloud-send",
           variant: "info",
           icon: <Spinner size="xs" aria-hidden="true" />,
           title: <span aria-live="polite">{progress}</span>,
-          description: localWork && !isTakingBack ? sentLocalWorkText(localWork, m) : null,
-          actions: isTakingBack ? null : takeBackButton,
+          description:
+            send.localWork && !isEnding ? sentLocalWorkText(send.localWork, m) : undefined,
+          actions: isEnding ? null : takeBackButton,
         }
       : {
           id: "cloud-send",
           variant: "error",
           icon: <CloudAlertIcon />,
-          title: threadSendFailureTitle(failure, m),
-          description: transferring ? null : threadSendFailureText(failure, m),
+          title,
+          description: transferring ? null : threadSendFailureText(failure, m, isMove),
           children: transferring ? (
             <div className="space-y-2 px-3 pb-2">
               <p className="text-xs leading-relaxed wrap-anywhere">
-                {threadSendFailureText(failure, m)}{" "}
-                {m(msg("Trying again sends the files as they are then."))}
+                {threadSendFailureText(failure, m, isMove)}
+                {isMove ? null : ` ${m(msg("Trying again sends the files as they are then."))}`}
               </p>
               <div className="flex flex-wrap justify-end gap-1">{failureActions}</div>
             </div>
           ) : null,
           actions: transferring ? null : failureActions,
         };
+  return { item, summary: isEnding || title === null ? progress : title };
+}
+
+/** What a cloud thread shows while the user's machine still keeps its first message. */
+export function useCloudSend(threadRef: ScopedThreadRef) {
+  const { environmentId, threadId } = threadRef;
+  const m = useMessages();
+  const listed = useAtomValue(threadSends.sendAtom(environmentId));
+  const entry = listed?.send.threadId === threadId ? listed : null;
+  const standsIn = useAtomValue(
+    sentThreads.standsInAtom(environmentId),
+    (shown) => shown?.send.threadId === threadId,
+  );
+  const hasCopy = useAtomValue(
+    threadSends.copyAtom(environmentId),
+    (copied) => copied?.copy.threadId === threadId,
+  );
+  const isCopyOnly = useAtomValue(isCopyOnlyAtom(environmentId));
+  const hostId = useAtomValue(threadSends.hostAtom(environmentId));
+  const start = useAtomValue(sentThreads.messageStartAtom(environmentId));
+  const agentFilesNotice = useAgentFilesNotice(environmentId);
+  const hasConfig = useAtomValue(
+    serverEnvironment.configValueAtom(environmentId),
+    (config) => config !== null,
+  );
+  const progress = useSendProgress(entry);
+  const isUnsent = standsIn && entry?.send.state.phase !== "sent";
+  const original = entry?.send.original;
+  const files = useComposerDraftStore((state) =>
+    original && entry.send.state.phase !== "sent"
+      ? state.getComposerDraft(threadRef)?.files
+      : undefined,
+  );
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Keep file bytes until the VM confirms the continuation, even if it already lists the thread.
+  useEffect(() => {
+    for (const { id, file } of files ?? []) {
+      if (!file || savedFiles.get(file) === id) continue;
+      savedFiles.set(file, id);
+      saveDraftFile(id, file);
+    }
+  }, [files]);
+  const bannerItem =
+    progress && original
+      ? {
+          ...progress.item,
+          actions: (
+            <>
+              <Button
+                size="xs"
+                variant="ghost"
+                render={
+                  <Link to="/$environmentId/$threadId" params={buildThreadRouteParams(original)} />
+                }
+              >
+                {m(msg("Open original thread"))}
+              </Button>
+              {progress.item.actions}
+            </>
+          ),
+        }
+      : (progress?.item ?? null);
+
+  const message: ChatMessage | null =
+    start?.threadId === threadId
+      ? {
+          id: MessageId.make(`boat-send:${threadId}`),
+          role: "user",
+          text: start.text,
+          attachments: start.attachments.map(({ name, sizeBytes }, index) => ({
+            type: "file",
+            id: ChatAttachmentId.make(`boat-send-${threadId}-${index}`),
+            name,
+            mimeType: "application/octet-stream",
+            sizeBytes,
+          })),
+          runId: null,
+          streaming: false,
+          createdAt: start.createdAt,
+          updatedAt: start.createdAt,
+        }
+      : null;
 
   return {
     agentFilesNotice,
@@ -238,14 +287,10 @@ export function useCloudSend(threadRef: ScopedThreadRef) {
     isCopyOnly,
     /** The message, for a page that did not send it itself. */
     message,
-    bannerItem,
+    bannerItem: isUnsent ? bannerItem : null,
     /** Null once the VM lists the thread. Until then a second message stays in the composer. */
     sendBlockReason:
-      !standsIn || hasCopy
-        ? null
-        : failure === null || isTakingBack
-          ? progress
-          : threadSendFailureTitle(failure, m),
+      !standsIn || hasCopy ? null : (progress?.summary ?? m(msg("Connecting to Cloud"))),
     /** Whose agents and settings to show, because a VM without a connection has not named its own. */
     configEnvironmentId: hostId !== null && !hasConfig ? hostId : environmentId,
   };

@@ -692,7 +692,7 @@ export function getUploadedAttachments(input: {
 export function releaseDraftAttachment(
   attachment: ComposerImageAttachment | ComposerFileAttachment,
 ): void {
-  if (attachment.type === "file") forgetVoiceRecording(attachment.name);
+  if (attachment.type === "file") forgetVoiceRecording(attachment.name, attachment.id);
   if (
     attachment.type === "file" &&
     attachment.uploadedAttachmentId !== undefined &&

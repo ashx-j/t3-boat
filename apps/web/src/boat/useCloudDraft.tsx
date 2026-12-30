@@ -312,13 +312,14 @@ export function useCloudDraft(input: {
                 { environmentId: starterId, input },
                 QUIET,
               );
-              if (result._tag === "Success" && input.localWork?.transferFrom) {
-                sendProjectFiles(
-                  starterId,
-                  input.localWork.transferFrom,
-                  input.projectId,
-                  turn.threadId,
-                );
+              const from = input.localWork?.transferFrom;
+              if (result._tag === "Success" && from) {
+                const { projectId } = input;
+                const { threadId } = turn;
+                sendProjectFiles({
+                  hostId: starterId,
+                  send: { threadId, projectId, transfer: { from } },
+                });
               }
               appAtomRegistry.set(
                 handOverAtom(draftId),

@@ -939,7 +939,7 @@ it.layer(layerProject)("BoatThreadVms", (it) => {
   it.effect("reads this server's VMs from one list and wakes none", () => {
     const { sandboxes, calls, layer } = fakeBoat({ onServerStart: becomesReady });
     return Effect.gen(function* () {
-      const { read, wake } = yield* BoatThreadVms.BoatThreadVms;
+      const { read, wake, exists } = yield* BoatThreadVms.BoatThreadVms;
       for (const name of ["vm-1", "vm-2", "vm-3", "vm-4", "vm-5", "vm-6"]) yield* startVm(name);
       Object.assign(sandboxes.get("box-1")!, {
         state: "archived",
@@ -971,6 +971,8 @@ it.layer(layerProject)("BoatThreadVms", (it) => {
       ]);
       assert.strictEqual(calls.lists, 1);
       assert.deepStrictEqual(calls.resumes, []);
+      assert.isTrue(yield* exists(vm("vm-1")));
+      assert.isFalse(yield* exists(vm("vm-2")));
       // It failed after a look at the list, and a repair of it takes a user.
       const failed = { environmentId: vm("vm-4") };
       yield* Effect.flip(within(1, wake({ ...failed, repairs: false })));

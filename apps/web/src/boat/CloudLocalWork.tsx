@@ -57,7 +57,13 @@ interface ElsewhereChanges {
   readonly count: number;
 }
 
-function Section({ title, children }: { readonly title: string; readonly children: ReactNode }) {
+export function Section({
+  title,
+  children,
+}: {
+  readonly title: string;
+  readonly children: ReactNode;
+}) {
   return (
     <section className="flex flex-col gap-2">
       <h3 className="font-medium text-muted-foreground text-xs">{title}</h3>
@@ -66,7 +72,7 @@ function Section({ title, children }: { readonly title: string; readonly childre
   );
 }
 
-function CommitsTitle({ work }: { readonly work: BoatLocalWork }) {
+export function CommitsTitle({ work }: { readonly work: BoatLocalWork }) {
   const m = useMessages();
   const count = work.commits;
   return (
@@ -84,7 +90,7 @@ function CommitsTitle({ work }: { readonly work: BoatLocalWork }) {
   );
 }
 
-function ChangesTitle({ work }: { readonly work: BoatLocalWork }) {
+export function ChangesTitle({ work }: { readonly work: BoatLocalWork }) {
   const m = useMessages();
   const count = uncommittedFiles(work);
   return (
@@ -103,11 +109,11 @@ function ChangesTitle({ work }: { readonly work: BoatLocalWork }) {
 }
 
 /** The files behind the number, with the new ones that may hold a secret first. */
-function ChangedFiles({ work }: { readonly work: ProjectWork }) {
+export function ChangedFiles({ work }: { readonly work: ProjectWork }) {
   const m = useMessages();
   const { changedFiles, untrackedFiles, untrackedPaths } = work;
   const shown = (work.changedPaths ?? untrackedPaths).slice(0, MAX_NAMES);
-  const more = (work.changedPaths ? changedFiles : untrackedFiles) - shown.length;
+  const more = uncommittedFiles(work) - shown.length;
   const changed = m(
     msg`${plural(
       { count: changedFiles },
@@ -178,7 +184,7 @@ function LeftFiles({
   return (
     <div>
       <p>{title}</p>
-      <p className="line-clamp-2 wrap-anywhere text-muted-foreground text-xs">
+      <p className="wrap-anywhere text-muted-foreground text-xs">
         <bdi dir="ltr">{shown.join(", ")}</bdi>
         {more > 0 ? ` ${m(msg`and ${{ count: more }} more`)}` : null}
       </p>
@@ -186,22 +192,34 @@ function LeftFiles({
   );
 }
 
-function LeftBehind({
+const NOTHING_LEFT: BoatLocalWork["leftBehind"] = {
+  ignoredFiles: 0,
+  ignoredPaths: [],
+  lfsPaths: [],
+  submodulePaths: [],
+};
+
+export function LeftBehind({
+  children,
   elsewhere,
   title,
   work,
 }: {
+  readonly children?: ReactNode;
   readonly elsewhere?: ElsewhereChanges | null;
   readonly title: string;
-  readonly work: BoatLocalWork;
+  /** Null while nobody knows more than the children say. */
+  readonly work: BoatLocalWork | null;
 }) {
   const m = useMessages();
-  const { ignoredFiles, ignoredPaths, lfsPaths, submodulePaths, more } = work.leftBehind;
+  const { ignoredFiles, ignoredPaths, lfsPaths, submodulePaths, more } =
+    work?.leftBehind ?? NOTHING_LEFT;
   const shown = (count: number) => (more ? Math.min(MAX_NAMES, count) : count);
-  if (!elsewhere && !more && ignoredFiles + lfsPaths.length + submodulePaths.length === 0)
-    return null;
+  const isEmpty = !more && ignoredFiles + lfsPaths.length + submodulePaths.length === 0;
+  if (!children && !elsewhere && isEmpty) return null;
   return (
     <Section title={title}>
+      {children}
       {elsewhere ? (
         <p className="wrap-anywhere">
           {m(
@@ -253,6 +271,18 @@ export function SentLocalWork({ work }: { readonly work: BoatLocalWork }) {
       ) : null}
       <LeftBehind work={work} title={m(msg("Stayed on your machine"))} />
     </div>
+  );
+}
+
+/** Why the uncommitted changes cannot go along. */
+export function UnfinishedMerge({ work }: { readonly work: BoatLocalWork }) {
+  const m = useMessages();
+  return (
+    <p className="text-warning-foreground text-xs">
+      {work.hasUnfinishedMerge
+        ? m(msg("Stays here until you commit the merge."))
+        : m(msg("Stays here until you resolve the merge conflicts and stage the files."))}
+    </p>
   );
 }
 
@@ -311,15 +341,7 @@ function DraftLocalWork({
                 />
               </label>
               {staysHere ? (
-                <p className="text-warning-foreground text-xs">
-                  {work.hasUnfinishedMerge
-                    ? m(msg("Stays here until you commit the merge."))
-                    : m(
-                        msg(
-                          "Stays here until you resolve the merge conflicts and stage the files.",
-                        ),
-                      )}
-                </p>
+                <UnfinishedMerge work={work} />
               ) : takesChanges ? (
                 <ChangedFiles work={work} />
               ) : (

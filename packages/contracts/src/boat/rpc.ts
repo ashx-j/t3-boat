@@ -76,6 +76,7 @@ export const BOAT_WS_METHODS = {
   pairThreadVm: "boat.pairThreadVm",
   sendThread: "boat.sendThread",
   importThread: "boat.importThread",
+  confirmMove: "boat.confirmMove",
   discardMove: "boat.discardMove",
   readTransfer: "boat.readTransfer",
   failTransfer: "boat.failTransfer",
@@ -274,6 +275,11 @@ export const BoatRpcGroup = RpcGroup.make(
     payload: BoatImportThreadInput,
     success: Schema.NullOr(MessageId),
     error: Schema.Union([BoatImportThreadError, EnvironmentAuthorizationError]),
+  }),
+  Rpc.make(BOAT_WS_METHODS.confirmMove, {
+    payload: BoatMoveTarget,
+    success: Schema.Boolean,
+    error: Schema.Union([BoatThreadVmError, EnvironmentAuthorizationError]),
   }),
   Rpc.make(BOAT_WS_METHODS.discardMove, {
     payload: BoatMoveTarget,
