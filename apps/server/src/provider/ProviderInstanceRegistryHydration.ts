@@ -13,8 +13,10 @@ import {
 import * as NodeUtil from "node:util";
 
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as Context from "effect/Context";
 import type * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
+import * as FiberHandle from "effect/FiberHandle";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import type * as SqlClient from "effect/sql/SqlClient";
@@ -25,6 +27,7 @@ import * as ManagedProviders from "../policy/managedProviders.ts";
 import * as Settings from "../serverSettings.ts";
 import * as SecretResolver from "../secrets/SecretResolver.ts";
 import { BUILT_IN_DRIVERS, type BuiltInDriversEnv } from "./builtInDrivers.ts";
+import * as ProviderDriverRegistration from "./ProviderDriverRegistration.ts";
 import * as ProviderInstanceRegistry from "./ProviderInstanceRegistry.ts";
 import * as ProviderInstanceRegistryMutator from "./ProviderInstanceRegistryMutator.ts";
 import * as ProviderOrchestrationAdapterInfrastructure from "./ProviderOrchestrationAdapterInfrastructure.ts";
@@ -54,15 +57,16 @@ type ProviderInstanceRegistryHydrationEnv =
   // Adapter ids read which subagent threads predate short ids.
   | SqlClient.SqlClient;
 
-export const deriveProviderInstanceConfigMap = (
-  settings: ServerSettings,
-): ProviderInstanceConfigMap => {
-  const merged: Record<string, ProviderInstanceConfig> = { ...settings.providerInstances };
+export const deriveRegistryConfig = (settings: ServerSettings) => {
+  const merged: Record<ProviderInstanceId, ProviderInstanceConfig> = {
+    ...settings.providerInstances,
+  };
+  const projectEnabledDefaults = new Set<ProviderInstanceId>();
 
   for (const driver of BUILT_IN_DRIVERS) {
     if (driver.metadata.hasDefaultInstance === false) continue;
     const instanceId = defaultInstanceIdForDriver(driver.driverKind);
-    if (instanceId in merged) continue;
+    if (Object.hasOwn(merged, instanceId)) continue;
     merged[instanceId] = { driver: driver.driverKind };
   }
 
@@ -73,8 +77,19 @@ export const deriveProviderInstanceConfigMap = (
     )) {
       if (projectOverride.enabled !== true) continue;
       const instanceId = rawInstanceId as ProviderInstanceId;
-      const existing = merged[instanceId];
-      if (existing === undefined || resolveProviderInstanceEnabled(existing)) continue;
+      const existing = Object.hasOwn(merged, instanceId) ? merged[instanceId] : undefined;
+      if (existing === undefined) {
+        // A driver registered later may supply this default without a saved instance.
+        projectEnabledDefaults.add(instanceId);
+        continue;
+      }
+      // A late driver's schema may default to disabled even when no flag was saved.
+      if (
+        resolveProviderInstanceEnabled(existing) &&
+        (existing.enabled === true ||
+          BUILT_IN_DRIVERS.some((driver) => driver.driverKind === existing.driver))
+      )
+        continue;
       merged[instanceId] = {
         ...existing,
         enabled: true,
@@ -85,8 +100,12 @@ export const deriveProviderInstanceConfigMap = (
     }
   }
 
-  return merged as ProviderInstanceConfigMap;
+  return { configMap: merged, projectEnabledDefaults };
 };
+
+export const deriveProviderInstanceConfigMap = (
+  settings: ServerSettings,
+): ProviderInstanceConfigMap => deriveRegistryConfig(settings).configMap;
 
 const DEV_REPLAY_INSTANCE_ID = ProviderInstanceId.make("devReplay");
 
@@ -145,6 +164,7 @@ export const layerSettingsWatcher = (
     Effect.gen(function* () {
       const mutator = yield* ProviderInstanceRegistryMutator.ProviderInstanceRegistryMutator;
       const serverSettings = yield* Settings.ServerSettingsService;
+      const refresh = yield* FiberHandle.make<void>();
       let secretProviders = initialSettings && vaultConfigs(initialSettings);
       yield* settingsChanges.pipe(
         Stream.runForEach(() =>
@@ -153,13 +173,24 @@ export const layerSettingsWatcher = (
           serverSettings.getSettings.pipe(
             Effect.flatMap((current) =>
               Effect.gen(function* () {
-                yield* mutator.reconcile(deriveProviderInstanceConfigMap(current));
+                const { configMap, projectEnabledDefaults } = deriveRegistryConfig(current);
+                const next = vaultConfigs(current);
+                const vaultsChanged = !NodeUtil.isDeepStrictEqual(secretProviders, next);
+                yield* mutator.reconcile(configMap, projectEnabledDefaults, vaultsChanged);
                 // Reconcile leaves instances parked on an unreadable secret alone,
                 // and a corrected secret provider is what can make them readable.
-                const next = vaultConfigs(current);
-                if (!NodeUtil.isDeepStrictEqual(secretProviders, next)) {
+                if (vaultsChanged) {
                   secretProviders = next;
-                  yield* mutator.reloadSecrets();
+                  yield* FiberHandle.run(
+                    refresh,
+                    mutator
+                      .reloadSecrets()
+                      .pipe(
+                        Effect.catchDefect((cause) =>
+                          Effect.logError("ProviderInstanceRegistry vault refresh failed", cause),
+                        ),
+                      ),
+                  );
                 }
               }),
             ),
@@ -175,7 +206,8 @@ export const layerSettingsWatcher = (
 
 export const layer: Layer.Layer<
   | ProviderInstanceRegistry.ProviderInstanceRegistry
-  | ProviderInstanceRegistryMutator.ProviderInstanceRegistryMutator,
+  | ProviderInstanceRegistryMutator.ProviderInstanceRegistryMutator
+  | ProviderDriverRegistration.ProviderDriverRegistration,
   never,
   ProviderInstanceRegistryHydrationEnv
 > = Layer.unwrap(
@@ -189,10 +221,8 @@ export const layer: Layer.Layer<
     const initialSettings: ServerSettings | undefined = yield* serverSettings.getSettings.pipe(
       Effect.orElseSucceed(() => undefined),
     );
-    const initialConfigMap =
-      initialSettings === undefined
-        ? ({} as ProviderInstanceConfigMap)
-        : deriveProviderInstanceConfigMap(initialSettings);
+    const initialConfig =
+      initialSettings === undefined ? { configMap: {} } : deriveRegistryConfig(initialSettings);
 
     // Drivers launch from the host environment, minus launch overrides a policy ignores.
     const hostEnvironment = ManagedProviders.providerHostEnvironment(
@@ -201,12 +231,21 @@ export const layer: Layer.Layer<
     );
     // Instances of drivers the policy leaves out stay listed, as unavailable, so their threads
     // explain why instead of losing their provider.
-    const layerMutable = ProviderInstanceRegistry.layer({
-      drivers: BUILT_IN_DRIVERS,
-      configMap: initialConfigMap,
-      blockedReason: (driver) =>
-        ManagedProviders.disallowedDriverReason(serverSettings.managedPolicy, driver),
-    }).pipe(
+    const layerMutable = Layer.effectContext(
+      ProviderInstanceRegistry.makeProviderInstanceRegistry({
+        drivers: BUILT_IN_DRIVERS,
+        ...initialConfig,
+        blockedReason: (driver) =>
+          ManagedProviders.disallowedDriverReason(serverSettings.managedPolicy, driver),
+      }).pipe(
+        Effect.map(({ registry, mutator, addDriver }) =>
+          Context.make(ProviderInstanceRegistry.ProviderInstanceRegistry, registry).pipe(
+            Context.add(ProviderInstanceRegistryMutator.ProviderInstanceRegistryMutator, mutator),
+            Context.add(ProviderDriverRegistration.ProviderDriverRegistration, { add: addDriver }),
+          ),
+        ),
+      ),
+    ).pipe(
       Layer.provide(ProviderOrchestrationAdapterInfrastructure.layer),
       Layer.provide(AcpRegistrySupport.layerFromHost),
       Layer.provide(providerHostLayer),
@@ -218,9 +257,4 @@ export const layer: Layer.Layer<
       Layer.provideMerge(layerMutable),
     );
   }),
-) as Layer.Layer<
-  | ProviderInstanceRegistry.ProviderInstanceRegistry
-  | ProviderInstanceRegistryMutator.ProviderInstanceRegistryMutator,
-  never,
-  ProviderInstanceRegistryHydrationEnv
->;
+);

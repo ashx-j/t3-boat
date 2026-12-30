@@ -93,11 +93,14 @@ export class ProviderRegistry extends Context.Service<
      */
     readonly rebuildMissingAndRefresh: Effect.Effect<ReadonlyArray<ServerProvider>>;
 
-    /** Rebuilds and refreshes only the instances that read a secret, with the value the caller just read. */
-    readonly applySecretAndRefresh: (
+    /** Prepare before the fresh read. Closing the scope releases the permit if the read fails. */
+    readonly prepareSecretRefresh: (
       reference: SecretReference,
-      value: string,
-    ) => Effect.Effect<ReadonlyArray<ServerProvider>>;
+    ) => Effect.Effect<
+      (value: string) => Effect.Effect<ReadonlyArray<ServerProvider>>,
+      never,
+      Scope.Scope
+    >;
 
     /** Runs each instance's `beforeUpdate` so nothing T3 keeps idle holds the binary being replaced. */
     readonly prepareUpdate: (instanceIds: ReadonlyArray<ProviderInstanceId>) => Effect.Effect<void>;
@@ -1078,13 +1081,19 @@ export const layer = Layer.effect(
       return yield* Ref.get(providersRef);
     });
 
-    const applySecretAndRefresh = Effect.fn("applySecretAndRefresh")(function* (
+    const prepareSecretRefresh = Effect.fn("ProviderRegistry.prepareSecretRefresh")(function* (
       reference: SecretReference,
-      value: string,
     ) {
-      const instanceIds = yield* instanceRegistryMutator.applySecret(reference, value);
-      yield* Effect.forEach(instanceIds, refreshInstance, { discard: true });
-      return yield* Ref.get(providersRef);
+      const updateScope = yield* Scope.fork(yield* Effect.scope);
+      const apply = yield* instanceRegistryMutator
+        .prepareSecretUpdate(reference)
+        .pipe(Scope.provide(updateScope));
+      return Effect.fn("applySecretAndRefresh")(function* (value: string) {
+        const instanceIds = yield* apply(value);
+        yield* Scope.close(updateScope, Exit.void);
+        yield* Effect.forEach(instanceIds, refreshInstance, { discard: true });
+        return yield* Ref.get(providersRef);
+      }, Effect.catchCause(recoverRefreshFailure));
     });
 
     const prepareUpdate = Effect.fn("prepareUpdate")(function* (
@@ -1801,8 +1810,7 @@ export const layer = Layer.effect(
       rebuildMissingAndRefresh: rebuildMissingAndRefresh().pipe(
         Effect.catchCause(recoverRefreshFailure),
       ),
-      applySecretAndRefresh: (reference: SecretReference, value: string) =>
-        applySecretAndRefresh(reference, value).pipe(Effect.catchCause(recoverRefreshFailure)),
+      prepareSecretRefresh,
       refreshWorkspaceSnapshot: (input) =>
         refreshWorkspaceSnapshot(input).pipe(Effect.catchCause(recoverRefreshFailure)),
       rescanWorkspace,
@@ -1840,8 +1848,8 @@ export const layerEmpty: Layer.Layer<ProviderRegistry> = Layer.succeed(
       Effect.succeed([]),
     ),
     rebuildMissingAndRefresh: Effect.succeed([]),
-    applySecretAndRefresh: Effect.fn("ProviderRegistry.applySecretAndRefresh")(() =>
-      Effect.succeed([]),
+    prepareSecretRefresh: Effect.fn("ProviderRegistry.prepareSecretRefresh")(() =>
+      Effect.succeed(() => Effect.succeed([])),
     ),
     prepareUpdate: Effect.fn("ProviderRegistry.prepareUpdate")(() => Effect.void),
     refreshAfterUpdate: Effect.fn("ProviderRegistry.refreshAfterUpdate")(() => Effect.succeed([])),
