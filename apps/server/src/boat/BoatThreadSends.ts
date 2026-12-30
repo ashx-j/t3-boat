@@ -1419,7 +1419,8 @@ const make = Effect.gen(function* () {
         }).pipe(Effect.mapError(() => failed("not-saved")));
         yield* cleanTransfer(record);
         yield* removeReplacedVmsLater(record.threadId);
-        return { mayHaveArrived };
+        const continuationPrompt = record.payload?.conversation?.continuationPrompt;
+        return { mayHaveArrived, ...(continuationPrompt && { continuationPrompt }) };
       }).pipe(
         Effect.ensuring(
           current(held.threadId).pipe(

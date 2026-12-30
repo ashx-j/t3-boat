@@ -7,6 +7,7 @@ import {
 import type { BoatCloudState } from "@t3tools/contracts/boat/cloudState";
 import {
   BOAT_CONVERSATION_BYTES,
+  BOAT_MOVE_PROMPT_MAX_CHARS,
   boatMessageBytes,
   type BoatConversation,
   type BoatMoveTarget,
@@ -31,13 +32,14 @@ import * as Atom from "effect/reactivity/Atom";
 import type * as AtomRegistry from "effect/reactivity/AtomRegistry";
 
 import { scopedThreadKey } from "../environment/scoped.ts";
+import type { HandoffRequestItem } from "../handoffRequest.ts";
 import { request } from "../rpc/client.ts";
 import { type EnvironmentCatalogState, enabledEnvironmentIds } from "../state/connections.ts";
 import {
   executeConnectedEnvironmentHttpRequest,
   withOrchestrationProtocolHeader,
 } from "../state/environmentHttpAuth.ts";
-import { threadCanStartHandoff } from "../state/peerLinks.ts";
+import { threadCanMoveNow, threadCanStartHandoff } from "../state/peerLinks.ts";
 import type { EnvironmentProject, EnvironmentThreadShell } from "../state/models.ts";
 import { sameData } from "../state/sameData.ts";
 import { type CloudHost, cloudSetupStep, selectCloudHost } from "./cloudDraft.ts";
@@ -199,7 +201,34 @@ export function selectMoveHost<
   return { host, step: lacksTransfers ? "update-server" : cloudSetupStep(host) } as const;
 }
 
+/** A retry keeps the prompt but no longer needs to answer a card. */
+export type CloudHandoff = Partial<Pick<HandoffRequestItem, "id" | "continuationPrompt">>;
+
+export function cloudMoveWaitStatus(
+  confirmed: EnvironmentThreadShell,
+  current: EnvironmentThreadShell | null,
+) {
+  if (!current || current.archivedAt !== null || !threadCanStartHandoff(current.handoff)) {
+    return "unavailable";
+  }
+  if (
+    current.latestRun?.runId !== confirmed.latestRun?.runId ||
+    current.latestUserMessageAt !== confirmed.latestUserMessageAt
+  ) {
+    return "changed";
+  }
+  return threadCanMoveNow(current) ? "ready" : "waiting";
+}
+
+export const cloudMovePromptTooLong = (card: CloudHandoff | undefined) =>
+  (card?.continuationPrompt?.length ?? 0) > BOAT_MOVE_PROMPT_MAX_CHARS;
+
+export function prefersCloud(suggestion: EnvironmentId | undefined, hasMachines: boolean) {
+  return suggestion?.toLowerCase() === "cloud" || !hasMachines;
+}
+
 export function cloudMoveRequest(input: {
+  readonly card?: CloudHandoff | undefined;
   readonly thread: EnvironmentThreadShell;
   readonly project: BoatThreadProject;
   readonly starterId: EnvironmentId;
@@ -223,6 +252,9 @@ export function cloudMoveRequest(input: {
     conversation: {
       source: { environmentId, threadId: thread.id, handoffId },
       ...conversation,
+      ...(input.card?.continuationPrompt && {
+        continuationPrompt: input.card.continuationPrompt,
+      }),
       title: source.title.slice(0, 512),
       modelSelection,
       runtimeMode: thread.runtimeMode,

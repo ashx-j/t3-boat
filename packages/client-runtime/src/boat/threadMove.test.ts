@@ -1,7 +1,13 @@
 import { describe, expect, it } from "@effect/vitest";
-import { EnvironmentId, ProjectId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import {
+  EnvironmentId,
+  ProjectId,
+  RunId,
+  ThreadId,
+  TurnItemId,
+} from "@t3tools/contracts/baseSchemas";
 import type { BoatCloudState } from "@t3tools/contracts/boat/cloudState";
-import type { BoatOriginal } from "@t3tools/contracts/boat/threadMove";
+import { BOAT_MOVE_PROMPT_MAX_CHARS, type BoatOriginal } from "@t3tools/contracts/boat/threadMove";
 import type { BoatThreadSend } from "@t3tools/contracts/boat/threadSend";
 import {
   ORCHESTRATION_V2_WS_METHODS,
@@ -21,8 +27,14 @@ import { PrimaryConnectionTarget } from "../connection/model.ts";
 import * as EnvironmentSupervisor from "../connection/supervisor.ts";
 import { scopedThreadKey } from "../environment/scoped.ts";
 import type { EnvironmentCatalogState } from "../state/connections.ts";
+import { scopeThreadShell } from "../state/models.ts";
+import { v2ThreadShell } from "../state/orchestrationV2TestFixtures.ts";
 import {
   cancelledMoveDraft,
+  cloudMoveRequest,
+  cloudMoveWaitStatus,
+  cloudMovePromptTooLong,
+  prefersCloud,
   cloudMoveModel,
   createThreadMoveAtoms,
   settleOriginal,
@@ -143,6 +155,73 @@ it("returns both messages to the original or keeps attachments in a separate dra
     draftId: "boat-move-moved",
   });
   expect(cancelledMoveDraft(inCloud.threadId, null, "cloud", true)).toEqual({ action: "restore" });
+});
+
+it("waits only for the confirmed turn and cancels for a steer, a new turn or a move elsewhere", () => {
+  const thread = scopeThreadShell(original.environmentId, {
+    ...v2ThreadShell,
+    latestRunId: RunId.make("asking"),
+    activeRunId: RunId.make("asking"),
+    status: "running",
+  });
+  const idle = scopeThreadShell(original.environmentId, {
+    ...v2ThreadShell,
+    latestRunId: RunId.make("asking"),
+  });
+  expect(cloudMoveWaitStatus(thread, thread)).toBe("waiting");
+  expect(cloudMoveWaitStatus(thread, idle)).toBe("ready");
+  expect(
+    cloudMoveWaitStatus(thread, { ...thread, latestUserMessageAt: "2026-01-02T00:00:00Z" }),
+  ).toBe("changed");
+  expect(
+    cloudMoveWaitStatus(
+      thread,
+      scopeThreadShell(original.environmentId, {
+        ...v2ThreadShell,
+        latestRunId: RunId.make("later"),
+      }),
+    ),
+  ).toBe("changed");
+  expect(
+    cloudMoveWaitStatus(thread, {
+      ...idle,
+      handoff: { ...inCloud, state: "departed", handoffId: "linked", label: "Other" },
+    }),
+  ).toBe("unavailable");
+  expect(cloudMoveWaitStatus(thread, { ...idle, archivedAt: "2026-01-02T00:00:00Z" })).toBe(
+    "unavailable",
+  );
+  expect(cloudMoveWaitStatus(thread, null)).toBe("unavailable");
+});
+
+it("keeps the full instructions on retry and detects when they leave no room for the VM notice", () => {
+  const thread = scopeThreadShell(original.environmentId, v2ThreadShell);
+  const move = (continuationPrompt: string, retry = false) =>
+    cloudMoveRequest({
+      thread,
+      starterId: hostId,
+      project: {
+        source: "github",
+        title: "Project",
+        repositoryUrl: "https://github.com/example/project",
+      },
+      handoffId: original.handoffId,
+      conversation: { lastPosition: 2, unsettledAt: null, messages: [] },
+      modelSelection: thread.modelSelection,
+      includeUncommitted: true,
+      card: { ...(!retry && { id: TurnItemId.make("card") }), continuationPrompt },
+    }).conversation;
+  expect(move("Run the tests.").continuationPrompt).toBe("Run the tests.");
+  const continuationPrompt = "a".repeat(BOAT_MOVE_PROMPT_MAX_CHARS);
+  expect(cloudMovePromptTooLong({ continuationPrompt })).toBe(false);
+  expect(move(continuationPrompt, true).continuationPrompt).toBe(continuationPrompt);
+  expect(cloudMovePromptTooLong({ continuationPrompt: continuationPrompt + "!" })).toBe(true);
+});
+
+it("selects Cloud when the agent names it or there are no other machines", () => {
+  expect(prefersCloud(EnvironmentId.make("Cloud"), true)).toBe(true);
+  expect(prefersCloud(undefined, false)).toBe(true);
+  expect(prefersCloud(hostId, true)).toBe(false);
 });
 
 describe("moves on the starter", () => {
