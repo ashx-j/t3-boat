@@ -32,9 +32,6 @@ const ASKED_LONG_AGO_MS = 15 * 60_000;
 
 const askedMs = (askedAt: string | null) => (askedAt === null ? 0 : Date.parse(askedAt));
 
-const newestOf = (entries: ReadonlyArray<CloudThreadCopy>) =>
-  [...entries].sort((a, b) => Date.parse(b.copy.savedAt) - Date.parse(a.copy.savedAt))[0];
-
 /** The finished threads that the user's machines keep, by the id of their VMs. */
 export function createThreadCopyAtoms<E>(input: {
   readonly catalogValueAtom: Atom.Atom<EnvironmentCatalogState>;
@@ -77,17 +74,19 @@ export function createThreadCopyAtoms<E>(input: {
     }
     const next = new Map<EnvironmentId, CloudThreadCopy>();
     for (const [environmentId, entries] of kept) {
-      const newest = newestOf(entries)!;
+      const newest = entries.reduce((best, entry) =>
+        Date.parse(entry.copy.savedAt) > Date.parse(best.copy.savedAt) ? entry : best,
+      );
       const same = entries.filter(({ copy }) => copy.copyId === newest.copy.copyId);
       const hostIds = same.map(({ hostId }) => hostId);
       // The first one asked Boat last, so it knows best whether the VM went on.
       const { disk, freshness, unknownBecause } = same[0]!.copy;
       const { work } = newest.copy;
       // As on one machine, an earlier version counts as at home when the last one did not arrive.
-      const savedAt =
-        work.savedAt ??
-        newestOf(entries.filter(({ copy }) => copy.work.savedAt !== null))?.copy.work.savedAt ??
-        null;
+      const [earlier = null] = entries
+        .flatMap(({ copy }) => copy.work.savedAt ?? [])
+        .sort((a, b) => Date.parse(b) - Date.parse(a));
+      const savedAt = work.savedAt ?? earlier;
       const copy = {
         ...newest.copy,
         disk,
