@@ -47,6 +47,7 @@ import * as Stream from "effect/Stream";
 
 import * as McpSessionRegistry from "../mcp/McpSessionRegistry.ts";
 import * as McpAppModelContext from "../mcpApps/McpAppModelContext.ts";
+import * as PluginHooks from "../plugins/PluginHooks.ts";
 import * as PreviewAgentActivity from "../preview/PreviewAgentActivity.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as CheckpointService from "./CheckpointService.ts";
@@ -858,6 +859,7 @@ export const layer: Layer.Layer<
       Effect.orElseSucceed(() => true),
     );
     const mcpAppModelContext = yield* McpAppModelContext.McpAppModelContext;
+    const pluginHooks = yield* PluginHooks.PluginHooks;
     const previewAgentActivity = yield* PreviewAgentActivity.PreviewAgentActivity;
     const turnItemPositions = yield* TurnItemPositionStore.TurnItemPositionStoreV2;
     const finalizationObserver = yield* RunFinalizationService.RunFinalizationObserver;
@@ -2888,7 +2890,8 @@ export const layer: Layer.Layer<
                 mcpAppModelContext,
                 input.run.threadId,
               );
-              // Ingestion can settle the run during the context read. A failed
+              const plugins = yield* pluginHooks.agentContext;
+              // Ingestion can settle the run during the context reads. A failed
               // ownership read fails the start below.
               const shouldStart =
                 input.shouldStartProviderTurn === undefined
@@ -2899,13 +2902,13 @@ export const layer: Layer.Layer<
               yield* Ref.update(latestProviderThread, (latest) =>
                 latest === input.providerThread ? providerThread : latest,
               );
-              return { providerEventFiber, appContext, providerThread, shouldStart };
+              return { providerEventFiber, appContext, plugins, providerThread, shouldStart };
             }),
           (fiber, exit) =>
             Exit.isFailure(exit) || exit.value === null ? Fiber.interrupt(fiber) : Effect.void,
         );
         if (prepared === null) return;
-        const { providerEventFiber, appContext, providerThread, shouldStart } = prepared;
+        const { providerEventFiber, appContext, plugins, providerThread, shouldStart } = prepared;
         const turnInput = {
           appThread: input.appThread,
           threadId: input.run.threadId,
@@ -2927,6 +2930,7 @@ export const layer: Layer.Layer<
           modelSelection: input.modelSelection,
           runtimePolicy: input.runtimePolicy,
           ...(appContext.length === 0 ? {} : { appContext }),
+          ...(plugins === undefined ? {} : { plugins }),
           ...(input.readLatestProviderTurnOrdinal === undefined
             ? {}
             : { readLatestProviderTurnOrdinal: input.readLatestProviderTurnOrdinal }),
