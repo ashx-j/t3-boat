@@ -1,12 +1,14 @@
 import { assert, it, vi } from "@effect/vitest";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import { CommandId, MessageId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { PluginId } from "@t3tools/contracts/plugins";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -16,6 +18,7 @@ import * as Stream from "effect/Stream";
 
 import * as McpToolkitSupport from "../../testkit/McpToolkitSupport.ts";
 import * as ServerConfig from "../config.ts";
+import * as PluginHooks from "../plugins/PluginHooks.ts";
 import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ProjectSetupScriptRunner from "../project/ProjectSetupScriptRunner.ts";
@@ -235,49 +238,132 @@ const preparationSettled = (threadId: ThreadId) =>
     return yield* threads.getThreadProjection(threadId);
   });
 
-it.live("commits a first plugin reply with the thread and prepares its worktree once", () =>
-  withGitRepo("launch-plugin-reply-", ({ repo }) => {
-    const generateBranchName = vi.fn(() => Effect.succeed({ branch: "generated-branch" }));
-    const fixture = makeLaunchFixture({ workspaceRoot: repo, generateBranchName });
-    return Effect.gen(function* () {
-      const launches = yield* ThreadLaunch.ThreadLaunchService;
-      const threads = yield* ThreadManagement.ThreadManagementService;
-      const tracker = yield* WorktreeSetupTracker.WorktreeSetupTracker;
-      const input = launchInput({
-        command: "command:launch:plugin-reply",
-        thread: "thread:launch:plugin-reply",
-        message: "/status",
-        workspace: { type: "worktree", baseRef: "main" },
-      });
-      const reply = { messageId: MessageId.make("message:first-reply"), text: "All green." };
-      const dispatch = threads.dispatch;
-      const spy = vi
-        .spyOn(threads, "dispatch")
-        .mockImplementation((command) =>
-          command.type === "thread.create" && command.initialMessage !== undefined
-            ? dispatch({ ...command, initialMessage: { ...command.initialMessage, reply } })
-            : dispatch(command),
+it.live.each([false, true])(
+  "commits a first plugin reply and prepares its worktree once, reusing a draft: %s",
+  (reuseExistingThread) =>
+    withGitRepo("launch-plugin-reply-", ({ repo }) => {
+      const generateBranchName = vi.fn(() => Effect.succeed({ branch: "generated-branch" }));
+      const fixture = makeLaunchFixture({ workspaceRoot: repo, generateBranchName });
+      return Effect.gen(function* () {
+        const launches = yield* ThreadLaunch.ThreadLaunchService;
+        const threads = yield* ThreadManagement.ThreadManagementService;
+        const tracker = yield* WorktreeSetupTracker.WorktreeSetupTracker;
+        const hooks = yield* PluginHooks.PluginHooks;
+        const handle = vi.fn(() => Effect.succeed({ reply: "All green." }));
+        yield* Effect.asVoid(
+          hooks.addSlashCommand(
+            { pluginId: PluginId.make("ops"), pluginName: "Ops", name: "status" },
+            handle,
+          ),
         );
-      const launched = yield* launches.launch(input);
-      spy.mockRestore();
-      yield* tracker.awaitWorkspaceRelease(launched.threadId);
-      const retried = yield* launches.launch(input);
-      assert.isTrue(retried.resumed);
-      assert.equal(retried.sequence, launched.sequence);
-      const { thread, runs, messages } = retried.projection;
-      assert.isNotNull(thread.worktreePath);
-      assert.equal(fixture.setupCalls.length, 1);
-      assert.equal(generateBranchName.mock.calls.length, 0);
-      assert.deepEqual(
-        runs.map((run) => [run.status, run.commandReply]),
-        [["completed", true]],
-      );
-      assert.deepEqual(
-        messages.map((message) => message.text),
-        ["/status", reply.text],
-      );
-    }).pipe(Effect.provide(fixture.layer));
-  }),
+        const threadId = ThreadId.make("thread:launch:plugin-reply");
+        if (reuseExistingThread) {
+          yield* threads.dispatch({
+            type: "thread.create",
+            commandId: CommandId.make("command:launch:draft"),
+            threadId,
+            projectId,
+            title: "Draft",
+            modelSelection,
+            runtimeMode: "full-access",
+            interactionMode: "default",
+            branch: null,
+            worktreePath: null,
+            createdBy: "user",
+            creationSource: "web",
+          });
+        }
+        const input = {
+          ...launchInput({
+            command: "command:launch:plugin-reply",
+            thread: threadId,
+            message: "/status",
+            workspace: { type: "worktree", baseRef: "main" },
+          }),
+          reuseExistingThread,
+        };
+        const launched = yield* launches.launch(input);
+        yield* tracker.awaitWorkspaceRelease(launched.threadId);
+        const workspaceStrategy = yield* launches.resolveClientWorkspaceStrategy({
+          ...input,
+          workspaceStrategy: { type: "worktree" },
+        });
+        const retried = yield* launches.launch({ ...input, workspaceStrategy });
+        assert.equal(handle.mock.calls.length, 1);
+        assert.isTrue(retried.resumed);
+        assert.equal(retried.sequence, launched.sequence);
+        const { thread, runs, messages } = retried.projection;
+        assert.isNotNull(thread.worktreePath);
+        assert.equal(fixture.setupCalls.length, 1);
+        assert.equal(generateBranchName.mock.calls.length, 0);
+        assert.deepEqual(
+          runs.map((run) => [run.status, run.commandReply]),
+          [["completed", true]],
+        );
+        assert.deepEqual(
+          messages.map((message) => message.text),
+          ["/status", "All green."],
+        );
+        assert.equal(messages[1]?.id, `${input.initialMessage?.messageId}:reply`);
+      }).pipe(Effect.provide(fixture.layer.pipe(Layer.provideMerge(PluginHooks.layer))));
+    }),
+);
+
+it.live(
+  "concurrent launch retries with different allocated thread ids run a plugin command once",
+  () =>
+    withGitRepo("launch-plugin-retry-", ({ repo }) => {
+      const fixture = makeLaunchFixture({ workspaceRoot: repo });
+      return Effect.gen(function* () {
+        const launches = yield* ThreadLaunch.ThreadLaunchService;
+        const threads = yield* ThreadManagement.ThreadManagementService;
+        const hooks = yield* PluginHooks.PluginHooks;
+        const entered = yield* Deferred.make<void>();
+        const retryStarted = yield* Deferred.make<void>();
+        const handle = vi.fn(() =>
+          Deferred.succeed(entered, undefined).pipe(
+            Effect.andThen(Deferred.await(retryStarted)),
+            Effect.as({ reply: "Deployed." }),
+          ),
+        );
+        yield* Effect.asVoid(
+          hooks.addSlashCommand(
+            { pluginId: PluginId.make("ops"), pluginName: "Ops", name: "deploy" },
+            handle,
+          ),
+        );
+        const request = launchInput({ command: "command:launch:retry", message: "/deploy" });
+        const first = yield* launches.launch(request).pipe(Effect.result, Effect.forkChild);
+        yield* Deferred.await(entered);
+        // Keep the first callback open until the retry has allocated its own thread id.
+        const dispatch = threads.dispatch;
+        using _retry = vi.spyOn(threads, "dispatch").mockImplementationOnce((command) =>
+          Effect.gen(function* () {
+            const retry = yield* dispatch(command).pipe(
+              Effect.forkChild({ startImmediately: true }),
+            );
+            yield* Deferred.succeed(retryStarted, undefined);
+            return yield* Fiber.join(retry);
+          }),
+        );
+        const retried = yield* Effect.result(launches.launch(request));
+        const initial = yield* Fiber.join(first);
+        assert.equal(handle.mock.calls.length, 1);
+        const accepted = Result.getOrThrow(initial);
+        const conflict = Result.getOrThrow(Result.flip(retried));
+        assert.instanceOf(conflict, ThreadLaunch.ThreadLaunchError);
+        assert.notEqual(conflict.threadId, accepted.threadId);
+        assert.deepInclude(conflict.cause, {
+          _tag: "OrchestratorCommandIdConflictError",
+          receiptThreadId: accepted.threadId,
+          commandThreadId: conflict.threadId,
+        });
+        const replay = yield* launches.launch(request);
+        assert.isTrue(replay.resumed);
+        assert.equal(replay.threadId, accepted.threadId);
+        assert.equal(handle.mock.calls.length, 1);
+      }).pipe(Effect.provide(fixture.layer.pipe(Layer.provideMerge(PluginHooks.layer))));
+    }),
 );
 
 it.live("bounds concurrent first launches to one thread per command and replays idempotently", () =>

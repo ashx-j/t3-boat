@@ -1,8 +1,10 @@
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import type { OrchestrationV2DomainEvent } from "@t3tools/contracts/orchestrationV2";
+import { PluginMessageBlockedError } from "../plugins/PluginHooks.ts";
 import * as DueHint from "../scheduling/DueHint.ts";
 import * as Scheduler from "../scheduling/Scheduler.ts";
 import { forkParked } from "../serverActivation.ts";
@@ -12,6 +14,8 @@ import * as Orchestrator from "./Orchestrator.ts";
 import * as ThreadManagement from "./ThreadManagementService.ts";
 import { routineSpan } from "@t3tools/shared/observability";
 import { limitRecoveryCommand } from "./usageLimitRecovery.ts";
+
+const isPluginMessageBlockedError = Schema.is(PluginMessageBlockedError);
 
 // Events that can make a thread a candidate or change its command; streaming items cannot.
 const affectsLimitRecovery = (event: OrchestrationV2DomainEvent) =>
@@ -63,7 +67,23 @@ const makeSweep = Effect.gen(function* () {
             limitRecovery: command.limitRecovery,
           });
         } else {
-          yield* threads.dispatch(command);
+          yield* threads.dispatch(command).pipe(
+            Effect.catchTags({
+              OrchestratorCommandRejectedError: (error) => {
+                if (
+                  !isPluginMessageBlockedError(error.cause) ||
+                  command.type !== "message.dispatch" ||
+                  !thread.limitRecovery
+                )
+                  return Effect.fail(error);
+                return orchestrator.disarmLimitRecoveryIfUnchanged({
+                  commandId: command.commandId,
+                  threadId: command.threadId,
+                  expected: thread.limitRecovery,
+                });
+              },
+            }),
+          );
         }
       }).pipe(
         Effect.catchCause((cause) =>

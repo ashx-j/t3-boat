@@ -41,6 +41,7 @@ import {
   type OrchestratorMcpCapabilitiesResult,
   type OrchestratorMcpThreadListResult,
 } from "@t3tools/contracts/orchestratorMcp";
+import { PluginId } from "@t3tools/contracts/plugins";
 import type { Project } from "@t3tools/contracts/project";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { ScheduledTask, ScheduledTaskUpsertInput } from "@t3tools/contracts/scheduledTask";
@@ -61,6 +62,7 @@ import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
+import * as SqlClient from "effect/sql/SqlClient";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 
@@ -78,6 +80,7 @@ import * as EventStore from "../orchestration-v2/EventStore.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import type { ProjectionRecordFilter } from "../orchestration-v2/ProjectionStore.ts";
+import * as PluginHooks from "../plugins/PluginHooks.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import {
   DispatchModeLimit,
@@ -5651,7 +5654,7 @@ describe("OrchestratorMcpService thread stop", () => {
     }),
   );
 
-  it.effect("t3_thread_send refuses a different message under a clientRequestId already used", () =>
+  it.effect.each([true, false])("t3_thread_send detects key conflicts, rewrite %s", (rewrite) =>
     Effect.gen(function* () {
       const cwd = yield* checkpointWorkspace("mcp-thread-send-reused-key");
       const layerTest = layerIsolatedMcpEnvironment({
@@ -5707,13 +5710,27 @@ describe("OrchestratorMcpService thread stop", () => {
         yield* worker.drain();
         yield* Fiber.join(running);
 
+        const hooks = yield* PluginHooks.PluginHooks;
+        const removeHook = rewrite
+          ? yield* hooks.addBeforeDispatch(PluginId.make("redact"), () =>
+              Effect.succeed({ text: "Message B" }),
+            )
+          : Effect.void;
         const first = yield* service.sendToThread(client, {
           threadId,
           message: "Message A",
           mode: "queue",
           clientRequestId: "k1",
         });
+        yield* removeHook;
         assert.equal(first.delivery, "queued");
+        const sql = yield* SqlClient.SqlClient;
+        const stored = yield* sql<{ payload_json: string; metadata_json: string }>`
+          SELECT payload_json, metadata_json FROM orchestration_events
+          WHERE event_type = 'message.updated' AND json_extract(payload_json, '$.id') = ${first.messageId}
+        `;
+        assert.include(stored[0]!.payload_json, rewrite ? "Message B" : "Message A");
+        if (rewrite) assert.notInclude(JSON.stringify(stored), "Message A");
         assert.include(
           first.next ?? "",
           JSON.stringify({ action: "promote_to_steer", threadId, queuedRunId: first.runId }),
@@ -5736,7 +5753,7 @@ describe("OrchestratorMcpService thread stop", () => {
           commandId: CommandId.make("edit:k1"),
           threadId,
           runId: RunId.make(first.runId),
-          text: "Message A, edited by the user",
+          text: "Edited by the user",
         });
 
         // The same call again is a retry and returns the first result, even after an edit.
@@ -5755,16 +5772,19 @@ describe("OrchestratorMcpService thread stop", () => {
             mode: "queue",
             clientRequestId: "k1",
           })
-          .pipe(Effect.result);
-        const texts = (yield* orchestrator.getThreadProjection(threadId)).messages.map(
-          (message) => message.text,
-        );
-        // Either B is refused with an error, or it is delivered; never dropped in silence.
-        assert.isTrue(
-          Result.isFailure(reused) || texts.includes("Message B"),
-          `Message B was neither refused nor delivered: ${JSON.stringify({ reused, texts })}`,
-        );
-      }).pipe(Effect.provide(layerTest));
+          .pipe(Effect.flip);
+        assert.equal(reused.code, "invalid_request");
+
+        yield* sql`DELETE FROM orchestration_events
+          WHERE event_type = 'message.updated' AND json_extract(payload_json, '$.id') = ${first.messageId}`;
+        const pruned = yield* service.sendToThread(client, {
+          threadId,
+          message: "Message B",
+          mode: "queue",
+          clientRequestId: "k1",
+        });
+        assert.equal(pruned.runId, first.runId);
+      }).pipe(Effect.provide(layerTest.pipe(Layer.provideMerge(PluginHooks.layer))));
     }),
   );
 

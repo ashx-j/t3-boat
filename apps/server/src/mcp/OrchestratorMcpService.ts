@@ -157,6 +157,7 @@ import {
   parentJoinedFollowup,
   runOutcome,
 } from "../orchestration-v2/RestartBackgroundNote.ts";
+import { mcpSendDigest } from "../orchestration-v2/mcpSendIdentity.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import { placeholderThreadTitle } from "../orchestration-v2/placeholderThreadTitle.ts";
 import { firstLineTitle } from "./firstLineTitle.ts";
@@ -4697,11 +4698,13 @@ const make = Effect.gen(function* () {
       // with its events pruned, the replay stands.
       const sent = result.dispatch.storedEvents.find(
         ({ event }) => event.type === "message.updated" && event.payload.id === messageId,
-      )?.event;
+      );
       if (
         result.dispatch.replayed === true &&
-        sent?.type === "message.updated" &&
-        sent.payload.text !== input.message
+        sent?.event.type === "message.updated" &&
+        (sent.mcpSendDigest === undefined
+          ? sent.event.payload.text !== input.message
+          : sent.mcpSendDigest !== mcpSendDigest(input.message))
       ) {
         return yield* failure(
           "invalid_request",

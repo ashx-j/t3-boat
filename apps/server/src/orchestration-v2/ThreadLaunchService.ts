@@ -1916,23 +1916,22 @@ const make = Effect.gen(function* () {
           // The accepted run's message says who asked, as it does when preparation is
           // retried: a request that repeats the launch may name someone else.
           const acceptedRun = current?.runs.find((run) => run.id === runId);
-          const acceptedMessages =
+          const acceptedMessage =
             acceptedRun === undefined
-              ? null
+              ? undefined
               : (yield* threads
                   .getThreadRecords(threadId, ["messages"], {
                     messageIds: [acceptedRun.userMessageId],
                   })
-                  .pipe(Effect.mapError(mapError(input, "update-thread", threadId)))).messages;
+                  .pipe(Effect.mapError(mapError(input, "update-thread", threadId)))).messages.find(
+                  (message) => message.id === acceptedRun.userMessageId,
+                );
           const askedBy =
-            current === null || acceptedRun === undefined || acceptedMessages === null
+            current === null || acceptedRun === undefined
               ? input.createdBy === "agent"
                 ? { askedByAgent: { threadId: input.initialMessage?.senderThreadId } }
                 : {}
-              : askedByAgent(
-                  current.thread,
-                  acceptedMessages.find((message) => message.id === acceptedRun.userMessageId),
-                );
+              : askedByAgent(current.thread, acceptedMessage);
           // The earlier attempt's workspace commands are already recorded, so a resumed
           // setup needs its own ids to bind the new worktree.
           const commandId = resumesEmptyWorktree
@@ -1941,7 +1940,10 @@ const make = Effect.gen(function* () {
           yield* schedulePreparation(
             {
               ...preparation,
-              ...(runId === null || prompt === undefined ? {} : { initialMessage: prompt }),
+              // Branch generation must see the text the send hooks accepted.
+              ...(runId === null || prompt === undefined
+                ? {}
+                : { initialMessage: { ...prompt, text: acceptedMessage?.text ?? prompt.text } }),
               commandId,
               ...askedBy,
               workspaceStrategy: preparationStrategy,
@@ -2107,8 +2109,10 @@ const make = Effect.gen(function* () {
         if (
           Option.isSome(receipt) &&
           receipt.value.status === "accepted" &&
-          receipt.value.commandType ===
-            (input.reuseExistingThread ? "message.dispatch" : "thread.create") &&
+          (input.reuseExistingThread
+            ? receipt.value.commandType === "message.dispatch" ||
+              receipt.value.commandType === "thread.command-reply.record"
+            : receipt.value.commandType === "thread.create") &&
           (input.threadId === undefined || receipt.value.threadId === input.threadId)
         ) {
           return { ...worktree, baseRef: plainProjectBaseRef ?? "HEAD" };
