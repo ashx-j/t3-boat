@@ -8,6 +8,8 @@ import {
 import {
   canFetchWork,
   createShownWorkAtom,
+  folderHistoryText,
+  keepOriginal,
   hasAllWork,
   ignoredFilesText,
   leftOutText,
@@ -129,6 +131,7 @@ const threadWork = createThreadWorkAtoms({
   shownCopyAtom: (ref) => shownWorkAtom(ref),
 });
 
+export const useWorkSource = (ref: ScopedThreadRef) => useAtomValue(threadWork.sourceAtom(ref));
 export const useShownWork = (ref: ScopedThreadRef) => useAtomValue(threadWork.shownAtom(ref));
 
 function readBranches(): ReadonlyArray<ThreadBranch> {
@@ -177,11 +180,11 @@ function ThreadWorkLine({ shown }: { readonly shown: ShownThreadWork }) {
   // A machine that failed can lose work, which the banner above the composer says first.
   const canWake =
     action === "wake" && !isConnected && sleep?.power !== "failed" && !(sleep && isWaking(sleep));
-  const hasDetails = work !== null && namedLeftOut(work).some(({ paths }) => paths.length > 0);
+  const hasDetails = work !== null && work.leftOut.some(({ paths }) => paths.length > 0);
   const skipped = skippedFiles(branch, shown);
   const amount = skipped ? leftOutText(skipped, m) : work && threadWorkAmount(work, m);
   const noProject = shown.source === "empty" || shown.source === "files";
-  const retention = retentionText(source, m);
+  const retention = retentionText(useWorkSource(shown), m);
   let label;
   if (branch && isComplete && "folder" in branch) {
     label = gt`Downloaded to ${{ place: branch.place }}`;
@@ -255,7 +258,7 @@ export const useBranch = (copy: ScopedThreadRef | null) =>
 export function useSource(shown: ShownThreadWork | null) {
   const source = useAtomValue(shown ? threadWork.sourceAtom(shown) : NOTHING_ATOM);
   const power = useAtomValue(shown ? powerAtom(shown.environmentId) : NOTHING_ATOM);
-  return shown && canFetchWork(shown, power) ? source : null;
+  return shown && canFetchWork(shown, power, source) ? source : null;
 }
 
 /** Makes a branch of the thread's work, or shows the one that has it. */
@@ -380,6 +383,11 @@ export function BranchButton(props: {
           {branch === null ? null : (
             <CreatedBranch key={createdCount} branch={branch} isCurrent={isComplete || !!skipped} />
           )}
+          {keepOriginal(branch, shown) ? (
+            <p>
+              <T>Keep the original folder because this copy leaves some files out.</T>
+            </p>
+          ) : null}
           {isComplete || skipped ? null : (
             <div className="flex flex-col gap-1">
               {folder ? (
@@ -570,7 +578,8 @@ function LeftOut(props: { readonly work: BoatThreadWork; readonly disk: ShownThr
   const m = useMessages();
   const leftOut = namedLeftOut(work);
   const ignored = ignoredFilesText(work, m);
-  if (leftOut.length === 0 && ignored === null) return null;
+  const history = folderHistoryText(work, m);
+  if (leftOut.length === 0 && ignored === null && !history) return null;
   return (
     <section className="flex flex-col gap-1.5 text-sm">
       <h3 className="font-medium text-muted-foreground text-xs">
@@ -589,9 +598,9 @@ function LeftOut(props: { readonly work: BoatThreadWork; readonly disk: ShownThr
       {leftOut.length === 0 ? null : (
         <ul className="flex flex-col gap-1">
           {leftOut.map((entry) => (
-            <li key={entry.reason}>
+            <li key={entry.reason} className="wrap-anywhere">
               <p>{leftOutText(entry, m)}</p>
-              {entry.paths.length > 0 ? (
+              {entry.reason !== "unreadable" && entry.paths.length > 0 ? (
                 <p className="line-clamp-2 wrap-anywhere text-muted-foreground text-xs">
                   <bdi dir="ltr">{entry.paths.join(", ")}</bdi>
                 </p>
@@ -600,6 +609,7 @@ function LeftOut(props: { readonly work: BoatThreadWork; readonly disk: ShownThr
           ))}
         </ul>
       )}
+      {history && <p className="wrap-anywhere text-muted-foreground text-xs">{history}</p>}
       {ignored === null ? null : (
         <p className="line-clamp-2 wrap-anywhere text-muted-foreground text-xs">{ignored}</p>
       )}

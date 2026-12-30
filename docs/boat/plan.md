@@ -435,11 +435,10 @@ a started thread" and "Results". It comes in 3 parts, and each one is useful wit
       and without a copy at home. It is a second `mode` of `boat.getThreadWork`, next to `branch`. The row
       and the question before a delete say that only the VM has the work, and until when.
 
-- [ ] **6.23 The merge into the original folder.** The only base for the merge is the commit the starter
-      recorded at the send. Check it against the sender's own snapshot. For an official server the
-      starter knows the commit only from the VM. Refuse the merge without a verified base.
-      Verify the counts before confirmation,
-      the checks before the first write, the rollback and the old versions, also on Windows.
+- **6.23 Deferred.** Updating the original folder is the only step that would change files without
+  history. A later version should do it only if the folder is unchanged since the send. Stage the new
+  files first, move the earlier versions into a folder next to the original and undo any failed move.
+  Never swap the folders. The download lacks files such as `.env` and folders such as `node_modules`.
 
 - [ ] **6.24 Check on real VMs.** A large plain folder there and back, and a stop that only leaves the
       conversation at home.

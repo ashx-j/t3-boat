@@ -44,6 +44,7 @@ export function ignoredFilesText({ leftOut }: BoatThreadWork, resolve: M = mSour
 /** A cloud thread, the project it came from, and the machine that can fetch from its VM. */
 export interface ThreadWorkSource extends BoatThreadSource {
   readonly starterId: EnvironmentId;
+  readonly canDownload?: boolean;
   readonly repository: string;
 }
 
@@ -82,6 +83,27 @@ export function retentionText(source: ThreadWorkSource | null, resolve: M = mSou
     : resolve(msg("Boat keeps these files for 14 days after the cloud machine stops."));
 }
 
+export function folderHistoryText(work: BoatThreadWork, resolve: M = mSource) {
+  const paths = work.folderRepositories;
+  return paths?.length
+    ? resolve(
+        msg`Git history stays on the cloud machine for these folders: ${{ paths: paths.join(", ") }}`,
+      )
+    : null;
+}
+
+export function keepOriginal(branch: ThreadBranch | null, shown: ShownThreadWork) {
+  return (
+    shown.source === "files" &&
+    !!branch &&
+    "folder" in branch &&
+    matchesWork(branch, shown) &&
+    (!!branch.skipped ||
+      !!shown.work?.folderRepositories?.length ||
+      !!shown.work?.leftOut.some(({ reason }) => reason !== "files"))
+  );
+}
+
 function filesToDownload(work: BoatThreadWork) {
   return work.leftOut.find(({ reason }) => reason === "files");
 }
@@ -103,7 +125,8 @@ export function threadWorkAction(
 ): ThreadWorkAction | null {
   const action = typeof canFetch === "object" ? resultMode(canFetch) : "branch";
   if (work === null) return canFetch ? action : null;
-  if (work.state === "none" && namedLeftOut(work).length === 0) return null;
+  if (work.state === "none" && namedLeftOut(work).length === 0 && !hasIgnoredFolderFiles(work))
+    return null;
   if (source === "files" || source === "empty")
     return disk !== "kept" ? "lost" : canFetch ? action : "wake";
   if (work.savedAt !== null) return "branch";
@@ -117,7 +140,9 @@ export function threadWorkAction(
 export const canFetchWork = (
   { disk, work }: ShownThreadWork,
   power: MachineSleep["power"] | null,
+  source?: ThreadWorkSource | null,
 ) =>
+  source?.canDownload !== false &&
   disk === "kept" &&
   power !== "failed" &&
   power !== "gone" &&
@@ -150,8 +175,10 @@ export function liveThreadWork(input: {
       ? { ...live, ...answer }
       : null;
   }
+  const folder = resultMode(input.source) === "folder";
   // A copy that is up to date says so itself when there is nothing.
-  return (isAsleep || resultMode(input.source) === "folder") && (copy === null || isOutdated)
+  return (isAsleep || folder) &&
+    (copy === null || isOutdated || (folder && copy.freshness === "older" && copy.disk === "kept"))
     ? { ...live, endedAt: null, work: null }
     : null;
 }
@@ -240,13 +267,20 @@ function matchesWork(branch: ThreadBranch | null, shown: ShownThreadWork): boole
 }
 
 export function hasAllWork(branch: ThreadBranch | null, shown: ShownThreadWork) {
-  return matchesWork(branch, shown) && !(branch && "folder" in branch && branch.skipped);
+  return matchesWork(branch, shown) && !skippedFiles(branch, shown);
 }
 
 export function skippedFiles(branch: ThreadBranch | null, shown: ShownThreadWork | null) {
-  if (!branch || !("folder" in branch) || !branch.skipped || !shown || !matchesWork(branch, shown))
-    return null;
-  return { reason: "files" as const, ...branch.skipped };
+  if (!branch || !("folder" in branch) || !shown || !matchesWork(branch, shown)) return null;
+  const unreadable = shown.work?.leftOut.find(({ reason }) => reason === "unreadable");
+  const count = (branch.skipped?.count ?? 0) + (unreadable?.count ?? 0);
+  return count
+    ? {
+        reason: "files" as const,
+        count,
+        paths: [...(branch.skipped?.paths ?? []), ...(unreadable?.paths ?? [])],
+      }
+    : null;
 }
 
 /** Why the work that came home may not be all of it. Null when it is, or nothing came home. */
@@ -358,8 +392,10 @@ function commitsText(count: number, resolve: M) {
 }
 
 /** One kind of what no branch can bring, with its number. */
-export function leftOutText({ count, reason }: NamedLeftOut, resolve: M = mSource): string {
+export function leftOutText({ count, reason, paths }: NamedLeftOut, resolve: M = mSource): string {
   switch (reason) {
+    case "unreadable":
+      return resolve(msg`Could not read: ${{ paths: paths.join(", ") }}`);
     case "files":
       return sentFolderText(count, false, resolve);
     case "too-large":
@@ -486,11 +522,15 @@ export function branchAmount(
   return parts.length === 0 ? null : parts.join(", ");
 }
 
+const hasIgnoredFolderFiles = (work: BoatThreadWork) =>
+  work.folderRepositories !== undefined && work.leftOut.some(({ reason }) => reason === "ignored");
+
 /** The numbers of what GitHub lacks, in one short line. Null when the VM could not count it. */
 export function threadWorkAmount(work: BoatThreadWork, resolve: M = mSource): string | null {
   const amount = branchAmount(work, resolve);
   if (amount !== null) return amount;
   const leftOut = namedLeftOut(work);
+  if (!leftOut.length && hasIgnoredFolderFiles(work)) return ignoredFilesText(work, resolve);
   return leftOut.length === 0
     ? null
     : leftOut.map((entry) => leftOutText(entry, resolve)).join(", ");

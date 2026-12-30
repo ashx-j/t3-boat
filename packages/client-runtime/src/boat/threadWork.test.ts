@@ -8,7 +8,9 @@ import { projectOfCopy } from "./threadCopies.ts";
 import { branchPlan } from "./threadResult.ts";
 import {
   canFetchWork,
+  folderHistoryText,
   hasAllWork,
+  keepOriginal,
   liveThreadWork,
   shownWorkCopy,
   resultTargets,
@@ -262,6 +264,28 @@ describe("the work of a cloud thread that GitHub lacks", () => {
       answer: null,
     });
     expect(missing && threadWorkAction(missing, empty)).toBe("folder");
+    const older = { ...copy, freshness: "older", work: { ...shown.work, leftOut: [] } } as const;
+    const disconnected = {
+      source: empty,
+      copy: older,
+      isOutdated: false,
+      isAsleep: false,
+      isConnected: false,
+      answer: null,
+    };
+    expect(liveThreadWork(disconnected)?.work).toBeNull();
+    expect(
+      liveThreadWork({ ...disconnected, copy: { ...older, freshness: "current" } }),
+    ).toBeNull();
+    const unsupported = { ...source, canDownload: false };
+    const live = liveThreadWork({
+      ...disconnected,
+      source: unsupported,
+      isConnected: true,
+      answer: shown,
+    });
+    expect(live?.work).toEqual(shown.work);
+    expect(live && canFetchWork(live, "awake", unsupported)).toBe(false);
     expect(workAfterDownload(shown.work).leftOut).toEqual([ignored]);
     const saved = {
       threadId: copy.threadId,
@@ -279,6 +303,19 @@ describe("the work of a cloud thread that GitHub lacks", () => {
       skippedFiles(partial, { ...shown, work: { ...shown.work, fingerprint: "changed" } }),
     ).toBeNull();
     expect(hasAllWork(saved, shown)).toBe(true);
+    expect(keepOriginal(saved, shown)).toBe(true);
+    expect(keepOriginal(saved, { ...shown, source: "empty" })).toBe(false);
+    const nested = { ...shown.work, folderRepositories: ["app/"] };
+    expect(folderHistoryText(nested)).toContain("app/");
+    expect(hasAllWork(saved, { ...shown, work: nested })).toBe(true);
+    const blocked = { reason: "unreadable", count: 1, paths: ["locked/"] } as const;
+    const unreadable = { ...shown, work: { ...nested, leftOut: [files, blocked] } };
+    expect(hasAllWork(saved, unreadable)).toBe(false);
+    expect(skippedFiles(partial, unreadable)).toEqual({
+      reason: "files",
+      count: 2,
+      paths: ["outer", "locked/"],
+    });
     expect(hasAllWork(saved, { ...shown, freshness: "older" })).toBe(false);
     expect(hasAllWork(saved, { ...shown, work: { ...shown.work, fingerprint: "changed" } })).toBe(
       false,

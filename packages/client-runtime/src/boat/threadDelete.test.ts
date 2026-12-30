@@ -20,8 +20,10 @@ import {
   ownsVm,
   type SeenOfVm,
   vmDeleteProblemsText,
+  workForDelete,
   workLossText,
 } from "./threadDelete.ts";
+import { hasAllWork } from "./threadWork.ts";
 
 const laptop = EnvironmentId.make("laptop");
 const server = EnvironmentId.make("server");
@@ -304,6 +306,43 @@ describe("what goes with a cloud thread", () => {
     expect(hasLosses(losses)).toBe(true);
     expect(otherLossTexts(losses)).toEqual(["3 files"]);
     expect(fileLossPaths(losses)).toEqual(paths);
+  });
+
+  it("asks even if the only file in No project is ignored", () => {
+    const work = {
+      ...clean,
+      folderRepositories: [],
+      leftOut: [{ reason: "ignored", count: 1, paths: [".env"] }],
+    } as const;
+    expect(hasLosses(lossesOfVm({ threadId: copy.threadId, otherThreads: 0, work }, 0))).toBe(true);
+  });
+
+  it("checks a download against the delete answer during a turn", () => {
+    const work = {
+      ...clean,
+      fingerprint: "before",
+      leftOut: [{ reason: "files", count: 1, paths: ["a"] }],
+    } as const;
+    const shown = { ...copy, work };
+    const receipt = {
+      threadId: copy.threadId,
+      folder: "result",
+      fingerprint: "before",
+      created: true,
+      place: "Laptop",
+      savedAt: copy.savedAt,
+    };
+    const live = { ...copy, source: "empty", starterId: laptop } as const;
+    const losses = lossesOfVm(
+      { threadId: copy.threadId, otherThreads: 0, work: { ...work, fingerprint: "after" } },
+      0,
+    );
+    expect(hasAllWork(receipt, shown)).toBe(true);
+    for (const previous of [shown, null]) {
+      const latest = workForDelete(previous, losses, live);
+      expect(latest && hasAllWork(receipt, latest)).toBe(false);
+      expect(workForDelete(previous, lossesOfVm(null, 0), live)).toBeNull();
+    }
   });
 
   it("names what no branch can save", () => {

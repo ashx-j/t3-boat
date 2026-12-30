@@ -7,9 +7,11 @@ import {
   NO_LOSSES,
   otherLossTexts,
   type ThreadLosses as Losses,
+  workForDelete,
   workLossText,
 } from "@t3tools/client-runtime/boat/thread-delete";
 import {
+  folderHistoryText,
   hasAllWork,
   ignoredFilesText,
   threadWorkAction,
@@ -34,7 +36,7 @@ import { boatEnvironment } from "../state/boat";
 import { environmentSnapshotAtom } from "../state/shell";
 import { sentThreads } from "../state/threads";
 import { waitForAtomValue } from "../state/waitForAtomValue";
-import { BranchButton, useBranch, useShownWork, useSource } from "./ThreadWorkLine";
+import { BranchButton, useBranch, useShownWork, useSource, useWorkSource } from "./ThreadWorkLine";
 import {
   arrivedThreadsAtom,
   copyAskedAtAtom,
@@ -144,7 +146,8 @@ export function ThreadLosses({ threadRef }: { readonly threadRef: ScopedThreadRe
   const isOnVm = useAtomValue(isConnectedAtom(environmentId)) && !isGone;
   const copy = useAtomValue(threadSends.copyAtom(environmentId), (copied) => copied?.copy ?? null);
   const branch = useBranch(threadRef);
-  const shown = useShownWork(threadRef);
+  const origin = useWorkSource(threadRef);
+  const shown = workForDelete(useShownWork(threadRef), losses, isOnVm ? origin : null);
   const source = useSource(shown);
   if (losses === null) {
     return (
@@ -158,6 +161,7 @@ export function ThreadLosses({ threadRef }: { readonly threadRef: ScopedThreadRe
   const skipped = isUncertain ? null : skippedFiles(branch, shown);
   const paths = skipped?.paths ?? fileLossPaths(losses);
   const ignored = work && ignoredFilesText(work, m);
+  const history = work && folderHistoryText(work, m);
   const amount = skipped
     ? leftOutText(skipped, m)
     : paths && work
@@ -166,9 +170,13 @@ export function ThreadLosses({ threadRef }: { readonly threadRef: ScopedThreadRe
   const action = shown && threadWorkAction(shown, source ?? false);
   const offered = action === "branch" || action === "folder" ? shown : null;
   const savedIn = !isUncertain && shown && branch && hasAllWork(branch, shown) ? branch : null;
-  const retention = !savedIn && offered && retentionText(source, m);
+  const retention = !savedIn && shown?.disk === "kept" && retentionText(origin, m);
   const others = otherLossTexts(
-    (savedIn || paths) && work ? { ...losses, work: workAfterDownload(work) } : losses,
+    paths && work?.folderRepositories
+      ? { ...losses, work: null }
+      : (savedIn || paths) && work
+        ? { ...losses, work: workAfterDownload(work) }
+        : losses,
     m,
   );
   const showBranch = amount !== null || savedIn !== null || offered !== null;
@@ -189,10 +197,10 @@ export function ThreadLosses({ threadRef }: { readonly threadRef: ScopedThreadRe
   );
   return (
     <section className="flex flex-col gap-1.5 text-sm">
-      {showBranch && savedIn === null ? heading : null}
+      {(showBranch || (ignored && others.length === 0)) && savedIn === null ? heading : null}
       {showBranch ? (
         <div className="flex items-center gap-2">
-          <span className="min-w-0 truncate">
+          <span className="min-w-0 wrap-anywhere">
             {savedIn === null
               ? amount
               : "folder" in savedIn
@@ -213,7 +221,9 @@ export function ThreadLosses({ threadRef }: { readonly threadRef: ScopedThreadRe
           {amount === null || savedIn !== null ? heading : null}
           <ul className="flex flex-col gap-1">
             {others.map((text) => (
-              <li key={text}>{text}</li>
+              <li key={text} className="wrap-anywhere">
+                {text}
+              </li>
             ))}
           </ul>
         </>
@@ -238,6 +248,7 @@ export function ThreadLosses({ threadRef }: { readonly threadRef: ScopedThreadRe
           )}
         </p>
       ) : null}
+      {history && <p className="wrap-anywhere text-muted-foreground text-xs">{history}</p>}
       {ignored ? (
         <p className="line-clamp-2 wrap-anywhere text-muted-foreground text-xs">{ignored}</p>
       ) : null}

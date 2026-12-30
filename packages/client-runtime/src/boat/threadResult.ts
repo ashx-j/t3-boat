@@ -354,7 +354,7 @@ export function createThreadWorkAtoms(input: {
             resultMode(source) === "folder" &&
             !get(input.descriptorAtom(starterId))?.capabilities.boatFolderResults
           )
-            continue;
+            return { ...source, repository: "", starterId, canDownload: false };
           return { ...source, repository: "", starterId };
         }
         if (source?.source === "github" && source.repository) {
@@ -388,7 +388,8 @@ export function createThreadWorkAtoms(input: {
       const attempt = get(attemptAtom(ref.threadId));
       const current = get(input.shownCopyAtom(ref)) ?? get(liveAtom(key));
       if (attempt.state === "idle") return current;
-      if (attempt.state === "done" && !current?.work) return attempt.shown;
+      if (attempt.state === "done" && !current?.work)
+        return get(input.isConnectedAtom(ref.environmentId)) ? current : attempt.shown;
       return current ?? attempt.shown;
     });
   });

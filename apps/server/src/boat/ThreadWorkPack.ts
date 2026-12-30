@@ -564,32 +564,85 @@ const makeWith = Effect.fnUntraced(function* (
     yield* git.execute(scratch, ["init", "--quiet", "--bare", "--template=", store]);
     yield* fs.makeDirectory(path.join(store, "info"), { recursive: true });
     yield* fs.writeFileString(path.join(store, "info", "attributes"), plainFolderAttributes + "\n");
-    const exclude = path.join(store, "info", "exclude");
-    if (yield* fs.exists(path.join(cwd, ".git"))) {
-      const local = yield* find(cwd, [
-        "rev-parse",
-        "--path-format=absolute",
-        "--git-path",
-        "info/exclude",
-      ]);
-      if (local && (yield* fs.exists(local))) yield* fs.copyFile(local, exclude);
-    }
-    yield* fs.writeFileString(exclude, "\nnode_modules/\n.ssh/\n.aws/\n.gnupg/\n.kube/\n", {
-      flag: "a",
-    });
     const config = [`--git-dir=${store}`, `--work-tree=${cwd}`, ...CheckoutWork.BIG_FILES];
-    const status = yield* git.readStatus(cwd, config);
-    const ignored = [...status.ignoredFiles, ...status.ignoredFolders];
-    const files = status.untracked.filter((file) => {
-      if (!plainFolderExcluded.test(file.replace(/\.envrc$/i, "envrc"))) return true;
-      ignored.push(file);
-      return false;
+    const repositories = [""];
+    const ignored = new Set<string>();
+    const unreadable = new Set<string>();
+    const candidates: string[] = [];
+    // List each working tree with the empty index, so even nested repositories cannot run their own programs.
+    for (const prefix of repositories) {
+      const root = path.join(cwd, prefix);
+      const local =
+        (yield* fs.exists(path.join(root, ".git"))) &&
+        (yield* find(root, ["rev-parse", "--path-format=absolute", "--git-path", "info/exclude"]));
+      const excludes = ["node_modules/", ".ssh/", ".aws/", ".gnupg/", ".kube/"].map(
+        (name) => `--exclude=${name}`,
+      );
+      if (local && (yield* fs.exists(local))) excludes.push(`--exclude-from=${local}`);
+      const list = (flags: string[]) =>
+        git.execute(
+          root,
+          [
+            `--git-dir=${store}`,
+            `--work-tree=${root}`,
+            ...git.readsFiles(scratch),
+            "-c",
+            "core.hooksPath=/dev/null",
+            "ls-files",
+            "-z",
+            "--exclude-standard",
+            ...excludes,
+            ...flags,
+          ],
+          { env: { LC_ALL: "C" } },
+        );
+      const { stdout, stderr } = yield* list(["-co"]);
+      for (const match of stderr.matchAll(/^warning: could not open directory '(.+)': .*$/gm)) {
+        unreadable.add(prefix + match[1]);
+      }
+      for (const file of CheckoutWork.splitPaths((yield* list(["-oi", "--directory"])).stdout)) {
+        ignored.add(prefix + file);
+      }
+      for (const name of CheckoutWork.splitPaths(stdout)) {
+        const file = prefix + name;
+        if (plainFolderExcluded.test(file.replace(/\.envrc$/i, "envrc"))) ignored.add(file);
+        else if (file.endsWith("/")) repositories.push(file);
+        else candidates.push(file);
+      }
+    }
+    // A stop and a live count need the same identity without reading gigabytes of file contents.
+    const stamp = Effect.fnUntraced(function* () {
+      const stamps = yield* Effect.forEach(
+        candidates,
+        (file) =>
+          Effect.tryPromise({
+            try: async () => {
+              const location = path.join(cwd, file);
+              const stat = await NodeFSP.lstat(location, { bigint: true });
+              if (stat.isFile()) await NodeFSP.access(location, NodeFSP.constants.R_OK);
+              else if (!stat.isSymbolicLink()) return null;
+              const { size, mode, mtimeNs, ctimeNs } = stat;
+              return [file, size, mode, mtimeNs, ctimeNs].join("\0");
+            },
+            catch: () => file,
+          }).pipe(Effect.orElseSucceed(() => null)),
+        { concurrency: 16 },
+      );
+      const files = candidates.filter((file, i) => {
+        if (stamps[i] !== null) return true;
+        unreadable.add(file);
+        return false;
+      });
+      return { files, fingerprint: NodeCrypto.hash("sha256", stamps.join("\0"), "hex") };
     });
+    const { files, fingerprint } = yield* stamp();
+    const first = (names: ReadonlyArray<string>) =>
+      CheckoutWork.firstPaths(names, NAMED_PATHS).map((name) => name.slice(0, MAX_PATH_CHARS));
     const leftOut = (
       [
         ["files", files],
-        ["ignored", ignored],
-        ["nested-repository", status.nestedRepositories],
+        ["ignored", [...ignored]],
+        ["unreadable", [...unreadable]],
       ] as const
     ).flatMap(([reason, names]) =>
       names.length
@@ -597,46 +650,25 @@ const makeWith = Effect.fnUntraced(function* (
             {
               reason,
               count: names.length,
-              paths: CheckoutWork.firstPaths(names, NAMED_PATHS).map((name) =>
-                name.slice(0, MAX_PATH_CHARS),
-              ),
+              paths: first(names),
             },
           ]
         : [],
     );
-    // A stop and a live count need the same identity without reading gigabytes of file contents.
-    const stamp = Effect.fnUntraced(function* () {
-      const stamps = yield* Effect.forEach(
-        files,
-        (file) =>
-          Effect.tryPromise({
-            try: async () => {
-              const { size, mode, mtimeNs, ctimeNs } = await NodeFSP.lstat(path.join(cwd, file), {
-                bigint: true,
-              });
-              return [file, size, mode, mtimeNs, ctimeNs].join("\0");
-            },
-            catch: () =>
-              new CheckoutWork.CheckoutWorkError({ message: "Could not read the folder." }),
-          }),
-        { concurrency: 16 },
-      );
-      return NodeCrypto.hash("sha256", stamps.join("\0"), "hex");
-    });
-    const fingerprint = yield* stamp();
     const work = {
       ...NOTHING,
       state: "none" as const,
       fingerprint,
       problem: null,
       changedFiles: files.length,
+      folderRepositories: first(repositories.slice(1)),
       leftOut,
     };
     if (!result || files.length === 0) return { work, file: null };
     yield* git.execute(cwd, [...config, "update-index", "--add", "-z", "--stdin"], {
       stdin: files.join("\0") + "\0",
     });
-    if ((yield* stamp()) !== fingerprint) return unreadableWork("changing");
+    if ((yield* stamp()).fingerprint !== fingerprint) return unreadableWork("changing");
     const tree = (yield* read(cwd, [...config, "write-tree"])).trim();
     const commit = (yield* read(cwd, [...config, "commit-tree", tree, "-m", "Thread files"], {
       env: CheckoutWork.T3_IDENTITY,

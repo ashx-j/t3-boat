@@ -1531,7 +1531,14 @@ Proposed:
   the thread title as for a branch and the first 8 characters of the try id, so another download
   gets its own folder. The app shows the path and offers to copy it.
 - A folder download takes the current files by the plain folder rules above, even if the agent
-  started a repository there. It carries no history. The VM lists the files and what stays at a stop
+  started a repository there. Inside a plain folder or a "No project" thread, repositories contribute
+  their files even before the first commit. The panel and delete question name the folders whose Git
+  history stays on the VM. In a Git project a nested repository still stays behind.
+- The VM names files and folders it cannot read and sends the rest. The row still warns about those
+  paths. The delete question uses its own fresh count, even during a turn. It also asks when a plain
+  folder has only ignored files. When a download leaves files behind, the panel reminds the user to
+  keep the original folder.
+- The VM lists the files and what stays at a stop
   too. Both reads compare names, modes, sizes and nanosecond modification and change times, so an
   edit with the same file count brings the warning back without reading every file at each stop.
 - Editor and agent settings travel like other files, including `.envrc`. The receiving machine checks
@@ -1545,14 +1552,6 @@ Proposed:
 - An invalid tree, control characters or excluded names in the download stop the transfer.
   The script works in a temporary folder on the destination disk and moves the finished folder
   into place without replacing anything. A conflict leaves the work on the VM.
-- For a plain folder the starter keeps the id of the commit that went to the VM. For an official
-  server it learns that id only from the VM. Before merging, the sender must verify the base
-  against its own snapshot of what it sent.
-- The question before the merge says how many files change, are new and go away, and how large the
-  result is. The script checks everything before it writes. After a conflict, or with a file in the way,
-  it writes nothing and the user still has the new folder.
-- A write that fails halfway is rolled back. The old versions of the changed files stay on the user's machine
-  until the user confirms the result, and never go to the VM.
 - For Git without GitHub, Create branch targets only the original project on the machine that sent it.
   The project machine checks that it already has the sent commit and that the result descends
   from it. A shallow checkout lends the download its history boundary along with its objects.
@@ -1599,7 +1598,6 @@ These cases could cost a message, work or the original of a thread.
 | The original cannot be settled                              | Both threads, with a link between them. The app checks the original again before another try                 |
 | The VM of a moved thread is gone                            | The original. A new message brings it back. The cloud conversation is at home only if a copy came home first |
 | Boat drops the disk of a stopped VM                         | Only a copy that came home before the loss. Work outside GitHub is lost unless it came home too              |
-| A merge into a plain folder fails                           | The folder as it was, and the new folder with the result                                                     |
 | The result is larger than the VM said                       | The work on the VM. Nothing is written at home                                                               |
 | Upstream closes the way through the terminal                | Threads without a project and clones from GitHub still work. That machine cannot send files                  |
 
@@ -1703,5 +1701,4 @@ yes in a discussion first. That discussion is drafted and not posted.
 - A stop that Boat cannot finish within 10 minutes. The VM's server then takes new work, and Boat may
   still freeze it.
 - Closing the agent's card on an official server. In the code, declining it only records the answer.
-- The rollback of a merge on Windows, such as with a file that another program holds open.
-- The oldest Git that works. By its release notes that is 2.31 for sending and 2.38 for a merge.
+- The oldest Git that works. By its release notes that is 2.31 for sending.

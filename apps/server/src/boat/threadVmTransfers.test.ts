@@ -484,6 +484,66 @@ it.live("requires the sent commit or, for a first commit, the original project f
   ),
 );
 
+it.live("brings readable files from nested repositories without their history or programs", () =>
+  Effect.gen(function* () {
+    const { fs, origin } = yield* openRoute;
+    const { home, vm, git, write, commit } = yield* makeCheckouts;
+    yield* write(vm, { "locked/note": "private", secret: "private", note: "mine" });
+    yield* git(vm, "init", "-q", "app");
+    const app = vm + "/app";
+    yield* commit(app, { "src/a": "one", ".gitignore": "cache/\n", ".env": "private" });
+    yield* git(app, "init", "-q", "demo");
+    yield* write(app, {
+      "demo/example": "two",
+      "cache/file": "ignored",
+      ".gitattributes": "* filter=test",
+    });
+    yield* git(app, "config", "filter.test.clean", "touch ran; cat");
+    yield* git(app, "config", "core.fsmonitor", "touch ran");
+    yield* fs.chmod(vm + "/locked", 0);
+    yield* fs.chmod(vm + "/secret", 0);
+    yield* Effect.addFinalizer(() => fs.chmod(vm + "/locked", 0o700).pipe(Effect.orDie));
+    const pack = yield* ThreadWorkPack.make;
+    const register = yield* Transfers.registerResult;
+    const take = yield* makeTakeWork;
+    const input = { cwd: vm, threadId: ThreadId.make("cloud"), plain: true, previous: null };
+    const { prepared, served } = yield* register((folder, result) =>
+      pack({ ...input, folder, result }),
+    );
+    assert(served);
+    assert.deepEqual(prepared.work.folderRepositories, ["app/", "app/demo/"]);
+    assert.deepEqual(prepared.work.leftOut.find(({ reason }) => reason === "ignored")?.paths, [
+      "app/.env",
+      "app/cache/",
+    ]);
+    assert.deepEqual(
+      prepared.work.leftOut.find(({ reason }) => reason === "unreadable")?.paths.toSorted(),
+      ["locked/", "secret"],
+    );
+    const made = yield* take(
+      vm,
+      { ...served, url: origin + "/" + served.tryId, name: "result" },
+      "folder",
+    );
+    assert("folder" in made);
+    assert.equal(yield* fs.readFileString(home + "/result/app/src/a"), "one");
+    assert.equal(yield* fs.readFileString(home + "/result/app/demo/example"), "two");
+    assert.equal(yield* fs.readFileString(home + "/result/note"), "mine");
+    for (const name of ["app/.git", "app/demo/.git", "app/.env", "app/cache", "locked", "secret"]) {
+      assert.isFalse(yield* fs.exists(made.folder + "/" + name));
+    }
+    assert.isFalse(yield* fs.exists(app + "/ran"));
+    yield* write(app, { "demo/example": "new" });
+    assert.notEqual(
+      (yield* pack({ ...input, folder: null })).work.fingerprint,
+      prepared.work.fingerprint,
+    );
+  }).pipe(
+    Effect.scoped,
+    Effect.provide(ProcessRunner.layer.pipe(Layer.provideMerge(makeMcpTestBaseLayer()))),
+  ),
+);
+
 it.live("publishes the folder with safe links and reports paths that cannot come home", () =>
   Effect.gen(function* () {
     const { fs, origin } = yield* openRoute;
