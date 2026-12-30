@@ -129,7 +129,6 @@ const threadWork = createThreadWorkAtoms({
 });
 
 export const useShownWork = (ref: ScopedThreadRef) => useAtomValue(threadWork.shownAtom(ref));
-export const useWorkSource = (ref: ScopedThreadRef) => useAtomValue(threadWork.sourceAtom(ref));
 
 function readBranches(): ReadonlyArray<ThreadBranch> {
   try {
@@ -202,6 +201,7 @@ function ThreadWorkLine({ shown }: { readonly shown: ShownThreadWork }) {
   }
   return (
     <ThreadStatusLine
+      wrap={!!retention && !isComplete}
       icon={noProject ? <FileIcon /> : <GitBranchIcon />}
       label={retention && !isComplete ? `${label} · ${retention}` : label}
       action={
@@ -250,10 +250,10 @@ export const useBranch = (copy: ScopedThreadRef | null) =>
   );
 
 /** Null when the VM cannot hand over the work. */
-function useSource(shown: ShownThreadWork) {
-  const source = useWorkSource(shown);
-  const power = useAtomValue(powerAtom(shown.environmentId));
-  return canFetchWork(shown, power) ? source : null;
+export function useSource(shown: ShownThreadWork | null) {
+  const source = useAtomValue(shown ? threadWork.sourceAtom(shown) : NOTHING_ATOM);
+  const power = useAtomValue(shown ? powerAtom(shown.environmentId) : NOTHING_ATOM);
+  return shown && canFetchWork(shown, power) ? source : null;
 }
 
 /** Makes a branch of the thread's work, or shows the one that has it. */

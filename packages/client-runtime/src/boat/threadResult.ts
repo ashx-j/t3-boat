@@ -222,6 +222,7 @@ export const makeThreadBranch = Effect.fn("Boat.makeThreadBranch")(function* (in
   const fail = (reason: "network" | "terminal-denied" | "path-too-long" | "terminal-unavailable") =>
     new BoatThreadBranchError({ failure: { reason } });
 
+  let latest = shown;
   const fetch = Effect.fnUntraced(function* (source: ThreadWorkSource) {
     const { repository, starterId } = source;
     const isStarter = hostId === starterId;
@@ -272,6 +273,18 @@ export const makeThreadBranch = Effect.fn("Boat.makeThreadBranch")(function* (in
             }),
           );
     if (isBranchError(branch)) return yield* branch;
+    if ("folder" in branch) {
+      latest = {
+        environmentId,
+        threadId,
+        repository,
+        source: source.source,
+        disk: "kept",
+        savedAt: null,
+        work,
+        endedAt: prepared.endedAt,
+      };
+    }
     const fingerprint = work.resultFingerprint ?? work.fingerprint;
     return { ...branch, savedAt, ...(fingerprint && { fingerprint }) };
   });
@@ -297,7 +310,7 @@ export const makeThreadBranch = Effect.fn("Boat.makeThreadBranch")(function* (in
     Effect.onInterrupt(() => Effect.sync(() => setAttempt({ state: "idle" }))),
   );
   if (made === null) return null;
-  setAttempt({ state: "done", shown });
+  setAttempt({ state: "done", shown: latest });
   return { ...made, threadId, place } satisfies ThreadBranch;
 });
 
@@ -373,11 +386,10 @@ export function createThreadWorkAtoms(input: {
     return Atom.make((get): ShownThreadWork | null => {
       if (ref === null) return null;
       const attempt = get(attemptAtom(ref.threadId));
-      return (
-        get(input.shownCopyAtom(ref)) ??
-        get(liveAtom(key)) ??
-        (attempt.state === "idle" ? null : attempt.shown)
-      );
+      const current = get(input.shownCopyAtom(ref)) ?? get(liveAtom(key));
+      if (attempt.state === "idle") return current;
+      if (attempt.state === "done" && !current?.work) return attempt.shown;
+      return current ?? attempt.shown;
     });
   });
   // Without the rest of the object, because the key of one with a `projectId` names the project.

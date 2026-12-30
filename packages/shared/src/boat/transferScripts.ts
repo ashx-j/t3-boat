@@ -418,7 +418,7 @@ download() {
 }
 again download || {
   if grep -qi 'no space left on device' "$tmp/network"; then refuse no-space; fi
-  [ "$T3B_MODE" = folder ] || ! is_partial || refuse partial-clone
+  if [ "$T3B_MODE" = branch ]; then ! is_partial || refuse partial-clone; refuse failed; fi
   refuse invalid-result
 }
 fits
@@ -483,7 +483,8 @@ export const takeFolderScript = String.raw`
 if [ "$T3B_MODE" = folder ]; then
   case "$T3B_NAME" in ''|[!a-zA-Z0-9]*|*[!a-zA-Z0-9_-]*) refuse invalid-name ;; esac
   if [ "$T3B_HOME" = 1 ]; then cd "$HOME"; else cd "./${"${GIT_PREFIX-}"}.."; fi
-  parent=$(pwd -W 2>/dev/null || pwd -P)
+  parent=$(pwd -P)
+  if command -v cygpath >/dev/null 2>&1; then parent=$(cygpath -am .); fi
   folder=$parent/$T3B_NAME
   [ ! -e "$folder" ] && [ ! -L "$folder" ] || refuse folder-exists
   available=$(space "$parent")
@@ -494,6 +495,7 @@ if [ "$T3B_MODE" = folder ]; then
     !/^(100644|100755|040000) / || NF!=2 || $2 ~ /^"/ {exit 1}
     {
       p=tolower($2)
+      if (p ~ /${plainFolderExcluded.source}/) exit 1
       if (seen[p]++ || p ~ /[<>:"\\|?*[:cntrl:]]|[. ](\/|$)/) exit 1
       if (p ~ /(^|\/)(con|prn|aux|nul|com[1-9]|lpt[1-9])(\.|\/|$)/) exit 1
       if (p ~ /(^|\/)(\.git|git~[0-9]+|\.vscode|\.idea|\.devcontainer|\.envrc|\.direnv|\.husky|\.t3|\.claude|\.cursor|\.codex|desktop\.ini|autorun\.inf)(\/|$)/) exit 1

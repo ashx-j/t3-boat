@@ -302,7 +302,7 @@ describe("what goes with a cloud thread", () => {
     const work: BoatThreadWork = { ...clean, leftOut: [{ reason: "files", count: 3, paths }] };
     const losses = lossesOfVm({ threadId: copy.threadId, otherThreads: 0, work }, 0);
     expect(hasLosses(losses)).toBe(true);
-    expect(otherLossTexts(losses)).toEqual(["3 new files"]);
+    expect(otherLossTexts(losses)).toEqual(["3 files"]);
     expect(fileLossPaths(losses)).toEqual(paths);
   });
 

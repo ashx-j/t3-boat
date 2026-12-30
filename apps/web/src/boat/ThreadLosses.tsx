@@ -13,7 +13,6 @@ import {
   hasAllWork,
   ignoredFilesText,
   threadWorkAction,
-  canFetchWork,
   retentionText,
   workAfterDownload,
   threadWorkAmount,
@@ -33,7 +32,7 @@ import { boatEnvironment } from "../state/boat";
 import { environmentSnapshotAtom } from "../state/shell";
 import { sentThreads } from "../state/threads";
 import { waitForAtomValue } from "../state/waitForAtomValue";
-import { BranchButton, useBranch, useShownWork, useWorkSource } from "./ThreadWorkLine";
+import { BranchButton, useBranch, useShownWork, useSource } from "./ThreadWorkLine";
 import {
   arrivedThreadsAtom,
   copyAskedAtAtom,
@@ -144,7 +143,7 @@ export function ThreadLosses({ threadRef }: { readonly threadRef: ScopedThreadRe
   const copy = useAtomValue(threadSends.copyAtom(environmentId), (copied) => copied?.copy ?? null);
   const branch = useBranch(threadRef);
   const shown = useShownWork(threadRef);
-  const source = useWorkSource(threadRef);
+  const source = useSource(shown);
   if (losses === null) {
     return (
       <p role="status" className="flex items-center gap-2 text-muted-foreground text-sm">
@@ -157,8 +156,7 @@ export function ThreadLosses({ threadRef }: { readonly threadRef: ScopedThreadRe
   const paths = fileLossPaths(losses);
   const ignored = work && ignoredFilesText(work, m);
   const amount = paths && work ? threadWorkAmount(work, m) : workLossText(losses, m);
-  const action =
-    shown && threadWorkAction(shown, source && canFetchWork(shown, null) ? source : false);
+  const action = shown && threadWorkAction(shown, source ?? false);
   const offered = action === "branch" || action === "folder" ? shown : null;
   const savedIn = !isUncertain && shown && branch && hasAllWork(branch, shown) ? branch : null;
   const retention = !savedIn && offered && retentionText(source, m);

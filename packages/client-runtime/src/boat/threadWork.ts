@@ -15,6 +15,7 @@ import { parseScopedThreadKey, scopedThreadKey } from "../environment/scoped.ts"
 import { thrownErrorMessage } from "../errors/index.ts";
 import type { EnvironmentProject } from "../state/shell.ts";
 import type { MachineSleep } from "../connection/model.ts";
+import { sentFolderText } from "./localWork.ts";
 import { isCheckoutOf } from "./cloudDraft.ts";
 import type { CloudThreadCopy, OpenThreadCopy } from "./threadCopies.ts";
 import { threadVmErrorText } from "./threadSends.ts";
@@ -345,12 +346,7 @@ function commitsText(count: number, resolve: M) {
 export function leftOutText({ count, reason }: NamedLeftOut, resolve: M = mSource): string {
   switch (reason) {
     case "files":
-      return resolve(
-        msg`${plural(
-          { count },
-          { one: part`${{ count }} new file`, other: part`${{ count }} new files` },
-        )}`,
-      );
+      return sentFolderText(count, false, resolve);
     case "too-large":
       return resolve(
         msg`${plural(

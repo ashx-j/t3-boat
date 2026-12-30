@@ -398,13 +398,19 @@ export const checkTransfer = Effect.fn("checkBoat.transfer")(function* ({
     bytes: 0,
   } as const;
   const folderResult = yield* perform(folder, download);
+  const atDestination = Effect.fnUntraced(function* (actual: string, name: string) {
+    const expected = yield* fs.realPath(path.join(root, name));
+    return path.isAbsolute(actual) && path.relative(expected, yield* fs.realPath(actual)) === "";
+  });
   yield* check(
-    folderResult.status === "folder" &&
-      path.resolve(folderResult.folder) === path.join(root, "result") &&
-      (yield* fs.readFileString(path.join(root, "result", "mixed.txt"))) === "a\r\nb\n" &&
-      sent === receiver.pushes(),
-    "Folder failed to round trip",
+    folderResult.status === "folder" && (yield* atDestination(folderResult.folder, "result")),
+    "The result is not next to the original",
   );
+  yield* check(
+    (yield* fs.readFileString(path.join(root, "result", "mixed.txt"))) === plainFiles["mixed.txt"],
+    "The download changed line endings",
+  );
+  yield* check(sent === receiver.pushes(), "The download sent files back");
   const duplicate = yield* perform(folder, download);
   yield* check(
     duplicate.status === "refused" && duplicate.reason === "folder-exists",
@@ -417,7 +423,7 @@ export const checkTransfer = Effect.fn("checkBoat.transfer")(function* ({
   );
   yield* check(
     scratch.status === "folder" &&
-      path.resolve(scratch.folder) === path.join(root, "notes") &&
+      (yield* atDestination(scratch.folder, "notes")) &&
       !(yield* fs.exists(path.join(root, "notes", ".git"))),
     "No project result went to the wrong folder",
   );
