@@ -20334,6 +20334,22 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             providerThreadIds:
               thread.activeProviderThreadId === null ? [] : [thread.activeProviderThreadId],
           });
+          // A completed reply cannot block a departure already planned by the handoff worker.
+          if (thread.handoff?.state === "pending") {
+            yield* dispatchThreadHandoffUpdate(
+              {
+                type: "thread.handoff.update",
+                commandId: command.commandId,
+                threadId: command.threadId,
+                expected: "pending",
+                handoff: null,
+              },
+              events,
+            );
+            if (projection.runs.some((run) => run.status === "queued")) {
+              yield* Ref.set(startsQueuedRun, true);
+            }
+          }
           yield* recordCommandReply(command, projection, events);
           break;
         }
@@ -21058,6 +21074,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
 
     if (
       (command.type === "message.dispatch" && command.steerFollowUpOfRunId !== undefined) ||
+      (command.type === "thread.command-reply.record" && plan.startsQueuedRun === true) ||
       (command.type === "thread.handoff.update" &&
         command.expected === "pending" &&
         (command.handoff === null || command.handoff.state === "failed"))

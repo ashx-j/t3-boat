@@ -1954,9 +1954,10 @@ it.live(
 
         yield* runTurn("turn-command", "Try moving the thread again.");
         yield* askToMove;
-        expect((yield* accept).state).toBe("pending");
+        const pending = yield* accept;
+        if (pending.state !== "pending") return yield* Effect.die("Expected a pending move");
         const active = (yield* a.orchestrator.getThreadProjection(threadId)).runs.at(-1)!;
-        yield* a.orchestrator.dispatch({
+        const recorded = yield* a.orchestrator.dispatch({
           type: "thread.command-reply.record",
           commandId: CommandId.make("command:send:status"),
           threadId,
@@ -1969,13 +1970,26 @@ it.live(
         });
         const during = yield* a.orchestrator.getThreadProjection(threadId);
         expect(during.runs.find((run) => run.id === active.id)?.status).toBe("running");
-        yield* releaseTurn;
-        const stayed = yield* until(
-          a.orchestrator,
-          threadId,
-          (projection) => projection.thread.handoff === undefined,
+        expect(during.thread.handoff).toBeUndefined();
+        expect(recorded.storedEvents.map(({ event }) => event.type)).toContain(
+          "thread.metadata-updated",
         );
+        yield* releaseTurn;
+        const stayed = yield* idle(a.orchestrator, threadId);
         expect(stayed.runs.find((run) => run.id === active.id)?.status).toBe("completed");
+
+        // A departure planned before the reply can reach dispatch after the turn ends.
+        const { acceptedAt: _accepted, ...moving } = pending;
+        const stale = yield* Effect.flip(
+          a.orchestrator.dispatch({
+            type: "thread.handoff.update",
+            commandId: CommandId.make("command:handoff:stale-departure"),
+            threadId,
+            expected: "pending",
+            handoff: { ...moving, state: "departing" },
+          }),
+        );
+        expect(stale).toMatchObject({ cause: "This thread is not being moved." });
 
         // Declined, the thread stays and the card cannot be answered again. A newer ask
         // replaces one still open.
