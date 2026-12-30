@@ -5,6 +5,7 @@ import {
   offersCloudMove,
   isMovingToCloud,
   selectMoveHost,
+  type CloudHandoff,
   type ThreadMove,
 } from "@t3tools/client-runtime/boat/thread-move";
 import type { CloudThreadSend } from "@t3tools/client-runtime/boat/thread-sends";
@@ -33,7 +34,11 @@ import { boatEnvironment } from "../state/boat";
 import { readProject } from "../state/entities";
 import { environmentPresentations } from "../state/presentation";
 import { environmentSession, sessionHasScope } from "../state/session";
-import { openThreadHandoffDialog, readCanMoveThreads } from "../state/threadHandoff";
+import {
+  openThreadHandoffDialog,
+  readCanMoveThreads,
+  threadHandoffEnvironment,
+} from "../state/threadHandoff";
 import { environmentThreadShells } from "../state/threads";
 import { waitForAtomValue } from "../state/waitForAtomValue";
 import { sendProjectFiles } from "./localWork";
@@ -109,6 +114,7 @@ export async function startCloudMove(input: Parameters<typeof moveToCloud>[0]) {
 }
 
 async function moveToCloud(input: {
+  readonly card?: CloudHandoff | undefined;
   readonly thread: EnvironmentThreadShell;
   readonly starterId: EnvironmentId;
   readonly modelSelection: ModelSelection;
@@ -131,6 +137,17 @@ async function moveToCloud(input: {
   }
   if (conversation.value === null) {
     return translatableError(msg("This thread is working. Stop it or wait until it is done."));
+  }
+  if (input.card) {
+    // Official servers can only decline an unlinked destination. This also checks the card is still open.
+    const answer = await run(threadHandoffEnvironment.cancel, {
+      environmentId,
+      input: { threadId, turnItemId: input.card.id },
+    });
+    if (answer._tag === "Failure") {
+      const error = squashAtomCommandFailure(answer);
+      return error instanceof Error ? error : new Error(String(error));
+    }
   }
   const handoffId = randomUUID();
   const result = await run(boatEnvironment.sendThread, {
@@ -245,6 +262,7 @@ let stopWaiting: (() => void) | null = null;
 export function remindWhenReady(
   thread: EnvironmentThreadShell,
   returnToThread: () => Promise<void>,
+  card?: CloudHandoff,
 ) {
   stopWaiting?.();
   const { environmentId, projectId } = thread;
@@ -265,7 +283,7 @@ export function remindWhenReady(
             onClick: async () => {
               toastManager.close(toastId);
               await returnToThread();
-              openThreadHandoffDialog(scopeThreadRef(environmentId, thread.id), "cloud");
+              openThreadHandoffDialog(scopeThreadRef(environmentId, thread.id), card ?? "cloud");
             },
           },
         }),

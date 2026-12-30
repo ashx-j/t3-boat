@@ -1,4 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
+import type { CloudHandoff } from "@t3tools/client-runtime/boat/thread-move";
 import { defaultHandoffTarget } from "@t3tools/client-runtime/state/peerLinks";
 import {
   isAtomCommandInterrupted,
@@ -60,13 +61,14 @@ function ThreadHandoffDialog({
   onClose,
 }: {
   readonly threadRef: ScopedThreadRef;
-  readonly initialTarget: typeof CLOUD | undefined;
+  readonly initialTarget: typeof CLOUD | CloudHandoff | undefined;
   readonly onClose: () => void;
 }) {
   const gt = useGT();
   const view = useOwnerWindow();
   const machines = useEnvironmentMachines();
-  const canUseLinks = useAtomValue(canMoveThreadsAtom(threadRef.environmentId));
+  const card = typeof initialTarget === "object" ? initialTarget : undefined;
+  const canUseLinks = useAtomValue(canMoveThreadsAtom(threadRef.environmentId)) && !card;
   const targets = useEnvironmentQuery(
     canUseLinks
       ? threadHandoffEnvironment.options({
@@ -77,9 +79,11 @@ function ThreadHandoffDialog({
   );
   const isAsking = canUseLinks && targets.data === null && targets.error === null;
   const start = useAtomCommand(threadHandoffEnvironment.start, { reportFailure: false });
-  const [picked, setPicked] = useState<EnvironmentId | typeof CLOUD | null>(initialTarget ?? null);
+  const [picked, setPicked] = useState<EnvironmentId | typeof CLOUD | null>(
+    initialTarget ? CLOUD : null,
+  );
   const options = targets.data?.options ?? [];
-  const cloud = useCloudMove(threadRef, onClose);
+  const cloud = useCloudMove(threadRef, onClose, card);
   const toCloud =
     cloud !== null && (picked === CLOUD || (picked === null && !isAsking && options.length === 0));
   const chosen = toCloud
@@ -224,7 +228,6 @@ function ThreadHandoffDialog({
             size="sm"
             onClick={() => {
               if (toCloud) {
-                onClose();
                 void cloud.move?.();
               } else if (project.clone) project.clone(move);
               else move(project.projectId);

@@ -7,11 +7,14 @@ import {
   uncommittedFiles,
 } from "@t3tools/client-runtime/boat/local-work";
 import {
+  type CloudHandoff,
   cloudMoveModel,
+  prefersCloud,
   isMovingToCloud,
   selectMoveHost,
 } from "@t3tools/client-runtime/boat/thread-move";
 import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
+import type { HandoffRequestItem } from "@t3tools/client-runtime/handoff-request";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { threadCanMoveNow } from "@t3tools/client-runtime/state/peerLinks";
 import type {
@@ -19,12 +22,13 @@ import type {
   EnvironmentThreadShell,
 } from "@t3tools/client-runtime/state/shell";
 import { AuthFilesystemReadScope } from "@t3tools/contracts/auth";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import { useNavigate } from "@tanstack/react-router";
 import { msg, useGT, useMessages } from "gt-react";
 import { ArrowUpRightIcon, CloudIcon } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 
 import {
   ComposerBannerStack,
@@ -43,6 +47,7 @@ import { environmentPresentations } from "../state/presentation";
 import { useEnvironmentQuery } from "../state/query";
 import { serverEnvironment } from "../state/server";
 import { useEnvironmentScopeDenied } from "../state/session";
+import { openThreadHandoffDialog } from "../state/threadHandoff";
 import { vcsEnvironment } from "../state/vcs";
 import { buildThreadRouteParams } from "../threadRoutes";
 import {
@@ -104,8 +109,31 @@ function useThreadWork(thread: EnvironmentThreadShell | null, project: Environme
   };
 }
 
+const cloudDescription = msg(
+  "The thread continues in Cloud. This one settles once Cloud has everything, and a new message brings it back.",
+);
+
+export function useCloudHandoff(
+  environmentId: EnvironmentId,
+  item: HandoffRequestItem,
+  hasMachines: boolean,
+) {
+  const gt = useGT();
+  const m = useMessages();
+  const ref = scopeThreadRef(environmentId, item.threadId);
+  const thread = useThreadShell(ref);
+  const move = useAtomValue(threadMoves.moveAtom(scopedThreadKey(ref)));
+  if (!thread || !offersCloud(thread) || isMovingToCloud(move)) return null;
+  return {
+    label: gt`Cloud`,
+    description: m(cloudDescription),
+    preferred: prefersCloud(item.environmentId, hasMachines),
+    open: () => openThreadHandoffDialog(ref, item),
+  };
+}
+
 /** Cloud as a place that a started thread can move to. Null for a thread that cannot go there. */
-export function useCloudMove(threadRef: ScopedThreadRef, close: () => void) {
+export function useCloudMove(threadRef: ScopedThreadRef, close: () => void, card?: CloudHandoff) {
   const gt = useGT();
   const m = useMessages();
   const thread = useThreadShell(threadRef);
@@ -117,11 +145,14 @@ export function useCloudMove(threadRef: ScopedThreadRef, close: () => void) {
   const navigate = useNavigate();
   const remind = () => {
     if (thread)
-      remindWhenReady(thread, () =>
-        navigate({
-          to: "/$environmentId/$threadId",
-          params: buildThreadRouteParams(threadRef),
-        }),
+      remindWhenReady(
+        thread,
+        () =>
+          navigate({
+            to: "/$environmentId/$threadId",
+            params: buildThreadRouteParams(threadRef),
+          }),
+        card,
       );
   };
   const setup = useHostSetup(host, step, () => {
@@ -137,10 +168,17 @@ export function useCloudMove(threadRef: ScopedThreadRef, close: () => void) {
   const [takesChanges, setTakesChanges] = useState(true);
   const [picked, setPicked] = useState<ModelSelection | null>(null);
   const hasOtherMove = useAtomValue(threadMoves.uncertainAtom(scopedThreadKey(threadRef)));
+  const [waiting, setWaiting] = useState<((idle: EnvironmentThreadShell) => Promise<void>) | null>(
+    null,
+  );
+  const isIdle = thread !== null && threadCanMoveNow(thread);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the server reports when the asking turn ends, closing the dialog cancels the wait
+  useEffect(() => {
+    if (waiting && thread && isIdle) void waiting(thread);
+  }, [waiting, thread, isIdle]);
   if (thread === null || project === null || !offersCloud(thread)) return null;
 
   const isOnGitHub = describeCloudProject(project).source === "github";
-  const isIdle = threadCanMoveNow(thread);
   const own = host && cloudMoveModel(host.agents, thread.modelSelection, agent?.driver ?? null);
   const { model } = thread.modelSelection;
   const modelName = agent?.models.find(({ slug }) => slug === model)?.name ?? model;
@@ -148,12 +186,14 @@ export function useCloudMove(threadRef: ScopedThreadRef, close: () => void) {
   const staysHere = work !== null && keepsChangesHere(work);
   const includeUncommitted = takesChanges && !staysHere;
 
-  const move = async () => {
+  const move = async (idle: EnvironmentThreadShell) => {
     if (!host || !selection) return;
+    close();
     const starterId = host.environmentId;
     const error = await startCloudMove({
-      thread,
+      thread: idle,
       starterId,
+      card,
       includeUncommitted,
       modelSelection: selection,
     });
@@ -167,7 +207,17 @@ export function useCloudMove(threadRef: ScopedThreadRef, close: () => void) {
     );
   };
 
-  const panel = !isOnGitHub ? (
+  const confirm = () => {
+    if (isIdle) void move(thread);
+    else setWaiting(() => move);
+  };
+
+  const panel = waiting ? (
+    <p className="flex items-center gap-2 text-muted-foreground text-sm">
+      <Spinner size="sm" />
+      {gt`Waiting for the agent to finish this turn…`}
+    </p>
+  ) : !isOnGitHub ? (
     <p className="text-muted-foreground text-sm">
       {gt`Sending this project’s files to Cloud needs a later version.`}
     </p>
@@ -175,7 +225,7 @@ export function useCloudMove(threadRef: ScopedThreadRef, close: () => void) {
     <ComposerBannerStack items={[setup.item]} detached />
   ) : (
     <div className="flex flex-col gap-4 text-sm">
-      {isIdle ? null : (
+      {isIdle || card ? null : (
         <p className="text-warning-foreground">
           {gt`This thread is working. Stop it or wait until it is done.`}
         </p>
@@ -238,11 +288,14 @@ export function useCloudMove(threadRef: ScopedThreadRef, close: () => void) {
   );
   return {
     label: gt`Cloud`,
-    description: gt`The thread continues in Cloud. This one settles once Cloud has everything, and a new message brings it back.`,
-    moveLabel: gt`Move to Cloud`,
+    description: m(cloudDescription),
+    moveLabel: card && !isIdle ? gt`Move after this turn` : gt`Move to Cloud`,
     panel,
     /** Null while something is missing. */
-    move: isOnGitHub && setup === null && isIdle && selection !== null ? move : null,
+    move:
+      !waiting && isOnGitHub && setup === null && (isIdle || !!card) && selection !== null
+        ? confirm
+        : null,
     onClose: () => {
       if (step === "building") remind();
     },

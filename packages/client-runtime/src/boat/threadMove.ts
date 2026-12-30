@@ -7,6 +7,7 @@ import {
 import type { BoatCloudState } from "@t3tools/contracts/boat/cloudState";
 import {
   BOAT_CONVERSATION_BYTES,
+  BOAT_MOVE_PROMPT_MAX_CHARS,
   boatMessageBytes,
   type BoatConversation,
   type BoatMoveTarget,
@@ -31,6 +32,7 @@ import * as Atom from "effect/reactivity/Atom";
 import type * as AtomRegistry from "effect/reactivity/AtomRegistry";
 
 import { scopedThreadKey } from "../environment/scoped.ts";
+import type { HandoffRequestItem } from "../handoffRequest.ts";
 import { request } from "../rpc/client.ts";
 import { type EnvironmentCatalogState, enabledEnvironmentIds } from "../state/connections.ts";
 import {
@@ -191,7 +193,14 @@ export function selectMoveHost<
   return { host, step: lacksTransfers ? "update-server" : cloudSetupStep(host) } as const;
 }
 
+export type CloudHandoff = Pick<HandoffRequestItem, "id" | "continuationPrompt">;
+
+export function prefersCloud(suggestion: EnvironmentId | undefined, hasMachines: boolean) {
+  return suggestion?.toLowerCase() === "cloud" || !hasMachines;
+}
+
 export function cloudMoveRequest(input: {
+  readonly card?: CloudHandoff | undefined;
   readonly thread: EnvironmentThreadShell;
   readonly project: BoatThreadProject;
   readonly starterId: EnvironmentId;
@@ -212,6 +221,11 @@ export function cloudMoveRequest(input: {
     conversation: {
       source: { environmentId, threadId: thread.id, handoffId },
       ...conversation,
+      ...(input.card?.continuationPrompt && {
+        continuationPrompt: input.card.continuationPrompt
+          .slice(0, BOAT_MOVE_PROMPT_MAX_CHARS)
+          .trimEnd(),
+      }),
       title: source.title.slice(0, 512),
       modelSelection,
       runtimeMode: thread.runtimeMode,
