@@ -154,6 +154,7 @@ import { voiceMessageDuration } from "@t3tools/shared/speech";
 import {
   backgroundWorkHoldsCompletion,
   backgroundWorkNeedsUserAction,
+  backgroundWorkOwnerRun,
   derivePendingBackgroundWork,
   hasPendingBackgroundSubagent,
   isPullRequestWatchTask,
@@ -1824,19 +1825,7 @@ function backgroundWorkInterruptTarget(
     }).length === 0
   )
     return undefined;
-  if (!latestRun.commandReply) return latestRun;
-  // A rewound reply marks the rollback but has no provider turn to interrupt.
-  const owner = projection.providerThreads.find(
-    (thread) => thread.id === projection.thread.activeProviderThreadId,
-  );
-  if (!owner?.rollbackKeptBackgroundWork) return undefined;
-  return projection.runs.find(
-    (run) =>
-      run.ordinal === owner.lastRunOrdinal &&
-      run.providerThreadId === owner.id &&
-      run.status !== "rolled_back" &&
-      !run.commandReply,
-  );
+  return backgroundWorkOwnerRun(projection, latestRun);
 }
 
 function providerThreadForRun(
@@ -12361,14 +12350,23 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   // A native background subagent keeps working, and delegating, after the latest run settles.
   const backgroundSubagentOutlivesRun = (run: OrchestrationV2Run) =>
     projectionStore.getThreadShell(run.threadId).pipe(
-      Effect.map(
-        (shell) =>
-          shell !== null &&
-          shell.archivedAt === null &&
-          shell.activeRunId === null &&
-          shell.latestRunId === run.id &&
-          hasPendingBackgroundSubagent(shell.pendingBackgroundTasks, run.providerInstanceId),
-      ),
+      Effect.flatMap((shell) => {
+        if (
+          shell === null ||
+          shell.archivedAt !== null ||
+          shell.activeRunId !== null ||
+          !hasPendingBackgroundSubagent(shell.pendingBackgroundTasks, run.providerInstanceId)
+        )
+          return Effect.succeed(false);
+        if (shell.status !== "rolled_back") return Effect.succeed(shell.latestRunId === run.id);
+        if (shell.latestRunId === null) return Effect.succeed(false);
+        return projectionStore
+          .getThreadRecords(run.threadId, ["runs"], {
+            runIds: [shell.latestRunId],
+            resolveBackgroundWorkOwner: true,
+          })
+          .pipe(Effect.map(({ runs }) => runs[0]?.id === run.id));
+      }),
       Effect.mapError(
         (cause) => new OrchestratorProjectionError({ threadId: run.threadId, cause }),
       ),
@@ -12701,6 +12699,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       .getThreadRecords(parentThreadId, ["runs", "subagents"], {
         // Every run followUpOwnerRun can pick, so a long parent's history stays unread.
         runStatuses: ["preparing", "starting", "running", "waiting"],
+        resolveBackgroundWorkOwner: true,
         includeLatestExecutedRun: true,
         subagentIds: [
           ...(child.forkedFrom?.type === "node" ? [child.forkedFrom.nodeId] : []),
@@ -13129,6 +13128,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ? (yield* projectionStore
             .getThreadRecords(command.parentThreadId, ["runs"], {
               runStatuses: [],
+              resolveBackgroundWorkOwner: true,
               includeLatestExecutedRun: true,
             })
             .pipe(

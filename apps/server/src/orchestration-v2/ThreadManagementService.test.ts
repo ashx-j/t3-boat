@@ -2186,19 +2186,35 @@ it.effect("forceStopThread refuses once a newer run has started without killing 
       createdBy: "user",
       creationSource: "web",
     });
-    const run1 = (yield* orchestrator.getThreadProjection(threadId)).runs[0]!;
+    const first = yield* orchestrator.getThreadProjection(threadId);
+    const run1 = first.runs[0]!;
+    const owner = first.providerThreads[0]!;
     yield* eventSink.write({
       events: [
-        {
-          id: EventId.make("force-stop:run1-done"),
-          type: "run.updated",
-          threadId,
-          runId: run1.id,
-          occurredAt: now,
-          payload: { ...run1, status: "completed", completedAt: now },
-        },
+        runEvent("force-stop:run1-done", "run.updated", {
+          ...run1,
+          status: "completed",
+          completedAt: now,
+        }),
+        providerThreadUpdatedEvent("force-stop:retained", {
+          ...owner,
+          lastRunOrdinal: run1.ordinal,
+          rollbackKeptBackgroundWork: true,
+        }),
+        runEvent(
+          "force-stop:reply",
+          "run.created",
+          makeRun(threadId, RunId.make("force-stop:reply"), now, {
+            ordinal: run1.ordinal + 1,
+            commandReply: true,
+            status: "rolled_back",
+            completedAt: now,
+          }),
+        ),
       ],
     });
+    expect((yield* threads.forceStopThread({ threadId, runId: run1.id })).outcome).toBe("killed");
+    killed = false;
     yield* orchestrator.dispatch({
       type: "message.dispatch",
       commandId: CommandId.make("force-stop:run2"),

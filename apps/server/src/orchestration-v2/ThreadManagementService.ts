@@ -58,6 +58,7 @@ import {
   delegatedTaskReportRuns,
 } from "@t3tools/provider-core/server/subagentProjection";
 import {
+  backgroundWorkOwnerRun,
   derivePendingBackgroundWork,
   turnItemUpdateCanEndBackgroundWork,
 } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
@@ -2323,13 +2324,10 @@ const make = Effect.gen(function* () {
           // follow-ups never ran, so they neither count as targets nor supersede the request.
           const target =
             latestActiveRun(records) ??
-            records.runs
-              .filter((run) => run.status !== "queued")
-              .reduce<OrchestrationV2Run | undefined>(
-                (current, run) =>
-                  current === undefined || run.ordinal > current.ordinal ? run : current,
-                undefined,
-              );
+            backgroundWorkOwnerRun(
+              records,
+              records.runs.findLast((run) => run.status !== "queued" && !isCommandReplyRun(run)),
+            );
           if (input.runId !== undefined && input.runId !== target?.id) {
             return yield* new OrchestrationV2ForceStopThreadError({
               threadId: input.threadId,

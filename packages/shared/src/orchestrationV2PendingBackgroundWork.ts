@@ -269,6 +269,34 @@ export function pendingBackgroundTurnItems<Item extends PendingBackgroundWorkTur
   );
 }
 
+export interface BackgroundWorkOwnerProjection {
+  readonly thread: Pick<OrchestrationV2ThreadShell, "activeProviderThreadId">;
+  readonly runs: ReadonlyArray<OrchestrationV2Run>;
+  readonly providerThreads: ReadonlyArray<
+    Pick<OrchestrationV2ProviderThread, "id" | "lastRunOrdinal" | "rollbackKeptBackgroundWork">
+  >;
+}
+
+// A rewound reply marks the rollback but has no provider turn of its own.
+export function backgroundWorkOwnerRun(
+  projection: BackgroundWorkOwnerProjection,
+  latestRun: OrchestrationV2Run | null | undefined,
+) {
+  if (!latestRun?.commandReply) return latestRun ?? undefined;
+  if (latestRun.status !== "rolled_back") return undefined;
+  const owner = projection.providerThreads.find(
+    (thread) => thread.id === projection.thread.activeProviderThreadId,
+  );
+  if (!owner?.rollbackKeptBackgroundWork) return undefined;
+  return projection.runs.find(
+    (run) =>
+      run.ordinal === owner.lastRunOrdinal &&
+      run.providerThreadId === owner.id &&
+      run.status !== "rolled_back" &&
+      !run.commandReply,
+  );
+}
+
 /** Rosters are not run-tied, so after a rollback only the provider can say its work still runs. */
 function rollbackEndedBackgroundWork(input: {
   readonly latestRun?: PendingBackgroundWorkRun | null | undefined;

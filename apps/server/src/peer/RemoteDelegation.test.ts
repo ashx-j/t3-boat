@@ -51,6 +51,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 import * as McpSchema from "effect/ai/McpSchema";
 import * as McpServer from "effect/ai/McpServer";
 
+import { makeRun, runEvent } from "../../testkit/PersistenceFixtures.ts";
 import * as McpToolkitSupport from "../../testkit/McpToolkitSupport.ts";
 import * as ProviderReplayHarness from "../../testkit/ProviderReplayHarness.ts";
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
@@ -2190,6 +2191,23 @@ it.effect("a follow-up sent after the parent's own run ended is still a task", (
         commandId: CommandId.make("command:seed:laptop-parent-ended"),
         events: [
           {
+            id: EventId.make("event:active-provider:laptop-parent"),
+            type: "thread.metadata-updated",
+            threadId: parentThreadId,
+            occurredAt: now,
+            payload: { ...projection.thread, activeProviderThreadId: run.providerThreadId },
+          },
+          runEvent(
+            "event:reply",
+            "run.created",
+            makeRun(parentThreadId, RunId.make("reply"), now, {
+              ordinal: 2,
+              status: "rolled_back",
+              commandReply: true,
+              completedAt: now,
+            }),
+          ),
+          {
             id: EventId.make("event:seed-background-agent:laptop-parent"),
             type: "provider-thread.updated",
             threadId: parentThreadId,
@@ -2198,6 +2216,7 @@ it.effect("a follow-up sent after the parent's own run ended is still a task", (
             occurredAt: now,
             payload: {
               ...projection.providerThreads[0]!,
+              rollbackKeptBackgroundWork: true,
               pendingBackgroundTasks: [{ taskId: "native-agent", kind: "subagent" }],
               updatedAt: now,
             },

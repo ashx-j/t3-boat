@@ -1480,18 +1480,48 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
         ordinal: second.run.ordinal + 1,
         commandReply: true,
       });
+      const tasks = [
+        { taskId: "review", kind: "subagent" },
+        { taskId: "finished", kind: "command" },
+        { taskId: "during", kind: "command" },
+      ] as const;
+      const reportTasks = (count: number) =>
+        eventSink.writeIfProviderThreadOwner({
+          providerThreadId: second.providerThread.id,
+          runId: second.run.id,
+          activeAttemptId: second.run.activeAttemptId!,
+          expectedLastRunOrdinal: second.run.ordinal,
+          events: [
+            providerThreadUpdatedEvent(`non-git-tasks-${count}`, {
+              ...second.providerThread,
+              status: "idle",
+              lastRunOrdinal: second.run.ordinal,
+              pendingBackgroundTasks: tasks.slice(0, count),
+            }),
+          ],
+        });
       yield* eventSink.write({
         events: [
           providerThreadUpdatedEvent("non-git-working", {
             ...second.providerThread,
-            pendingBackgroundTasks: [
-              { taskId: "review", kind: "subagent" },
-              { taskId: "finished", kind: "command" },
-            ],
+            pendingBackgroundTasks: tasks,
           }),
           runEvent("non-git-reply", "run.created", reply),
         ],
       });
+      const write = eventSink.write;
+      using _write = vi
+        .spyOn(eventSink, "write")
+        .mockImplementation((input) =>
+          input.events.some(
+            (event) =>
+              event.type === "run.updated" &&
+              event.payload.id === reply.id &&
+              event.payload.status === "rolled_back",
+          )
+            ? Effect.andThen(reportTasks(2), write(input))
+            : write(input),
+        );
       yield* orchestrator.dispatch({
         type: "checkpoint.rollback",
         commandId: CommandId.make("non-git-rewind-reply"),
@@ -1504,22 +1534,14 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
       assert.equal(rollbackThread.mock.calls.length, 0);
       const before = yield* orchestrator.getThreadProjection(threadId);
       assert.equal(before.runs.find((run) => run.id === reply.id)?.status, "rolled_back");
+      assert.deepEqual(
+        before.providerThreads
+          .find((thread) => thread.id === second.providerThread.id)
+          ?.pendingBackgroundTasks?.map((task) => task.taskId),
+        ["review", "finished"],
+      );
       // The idle provider still reports the snapshot it took before the reply was rewound.
-      const roster = yield* eventSink.writeIfProviderThreadOwner({
-        providerThreadId: second.providerThread.id,
-        runId: second.run.id,
-        activeAttemptId: second.run.activeAttemptId!,
-        expectedLastRunOrdinal: second.run.ordinal,
-        events: [
-          providerThreadUpdatedEvent("non-git-task-ended", {
-            ...second.providerThread,
-            status: "idle",
-            lastRunOrdinal: second.run.ordinal,
-            pendingBackgroundTasks: [{ taskId: "review", kind: "subagent" }],
-          }),
-        ],
-      });
-      assert.isTrue(roster.committed);
+      assert.isTrue((yield* reportTasks(1)).committed);
       const shell = yield* orchestrator.getThreadShell(threadId);
       assert.equal(shell?.latestRunId, reply.id);
       assert.deepEqual(

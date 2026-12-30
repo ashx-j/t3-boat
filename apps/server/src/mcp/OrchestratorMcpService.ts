@@ -2035,6 +2035,7 @@ const make = Effect.gen(function* () {
       }
       const { runs } = yield* loadThreadRecords(threadId, ["runs"], {
         runIds: [shell.latestRunId],
+        ...(shell.status === "rolled_back" ? { resolveBackgroundWorkOwner: true } : {}),
       });
       return runs[0];
     },

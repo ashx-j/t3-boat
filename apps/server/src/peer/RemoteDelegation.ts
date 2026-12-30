@@ -504,6 +504,7 @@ const make = Effect.gen(function* () {
         .getThreadRecords(parentThreadId, ["runs", "subagents"], {
           runStatuses: ThreadManagement.ACTIVE_RUN_STATUSES,
           includeLatestExecutedRun: true,
+          resolveBackgroundWorkOwner: true,
         })
         .pipe(Effect.orElseSucceed(() => undefined));
       const isThere = (task: OrchestrationV2Subagent) =>

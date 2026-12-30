@@ -31,6 +31,8 @@ import type { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/
 import type { ServerProvider, ServerProviderModel } from "@t3tools/contracts/server";
 import {
   backgroundWorkHoldsCompletion,
+  type BackgroundWorkOwnerProjection,
+  backgroundWorkOwnerRun,
   derivePendingBackgroundWork,
   isPullRequestWatchTask,
 } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
@@ -817,7 +819,7 @@ export interface RunStopPresentation {
  * already ended, only an unanswered Stop of its background work counts.
  */
 export function presentRunStop(
-  projection: Pick<ThreadStructure, "runs" | "turnItems">,
+  projection: BackgroundWorkOwnerProjection & Pick<ThreadStructure, "turnItems">,
 ): RunStopPresentation | null {
   let active: ThreadStructure["runs"][number] | null = null;
   let latest: ThreadStructure["runs"][number] | null = null;
@@ -832,8 +834,8 @@ export function presentRunStop(
     )
       active = candidate;
   }
-  const run = active ?? latest;
-  if (run === null) return null;
+  const run = active ?? backgroundWorkOwnerRun(projection, latest);
+  if (run === undefined) return null;
   let request:
     | Extract<ThreadStructure["turnItems"][number], { type: "run_interrupt_request" }>
     | undefined;

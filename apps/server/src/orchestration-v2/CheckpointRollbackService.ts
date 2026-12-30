@@ -715,7 +715,12 @@ export const layer: Layer.Layer<
               );
             }
           }
-          yield* eventSink.write({ events });
+          // The idle provider can finish tasks while the rewind is in progress.
+          yield* eventSink.write({
+            events,
+            keepStoredBackgroundTasks:
+              nothingToDiscard && runsToRollback.length > 0 && !endsKeptWork,
+          });
           return freshContext;
         }),
       );

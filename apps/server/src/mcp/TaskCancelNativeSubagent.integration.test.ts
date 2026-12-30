@@ -6,6 +6,7 @@ import {
   MessageId,
   NodeId,
   ProjectId,
+  RunId,
   RuntimeRequestId,
   ThreadId,
   TurnItemId,
@@ -24,6 +25,11 @@ import * as Path from "effect/Path";
 import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
 
+import {
+  makeRun,
+  providerThreadUpdatedEvent,
+  runEvent,
+} from "../../testkit/PersistenceFixtures.ts";
 import * as McpToolkitSupport from "../../testkit/McpToolkitSupport.ts";
 import { ClaudeProviderCapabilities } from "../orchestration-v2/Adapters/ClaudeAdapter.ts";
 import * as EffectWorker from "../orchestration-v2/EffectWorker.ts";
@@ -66,8 +72,10 @@ const cancelBackgroundOnlyTask = (
   {
     cancelAt = "settled",
     remote = false,
+    rewindReply = false,
   }: {
     readonly remote?: boolean;
+    readonly rewindReply?: boolean;
     readonly cancelAt?: "settled" | "checkpoint" | "recorded" | "delegate";
   } = {},
 ) =>
@@ -370,6 +378,28 @@ const cancelBackgroundOnlyTask = (
             ...scope,
             thread: { ...scope.thread!, threadId: task.childThreadId! },
           };
+          if (rewindReply) {
+            yield* eventSink.write({
+              events: [
+                runEvent(
+                  "child-reply",
+                  "run.created",
+                  makeRun(task.childThreadId!, RunId.make("child-reply"), now, {
+                    ordinal: child.turn.runOrdinal + 1,
+                    commandReply: true,
+                    status: "rolled_back",
+                    completedAt: now,
+                  }),
+                ),
+                providerThreadUpdatedEvent("child-retained", {
+                  ...child.turn.providerThread,
+                  lastRunOrdinal: child.turn.runOrdinal,
+                  status: "idle",
+                  rollbackKeptBackgroundWork: true,
+                }),
+              ],
+            });
+          }
           const delegated = yield* service.delegateTask(childScope, { task: "Reply OK." });
           assert.equal(delegated.status, "starting");
           return undefined;
@@ -521,6 +551,7 @@ it.effect("task_cancel stops a remote descendant without reacquiring its parent 
   cancelBackgroundOnlyTask("command", { remote: true }),
 );
 
-it.effect("a native background subagent delegates after its parent's run completes", () =>
-  cancelBackgroundOnlyTask("subagent", { cancelAt: "delegate" }),
+it.effect.each([false, true])(
+  "a native background subagent delegates after its parent's run completes (reply rewind %s)",
+  (rewindReply) => cancelBackgroundOnlyTask("subagent", { cancelAt: "delegate", rewindReply }),
 );

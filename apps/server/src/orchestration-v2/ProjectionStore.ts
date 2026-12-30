@@ -695,6 +695,8 @@ export interface ProjectionRecordFilter {
   readonly turnItemRunIds?: ReadonlyArray<RunId | null>;
   readonly turnItemNodeIds?: ReadonlyArray<NodeId>;
   readonly runIds?: ReadonlyArray<RunId>;
+  /** Resolve a rewound reply in runIds or includeLatestExecutedRun to its retained provider run. */
+  readonly resolveBackgroundWorkOwner?: true;
   /** Limits loaded runs to this thread's runs at or before `throughRunId`'s ordinal. */
   readonly throughRunId?: RunId;
   /** Stop keeps the live queue, latest runs, and older runs with work it still owns. */
@@ -5539,12 +5541,35 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
     const threadColumn = (ids: ReadonlyArray<unknown> | undefined, column = "thread_id") =>
       sql.literal(ids === undefined ? column : `+${column}`);
 
+    const retainedBackgroundRunId = (threadId: ThreadId) => sql`
+      SELECT r.run_id FROM orchestration_v2_projection_threads AS t
+      JOIN orchestration_v2_projection_provider_threads AS p
+        ON p.provider_thread_id = t.active_provider_thread_id
+      JOIN orchestration_v2_projection_runs AS r
+        ON r.thread_id = t.thread_id AND r.ordinal = p.last_run_ordinal
+      WHERE t.thread_id = ${threadId} AND json_extract(p.payload_json, '$.rollbackKeptBackgroundWork') = 1
+        AND r.provider_thread_id = p.provider_thread_id AND r.status <> 'rolled_back'
+        AND json_type(r.payload_json, '$.commandReply') IS NOT 'true'
+    `;
+
+    // Match backgroundWorkOwnerRun without loading the thread's history.
+    const backgroundWorkOwnerId = (threadId: ThreadId) => sql`CASE
+      WHEN status = 'rolled_back' AND json_type(payload_json, '$.commandReply') IS 'true'
+      THEN (${retainedBackgroundRunId(threadId)})
+      ELSE run_id END`;
+
     const runIdsMatch = (
       threadId: ThreadId,
       ids: ReadonlyArray<RunId>,
       includeContinuations?: true,
+      resolveBackgroundWorkOwner?: true,
     ) => {
       const knownIds = sql`SELECT value FROM json_each(${encodeIdList(ids)})`;
+      if (resolveBackgroundWorkOwner)
+        return sql`AND run_id IN (
+        SELECT ${backgroundWorkOwnerId(threadId)} FROM orchestration_v2_projection_runs
+        WHERE +thread_id = ${threadId} AND run_id IN (${knownIds})
+      )`;
       if (includeContinuations !== true) return sql`AND run_id IN (${knownIds})`;
       // Full run reads are in ordinal order, so the first continuation wins if a run has two.
       // The unary + removes the CTE column's TEXT affinity so SQLite seeks both index keys.
@@ -5623,14 +5648,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           forStop
             ? sql`
         UNION
-        -- A reply-only rewind leaves Stop targeting the retained provider turn.
-        SELECT run_id FROM orchestration_v2_projection_runs
-        WHERE thread_id = ${threadId} AND ordinal = (
-          SELECT p.last_run_ordinal FROM orchestration_v2_projection_threads AS t
-          JOIN orchestration_v2_projection_provider_threads AS p
-            ON p.provider_thread_id = t.active_provider_thread_id
-          WHERE t.thread_id = ${threadId} AND json_extract(p.payload_json, '$.rollbackKeptBackgroundWork') = 1
-        )
+        ${retainedBackgroundRunId(threadId)}
         UNION
         SELECT run_id
         FROM orchestration_v2_projection_runs
@@ -5971,7 +5989,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             ? yield* completedCommandRunFloor(threadId)
             : undefined;
         const latestExecutedRunId = sql`SELECT run_id FROM (
-            SELECT run_id FROM orchestration_v2_projection_runs
+            SELECT ${filter?.resolveBackgroundWorkOwner ? backgroundWorkOwnerId(threadId) : sql`run_id`} AS run_id
+            FROM orchestration_v2_projection_runs
             WHERE thread_id = ${threadId}
               AND status <> 'queued'
               AND NOT (
@@ -5981,7 +6000,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
               AND NOT ${isCommandReplyRunRow()}
             -- latestExecutedRun: the run that ended last (runRanAfter).
             ORDER BY completed_at IS NULL DESC, completed_at DESC, ordinal DESC,
-              run_id DESC
+              orchestration_v2_projection_runs.run_id DESC
             LIMIT 1
           )`;
         const forkSource = filter?.forkSource;
@@ -6341,7 +6360,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                     UNION SELECT value FROM json_each(${recentRunIds})
                   )`
               }
-              ${selectedRunIds === undefined ? sql`` : runIdsMatch(threadId, selectedRunIds, filter?.includeRestartContinuations)}
+              ${selectedRunIds === undefined ? sql`` : runIdsMatch(threadId, selectedRunIds, filter?.includeRestartContinuations, filter?.resolveBackgroundWorkOwner)}
               ${
                 filter?.restartContinuationsOnly === true
                   ? sql`AND run_id IN (
