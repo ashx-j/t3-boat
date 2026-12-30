@@ -499,7 +499,10 @@ Proposed:
   the temporary repository with the send. The official server pushes it directly to the VM.
   Both ignore Git attributes to preserve file bytes and retry once if files change during packing.
 - In a plain folder or a "No project" thread, a repository at any depth contributes the current
-  files, even before its first commit. Its ignore rules and the plain folder exclusions both apply.
+  files, even before its first commit. In both directions a file stays behind if the plain folder
+  rules exclude it or Git ignores it in the repository or any enclosing repository or folder.
+  Git stops listing files at a repository boundary, so each parent checks the paths found below
+  that boundary too. Each repository uses its own ignore file and case settings with an empty index.
   The count and the send name the folders whose Git history stays home. A broken repository stays
   home with its files and the app names it separately.
 - Before the send the composer says what stays, and for a plain folder also what goes, with the number of

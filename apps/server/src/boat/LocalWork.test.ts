@@ -506,26 +506,42 @@ it.effect("the script leaves a clean start to GitHub, but only if GitHub's branc
     assert.deepEqual(parsed.work.leftBehind.lfsPaths, ["asset"]);
 
     const folder = home + "/project";
+    const rules = "*.log\napp/dev.local\n";
+    yield* write(folder, {
+      ".gitignore": rules,
+      "build/debug.log": "ignored",
+      "app/dev.local": "private",
+    });
+    assert.equal(yield* answer(null, false, folder), "done");
+    const before = ThreadTransfer.parse(yield* git(vm, "cat-file", "-p", "refs/t3b/report")).work;
+    assert.deepEqual(before.leftBehind.ignoredPaths, ["app/dev.local", "build/debug.log"]);
     yield* git(home, "init", "-q", folder + "/app");
     yield* commit(folder + "/app", { page: "before", ".env": "secret" });
     yield* write(folder, {
       "app/page": "after",
       "app/notes": "new",
       "app/.git/info/exclude": "cache",
+      "app/.git/local-ignore": "custom",
+      "app/CUSTOM": "private",
       "app/cache": "ignored",
       "bad/.git": "gitdir: missing",
       "bad/page": "private",
     });
+    yield* git(folder + "/app", "config", "core.excludesFile", ".git/local-ignore");
+    yield* git(folder + "/app", "config", "core.ignorecase", "true");
     assert.equal(yield* answer(null, false, folder), "done");
     assert.equal(
       yield* git(vm, "ls-tree", "-r", "--name-only", "refs/t3b/head"),
-      "app/notes\napp/page",
+      ".gitignore\napp/notes\napp/page",
     );
     const sent = ThreadTransfer.parse(yield* git(vm, "cat-file", "-p", "refs/t3b/report")).work;
-    assert.deepEqual(sent.folder, { files: 2, bytes: 8 });
+    assert.deepEqual(sent.folder, { files: 3, bytes: 8 + rules.length });
     assert.deepEqual(sent.folderRepositories, ["app/"]);
     assert.deepEqual(sent.leftBehind.submodulePaths, ["bad/"]);
-    assert.sameMembers([...sent.leftBehind.ignoredPaths], ["app/.env", "app/cache"]);
+    assert.sameMembers(
+      [...sent.leftBehind.ignoredPaths],
+      [...before.leftBehind.ignoredPaths, "app/.env", "app/cache", "app/CUSTOM"],
+    );
   }).pipe(Effect.provide(layerTest)),
 );
 
@@ -655,9 +671,13 @@ it.effect("counts and packs only the thread folder, even after git init or remov
       ".gitattributes": "* filter=test",
       'demo/"nëw"': "new",
       "demo/key.pem": "private",
+      "demo/LOCAL": "ignored",
+      ".git/user-ignore": "demo/local",
       "broken/.git/HEAD": "broken",
       "broken/notes": "private",
     });
+    yield* git(nested, "config", "core.excludesFile", ".git/user-ignore");
+    yield* git(nested, "config", "core.ignorecase", "true");
     yield* git(nested, "config", "filter.test.clean", "touch ran; cat");
     yield* git(nested, "config", "core.fsmonitor", "touch ran");
     yield* write(folder, { "linked/.git": `gitdir: ${home}/mine/.git`, "linked/local": "here" });
@@ -669,7 +689,7 @@ it.effect("counts and packs only the thread folder, even after git init or remov
       assert.deepEqual(work.leftBehind.submodulePaths, [app + "/broken/"]);
       assert.includeMembers(
         [...work.leftBehind.ignoredPaths],
-        [".env", "cache/", "private", "demo/key.pem", "node_modules/"].map(
+        [".env", "cache/", "private", "demo/key.pem", "demo/LOCAL", "node_modules/"].map(
           (file) => app + "/" + file,
         ),
       );

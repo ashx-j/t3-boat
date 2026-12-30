@@ -7,6 +7,7 @@ export const plainFolderList = [
   "--exclude-standard",
   ...["node_modules/", ".ssh/", ".aws/", ".gnupg/", ".kube/"].map((name) => `--exclude=${name}`),
 ];
+export const plainFolderCheck = ["check-ignore", "--no-index", "-z", "--stdin"];
 export const plainFolderAttributes = "* -text -eol -filter -ident -working-tree-encoding";
 
 export const commonScript = String.raw`
@@ -229,22 +230,24 @@ while :; do
   ancestor=$parent
 done
 case "$(cd "$tmp" && pwd -P)/" in "$root/"*) refuse root ;; esac
+folder_git() {
+  meta=.git
+  if [ -z "$dir" ] && [ ! -e .git ]; then meta=$g; fi
+  GIT_INDEX_FILE="$tmp/empty-index" source_git -C "./$dir" --git-dir="$meta" --work-tree=. "$@"
+}
 folder_paths() {
   : >"$tmp/paths"
   : >"$tmp/excluded"
+  : >"$tmp/ancestors"
   printf '\n' >"$tmp/queue"
   while IFS= read -r dir; do
-    set -- --work-tree="./$dir" ${plainFolderList.join(" ")}
-    if [ -n "$dir" ] || [ -e .git ]; then
-      if ! exclude=$(source_git --git-dir="./$dir.git" --work-tree="./$dir" rev-parse --path-format=absolute --git-path info/exclude 2>/dev/null); then
-        [ -n "$dir" ] || refuse unreadable
-        printf 'nested=%s\n' "$dir" >>"$tmp/stayed"
-        continue
-      fi
-      if [ -f "$exclude" ]; then set -- "$@" --exclude-from="$exclude"; fi
+    if ! folder_git ${plainFolderList.join(" ")} -o >"$tmp/files" 2>"$tmp/err"; then
+      [ -n "$dir" ] || refuse unreadable
+      printf 'nested=%s\n' "$dir" >>"$tmp/stayed"
+      continue
     fi
-    inspect "$@" -o >"$tmp/files"
-    inspect "$@" -oi --directory >"$tmp/ignored"
+    if grep -q '^warning: could not open directory' "$tmp/err"; then refuse unreadable; fi
+    folder_git ${plainFolderList.join(" ")} -oi --directory >"$tmp/ignored" || refuse unreadable
     LC_ALL=C tr '\012\000' '\001\012' <"$tmp/files" >"$tmp/list"
     LC_ALL=C tr '\012\000' '\001\012' <"$tmp/ignored" >"$tmp/skip"
     # Git walks through broken repositories as ordinary directories. Check each parent once.
@@ -259,18 +262,37 @@ folder_paths() {
     if [ -n "$dir" ]; then printf 'history=%s\n' "$dir" >>"$tmp/history"; fi
     LC_ALL=C prefix="$dir" awk -v tmp="$tmp" '
       BEGIN {prefix=ENVIRON["prefix"]}
-      FILENAME==ARGV[1] {broken=bad[$0]=1; print "nested=" prefix $0 >> (tmp "/stayed"); next}
+      FILENAME==ARGV[1] {parent[$0]=1; next}
+      FILENAME==ARGV[2] {broken=bad[$0]=1; print "nested=" prefix $0 >> (tmp "/stayed"); next}
       broken {
         p=$0
         while(sub(/[^\/]+\/?$/, "", p) && p!="") if(p in bad) next
       }
       {file=prefix $0}
-      FILENAME==ARGV[2] {print "ignored=" file >> (tmp "/excluded"); next}
+      FILENAME==ARGV[4] {if(!($0 in parent)) print "ignored=" file >> (tmp "/excluded"); next}
       tolower(file) ~ /${plainFolderExcluded.source}/ {print "secret=" file >> (tmp "/excluded"); next}
-      /\/$/ {print file >> (tmp "/queue"); next}
+      /\/$/ {
+        if(!children++) print prefix >> (tmp "/ancestors")
+        print file >> (tmp "/queue")
+        next
+      }
       {print file >> (tmp "/paths")}
-    ' "$tmp/broken" "$tmp/skip" "$tmp/list"
+    ' "$tmp/parents" "$tmp/broken" "$tmp/list" "$tmp/skip"
   done <"$tmp/queue"
+  # Git stops listing at a repository boundary. Check the files beyond it against each parent too.
+  while IFS= read -r dir; do
+    prefix="$dir" awk 'BEGIN {p=ENVIRON["prefix"]} index($0,p)==1 {print "./" substr($0,length(p)+1)}' "$tmp/paths" >"$tmp/relative"
+    tr '\n' '\0' <"$tmp/relative" >"$tmp/input"
+    folder_git ${plainFolderCheck.join(" ")} <"$tmp/input" >"$tmp/ignored" || [ "$?" = 1 ] || refuse unreadable
+    [ -s "$tmp/ignored" ] || continue
+    tr '\0' '\n' <"$tmp/ignored" >"$tmp/skip"
+    prefix="$dir" awk -v report="$tmp/excluded" '
+      FILENAME==ARGV[1] {skip[ENVIRON["prefix"] substr($0,3)]=1; next}
+      $0 in skip {print "ignored=" $0 >>report; next}
+      {print}
+    ' "$tmp/skip" "$tmp/paths" >"$tmp/kept"
+    mv "$tmp/kept" "$tmp/paths"
+  done <"$tmp/ancestors"
   cat "$tmp/excluded" >>"$tmp/stayed"
 }
 `;

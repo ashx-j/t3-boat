@@ -7,6 +7,7 @@ import type { ThreadId } from "@t3tools/contracts/baseSchemas";
 import { PROVIDER_SEND_TURN_MAX_FILE_BYTES } from "@t3tools/contracts/chatAttachment";
 import {
   plainFolderAttributes,
+  plainFolderCheck,
   plainFolderExcluded,
   plainFolderList,
 } from "@t3tools/shared/boat/transferScripts";
@@ -572,43 +573,64 @@ const makeWith = Effect.fnUntraced(function* (
     const repositories = [""];
     const ignored = new Set<string>();
     const unreadable = new Set<string>();
-    const candidates: string[] = [];
-    // List each working tree with the empty index, so even nested repositories cannot run their own programs.
+    const paths: string[] = [];
+    const parents = new Set<string>();
+    const rootGit = (yield* fs.exists(path.join(cwd, ".git"))) ? ".git" : store;
+    // Read each repository's ignore settings with an empty index and an explicit working tree.
+    const inspect = (prefix: string, args: string[], stdin?: string) =>
+      git.execute(
+        path.join(cwd, prefix),
+        [
+          `--git-dir=${prefix ? ".git" : rootGit}`,
+          "--work-tree=.",
+          ...git.readsFiles(scratch),
+          "-c",
+          "core.hooksPath=/dev/null",
+          ...args,
+        ],
+        {
+          env: {
+            LC_ALL: "C",
+            GIT_NO_LAZY_FETCH: "1",
+            GIT_INDEX_FILE: path.join(scratch, "empty-index"),
+          },
+          ...(stdin !== undefined && { stdin, allowNonZeroExit: true }),
+        },
+      );
     for (const prefix of repositories) {
-      const root = path.join(cwd, prefix);
-      const local =
-        (yield* fs.exists(path.join(root, ".git"))) &&
-        (yield* find(root, ["rev-parse", "--path-format=absolute", "--git-path", "info/exclude"]));
-      const args = [...plainFolderList];
-      if (local && (yield* fs.exists(local))) args.push(`--exclude-from=${local}`);
-      const list = (flags: string[]) =>
-        git.execute(
-          root,
-          [
-            `--git-dir=${store}`,
-            `--work-tree=${root}`,
-            ...git.readsFiles(scratch),
-            "-c",
-            "core.hooksPath=/dev/null",
-            ...args,
-            ...flags,
-          ],
-          { env: { LC_ALL: "C" } },
-        );
-      const { stdout, stderr } = yield* list(["-co"]);
+      const { stdout, stderr } = yield* inspect(prefix, [...plainFolderList, "-o"]);
       for (const match of stderr.matchAll(/^warning: could not open directory '(.+)': .*$/gm)) {
         unreadable.add(prefix + match[1]);
       }
-      for (const file of CheckoutWork.splitPaths((yield* list(["-oi", "--directory"])).stdout)) {
-        ignored.add(prefix + file);
+      const excluded = yield* inspect(prefix, [...plainFolderList, "-oi", "--directory"]);
+      const names = CheckoutWork.splitPaths(excluded.stdout);
+      for (const [i, name] of names.entries()) {
+        if (name.endsWith("/") && names[i + 1]?.startsWith(name)) continue;
+        ignored.add(prefix + name);
       }
       for (const name of CheckoutWork.splitPaths(stdout)) {
         const file = prefix + name;
         if (plainFolderExcluded.test(file.replace(/\.envrc$/i, "envrc"))) ignored.add(file);
-        else if (file.endsWith("/")) repositories.push(file);
-        else candidates.push(file);
+        else if (file.endsWith("/")) {
+          parents.add(prefix);
+          repositories.push(file);
+        } else paths.push(file);
       }
     }
+    for (const prefix of parents) {
+      const relative = paths
+        .filter((file) => file.startsWith(prefix))
+        .map((file) => "./" + file.slice(prefix.length));
+      if (!relative.length) continue;
+      const { stdout, exitCode } = yield* inspect(
+        prefix,
+        plainFolderCheck,
+        relative.join("\0") + "\0",
+      );
+      if (exitCode !== 0 && exitCode !== 1) return unreadableWork("ignore-rules");
+      for (const name of CheckoutWork.splitPaths(stdout)) ignored.add(prefix + name.slice(2));
+    }
+    const candidates = paths.filter((file) => !ignored.has(file));
     // A stop and a live count need the same identity without reading gigabytes of file contents.
     const stamp = Effect.fnUntraced(function* () {
       const stamps = yield* Effect.forEach(
