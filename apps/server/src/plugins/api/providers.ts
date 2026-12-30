@@ -1,3 +1,5 @@
+import * as NodeUtil from "node:util";
+
 import { TextGenerationError } from "@t3tools/contracts/git";
 import { isProviderDriverKind } from "@t3tools/contracts/providerInstance";
 import type { PluginApi } from "@t3tools/plugin-sdk/server";
@@ -77,16 +79,32 @@ const PROVIDER_RUNTIME: PluginProviderRuntime = {
 const CREATE_DEADLINE = Duration.seconds(20);
 const SNAPSHOT_DEADLINE = Duration.seconds(20);
 
+const runPluginEffect = <A, E, R>(
+  run: () => Effect.Effect<A, E, R>,
+  invalid: () => Effect.Effect<A, E>,
+) =>
+  Effect.suspend(() => {
+    const result = run();
+    if (NodeUtil.types.isPromise(result)) {
+      result.catch(() => undefined);
+      return invalid();
+    }
+    if (!Effect.isEffect(result)) return invalid();
+    // Interrupt without waiting for uninterruptible acquisition. Late finalizers run on the closed instance scope.
+    return Effect.acquireUseRelease(
+      Effect.forkDetach(result, { startImmediately: true }),
+      Fiber.join,
+      (fiber) => Effect.sync(() => fiber.interruptUnsafe()),
+    );
+  });
+
 const guardedInstance = (instance: ProviderInstance): ProviderInstance => {
   const { snapshot, driverKind, instanceId, displayName, accentColor } = instance;
   const unavailable = (reason: string) =>
     buildUnavailableProviderSnapshot({ driverKind, instanceId, displayName, accentColor, reason });
   const failed = () => unavailable("The plugin's provider could not report its status.");
   const read = (method: "getSnapshot" | "refresh") =>
-    Effect.suspend(() => {
-      const result = snapshot[method];
-      return Effect.isEffect(result) ? result : failed();
-    }).pipe(
+    runPluginEffect(() => snapshot[method], failed).pipe(
       Effect.catchCauseIf((cause) => !Cause.hasInterruptsOnly(cause), failed),
       Effect.timeoutOrElse({
         duration: SNAPSHOT_DEADLINE,
@@ -124,17 +142,16 @@ const guardedDriver = <Config>(
     defaultConfig: () => driver.defaultConfig(),
     create: (input) => {
       const identity = { driver: driverKind, instanceId: input.instanceId };
-      return Effect.suspend(() => {
-        const created = driver.create(input);
-        return Effect.isEffect(created)
-          ? created
-          : Effect.fail(
-              new ProviderDriverError({
-                ...identity,
-                detail: "The plugin's create did not return an Effect from runtime.Effect.",
-              }),
-            );
-      }).pipe(
+      return runPluginEffect(
+        () => driver.create(input),
+        () =>
+          Effect.fail(
+            new ProviderDriverError({
+              ...identity,
+              detail: "The plugin's create did not return an Effect from runtime.Effect.",
+            }),
+          ),
+      ).pipe(
         Effect.map(guardedInstance),
         Effect.catchDefect((cause) =>
           Effect.fail(

@@ -6,7 +6,6 @@ import * as AdapterHarness from "@t3tools/provider-testing/adapterHarness";
 import * as SecretResolver from "@t3tools/secret-provider-core/server/SecretResolver";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
-import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as PubSub from "effect/PubSub";
 import * as TestClock from "effect/testing/TestClock";
@@ -37,6 +36,19 @@ const setup = Effect.gen(function* () {
   return { activation, api, registry };
 });
 
+const exampleInstance = Effect.gen(function* () {
+  const driver = makeAcpAgentDriver({ kind, label: "Example", command: "example-acp" });
+  const instanceId = ProviderInstanceId.make(kind);
+  const base = yield* driver.create({
+    instanceId,
+    displayName: "Local example",
+    environment: [],
+    enabled: true,
+    config: driver.defaultConfig(),
+  });
+  return { driver, instanceId, base };
+});
+
 it.layer(layer)("plugin providers", (it) => {
   it.effect("keeps a class driver's receiver and isolates failures to the instance", () =>
     Effect.gen(function* () {
@@ -63,8 +75,8 @@ it.layer(layer)("plugin providers", (it) => {
           metadata: { displayName: "Broken" },
           configSchema: api.runtime.Schema.Struct({}),
           defaultConfig: () => ({}),
-          // @ts-expect-error JavaScript plugins can return a plain value instead of an Effect.
-          create: () => ({}),
+          // @ts-expect-error An async JavaScript driver can return a rejected Promise.
+          create: () => Promise.reject("creation failed"),
         }),
       );
       expect(yield* registry.listUnavailable).toMatchObject([
@@ -80,17 +92,22 @@ it.layer(layer)("plugin providers", (it) => {
     (reason) =>
       Effect.gen(function* () {
         const { api, registry, activation } = yield* setup;
+        const { driver, base } = yield* exampleInstance;
         const started = yield* Deferred.make<void>();
+        const finish = yield* Deferred.make<void>();
+        yield* Effect.addFinalizer(() => Deferred.succeed(finish, undefined));
         const released = yield* Deferred.make<void>();
+        const interrupted = yield* Deferred.make<void>();
         const registration = api.registerDriver({
-          driverKind: kind,
-          metadata: { displayName: "Example" },
-          configSchema: api.runtime.Schema.Struct({}),
-          defaultConfig: () => ({}),
+          ...driver,
           create: () =>
-            api.runtime.Effect.acquireRelease(Deferred.succeed(started, undefined), () =>
-              Deferred.succeed(released, undefined),
-            ).pipe(Effect.andThen(Effect.never)),
+            api.runtime.Effect.acquireRelease(
+              Deferred.succeed(started, undefined).pipe(
+                Effect.andThen(Deferred.await(finish)),
+                Effect.as(base),
+              ),
+              () => Deferred.succeed(released, undefined),
+            ).pipe(Effect.onInterrupt(() => Deferred.succeed(interrupted, undefined))),
         });
         yield* Deferred.await(started);
         if (reason === "stop") {
@@ -103,25 +120,26 @@ it.layer(layer)("plugin providers", (it) => {
           expect(yield* registry.listUnavailable).toMatchObject([
             { unavailableReason: expect.stringContaining("did not finish within 20 seconds") },
           ]);
-          activation.controller.abort();
         }
+        yield* Deferred.succeed(finish, undefined);
+        yield* Deferred.await(interrupted);
         yield* Deferred.await(released);
+        assert.isEmpty(yield* registry.listInstances);
+        activation.controller.abort();
       }),
   );
 
   it.effect("bounds each snapshot read and retries the plugin on the next read", () =>
     Effect.gen(function* () {
       const { api, registry, activation } = yield* setup;
-      const driver = makeAcpAgentDriver({ kind, label: "Example", command: "example-acp" });
-      const instanceId = ProviderInstanceId.make(kind);
-      const base = yield* driver.create({
-        instanceId,
-        displayName: "Local example",
-        environment: [],
-        enabled: true,
-        config: driver.defaultConfig(),
-      });
+      const { driver, instanceId, base } = yield* exampleInstance;
       const client = { iconUrl, settingsSchema: { type: "object" } };
+      const finish = yield* Deferred.make<void>();
+      yield* Effect.addFinalizer(() => Deferred.succeed(finish, undefined));
+      const stalled = Deferred.await(finish).pipe(
+        Effect.uninterruptible,
+        Effect.andThen(base.snapshot.getSnapshot),
+      );
       let reads = 0;
       let refreshes = 0;
       yield* Effect.promise(() =>
@@ -134,14 +152,14 @@ it.layer(layer)("plugin providers", (it) => {
               snapshot: {
                 ...base.snapshot,
                 get getSnapshot() {
-                  if (++reads === 1) return Effect.never;
+                  if (++reads === 1) return stalled;
                   if (reads === 2) throw new Error("snapshot getter failed");
                   return base.snapshot.getSnapshot;
                 },
                 get refresh(): typeof base.snapshot.refresh {
-                  if (++refreshes === 1) return Effect.never;
-                  // @ts-expect-error A JavaScript plugin can return a plain value instead of an Effect.
-                  if (refreshes === 2) return {};
+                  if (++refreshes === 1) return stalled;
+                  // @ts-expect-error A JavaScript plugin can return a rejected Promise.
+                  if (refreshes === 2) return Promise.reject("refresh failed");
                   return base.snapshot.refresh;
                 },
               },
@@ -154,7 +172,9 @@ it.layer(layer)("plugin providers", (it) => {
       for (const read of [instance.snapshot.getSnapshot, instance.snapshot.refresh]) {
         const pending = yield* read.pipe(Effect.forkChild({ startImmediately: true }));
         yield* TestClock.adjust("20 seconds");
-        expect(yield* Fiber.join(pending)).toMatchObject({
+        const result = pending.pollUnsafe();
+        assert.isDefined(result);
+        expect(yield* result).toMatchObject({
           ...client,
           instanceId,
           driver: kind,
