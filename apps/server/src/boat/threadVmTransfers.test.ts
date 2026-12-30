@@ -318,14 +318,14 @@ it.live("brings work of any size, and holds the VM to the size that it told", ()
     const { stateDir } = yield* ServerConfig.ServerConfig;
     const threadId = ThreadId.make("cloud");
     const fetch = Effect.fnUntraced(function* (name: string, told?: number) {
-      const { served } = yield* register((folder, result) =>
+      const { prepared, served } = yield* register((folder, result) =>
         pack({ cwd: vm, threadId, folder, previous: null, result }),
       );
       assert(served);
       const bytes = told ?? served.bytes;
       const url = origin + "/" + served.tryId;
       const made = yield* Effect.result(takeBranch(mine, { ...served, url, name, bytes }));
-      return { bytes: served.bytes, made };
+      return { bytes: served.bytes, made, fingerprint: prepared.work.resultFingerprint };
     });
 
     yield* write(vm, { small: "2" });
@@ -342,7 +342,24 @@ it.live("brings work of any size, and holds the VM to the size that it told", ()
       assert.equal(large.made.failure.failure.reason, "checkout-behind");
     }
     assert.equal(yield* git(mine, "branch", "--list", "t3code/cloud/large"), "");
-    const { made } = yield* fetch("t3code/cloud/large");
+    const summary = pack({ cwd: vm, threadId, folder: null, previous: null });
+    const before = (yield* summary).work;
+    assert.deepEqual(before.leftOut, [{ reason: "too-large", count: 1, paths: ["large"] }]);
+    const { made, fingerprint } = yield* fetch("t3code/cloud/large");
+    assert.isString(fingerprint);
+    assert.equal(before.resultFingerprint, fingerprint);
+    yield* write(vm, { small: "3" });
+    assert.notEqual((yield* summary).work.resultFingerprint, fingerprint);
+    yield* write(vm, { small: "2" });
+    assert.equal((yield* summary).work.resultFingerprint, fingerprint);
+    yield* fs.writeFile(vm + "/large", new Uint8Array(size));
+    const after = (yield* summary).work;
+    assert.equal(after.fingerprint, before.fingerprint);
+    assert.notEqual(after.resultFingerprint, fingerprint);
+    yield* git(vm, "restore", "small");
+    const onlyLarge = (yield* summary).work;
+    assert.equal(onlyLarge.state, "none");
+    assert.isString(onlyLarge.resultFingerprint);
     assert.isTrue(Result.isSuccess(made));
     assert.equal(yield* git(mine, "cat-file", "-s", "t3code/cloud/large:large"), String(size));
     assert.isFalse((yield* fs.readDirectory(stateDir)).some(isScriptFolder));

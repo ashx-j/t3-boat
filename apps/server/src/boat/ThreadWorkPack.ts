@@ -1,5 +1,7 @@
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- Hashes the bundle, and names it after its content.
 import * as NodeCrypto from "node:crypto";
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Effect lacks nanosecond change times.
+import * as NodeFSP from "node:fs/promises";
 
 import type { ThreadId } from "@t3tools/contracts/baseSchemas";
 import { PROVIDER_SEND_TURN_MAX_FILE_BYTES } from "@t3tools/contracts/chatAttachment";
@@ -138,14 +140,37 @@ const makeWith = Effect.fnUntraced(function* (
       lfs: new Array<string>(),
       filter: new Array<string>(),
     };
+    const large: string[] = [];
     let bytes = 0;
     for (const { file, size } of sizes) {
       const filter = filters.get(file) ?? null;
       if (filter !== null) paths[filter === "lfs" ? "lfs" : "filter"].push(file);
-      else if (size > limits.fileBytes) paths["too-large"].push(file);
-      else bytes += size;
+      else {
+        if (size > AT_STOP.fileBytes) large.push(file);
+        if (size > limits.fileBytes) paths["too-large"].push(file);
+        else bytes += size;
+      }
     }
-    return bytes > limits.bytes ? null : paths;
+    if (bytes > limits.bytes) return null;
+    const stamps = yield* Effect.forEach(
+      large,
+      (file) =>
+        Effect.tryPromise({
+          try: () => NodeFSP.lstat(path.join(checkout, file), { bigint: true }),
+          catch: () =>
+            new CheckoutWork.CheckoutWorkError({ message: "Could not stat a large file." }),
+        }).pipe(
+          Effect.map(({ size, mode, mtimeNs, ctimeNs }) => [
+            file,
+            String(size),
+            String(mode),
+            String(mtimeNs),
+            String(ctimeNs),
+          ]),
+        ),
+      { concurrency: 16 },
+    );
+    return { ...paths, large, stamps };
   });
 
   /** Files and lines between two commits. */
@@ -369,8 +394,35 @@ const makeWith = Effect.fnUntraced(function* (
             },
           ],
     );
+    // Compare the same Git changes on both paths, even when only the fetch includes the large blobs.
+    const resultFingerprint = chosen?.large.length
+      ? NodeCrypto.hash(
+          "sha256",
+          [
+            head,
+            count,
+            chosen.stamps.length,
+            ...chosen.stamps.flat(),
+            yield* read(store, [
+              `--git-dir=${store}`,
+              "diff-tree",
+              "-r",
+              "--raw",
+              "--no-abbrev",
+              "--no-renames",
+              "-z",
+              head,
+              uncommitted ?? head,
+              "--",
+              ...chosen.large.map((file) => `:(top,exclude,literal)${file}`),
+            ]),
+          ].join("\0"),
+          "hex",
+        )
+      : undefined;
     const summary = {
       ...NOTHING,
+      ...(resultFingerprint && { resultFingerprint }),
       branch,
       problem: null,
       fingerprint: null,
@@ -446,9 +498,14 @@ const makeWith = Effect.fnUntraced(function* (
       return { work: { ...found, state: "saved" as const }, file: null, bytes };
     }
     if (folder === null) return { work: { ...found, state: "saved" as const }, file: null };
+    const tooLarge = {
+      ...found,
+      state: "too-large" as const,
+      resultFingerprint: resultFingerprint ?? fingerprint,
+    };
     if (previous?.work.fingerprint === fingerprint) {
       const { file, work } = previous;
-      if (work.state === "too-large") return { work: { ...found, state: work.state }, file: null };
+      if (work.state === "too-large") return { work: tooLarge, file: null };
       const size =
         file &&
         (yield* fs.stat(path.join(folder, file.name)).pipe(
@@ -467,7 +524,7 @@ const makeWith = Effect.fnUntraced(function* (
       file: packed,
     });
     if (bytes > MAX_WORK_BYTES) {
-      return { work: { ...found, state: "too-large" as const }, file: null };
+      return { work: tooLarge, file: null };
     }
     const sha256 = yield* hashFile(packed);
     const name = `work-${sha256.slice(0, 16)}.bundle`;

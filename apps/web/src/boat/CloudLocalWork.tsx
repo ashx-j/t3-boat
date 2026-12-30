@@ -12,6 +12,7 @@ import {
   localWorkCount,
   localWorkText,
   type ProjectWork,
+  sentFolderText,
   takesLikelySecret,
   takesUncommitted,
   uncommittedFiles,
@@ -258,8 +259,9 @@ export function SentLocalWork({ work }: { readonly work: BoatLocalWork }) {
   const m = useMessages();
   return (
     <div className="flex flex-col gap-4 text-sm">
-      {hasLocalWork(work) ? (
+      {work.folder || hasLocalWork(work) ? (
         <Section title={m(msg("Came along from your machine"))}>
+          {work.folder ? <p>{sentFolderText(work.folder.files, m)}</p> : null}
           {work.commits > 0 ? <CommitsTitle work={work} /> : null}
           {uncommittedFiles(work) > 0 ? (
             <div className="flex flex-col gap-1">

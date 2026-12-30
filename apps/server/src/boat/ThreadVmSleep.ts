@@ -423,7 +423,9 @@ export const writePreStop = Effect.fn("ThreadVmSleep.writePreStop")(function* ()
   yield* fileSystem.chmod(filePath, 0o755);
 });
 
-const readVariables = Effect.fn("ThreadVmSleep.readVariables")(function* () {
+const readVariables = Effect.fn("ThreadVmSleep.readVariables")(function* (
+  autoStopSeconds: number | undefined,
+) {
   const names = [SANDBOX_ID_VARIABLE, ...Object.values(LIMITS).map(({ variable }) => variable)];
   const environment = yield* HostProcess.Environment;
   const variables = { ...(yield* readLoginShellVariables(names)), ...environment };
@@ -438,7 +440,7 @@ const readVariables = Effect.fn("ThreadVmSleep.readVariables")(function* () {
       idle: limitOf(LIMITS.idle),
       waiting: limitOf(LIMITS.waiting),
       silent: limitOf(LIMITS.silent),
-      autoStop: limitOf(LIMITS.autoStop),
+      autoStop: autoStopSeconds === undefined ? limitOf(LIMITS.autoStop) : autoStopSeconds * 1000,
     },
   };
 });
@@ -471,7 +473,9 @@ export const layer = Layer.effectDiscard(
           Effect.logWarning("Could not write Boat's pre-stop file", { cause }),
         ),
       );
-      const { sandboxId, limits } = yield* readVariables().pipe(Effect.retry(VARIABLES_RETRY));
+      const { sandboxId, limits } = yield* readVariables(request.autoStopSeconds).pipe(
+        Effect.retry(VARIABLES_RETRY),
+      );
       return yield* sleepWhenDone({
         boat: yield* BoatApi.BoatApi,
         sandboxId,

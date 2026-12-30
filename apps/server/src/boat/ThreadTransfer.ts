@@ -47,7 +47,7 @@ if test -f "$GIT_DIR/refs/t3b/report"; then
   git rev-parse --verify "refs/t3b/start^{commit}" 2>/dev/null || echo missing
   git rev-parse --verify "refs/t3b/head^{commit}" 2>/dev/null || echo missing
   git rev-parse --verify "refs/t3b/head^" 2>/dev/null || echo none
-  { git cat-file blob refs/t3b/report | head -c 8192; printf '\\n'; } | sed -n '$d; /^start=/p; /^head=/p; /^commits=/p; /^changes=/p; ${NAMED}'
+  { git cat-file blob refs/t3b/report | head -c 8192; printf '\\n'; } | sed -n '$d; /^start=/p; /^head=/p; /^commits=/p; /^changes=/p; /^files=/p; /^fileBytes=/p; ${NAMED}'
   git cat-file blob refs/t3b/answer | head -c 1024 | sed -n '/^done$/p'
   exit
 fi
@@ -94,7 +94,10 @@ export function parse(stdout: string) {
   const lfsPaths = paths(/^lfs=/);
   const submodulePaths = paths(/^nested=/);
   const listed = ignoredPaths.length + lfsPaths.length + submodulePaths.length;
+  const files = number("files");
+  const bytes = number("fileBytes");
   const work: BoatLocalWork = {
+    ...(files !== undefined && bytes !== undefined && { folder: { files, bytes } }),
     commits: number("commits") ?? 0,
     changedFiles: number("changes") ?? 0,
     checkout: null,
