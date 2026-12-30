@@ -18,7 +18,7 @@ import * as ServerConfig from "../config.ts";
 const MAX_KEY_LENGTH = 512;
 const MAX_VALUE_BYTES = 1024 * 1024;
 
-class PluginStoragePersistenceError extends Schema.TaggedError<PluginStoragePersistenceError>()(
+export class PluginStoragePersistenceError extends Schema.TaggedError<PluginStoragePersistenceError>()(
   "PluginStoragePersistenceError",
   {
     pluginId: PluginId,
