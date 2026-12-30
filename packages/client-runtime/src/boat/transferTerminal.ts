@@ -65,7 +65,10 @@ export const runTransferTerminal = Effect.fn("Boat.runTransferTerminal")(
     const close = Effect.suspend(() => terminal.close({ ...session, deleteHistory: true })).pipe(
       Effect.ignore,
     );
+    const isResult = input.action.mode === "branch" || input.action.mode === "folder";
     const events = Stream.suspend(() => terminal.attach(session));
+    // A send can be picked up again after a disconnect. A result is for this try only.
+    if (isResult && input.follow) yield* Effect.addFinalizer(() => close);
     if (!input.follow) {
       const { action, cwd, os } = input;
       const windows = os === "windows";
@@ -78,6 +81,7 @@ export const runTransferTerminal = Effect.fn("Boat.runTransferTerminal")(
 
       const env = transferEnvironment(action, windows);
       if (!env) return { status: "unavailable" } as const;
+      if (isResult) yield* Effect.addFinalizer(() => close);
       const opened = yield* terminal.open({ ...session, cwd, cols: 200, rows: 50, env });
       // macOS drops input sent before the shell's first output.
       const ready =
@@ -95,18 +99,18 @@ export const runTransferTerminal = Effect.fn("Boat.runTransferTerminal")(
           ),
         );
       if (!ready) {
-        yield* close;
+        if (!isResult) yield* close;
         return { status: "unavailable" } as const;
       }
       if (!terminalText(opened.history).includes("T3B:started!"))
         yield* terminal
           .write({ ...session, data: "git --version\rgit t3b\rexit\r" })
-          .pipe(Effect.onError(() => close));
+          .pipe(Effect.onError(() => (isResult ? Effect.void : close)));
     }
     let history = "";
     let started = false;
     let timedOut = false;
-    yield* events.pipe(
+    yield* (isResult ? events.pipe(Stream.timeout("15 minutes")) : events).pipe(
       Stream.interruptWhen(
         Effect.gen(function* () {
           yield* Effect.sleep("60 seconds");
@@ -131,9 +135,10 @@ export const runTransferTerminal = Effect.fn("Boat.runTransferTerminal")(
         }),
       ),
     );
-    yield* close;
+    if (!isResult) yield* close;
     if (timedOut) return { status: "unavailable" } as const;
     return terminalResult(terminalText(history), input.action.mode);
   },
+  Effect.scoped,
   Effect.orElseSucceed(() => ({ status: "unavailable" }) as const),
 );
