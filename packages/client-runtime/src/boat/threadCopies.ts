@@ -66,13 +66,15 @@ export function createThreadCopyAtoms<E>(input: {
     const previous = Option.getOrNull(get.self<CloudThreadCopies>()) ?? NO_COPIES;
     const newest = new Map<
       EnvironmentId,
-      { readonly copy: BoatThreadCopy; readonly hostIds: Array<EnvironmentId> }
+      { copy: BoatThreadCopy; readonly hostIds: Array<EnvironmentId> }
     >();
     for (const { hostId, copies } of get(keepersAtom)) {
       for (const copy of copies) {
         const best = newest.get(copy.environmentId);
-        if (best?.copy.copyId === copy.copyId) best.hostIds.push(hostId);
-        else if (!best || Date.parse(copy.savedAt) > Date.parse(best.copy.savedAt)) {
+        if (best?.copy.copyId === copy.copyId) {
+          best.hostIds.push(hostId);
+          if (Date.parse(copy.savedAt) > Date.parse(best.copy.savedAt)) best.copy = copy;
+        } else if (!best || Date.parse(copy.savedAt) > Date.parse(best.copy.savedAt)) {
           newest.set(copy.environmentId, { copy, hostIds: [hostId] });
         }
       }

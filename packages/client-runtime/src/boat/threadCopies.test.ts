@@ -75,6 +75,10 @@ it("reads a copy from one machine while that is connected, and believes the one 
   registry.set(kept(desktop), keptAt("2026-01-01T02:03:00.000Z", { freshness: "older" }));
   expect(entry()).toMatchObject({ hostId: laptop, copy: { freshness: "older" } });
 
+  const savedAt = "2026-01-01T01:30:00.000Z";
+  registry.set(kept(laptop), keptAt("2026-01-01T02:00:00.000Z", { savedAt }));
+  expect(entry()?.copy.savedAt).toBe(savedAt);
+
   registry.set(connection(laptop), AsyncResult.success(AVAILABLE_CONNECTION_STATE));
   expect(entry()?.hostId).toBe(desktop);
 });

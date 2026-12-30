@@ -137,7 +137,12 @@ export function shownWorkCopy(input: {
   const { copy, isConnected, isOutdated, kept } = input;
   if (copy === null || isConnected || (isOutdated && copy.disk === "kept")) return null;
   const holder = kept.find(
-    (entry) => entry.copy.copyId === copy.copyId && threadWorkAction(entry.copy) === "branch",
+    (entry) =>
+      entry.copy.copyId === copy.copyId &&
+      entry.copy.savedAt === copy.savedAt &&
+      entry.copy.work.fingerprint === copy.work.fingerprint &&
+      entry.copy.work.state === "saved" &&
+      entry.copy.work.savedAt !== null,
   );
   const shown = holder?.copy ?? copy;
   return threadWorkAction(shown) === null ? null : shown;
@@ -172,42 +177,17 @@ export const ThreadBranch = Schema.Struct({
   threadId: ThreadId,
   /** The project and the machine that have it. */
   place: Schema.String,
-  /** The work that it has, as `workKey` names it. */
-  workKey: Schema.optionalKey(Schema.String),
   ...BoatCreateThreadBranchResult.fields,
 });
 export type ThreadBranch = typeof ThreadBranch.Type;
 
-/** Tells work apart whose time says nothing, because a VM saves the same work at each stop. */
-export const workKey = (endedAt: string | null, work: BoatThreadWork) =>
-  JSON.stringify([
-    endedAt,
-    work.commits,
-    work.uncommittedFiles,
-    work.changedFiles,
-    work.additions,
-    work.deletions,
-  ]);
-
-/** Whether the branch has all the work that a copy tells of. */
-export function hasAllWork(
-  branch: ThreadBranch,
-  { disk, endedAt, savedAt, work }: ShownThreadWork,
-  /** Whether the VM can hand over what a stop leaves behind. */
-  canFetch = false,
-): boolean {
-  if (work === null) return false;
-  if (canFetch && disk === "kept" && hasLargeWork(work)) {
-    // A stop only counts the large files, so nothing more can be compared.
-    const start = JSON.stringify([endedAt, work.commits]).slice(0, -1);
-    return endedAt !== null && branch.workKey?.startsWith(`${start},`) === true;
-  }
-  const isSaved = work.state === "saved";
-  // Otherwise `work.savedAt` is the time of an earlier version.
-  const workFrom = (isSaved ? work.savedAt : null) ?? savedAt;
+/** Counts and turn times cannot distinguish edits made in a terminal. */
+export function hasAllWork(branch: ThreadBranch, { work }: ShownThreadWork): boolean {
   return (
-    (workFrom !== null && Date.parse(branch.savedAt) >= Date.parse(workFrom)) ||
-    (isSaved && endedAt !== null && branch.workKey === workKey(endedAt, work))
+    work?.state === "saved" &&
+    !hasLargeWork(work) &&
+    !!work.fingerprint &&
+    branch.fingerprint === work.fingerprint
   );
 }
 
@@ -227,6 +207,7 @@ export function olderWorkText(
   const isTooLarge = work.state === "too-large";
   // Boat answers nothing about a VM that is gone, which says nothing about its work.
   const mayBeOlder =
+    work.state === "coming" ||
     work.state === "unreadable" ||
     freshness === "older" ||
     (freshness === "unknown" && unknownBecause !== "not-found");
@@ -252,13 +233,18 @@ export function threadWorkTargets(
   kept: ReadonlyArray<CloudThreadCopy>,
   projects: ReadonlyArray<EnvironmentProject>,
   shown: BoatThreadCopy,
-): ReadonlyArray<ThreadWorkTarget> {
+) {
   const rank = ({ copy, project }: { readonly copy: BoatThreadCopy } & ThreadWorkTarget) =>
     (project.id === copy.projectId ? 0 : 2) + (copy.copyId === shown.copyId ? 0 : 1);
   const newest = ({ copy }: { readonly copy: BoatThreadCopy }) =>
     shown.disk === "kept" ? 0 : Date.parse(copy.work.savedAt ?? copy.savedAt);
   return kept
-    .filter(({ copy }) => copy.threadId === shown.threadId && threadWorkAction(copy) === "branch")
+    .filter(
+      ({ copy }) =>
+        copy.threadId === shown.threadId &&
+        copy.work.savedAt !== null &&
+        threadWorkAction(copy) === "branch",
+    )
     .flatMap(({ copy, hostId }) =>
       projects
         .filter(
@@ -269,8 +255,7 @@ export function threadWorkTargets(
         )
         .map((project) => ({ copy, hostId, project })),
     )
-    .sort((a, b) => newest(b) - newest(a) || rank(a) - rank(b))
-    .map(({ hostId, project }) => ({ hostId, project }));
+    .sort((a, b) => newest(b) - newest(a) || rank(a) - rank(b));
 }
 
 /** Every connected checkout of the repository, first the project that the thread was sent from. */

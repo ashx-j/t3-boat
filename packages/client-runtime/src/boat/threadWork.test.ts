@@ -14,7 +14,6 @@ import {
   resultTargets,
   threadWorkAction,
   threadWorkTargets,
-  workKey,
 } from "./threadWork.ts";
 
 const laptop = EnvironmentId.make("laptop");
@@ -22,6 +21,7 @@ const server = EnvironmentId.make("server");
 
 const work: BoatThreadWork = {
   state: "saved",
+  fingerprint: "a".repeat(64),
   savedAt: "2026-01-01T02:10:00.000Z",
   branch: "main",
   commits: 3,
@@ -132,7 +132,13 @@ describe("the work of a cloud thread that GitHub lacks", () => {
     { given: "the same work", change: {}, has: true },
     {
       given: "newer work",
-      change: { commits: 4, savedAt: "2026-01-01T03:00:00.000Z" },
+      change: { fingerprint: "b".repeat(64), savedAt: "2026-01-01T03:00:00.000Z" },
+      has: false,
+    },
+    { given: "the same counts after an edit", change: { fingerprint: "c".repeat(64) }, has: false },
+    {
+      given: "a large file added without a turn",
+      change: { leftOut: [{ reason: "too-large", count: 1, paths: ["video"] }] },
       has: false,
     },
     { given: "newer work on its way", change: { state: "coming" }, has: false },
@@ -143,11 +149,11 @@ describe("the work of a cloud thread that GitHub lacks", () => {
       has: true,
     },
   ] as const)("is all in the user's branch with $given: $has", ({ change, has }) => {
-    const { endedAt, savedAt, threadId } = copy;
+    const { savedAt, threadId } = copy;
     const branch = {
       threadId,
       place: "App",
-      workKey: workKey(endedAt, work),
+      fingerprint: "a".repeat(64),
       branch: "t3code/cloud/fix",
       created: true,
       savedAt,
@@ -177,9 +183,11 @@ describe("the work of a cloud thread that GitHub lacks", () => {
       created: true,
       savedAt: copy.savedAt,
     };
-    const has = (key: string) => live && hasAllWork({ ...branch, workKey: key }, live);
-    expect(has(workKey(copy.endedAt, work))).toBe(true);
-    expect(has(workKey(copy.endedAt, { ...work, commits: 2 }))).toBe(false);
+    expect(live && hasAllWork(branch, live)).toBe(false);
+    const saved = { ...branch, fingerprint: "a".repeat(64) };
+    expect(live && hasAllWork(saved, live)).toBe(true);
+    const { fingerprint: _fingerprint, ...unknown } = work;
+    expect(hasAllWork(saved, { ...copy, work: unknown })).toBe(false);
 
     const asleep = { ...running, isConnected: false, isAsleep: true, answer: null };
     expect(liveThreadWork(asleep)).toBeNull();
@@ -274,9 +282,12 @@ describe("the work of a cloud thread that GitHub lacks", () => {
     };
     const { copyId: _copyId, ...live } = input.shown;
     const running = { ...input, shown: { ...live, disk: "kept", source: "github" } as const };
-    const failedWith = (reason: "network" | "unreadable" | "route-missing" | "no-space") => ({
+    const failedWith = (
+      reason: "network" | "unreadable" | "route-missing" | "no-space" | "not-accepted",
+    ) => ({
       state: "failed" as const,
       shown: running.shown,
+      fromCopy: false,
       error: new BoatThreadBranchError({ failure: { reason } }),
     });
 
@@ -295,7 +306,7 @@ describe("the work of a cloud thread that GitHub lacks", () => {
 
     it("uses a copy that has everything, and not one that lacks large files", () => {
       const asleep = { ...input, shown: copy, picked: `${server}:there` };
-      expect(branchPlan(asleep).target).toMatchObject({ hostId: server, usesCopy: true });
+      expect(branchPlan(asleep).target).toMatchObject({ hostId: server, copy });
       const large = { reason: "too-large", count: 1, paths: [] } as const;
       const partial = { ...copy, work: { ...work, leftOut: [large] } };
       const plan = branchPlan({
@@ -303,7 +314,42 @@ describe("the work of a cloud thread that GitHub lacks", () => {
         shown: partial,
         kept: [{ hostId: server, copy: partial }],
       });
-      expect(plan).toMatchObject({ fetches: true, target: { hostId: server, usesCopy: false } });
+      expect(plan).toMatchObject({ fetches: true, target: { hostId: server, copy: null } });
+    });
+
+    it("uses the chosen machine's work and time even when the conversation is the same", () => {
+      const earlier = "2026-01-01T01:10:00.000Z";
+      const older = {
+        ...copy,
+        savedAt: earlier,
+        work: { ...work, savedAt: earlier, fingerprint: "b".repeat(64) },
+      };
+      const kept = [...input.kept, { hostId: laptop, copy: older }];
+      const both = { ...input, shown: copy, kept };
+      expect(branchPlan(both)).toMatchObject({ fetches: true, copy: null });
+      expect(branchPlan({ ...both, picked: `${server}:there` }).copy).toBe(copy);
+      const fallback = branchPlan({ ...both, attempt: failedWith("network") });
+      expect(fallback.target?.hostId).toBe(laptop);
+      expect(fallback.copy).toBe(older);
+      expect(fallback.isFallback).toBe(true);
+    });
+
+    it("fetches while the bundle is coming and after a rejected import", () => {
+      const asleep = { ...input, shown: copy, picked: `${server}:there` };
+      for (const savedAt of [null, "2026-01-01T01:10:00.000Z"]) {
+        const coming = { ...copy, work: { ...work, state: "coming" as const, savedAt } };
+        const waiting = { ...asleep, shown: coming, kept: [{ hostId: server, copy: coming }] };
+        expect(branchPlan(waiting)).toMatchObject({ fetches: true, copy: null });
+        const fallback = branchPlan({ ...waiting, attempt: failedWith("network") });
+        expect(fallback.isFallback).toBe(savedAt !== null);
+        expect(fallback.copy).toBe(savedAt ? coming : null);
+      }
+      const attempt = { ...failedWith("not-accepted"), fromCopy: true };
+      expect(branchPlan({ ...asleep, attempt })).toMatchObject({
+        fetches: true,
+        isFallback: false,
+        copy: null,
+      });
     });
 
     it("tells checkouts of one name apart, and says when the original is gone", () => {

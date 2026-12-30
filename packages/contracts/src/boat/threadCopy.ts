@@ -18,6 +18,8 @@ import { readUnknownAs } from "./unknown.ts";
  * and new files. Without what the user sent along with the thread. Ignored files only show in `leftOut`.
  */
 export const BoatThreadWork = Schema.Struct({
+  /** Identifies the commits and file tree in the summary, excluding what stayed on the VM. */
+  fingerprint: Schema.optionalKey(Schema.String),
   state: readUnknownAs(
     Schema.Literals([
       /** GitHub has all of the checkout's branch. `leftOut` can still have entries. */
