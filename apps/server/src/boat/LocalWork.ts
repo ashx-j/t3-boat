@@ -6,6 +6,7 @@ import type { BoatConversation } from "@t3tools/contracts/boat/threadMove";
 import { BoatThreadSendError } from "@t3tools/contracts/boat/threadSend";
 import { PROVIDER_SEND_TURN_MAX_FILE_BYTES } from "@t3tools/contracts/chatAttachment";
 import type { RepositoryIdentity } from "@t3tools/contracts/environment";
+import { terminalResult, transferEnvironment } from "@t3tools/shared/boat/transfer";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -16,11 +17,14 @@ import type * as Scope from "effect/Scope";
 import * as ServerConfig from "../config.ts";
 import { ServerEnvironment } from "../environment/ServerEnvironment.ts";
 import { ThreadManagementService } from "../orchestration-v2/ThreadManagementService.ts";
+import * as ProcessRunner from "../processRunner.ts";
+import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
 import * as ProjectEnrichmentService from "../project/ProjectEnrichmentService.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import { gitHubRepository, quote } from "./BoatThreadVms.ts";
 import * as CheckoutWork from "./CheckoutWork.ts";
 import { SENDS_FOLDER, UNFINISHED_PREFIX } from "./ThreadSendRecord.ts";
+import * as ThreadTransfer from "./ThreadTransfer.ts";
 import { TRANSFERS_FOLDER } from "./transfer.ts";
 import { BUNDLE_REF, startRef, uncommittedRef, type LocalWorkStart } from "./ThreadVmLocalWork.ts";
 
@@ -52,6 +56,7 @@ export class LocalWork extends Context.Service<
     readonly pack: (
       input: BoatReadLocalWorkInput & {
         readonly includeUncommitted: boolean;
+        readonly plain?: boolean;
         readonly original?: BoatConversation["source"];
       },
     ) => Effect.Effect<PackedLocalWork, BoatThreadSendError, Scope.Scope>;
@@ -111,6 +116,7 @@ export function takeLocalWork(input: {
   readonly bundleFile: string | null;
   /** Branches that an earlier message of the thread brought. They go back to GitHub's state. */
   readonly formerBranches: ReadonlyArray<string>;
+  readonly plain?: boolean;
   /** What the thread starts from. T3 Code would take the default branch if it is gone. */
   readonly base: string;
 }): string {
@@ -130,7 +136,7 @@ export function takeLocalWork(input: {
     ...[...new Set(formerBranches)]
       .filter((former) => start === null || former !== branch)
       .map((former) => `drop ${quote(former)}`),
-    ...(start?.hasUncommitted ? [] : [`again git update-ref -d ${ref}`]),
+    ...(input.plain || start?.hasUncommitted ? [] : [`again git update-ref -d ${ref}`]),
     ...(start === null ? [`again git update-ref -d ${startRef(threadId)}`] : []),
   ];
   if (start === null) {
@@ -176,6 +182,9 @@ if test "$needed" -gt "$room"; then
   exit ${TRANSFER_TOO_LARGE}
 fi
 T3_CHECK_SPACE`,
+    );
+    if (input.plain) return lines.join("\n");
+    lines.push(
       `git fetch --quiet --no-tags "$repository" ${head}`,
       ...(start.hasUncommitted ? [`again git update-ref ${ref} ${head}`] : []),
     );
@@ -206,6 +215,8 @@ export const cloneRemotes = ({ locator, origin }: RepositoryIdentity) => [
 const make = Effect.gen(function* () {
   const { execute, find, makeStore, read, ...work } = yield* CheckoutWork.make;
   const projects = yield* ProjectService.ProjectService;
+  const runner = yield* ProcessRunner.ProcessRunner;
+  const folders = yield* ManagedProjectFolders.ManagedProjectFolders;
   const threads = yield* ThreadManagementService;
   const environment = yield* ServerEnvironment;
   const enrichment = yield* ProjectEnrichmentService.ProjectEnrichmentService;
@@ -286,6 +297,66 @@ const make = Effect.gen(function* () {
       failed("githubBranch" in failure ? { ...failure, githubBranch } : failure),
     );
 
+  const originalFolder = Effect.fn("BoatLocalWork.originalFolder")(function* (
+    projectId: ProjectId,
+    threadId: ThreadId,
+  ) {
+    const thread = yield* threads
+      .getThreadShell(threadId)
+      .pipe(Effect.mapError(() => failed({ reason: "invalid-workspace" })));
+    if (!thread || thread.projectId !== projectId || thread.deletedAt !== null) {
+      return yield* failed({ reason: "invalid-workspace" });
+    }
+    return thread.worktreePath;
+  });
+
+  const plainFolder = Effect.fn("BoatLocalWork.plainFolder")(function* (
+    projectId: ProjectId,
+    threadId: ThreadId,
+    mode: "count" | "pack",
+  ) {
+    if (!(yield* folders.isScratchProject(projectId)))
+      return yield* failed({ reason: "invalid-workspace" });
+    const folder = yield* originalFolder(projectId, threadId);
+    const root = yield* folders.scratchRoot.pipe(
+      Effect.flatMap(Effect.fromOption),
+      Effect.mapError(() => failed({ reason: "invalid-workspace" })),
+    );
+    if (folder !== null && path.dirname(folder) !== root)
+      return yield* failed({ reason: "invalid-workspace" });
+    const cwd = yield* makeFolder;
+    const env = transferEnvironment({ mode: "count", folder }, false);
+    if (!env) return yield* failed({ reason: "invalid-workspace" });
+    const { stdout, code } = yield* runner
+      .run({
+        command: "git",
+        args: ["t3b"],
+        cwd,
+        env: { ...env, T3B_TMP: cwd, T3B_MODE: mode },
+        timeout: mode === "count" ? "10 seconds" : "60 minutes",
+      })
+      .pipe(Effect.mapError(() => unreadable("Git could not read the thread folder.")));
+    if (code !== 0) return yield* unreadable("Git could not read the thread folder.");
+    const { work, head, needed } = ThreadTransfer.parse(stdout);
+    const bundlePath = path.join(cwd, "bundle");
+    if (mode === "count") {
+      const result = terminalResult(stdout, "count");
+      if (result.status !== "count") return yield* unreadable("Could not count the files.");
+      const { files, bytes } = result;
+      return { sent: { ...work, folder: { files, bytes } }, branch: null, start: null, bundlePath };
+    }
+    if (!head || !/^[a-f0-9]{40}$/.test(head) || needed === undefined) {
+      return yield* unreadable("Could not pack the thread folder.");
+    }
+    return {
+      sent: work,
+      branch: null,
+      bundlePath,
+      start: { commit: head, parents: [], hasBundle: false, hasUncommitted: false },
+      push: { repository: path.join(cwd, "snapshot.git"), head, bytes: needed },
+    };
+  });
+
   const inspect = Effect.fn("BoatLocalWork.inspect")(function* ({
     projectId,
     baseRef,
@@ -297,13 +368,7 @@ const make = Effect.gen(function* () {
       if (original.environmentId !== (yield* environment.getEnvironmentId)) {
         return yield* failed({ reason: "invalid-workspace" });
       }
-      const thread = yield* threads
-        .getThreadShell(original.threadId)
-        .pipe(Effect.mapError(() => failed({ reason: "invalid-workspace" })));
-      if (!thread || thread.projectId !== projectId || thread.deletedAt !== null) {
-        return yield* failed({ reason: "invalid-workspace" });
-      }
-      cwd = thread.worktreePath ?? root;
+      cwd = (yield* originalFolder(projectId, original.threadId)) ?? root;
       baseRef = null;
     }
     const folder = yield* makeFolder;
@@ -516,6 +581,11 @@ const make = Effect.gen(function* () {
   });
 
   const pack: LocalWork["Service"]["pack"] = Effect.fn("BoatLocalWork.pack")(function* (input) {
+    if (input.plain) {
+      if (!input.original || input.original.environmentId !== (yield* environment.getEnvironmentId))
+        return yield* failed({ reason: "invalid-workspace" });
+      return yield* plainFolder(input.projectId, input.original.threadId, "pack");
+    }
     const found = yield* inspect(input).pipe(asSendError);
     return yield* packFound(found, input.includeUncommitted, !!input.original).pipe(
       asSendError,
@@ -525,14 +595,19 @@ const make = Effect.gen(function* () {
 
   return LocalWork.of({
     read: Effect.fn("BoatLocalWork.read")((input: BoatReadLocalWorkInput) =>
-      inspect(input).pipe(
-        Effect.map((found) => describe(found)),
-        asSendError,
-        Effect.scoped,
-      ),
+      input.threadId
+        ? plainFolder(input.projectId, input.threadId, "count").pipe(
+            Effect.map(({ sent }) => sent),
+            Effect.scoped,
+          )
+        : inspect(input).pipe(
+            Effect.map((found) => describe(found)),
+            asSendError,
+            Effect.scoped,
+          ),
     ),
     pack,
   });
 });
 
-export const layer = Layer.effect(LocalWork, make);
+export const layer = Layer.effect(LocalWork, make).pipe(Layer.provide(ProcessRunner.layer));

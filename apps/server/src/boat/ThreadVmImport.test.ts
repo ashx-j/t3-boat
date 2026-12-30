@@ -4,6 +4,7 @@ import {
   CommandId,
   EnvironmentId,
   EventId,
+  ProjectId,
   ThreadId,
 } from "@t3tools/contracts/baseSchemas";
 import { threadMoveMessageId } from "@t3tools/contracts/orchestratorMcp";
@@ -33,6 +34,7 @@ import {
   layerThreadWorktreeRestore,
   ThreadWorktreeRestore,
 } from "../workspace/restoreMissingWorktree.ts";
+import { ManagedProjectFolders } from "../project/ManagedProjectFolders.ts";
 import * as ProcessRunner from "../processRunner.ts";
 import { makeCheckouts, PROJECT } from "./checkouts.testkit.ts";
 import * as ThreadVm from "./ThreadVm.ts";
@@ -285,4 +287,56 @@ it.effect("preserves an unmarked checkout and a shared one after the moved threa
     yield* Effect.flip(move);
     assert.equal(yield* fs.readFileString(`${shared}/note`), "other thread");
   }).pipe(Effect.provide(forProject(null))),
+);
+
+it.effect("retries a folder move after the thread write without replacing the agent's files", () =>
+  Effect.gen(function* () {
+    const { mine, git } = yield* makeCheckouts;
+    const fs = yield* FileSystem.FileSystem;
+    const { stateDir, baseDir } = yield* ServerConfig.ServerConfig;
+    const { projectId } = yield* (yield* ManagedProjectFolders).ensureScratchProject;
+    const moves = yield* ThreadVmImport.ThreadVmImport;
+    const threads = yield* ThreadManagement.ThreadManagementService;
+    const id = yield* ThreadImportService.importedThreadId(
+      yield* Digest.Digest,
+      request.conversation.source,
+    );
+    yield* fs.writeFileString(stateDir + "/boat-move-session", session);
+    const repository = stateDir + "/boat-transfers/move.git";
+    yield* git(mine, "clone", "--bare", "-q", mine, repository);
+    const folder = { tryId: "move", head: yield* git(mine, "rev-parse", "HEAD") };
+    const move = moves.importThread({ ...request, branch: null, projectId, folder }, session);
+    const attempt = yield* move.pipe(Effect.forkChild);
+    assert.isTrue(Exit.hasInterrupts(yield* Fiber.await(attempt)));
+    const before = yield* threads.getThreadRecords(id, ["messages"]);
+    const cwd = before.thread.worktreePath!;
+    assert.equal(yield* fs.readFileString(cwd + "/in/a"), "1\n");
+    assert.isFalse(yield* fs.exists(cwd + "/.git"));
+    yield* fs.writeFileString(cwd + "/in/a", "continued");
+    yield* fs.remove(repository, { recursive: true });
+    assert.equal(yield* move, threadMoveMessageId(id));
+    assert.equal(yield* move, threadMoveMessageId(id));
+    const after = yield* threads.getThreadRecords(id, ["messages"]);
+    assert.equal(after.thread.worktreePath, cwd);
+    assert.equal(after.messages.length, 2);
+    assert.equal(yield* fs.readFileString(cwd + "/in/a"), "continued");
+    assert.lengthOf(yield* fs.readDirectory(baseDir + "/scratch"), 1);
+  }).pipe(
+    Effect.provide(
+      layer.pipe(
+        Layer.provideMerge(
+          Layer.succeed(ThreadVm.ThreadVm, {
+            version: 1,
+            environmentId: EnvironmentId.make("cloud"),
+            project: {
+              id: ProjectId.make("scratch"),
+              source: "empty",
+              title: "No project",
+              scripts: [],
+            },
+          }),
+        ),
+      ),
+    ),
+  ),
 );

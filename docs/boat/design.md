@@ -367,7 +367,8 @@ Proposed:
 - The send returns the VM's address as soon as Boat answers the fork. The thread starts only once the
   project is ready, because it would otherwise work on the wrong files.
 - When the code comes as files, the VM accepts the transfer before the starter waits for the project.
-  The VM needs the commit that arrives to make the project, even for a plain folder.
+  A project made from files needs the commit that arrives. For "No project", the VM prepares the
+  project independently and checks out the files in the thread's own folder during import.
 - A cloud thread with a project uses T3's normal worktree. That names the branch, runs the project's setup
   script and feeds the pull request flow without new code. The setup therefore starts with the send.
   Measure that delay before running setup earlier.
@@ -456,10 +457,12 @@ Proposed:
   their committed versions travel. Submodule pointers also stay at the base commit's version.
 - The checkout of the chosen branch supplies its index and working files. A branch without a checkout
   sends only its commits. A repository with no commits can send files only with uncommitted work enabled.
-- A plain folder also leaves out `node_modules`, `.ssh`, `.aws`, `.gnupg`, `.kube`, `.docker/config.json`,
+- A plain folder leaves out all names starting with `.env`, along with `node_modules`, `.ssh`, `.aws`, `.gnupg`, `.kube`, `.docker/config.json`,
   `.npmrc`, `.netrc`, `_netrc`, `.git-credentials`, and files ending in `.pem`, `.key`, `.p12` or `.pfx`.
   Names starting with `id_rsa`, `id_dsa`, `id_ecdsa`, `id_ed25519`, `id_ed448` or `id_xmss` stay too.
   These rules apply at any depth and ignore case. A fixed list cannot know every secret.
+- The starter and the official server run the same Git script for a plain folder. The starter saves
+  the temporary repository with the send. The official server pushes it directly to the VM.
 - Before the send the composer says what stays, and for a plain folder also what goes, with the number of
   files and their size. An official server has no call that lists ignored files, so for those the composer
   has only a general sentence. Afterwards the thread names what stayed.
@@ -476,7 +479,7 @@ Proposed:
   Git must be at least 2.31 to take the alias and the authorization header from the environment.
 - Transfers use SHA-1 repositories. A partial clone needs Git 2.45 or newer to disable automatic
   downloads. The send stops if the clone lacks objects needed to push the selected history.
-- A disk root and the home folder itself cannot be sent. On Windows the project path may have at most
+- A disk root, the home folder and any folder containing it cannot be sent. On Windows the project path may have at most
   240 characters. At 259, opening the terminal stopped the official server in tests.
 - A file name that Git must quote even with `core.quotePath=false`, such as one with a newline, stops the
   snapshot. The script reads one name per line and must be able to check every one.
@@ -905,12 +908,17 @@ Decided:
 - The app keeps the newest 2,000 messages within 4 MiB, cutting each at 200,000 characters. The
   starter checks these limits. A notice in the cloud thread says that attachments, tool outputs and
   subagent reports stayed behind. The continuation tells the agent that it is now on a cloud VM.
-- The dialog that moves a thread to another machine offers Cloud for every thread of a GitHub project,
+- The dialog that moves a thread to another machine offers Cloud for "No project" and GitHub projects,
   also with no linked machine and without permission to use them. A missing key, template or agent is
   set up before the move. After provider setup the reminder opens the same thread with Cloud selected.
   Ignored files and uncommitted changes to .env files stay behind. An unpushed commit travels
   with every file in it. The dialog names unpushed commits without a count on an official server.
   A move uses the same project setup script as a new cloud thread.
+- A "No project" move requires `boatFolderMoves` on both the starter and the VM. The source stays
+  `empty` so the thread keeps its own folder and the delete question names its files. The app always
+  asks for the files. A missing or empty thread folder sends an empty tree, never the shared parent.
+  An older window cannot claim that transfer. The VM uses the transfer's index to restore the files
+  and a marker to resume an interrupted checkout. Once the thread exists, a retry leaves its files alone.
 - Before settling, the app asks the starter to confirm delivery and check with Boat that the VM
   still has its disk. A cached link cannot confirm either. The app then checks the original's last position
   and when it was last reopened, also after a reload. A manual settlement finishes the move even
@@ -937,6 +945,11 @@ Decided:
 
 Proposed:
 
+- Even if someone ran `git init` in a "No project" thread, the move takes the current files as a plain
+  folder. This keeps credential files out of the transfer even when committed. Git history, the index
+  and ignored files stay behind. The dialog says what stays. A starter with the folder counts files
+  and bytes from metadata. On an official server the dialog gives the general rule, because starting a
+  terminal just to count files would run a command before the user chose to move.
 - The original is the way back when the VM is gone, so the question before a delete names it.
 - An agent asks for a move with `t3_thread_handoff`. The user can pick Cloud on the card also on an
   official server. The app waits for the agent's turn to end and takes its text for the remaining work along.

@@ -768,6 +768,13 @@ export function threadSendFailureText(
       switch (failure.transferProblem) {
         case undefined:
           return failure.message;
+        case "update-vm":
+          return resolve(msg("Update the cloud template to move this thread with its files."));
+        case "home":
+        case "root":
+          return resolve(
+            msg("You can’t send a disk root, your home folder or a folder that contains it."),
+          );
         case "snapshot-lost":
           return resolve(msg("The files for this move did not reach Cloud."));
         case "disconnected":

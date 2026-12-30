@@ -333,12 +333,17 @@ export const deliver = Effect.fn("ThreadDelivery.deliver")(
       : Effect.void;
     const existing = yield* clientHasThread(client, launch.threadId);
     const { conversation } = input;
+    const plain = launch.workspaceStrategy.type === "root" && !!localWork.start;
+    const folder = plain ? localWork.start?.transfer : undefined;
+    if (plain && (!conversation || !folder)) return yield* ThreadTransfer.failure("snapshot-lost");
+    if (plain && !(yield* readVmConfig(client)).environment.capabilities.boatFolderMoves)
+      return yield* ThreadTransfer.failure("update-vm");
     if (existing) {
       if (!conversation) return yield* link;
       return yield* importOnVm(
         client,
         session,
-        { projectId, conversation, baseRef: null, branch: null },
+        { projectId, conversation, baseRef: null, branch: null, ...(folder && { folder }) },
         launch.threadId,
       );
     }
@@ -387,6 +392,7 @@ export const deliver = Effect.fn("ThreadDelivery.deliver")(
       const bundle = localWork.bundle && (yield* send(localWork.bundle));
       yield* takeOnVm(session, {
         ...localWork,
+        plain,
         ...(conversation && { branch: null }),
         formerBranches: localWork.formerBranches ?? [],
         threadId: launch.threadId,
@@ -402,6 +408,7 @@ export const deliver = Effect.fn("ThreadDelivery.deliver")(
         {
           projectId,
           conversation: resolved,
+          ...(folder && { folder }),
           baseRef: localWork.start ? null : baseRef,
           branch: localWork.start
             ? localWork.branch

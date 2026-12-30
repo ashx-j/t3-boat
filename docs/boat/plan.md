@@ -393,7 +393,7 @@ a started thread" and "Results". It comes in 3 parts, and each one is useful wit
   - [x] Start a turn or queue a user message on another device after the last look. Settlement fails
         without interrupting the turn or cancelling that message. A new message reopens a settled original.
 
-- [ ] **6.14 Moving a "No project" thread.** Its folder is a plain folder with files in it. The VM accepts
+- [x] **6.14 Moving a "No project" thread.** Its folder is a plain folder with files in it. The VM accepts
       the files before the project is ready and imports into the prepared folder. The packing of a plain
       folder, the list of credential files and the refusal of the home folder come with this step.
 

@@ -249,7 +249,11 @@ export function remindWhenReady(
   stopWaiting?.();
   const { environmentId, projectId } = thread;
   stopWaiting = appAtomRegistry.subscribe(cloudHostsAtom, (hostsFor) => {
-    const { step } = selectMoveHost(hostsFor({ environmentId, projectId }), environmentId);
+    const { step } = selectMoveHost(
+      hostsFor({ environmentId, projectId }),
+      environmentId,
+      readProject({ environmentId, projectId })?.isScratch,
+    );
     if (step !== "ready") return;
     stopWaiting?.();
     stopWaiting = null;

@@ -22,7 +22,7 @@ import { AuthFilesystemReadScope } from "@t3tools/contracts/auth";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import { useNavigate } from "@tanstack/react-router";
-import { msg, useGT, useMessages } from "gt-react";
+import { msg, part, plural, useGT, useMessages } from "gt-react";
 import { ArrowUpRightIcon, CloudIcon } from "lucide-react";
 import { useState } from "react";
 
@@ -35,8 +35,9 @@ import { Button } from "../components/ui/button";
 import { Spinner } from "../components/ui/spinner";
 import { Switch } from "../components/ui/switch";
 import { stackedThreadToast, toastManager } from "../components/ui/toast";
+import { formatBytes } from "../lib/formatBytes";
 import { deriveProviderInstanceEntries } from "../providerInstances";
-import { boatEnvironment, servesBoat } from "../state/boat";
+import { boatEnvironment } from "../state/boat";
 import { useProject, useThreadShell } from "../state/entities";
 import { useEnvironmentConnectedWithConfig } from "../state/environments";
 import { environmentPresentations } from "../state/presentation";
@@ -70,8 +71,12 @@ function useThreadWork(thread: EnvironmentThreadShell | null, project: Environme
   const environmentId = thread?.environmentId ?? null;
   const isConnected = useEnvironmentConnectedWithConfig(environmentId);
   const isDenied = useEnvironmentScopeDenied(environmentId, AuthFilesystemReadScope);
-  const canCount = useAtomValue(serverEnvironment.configValueAtom(environmentId), servesBoat);
-  const cwd = thread?.worktreePath ?? project?.workspaceRoot;
+  const capabilities = useAtomValue(
+    serverEnvironment.configValueAtom(environmentId),
+    (config) => config?.environment.capabilities,
+  );
+  const scratch = project?.isScratch === true;
+  const cwd = scratch ? undefined : (thread?.worktreePath ?? project?.workspaceRoot);
   const folder =
     environmentId !== null && cwd !== undefined && isConnected && !isDenied
       ? { environmentId, cwd }
@@ -87,12 +92,17 @@ function useThreadWork(thread: EnvironmentThreadShell | null, project: Environme
       : null,
   );
   const counted = useEnvironmentQuery(
-    folder && branch && project && canCount
+    scratch && thread && isConnected && !isDenied && capabilities?.boatFolderMoves
       ? boatEnvironment.localWork({
-          environmentId: folder.environmentId,
-          input: { projectId: project.id, baseRef: branch },
+          environmentId: thread.environmentId,
+          input: { projectId: thread.projectId, threadId: thread.id, baseRef: null },
         })
-      : null,
+      : folder && branch && project && capabilities?.boat
+        ? boatEnvironment.localWork({
+            environmentId: folder.environmentId,
+            input: { projectId: project.id, baseRef: branch },
+          })
+        : null,
   );
   const remote = githubRemote(project?.repositoryIdentity);
   const listed = projectLocalWork(status.data, null, cwd ?? "", refs.data, remote);
@@ -112,7 +122,7 @@ export function useCloudMove(threadRef: ScopedThreadRef, close: () => void) {
   const { environmentId } = threadRef;
   const project = useProject(thread && { environmentId, projectId: thread.projectId });
   const { host, step } = useAtomValue(cloudHostsAtom, (hostsFor) =>
-    selectMoveHost(thread ? hostsFor(thread) : [], environmentId),
+    selectMoveHost(thread ? hostsFor(thread) : [], environmentId, project?.isScratch),
   );
   const navigate = useNavigate();
   const remind = () => {
@@ -139,7 +149,10 @@ export function useCloudMove(threadRef: ScopedThreadRef, close: () => void) {
   const hasOtherMove = useAtomValue(threadMoves.uncertainAtom(scopedThreadKey(threadRef)));
   if (thread === null || project === null || !offersCloud(thread)) return null;
 
-  const isOnGitHub = describeCloudProject(project).source === "github";
+  const { source } = describeCloudProject(project);
+  const scratch = source === "empty";
+  const count = work?.folder?.files;
+  const supported = source !== "files";
   const isIdle = threadCanMoveNow(thread);
   const own = host && cloudMoveModel(host.agents, thread.modelSelection, agent?.driver ?? null);
   const { model } = thread.modelSelection;
@@ -167,7 +180,7 @@ export function useCloudMove(threadRef: ScopedThreadRef, close: () => void) {
     );
   };
 
-  const panel = !isOnGitHub ? (
+  const panel = !supported ? (
     <p className="text-muted-foreground text-sm">
       {gt`Sending this project’s files to Cloud needs a later version.`}
     </p>
@@ -204,12 +217,19 @@ export function useCloudMove(threadRef: ScopedThreadRef, close: () => void) {
       ) : null}
       <Section title={gt`Goes to Cloud`}>
         <p>{gt`The conversation`}</p>
-        {commits === null || work === null ? (
+        {scratch ? (
+          <p>
+            {gt`Files in this thread’s folder`}
+            {count !== undefined && work?.folder
+              ? ` · ${m(msg`${plural({ count }, { one: part`${{ count }} file`, other: part`${{ count }} files` })}`)} · ${formatBytes(work.folder.bytes)}`
+              : null}
+          </p>
+        ) : commits === null || work === null ? (
           <p>{gt`Unpushed commits`}</p>
         ) : commits > 0 ? (
           <CommitsTitle work={work} />
         ) : null}
-        {work === null || uncommittedFiles(work) > 0 ? (
+        {!scratch && (work === null || uncommittedFiles(work) > 0) ? (
           <div className="flex flex-col gap-1">
             <label className="flex items-center justify-between gap-3">
               {work === null ? gt`Uncommitted changes` : <ChangesTitle work={work} />}
@@ -232,7 +252,11 @@ export function useCloudMove(threadRef: ScopedThreadRef, close: () => void) {
       </Section>
       <LeftBehind work={work} title={gt`Stays on your machine`}>
         <p>{gt`Attachments, tool outputs and subagent reports`}</p>
-        <p>{gt`Ignored files and uncommitted changes to .env files`}</p>
+        <p>
+          {scratch
+            ? gt`Ignored files, node_modules, Git history, known credential files and .env files`
+            : gt`Ignored files and uncommitted changes to .env files`}
+        </p>
       </LeftBehind>
     </div>
   );
@@ -242,7 +266,7 @@ export function useCloudMove(threadRef: ScopedThreadRef, close: () => void) {
     moveLabel: gt`Move to Cloud`,
     panel,
     /** Null while something is missing. */
-    move: isOnGitHub && setup === null && isIdle && selection !== null ? move : null,
+    move: supported && setup === null && isIdle && selection !== null ? move : null,
     onClose: () => {
       if (step === "building") remind();
     },

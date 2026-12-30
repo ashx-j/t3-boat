@@ -68,7 +68,7 @@ echo "limit=$limit"`
 }`;
 }
 
-function parse(stdout: string) {
+export function parse(stdout: string) {
   const lines = stdout.trim().split("\n");
   const field = (name: string) =>
     lines.find((line) => line.startsWith(name + "="))?.slice(name.length + 1);
@@ -130,6 +130,8 @@ function parse(stdout: string) {
     lines.includes("done") &&
     validBranch;
   return {
+    work,
+    head: field("head"),
     bytes: number("bytesReceived") ?? 0,
     limit: number("limit"),
     closed: lines.includes("closed"),

@@ -1,6 +1,6 @@
 import * as Schema from "effect/Schema";
 
-import { EnvironmentId, GitRefName, NonNegativeInt, ProjectId } from "../baseSchemas.ts";
+import { EnvironmentId, GitRefName, NonNegativeInt, ProjectId, ThreadId } from "../baseSchemas.ts";
 
 /** How many paths each list of `BoatLocalWork` names. The likely secrets, such as `.env`, come first. */
 export const BOAT_LOCAL_WORK_MAX_PATHS = 20;
@@ -11,6 +11,7 @@ export const isLikelySecret = (path: string) => LIKELY_SECRET.test(path);
 
 export const BoatReadLocalWorkInput = Schema.Struct({
   projectId: ProjectId,
+  threadId: Schema.optionalKey(ThreadId),
   /** The draft's base branch, or null for what the project's folder has checked out. */
   baseRef: Schema.NullOr(GitRefName),
 });
@@ -21,6 +22,7 @@ export type BoatReadLocalWorkInput = typeof BoatReadLocalWorkInput.Type;
  * Nothing for a base that is not a local branch, such as `origin/main`.
  */
 export const BoatLocalWork = Schema.Struct({
+  folder: Schema.optionalKey(Schema.Struct({ files: NonNegativeInt, bytes: NonNegativeInt })),
   commits: NonNegativeInt,
   /**
    * The folder that has the base checked out, whose files the rest is about. Null when none has, and

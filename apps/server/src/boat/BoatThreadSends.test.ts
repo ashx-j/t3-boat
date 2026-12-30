@@ -1241,45 +1241,48 @@ it.effect.each([
   }).pipe(Effect.provide(layerServerDisk)),
 );
 
-it.effect("issues the first ticket on retry when a move failed before reaching the VM", () =>
-  Effect.gen(function* () {
-    const { server } = yield* fakeVms;
-    let first = true;
-    const vm = server(Effect.never, {
-      transferVm: () => {
-        if (first) {
-          first = false;
-          return templateMissing;
-        }
-        return Effect.succeed({
-          address: "https://vm.example",
-          ready: Effect.void,
-          run: () => Effect.succeed(reply("limit=500")),
-        });
-      },
-    });
-    yield* Effect.gen(function* () {
-      const sends = yield* BoatThreadSends.BoatThreadSends;
-      const { project, projectId, localWork } = fromAnotherMachine;
-      yield* sends.send({
-        ...move,
-        project,
-        projectId,
-        localWork,
-        baseRef: "branch-at-dialog-open",
+it.effect.each([fromAnotherMachine, move])(
+  "issues the first ticket on retry when a $project.source move failed before reaching the VM",
+  ({ project, projectId }) =>
+    Effect.gen(function* () {
+      const { server } = yield* fakeVms;
+      let first = true;
+      const vm = server(Effect.never, {
+        transferVm: () => {
+          if (first) {
+            first = false;
+            return templateMissing;
+          }
+          return Effect.succeed({
+            address: "https://vm.example",
+            ready: Effect.void,
+            run: () => Effect.succeed(reply("limit=500")),
+          });
+        },
       });
-      const send = (yield* awaitSend("failed"))!;
-      assert.isUndefined(send.transfer?.canUseGitHub);
-      const githubInsteadOf = send.transfer!.tryId;
-      assert.equal(
-        yield* reasonOf(sends.retry({ environmentId: ENVIRONMENT, githubInsteadOf })),
-        "other-send",
-      );
-      yield* sends.retry({ environmentId: ENVIRONMENT });
-      const ticket = yield* sends.readTransfer(send.threadId);
-      assert.isNotNull(ticket);
-      assert.isUndefined(ticket?.baseRef);
-      assert.notEqual(ticket?.tryId, send.transfer?.tryId);
-    }).pipe(Effect.provide(vm));
-  }).pipe(Effect.provide(layerServerDisk)),
+      yield* Effect.gen(function* () {
+        const sends = yield* BoatThreadSends.BoatThreadSends;
+        yield* sends.send({
+          ...move,
+          project,
+          projectId,
+          localWork: fromAnotherMachine.localWork,
+          baseRef: "branch-at-dialog-open",
+        });
+        const send = (yield* awaitSend("failed"))!;
+        assert.isUndefined(send.transfer?.canUseGitHub);
+        const githubInsteadOf = send.transfer!.tryId;
+        assert.equal(
+          yield* reasonOf(sends.retry({ environmentId: ENVIRONMENT, githubInsteadOf })),
+          "other-send",
+        );
+        yield* sends.retry({ environmentId: ENVIRONMENT });
+        if (project.source === "empty")
+          assert.isNull(yield* sends.readTransfer(send.threadId, { claim: true }));
+        const ticket = yield* sends.readTransfer(send.threadId, { acceptsFolder: true });
+        assert.isNotNull(ticket);
+        assert.isUndefined(ticket?.baseRef);
+        assert.notEqual(ticket?.tryId, send.transfer?.tryId);
+      }).pipe(Effect.provide(vm));
+    }).pipe(Effect.provide(layerServerDisk)),
 );

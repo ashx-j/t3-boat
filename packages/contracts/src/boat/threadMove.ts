@@ -84,6 +84,12 @@ export type BoatDiscardMoveResult = typeof BoatDiscardMoveResult.Type;
 export const BoatImportThreadInput = Schema.Struct({
   projectId: ProjectId,
   conversation: BoatConversation,
+  folder: Schema.optionalKey(
+    Schema.Struct({
+      tryId: Schema.String.check(Schema.isPattern(/^[A-Za-z0-9-]{1,64}$/)),
+      head: Schema.String.check(Schema.isPattern(/^[a-f0-9]{40}$/)),
+    }),
+  ),
   branch: Schema.NullOr(GitRefName),
   /** A ref from GitHub, or null when the files supplied the starting commit. */
   baseRef: Schema.NullOr(GitRefName),

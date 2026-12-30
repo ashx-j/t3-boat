@@ -42,7 +42,7 @@ export const runMachineTransfer = (
 type ProjectMachine = Pick<
   Extract<MachineTransfer, { cwd: string }>,
   "cwd" | "os" | "serverVersion"
-> & { readonly remoteName: string };
+> & { readonly remoteName: string; readonly folder?: string | null };
 
 export function projectMachine(
   project:
@@ -54,6 +54,7 @@ export function projectMachine(
     | undefined,
   config: ExecutionEnvironmentDescriptor | undefined,
   session: AuthSessionState | null,
+  folder?: string | null,
 ): ProjectMachine | "permission" | "disconnected" {
   if (!project || !config || !session) return "disconnected";
   if (
@@ -63,6 +64,7 @@ export function projectMachine(
     return "permission";
   return {
     cwd: project.workspaceRoot,
+    ...(folder !== undefined && { folder }),
     os: config.platform.os,
     serverVersion: config.serverVersion,
     remoteName: githubRemote(project.repositoryIdentity),
@@ -143,6 +145,7 @@ export const sendProjectFiles = Effect.fn("Boat.sendProjectFiles")(function* (in
   const ticket = yield* runEnvironmentRpcCommand(starter, BOAT_WS_METHODS.readTransfer, {
     threadId,
     claim: true,
+    acceptsFolder: typeof machine === "string" || machine.folder !== undefined,
     ...(input.recoverTryId && { recoverTryId: input.recoverTryId }),
   });
   if (!ticket) return;
@@ -166,6 +169,7 @@ export const sendProjectFiles = Effect.fn("Boat.sendProjectFiles")(function* (in
       tryId,
       action: {
         mode: "send",
+        ...(machine.folder !== undefined && { folder: machine.folder }),
         url,
         token,
         base: baseRef ?? null,
