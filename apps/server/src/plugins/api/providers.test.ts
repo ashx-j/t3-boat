@@ -6,12 +6,13 @@ import * as AdapterHarness from "@t3tools/provider-testing/adapterHarness";
 import * as SecretResolver from "@t3tools/secret-provider-core/server/SecretResolver";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as PubSub from "effect/PubSub";
 import * as TestClock from "effect/testing/TestClock";
 
 import { makeProviderInstanceRegistry } from "../../provider/ProviderInstanceRegistry.ts";
-import type { AcpAgentDriverEnv } from "../acpAgentDriver.ts";
+import { type AcpAgentDriverEnv, makeAcpAgentDriver } from "../acpAgentDriver.ts";
 import { makePluginActivation, type PluginPublication } from "../PluginApi.ts";
 import { makeFacadeContext } from "./facade.ts";
 import { makeProvidersApi } from "./providers.ts";
@@ -106,6 +107,60 @@ it.layer(layer)("plugin providers", (it) => {
         }
         yield* Deferred.await(released);
       }),
+  );
+
+  it.effect("bounds each snapshot read and retries the plugin on the next read", () =>
+    Effect.gen(function* () {
+      const { api, registry, activation } = yield* setup;
+      const driver = makeAcpAgentDriver({ kind, label: "Example", command: "example-acp" });
+      const instanceId = ProviderInstanceId.make(kind);
+      const base = yield* driver.create({
+        instanceId,
+        displayName: "Local example",
+        environment: [],
+        enabled: true,
+        config: driver.defaultConfig(),
+      });
+      const client = { iconUrl, settingsSchema: { type: "object" } };
+      let reads = 0;
+      let refreshes = 0;
+      yield* Effect.promise(() =>
+        api.registerDriver({
+          ...driver,
+          client,
+          create: () =>
+            Effect.succeed({
+              ...base,
+              snapshot: {
+                ...base.snapshot,
+                get getSnapshot() {
+                  return ++reads === 1 ? Effect.never : base.snapshot.getSnapshot;
+                },
+                get refresh() {
+                  return ++refreshes === 1 ? Effect.never : base.snapshot.refresh;
+                },
+              },
+            }),
+        }),
+      );
+      const instance = yield* registry.getInstance(instanceId);
+      assert.isDefined(instance);
+      assert.strictEqual(reads + refreshes, 0);
+      for (const read of [instance.snapshot.getSnapshot, instance.snapshot.refresh]) {
+        const pending = yield* read.pipe(Effect.forkChild({ startImmediately: true }));
+        yield* TestClock.adjust("20 seconds");
+        expect(yield* Fiber.join(pending)).toMatchObject({
+          ...client,
+          instanceId,
+          driver: kind,
+          displayName: "Local example",
+          availability: "unavailable",
+          unavailableReason: expect.stringContaining("within 20 seconds"),
+        });
+        expect(yield* read).toMatchObject({ ...client, status: "ready" });
+      }
+      activation.controller.abort();
+    }),
   );
 
   it.effect("registers an ACP agent with its form only for this activation", () =>

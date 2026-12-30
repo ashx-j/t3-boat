@@ -6,6 +6,7 @@ import {
   defaultProviderContinuationIdentity,
   type ProviderDriver,
   type ProviderDriverMetadata,
+  type ProviderInstance,
 } from "@t3tools/provider-core/server/driver";
 import { ProviderDriverError } from "@t3tools/provider-core/server/errors";
 import { withInstanceIdentity } from "@t3tools/provider-core/server/instanceIdentity";
@@ -36,6 +37,7 @@ import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 
 import type * as ProviderDriverRegistration from "../../provider/ProviderDriverRegistration.ts";
+import { buildUnavailableProviderSnapshot } from "../../provider/unavailableProviderSnapshot.ts";
 import { type AcpAgentDriverEnv, makeAcpAgentDriver } from "../acpAgentDriver.ts";
 import { errorText, type FacadeContext, refused } from "./facade.ts";
 
@@ -73,6 +75,39 @@ const PROVIDER_RUNTIME: PluginProviderRuntime = {
 
 // The registry holds its lock while creating each instance.
 const CREATE_DEADLINE = Duration.seconds(20);
+const SNAPSHOT_DEADLINE = Duration.seconds(20);
+
+const withSnapshotDeadline = (instance: ProviderInstance): ProviderInstance => {
+  const { snapshot, driverKind, instanceId, displayName, accentColor } = instance;
+  const read = (method: "getSnapshot" | "refresh") =>
+    Effect.suspend(() => snapshot[method]).pipe(
+      Effect.timeoutOrElse({
+        duration: SNAPSHOT_DEADLINE,
+        orElse: () =>
+          buildUnavailableProviderSnapshot({
+            driverKind,
+            instanceId,
+            displayName,
+            accentColor,
+            reason: `The plugin's provider did not report its status within ${Duration.toSeconds(SNAPSHOT_DEADLINE)} seconds.`,
+          }),
+      }),
+    );
+  // Spreading the plugin's snapshot here would invoke its getters during registration.
+  const { isAwaitingFirstCheck, refreshUsage } = snapshot;
+  return {
+    ...instance,
+    snapshot: {
+      getSnapshot: read("getSnapshot"),
+      refresh: read("refresh"),
+      streamChanges: Stream.suspend(() => snapshot.streamChanges),
+      resolveMaintenance: (options) => snapshot.resolveMaintenance(options),
+      applyUsageLimits: (update) => snapshot.applyUsageLimits(update),
+      ...(isAwaitingFirstCheck && { isAwaitingFirstCheck }),
+      ...(refreshUsage && { refreshUsage: refreshUsage.bind(snapshot) }),
+    },
+  };
+};
 
 const guardedDriver = <Config>(
   driver: ProviderDriver<Config, AcpAgentDriverEnv>,
@@ -97,6 +132,7 @@ const guardedDriver = <Config>(
               }),
             );
       }).pipe(
+        Effect.map(withSnapshotDeadline),
         Effect.catchDefect((cause) =>
           Effect.fail(
             new ProviderDriverError({
