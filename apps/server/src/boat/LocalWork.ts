@@ -299,12 +299,20 @@ const make = Effect.gen(function* () {
     ),
   );
 
-  const readProject = Effect.fn("BoatLocalWork.readProject")(function* (projectId: ProjectId) {
+  const readProject = Effect.fn("BoatLocalWork.readProject")(function* (
+    projectId: ProjectId,
+    isFresh = false,
+  ) {
     const project = yield* projects.getById(projectId).pipe(
       Effect.flatMap(Effect.fromOption),
       Effect.mapError(() => failed({ reason: "project-not-found" })),
     );
     const { workspaceRoot } = project;
+    if (isFresh) {
+      // A refresh alone keeps the last identity when the folder no longer has a remote.
+      yield* enrichment.refreshRepositoryIdentity(workspaceRoot);
+      yield* enrichment.invalidate([workspaceRoot]);
+    }
     const identity = yield* enrichment.readRepositoryIdentity(workspaceRoot);
     const repository = gitHubRepository(identity);
     const remotes = identity && repository ? cloneRemotes(identity) : [];
@@ -460,7 +468,11 @@ const make = Effect.gen(function* () {
     readonly original?: BoatConversation["source"];
     readonly files?: boolean;
   }) {
-    const { cwd: root, remotes: github, repository } = yield* readProject(projectId);
+    const {
+      cwd: root,
+      remotes: github,
+      repository,
+    } = yield* readProject(projectId, repositoryUrl !== undefined);
     if (
       repositoryUrl &&
       (!repository ||
