@@ -305,7 +305,7 @@ type SlashCommandEntry = {
   readonly run: SlashCommandHandler;
 };
 
-const inPluginOrder = <E extends { readonly pluginId: PluginId }>(
+export const inPluginOrder = <E extends { readonly pluginId: PluginId }>(
   all: ReadonlyArray<E>,
   entry: E,
 ): ReadonlyArray<E> => {

@@ -1,0 +1,312 @@
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import { assert, it } from "@effect/vitest";
+import {
+  EventId,
+  NodeId,
+  ProviderSessionId,
+  RuntimeRequestId,
+  ThreadId,
+  TurnItemId,
+} from "@t3tools/contracts/baseSchemas";
+import type {
+  OrchestrationV2DomainEvent,
+  OrchestrationV2RuntimeRequest,
+  OrchestrationV2ServerCommand,
+} from "@t3tools/contracts/orchestrationV2";
+import { PluginId } from "@t3tools/contracts/plugins";
+import type { PluginRuntimeRequest, PluginRuntimeRequestAnswer } from "@t3tools/plugin-sdk/server";
+import * as SecureRandom from "effect/crypto/SecureRandom";
+import * as DateTime from "effect/DateTime";
+import * as Effect from "effect/Effect";
+import * as Queue from "effect/Queue";
+import * as Stream from "effect/Stream";
+import * as TestClock from "effect/testing/TestClock";
+
+import {
+  makeThread,
+  makeTurnItem,
+  turnItemUpdatedEvent,
+} from "../../../testkit/PersistenceFixtures.ts";
+import * as Orchestrator from "../../orchestration-v2/Orchestrator.ts";
+import { applyToProjection, emptyProjection } from "../../orchestration-v2/ProjectionStore.ts";
+import { makeRuntimeRequestHooks } from "./runtimeRequests.ts";
+
+const now = DateTime.makeUnsafe(0);
+const threadId = ThreadId.make("thread:runtime-requests");
+const thread = makeThread(threadId, now);
+const requestId = RuntimeRequestId.make("request:deploy");
+const request = {
+  id: requestId,
+  nodeId: NodeId.make("node:deploy"),
+  providerTurnId: null,
+  nativeRequestRef: null,
+  kind: "command",
+  status: "pending",
+  responseCapability: {
+    type: "live",
+    providerSessionId: ProviderSessionId.make("session:deploy"),
+    supportsFeedback: true,
+  },
+  createdAt: now,
+  resolvedAt: null,
+} satisfies OrchestrationV2RuntimeRequest;
+const item = makeTurnItem(threadId, TurnItemId.make("item:deploy"), now, {
+  type: "approval_request",
+  requestId,
+  requestKind: "command",
+  prompt: "./deploy.sh",
+  status: "waiting",
+  options: [
+    { decision: "accept", label: "Approve" },
+    { decision: "decline", label: "Decline" },
+  ],
+});
+const pending = {
+  id: EventId.make("event:pending"),
+  occurredAt: now,
+  type: "runtime-request.updated",
+  threadId,
+  payload: request,
+} satisfies OrchestrationV2DomainEvent;
+const response = { type: "runtime-request.respond", threadId, requestId } as const;
+
+const harness = Effect.fn(function* (
+  options: {
+    readonly subscribe?: (
+      events: Queue.Queue<OrchestrationV2DomainEvent>,
+    ) => Stream.Stream<OrchestrationV2DomainEvent, Orchestrator.OrchestratorV2Error>;
+    readonly respond?: (
+      command: OrchestrationV2ServerCommand,
+    ) => Effect.Effect<void, Orchestrator.OrchestratorV2Error>;
+    readonly initial?: ReadonlyArray<OrchestrationV2DomainEvent>;
+  } = {},
+) {
+  const events = yield* Queue.unbounded<OrchestrationV2DomainEvent>();
+  const responded = yield* Queue.unbounded<OrchestrationV2ServerCommand>();
+  const firstRead = Promise.withResolvers<void>();
+  let projection = (options.initial ?? [turnItemUpdatedEvent("event:approval", item)]).reduce(
+    applyToProjection,
+    emptyProjection({ payload: thread, occurredAt: now }),
+  );
+  const hooks = makeRuntimeRequestHooks({
+    context: yield* Effect.context<never>(),
+    crypto: yield* SecureRandom.SecureRandom,
+    orchestrator: {
+      streamDomainEvents: Stream.suspend(
+        () => options.subscribe?.(events) ?? Stream.fromQueue(events),
+      ).pipe(
+        Stream.map((event) => {
+          projection = applyToProjection(projection, event);
+          return event;
+        }),
+      ),
+      listActiveShellIndex: () =>
+        Effect.succeed([
+          { ...thread, mayBeLive: projection.runtimeRequests.length > 0, hasRemoteTasks: false },
+        ]),
+      getThreadRecords: () => {
+        firstRead.resolve();
+        return Effect.succeed(projection);
+      },
+    },
+    threads: {
+      dispatch: (command) =>
+        (options.respond?.(command) ?? Effect.void).pipe(
+          Effect.andThen(Queue.offer(responded, command)),
+          Effect.as({ sequence: 1, storedEvents: [] }),
+        ),
+    },
+  });
+  const asked: Array<string> = [];
+  const removals: Array<() => void> = [];
+  yield* Effect.addFinalizer(() => Effect.sync(() => removals.forEach((remove) => remove())));
+  const hook = (
+    name: string,
+    answer: (
+      request: PluginRuntimeRequest,
+      signal: AbortSignal,
+    ) => Promise<PluginRuntimeRequestAnswer>,
+  ) => {
+    const remove = hooks.add({
+      pluginId: PluginId.make(name),
+      answer: (input, signal) => {
+        asked.push(name);
+        return answer(input, signal);
+      },
+    });
+    removals.push(remove);
+    return remove;
+  };
+  return { events, responded, asked, hook, firstRead: Effect.promise(() => firstRead.promise) };
+});
+
+it.layer(NodeCrypto.layer)("runtime request hooks", (it) => {
+  it.effect("takes the first valid answer in plugin id order after timeout and failure", () =>
+    Effect.gen(function* () {
+      const { events, responded, asked, hook } = yield* harness();
+      hook("e-never-asked", async () => ({ decision: "decline" }));
+      hook("d-answers", async () => ({ decision: "accept", feedback: "ignored" }));
+      const hangs = Promise.withResolvers<AbortSignal>();
+      hook("a-hangs", (_, signal) => {
+        hangs.resolve(signal);
+        return new Promise(() => undefined);
+      });
+      hook("b-fails", async () => {
+        throw new Error("failed");
+      });
+      hook("c-unfit", async () => ({ decision: "acceptAlways" }));
+
+      yield* Queue.offer(events, pending);
+      const signal = yield* Effect.promise(() => hangs.promise);
+      yield* TestClock.adjust("10 seconds");
+
+      const command = yield* Queue.take(responded);
+      assert.isTrue(signal.aborted);
+      assert.deepInclude(command, { ...response, decision: "accept" });
+      assert.notProperty(command, "feedback");
+      assert.match(command.commandId, /^command:plugin:d-answers:/);
+      assert.deepStrictEqual(asked, ["a-hangs", "b-fails", "c-unfit", "d-answers"]);
+    }),
+  );
+
+  it.effect("asks the next hook when the server refuses an answer to a pending request", () =>
+    Effect.gen(function* () {
+      const { events, responded, asked, hook } = yield* harness({
+        respond: (command) =>
+          command.type === "runtime-request.respond" && command.decision === "accept"
+            ? Effect.fail(
+                new Orchestrator.OrchestratorDispatchError({
+                  commandId: command.commandId,
+                  commandType: command.type,
+                  cause: "Refused.",
+                }),
+              )
+            : Effect.void,
+      });
+      hook("a-refused", async () => ({ decision: "accept" }));
+      hook("b-declines", async () => ({ decision: "decline", feedback: "Check staging" }));
+
+      yield* Queue.offer(events, pending);
+      assert.deepInclude(yield* Queue.take(responded), {
+        ...response,
+        decision: "decline",
+        feedback: "Check staging",
+      });
+      assert.deepStrictEqual(asked, ["a-refused", "b-declines"]);
+    }),
+  );
+
+  it.effect("asks only about resumable requests already pending when the first hook arrives", () =>
+    Effect.gen(function* () {
+      const staleId = RuntimeRequestId.make("request:stale");
+      const { responded, hook, asked } = yield* harness({
+        initial: [
+          {
+            ...pending,
+            id: EventId.make("event:stale"),
+            payload: {
+              ...request,
+              id: staleId,
+              responseCapability: { type: "not_resumable", reason: "Session ended" },
+            },
+          },
+          turnItemUpdatedEvent("event:stale-item", {
+            ...item,
+            id: TurnItemId.make("item:stale"),
+            requestId: staleId,
+          }),
+          pending,
+          turnItemUpdatedEvent("event:approval", item),
+        ],
+      });
+      hook("answers", async () => ({ decision: "accept" }));
+      assert.deepInclude(yield* Queue.take(responded), { ...response, decision: "accept" });
+      assert.deepStrictEqual(asked, ["answers"]);
+    }),
+  );
+
+  it.effect("keeps answering after its event stream fails", () =>
+    Effect.gen(function* () {
+      let subscriptions = 0;
+      const { events, responded, hook } = yield* harness({
+        subscribe: (queue) => {
+          subscriptions += 1;
+          return subscriptions === 1
+            ? Stream.fail(new Orchestrator.OrchestratorDomainEventStreamError({}))
+            : Stream.fromQueue(queue);
+        },
+      });
+      hook("answers", async () => ({ decision: "accept" }));
+
+      yield* TestClock.adjust("1 second");
+      yield* Queue.offer(events, pending);
+      assert.deepInclude(yield* Queue.take(responded), { ...response, decision: "accept" });
+      assert.strictEqual(subscriptions, 2);
+    }),
+  );
+
+  it.effect("waits for the question item and dispatches answers by question id", () =>
+    Effect.gen(function* () {
+      const question = makeTurnItem(threadId, item.id, now, {
+        type: "user_input_request",
+        requestId,
+        status: "waiting",
+        questions: [
+          {
+            id: "targets",
+            header: "Targets",
+            question: "Deploy where?",
+            options: [],
+            multiSelect: true,
+          },
+        ],
+      });
+      const input = { ...request, kind: "user_input" } as const;
+      const { events, responded, hook, asked, firstRead } = yield* harness({ initial: [] });
+      const answers = { targets: ["staging", "test"] };
+      hook("a-approval", async () => ({ decision: "accept" }));
+      const questions: Array<PluginRuntimeRequest> = [];
+      hook("b-answers", async (value) => {
+        questions.push(value);
+        return { answers };
+      });
+      yield* Queue.offer(events, { ...pending, payload: input });
+      yield* firstRead;
+      assert.isEmpty(asked);
+      yield* Queue.offer(events, turnItemUpdatedEvent("event:question", question));
+      assert.deepInclude(yield* Queue.take(responded), { ...response, answers });
+      assert.deepStrictEqual(asked, ["a-approval", "b-answers"]);
+      assert.deepInclude(questions[0]?.questions[0], { id: "targets", multiSelect: true });
+    }),
+  );
+
+  it.effect.each(["user answer", "last hook removal"] as const)(
+    "aborts a pending hook on %s and ignores its late answer",
+    (reason) =>
+      Effect.gen(function* () {
+        const { events, responded, hook, asked } = yield* harness();
+        const started = Promise.withResolvers<void>();
+        const aborted = Promise.withResolvers<void>();
+        const remove = hook("waiting", async (_, signal) => {
+          signal.addEventListener("abort", () => aborted.resolve(), { once: true });
+          started.resolve();
+          await aborted.promise;
+          return { decision: "accept" };
+        });
+        yield* Queue.offer(events, pending);
+        yield* Effect.promise(() => started.promise);
+        if (reason === "user answer") {
+          yield* Queue.offer(events, turnItemUpdatedEvent("event:duplicate", item));
+          yield* Queue.offer(events, {
+            ...pending,
+            payload: { ...request, status: "resolved", decision: "decline", resolvedAt: now },
+          });
+        } else {
+          remove();
+        }
+        yield* Effect.promise(() => aborted.promise);
+        assert.deepStrictEqual(asked, ["waiting"]);
+        assert.strictEqual(yield* Queue.size(responded), 0);
+      }),
+  );
+});
