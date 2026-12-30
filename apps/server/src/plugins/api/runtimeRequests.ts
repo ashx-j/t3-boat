@@ -3,6 +3,7 @@ import type {
   OrchestrationV2DomainEvent,
   OrchestrationV2RuntimeRequest,
   OrchestrationV2TurnItem,
+  OrchestrationV2UserInputQuestion,
 } from "@t3tools/contracts/orchestrationV2";
 import type { PluginId } from "@t3tools/contracts/plugins";
 import { ProviderApprovalDecision } from "@t3tools/contracts/providerPolicy";
@@ -96,21 +97,69 @@ const toPluginRuntimeRequest = (
             description: option.description,
           })),
           multiSelect: question.multiSelect === true,
-          allowCustomAnswer: question.allowCustomAnswer === true,
+          allowCustomAnswer: question.allowCustomAnswer !== false,
         })),
       };
 
+// A live provider can close the entire form even if the answer omits a required question.
+const questionResponse = (
+  questions: ReadonlyArray<OrchestrationV2UserInputQuestion>,
+  answers: Readonly<Record<string, string | ReadonlyArray<string>>>,
+) => {
+  const pending = new Map(Object.entries(answers));
+  const entries: Array<[string, string | ReadonlyArray<string>]> = [];
+  for (const question of questions) {
+    const answer = pending.get(question.id);
+    pending.delete(question.id);
+    if (answer === undefined || answer === "") {
+      if (question.required === false) continue;
+      return undefined;
+    }
+    // The SDK accepts labels. Providers expect exact values, including whitespace.
+    const options = new Map(question.options.map(({ label, value }) => [label, value ?? label]));
+    if (typeof answer === "string" && !options.has(answer)) {
+      if (question.allowCustomAnswer === false || answer.trim().length === 0) return undefined;
+      if (question.multiSelect && question.required && question.minSelections) return undefined;
+      entries.push([question.id, answer]);
+      continue;
+    }
+    if (!question.multiSelect) {
+      if (typeof answer !== "string") return undefined;
+      entries.push([question.id, options.get(answer) ?? answer]);
+      continue;
+    }
+    const selected = new Set<string>();
+    for (const label of typeof answer === "string" ? [answer] : answer) {
+      const value = options.get(label);
+      if (
+        value === undefined &&
+        (options.size > 0 || question.allowCustomAnswer === false || !label.trim())
+      ) {
+        return undefined;
+      }
+      selected.add(value ?? label);
+    }
+    if (selected.size === 0 ? question.required : selected.size < (question.minSelections ?? 1)) {
+      return undefined;
+    }
+    entries.push([question.id, [...selected]]);
+  }
+  if (pending.size > 0 || entries.length === 0) return undefined;
+  return { answers: Object.fromEntries(entries) };
+};
+
 const responseFor = (
   request: PluginRuntimeRequest,
+  item: RequestItem,
   answer: PluginRuntimeRequestAnswer,
 ):
   | { readonly decision: PluginApprovalDecision; readonly feedback?: string }
   | { readonly answers: Readonly<Record<string, string | ReadonlyArray<string>>> }
   | undefined => {
   if (typeof answer !== "object" || answer === null) return undefined;
-  if (request.kind === "user_input") {
+  if (item.type === "user_input_request") {
     return "answers" in answer && isAnswers(answer.answers)
-      ? { answers: answer.answers }
+      ? questionResponse(item.questions, answer.answers)
       : undefined;
   }
   if (!("decision" in answer) || !isDecision(answer.decision)) return undefined;
@@ -192,8 +241,10 @@ export const makeRuntimeRequestHooks = (input: {
 
   const ask = Effect.fn("PluginRuntimeRequests.ask")(function* (
     target: RequestTarget,
-    request: PluginRuntimeRequest,
+    runtimeRequest: OrchestrationV2RuntimeRequest,
+    item: RequestItem,
   ) {
+    const request = toPluginRuntimeRequest(runtimeRequest, item);
     for (const hook of hooks) {
       if (!hooks.includes(hook)) continue;
       const answer = yield* Effect.tryPromise({
@@ -211,7 +262,7 @@ export const makeRuntimeRequestHooks = (input: {
         ),
       );
       if (answer === undefined || !hooks.includes(hook)) continue;
-      const response = responseFor(request, answer);
+      const response = responseFor(request, item, answer);
       if (response === undefined) {
         yield* Effect.logWarning("plugin answered a runtime request with an unusable answer", {
           pluginId: hook.pluginId,
@@ -279,9 +330,7 @@ export const makeRuntimeRequestHooks = (input: {
     if (tracked.size >= MAX_TRACKED_REQUESTS && oldest !== undefined) yield* forget(oldest);
     tracked.set(
       requestId,
-      yield* ask({ threadId, requestId }, toPluginRuntimeRequest(request, item)).pipe(
-        Effect.forkDetach,
-      ),
+      yield* ask({ threadId, requestId }, request, item).pipe(Effect.forkDetach),
     );
   });
 
@@ -308,12 +357,18 @@ export const makeRuntimeRequestHooks = (input: {
   const considerWaiting = Effect.gen(function* () {
     for (const shell of yield* orchestrator.listActiveShellIndex()) {
       if (!shell.mayBeLive) continue;
-      const { runtimeRequests } = yield* orchestrator.getThreadRecords(
-        shell.id,
-        ["runtimeRequests"],
-        { runtimeRequestStatuses: ["pending"] },
-      );
-      for (const request of runtimeRequests) yield* considerLogged(shell.id, request.id);
+      const records = yield* orchestrator
+        .getThreadRecords(shell.id, ["runtimeRequests"], { runtimeRequestStatuses: ["pending"] })
+        .pipe(
+          Effect.catch(() =>
+            Effect.logWarning("reading pending plugin requests for a thread failed", {
+              threadId: shell.id,
+            }).pipe(Effect.as(undefined)),
+          ),
+        );
+      for (const request of records?.runtimeRequests ?? []) {
+        yield* considerLogged(shell.id, request.id);
+      }
     }
   }).pipe(
     Effect.catchCause(() =>

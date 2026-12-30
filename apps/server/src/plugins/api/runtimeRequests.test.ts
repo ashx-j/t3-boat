@@ -78,6 +78,7 @@ const harness = Effect.fn(function* (
     readonly respond?: (
       command: OrchestrationV2ServerCommand,
     ) => Effect.Effect<void, Orchestrator.OrchestratorV2Error>;
+    readonly unreadableThread?: ThreadId;
     readonly initial?: ReadonlyArray<OrchestrationV2DomainEvent>;
   } = {},
 ) {
@@ -102,9 +103,17 @@ const harness = Effect.fn(function* (
       ),
       listActiveShellIndex: () =>
         Effect.succeed([
+          ...(options.unreadableThread === undefined
+            ? []
+            : [
+                { ...thread, id: options.unreadableThread, mayBeLive: true, hasRemoteTasks: false },
+              ]),
           { ...thread, mayBeLive: projection.runtimeRequests.length > 0, hasRemoteTasks: false },
         ]),
-      getThreadRecords: () => {
+      getThreadRecords: (id) => {
+        if (id === options.unreadableThread) {
+          return Effect.fail(new Orchestrator.OrchestratorProjectionError({ threadId: id }));
+        }
         firstRead.resolve();
         return Effect.succeed(projection);
       },
@@ -200,6 +209,7 @@ it.layer(NodeCrypto.layer)("runtime request hooks", (it) => {
     Effect.gen(function* () {
       const staleId = RuntimeRequestId.make("request:stale");
       const { responded, hook, asked } = yield* harness({
+        unreadableThread: ThreadId.make("thread:unreadable"),
         initial: [
           {
             ...pending,
@@ -256,17 +266,40 @@ it.layer(NodeCrypto.layer)("runtime request hooks", (it) => {
             id: "targets",
             header: "Targets",
             question: "Deploy where?",
-            options: [],
+            options: [
+              { label: "Staging", description: "Preview", value: " stage " },
+              { label: "Test", description: "Test cluster", value: "test" },
+            ],
             multiSelect: true,
+            minSelections: 2,
+            required: true,
+            allowCustomAnswer: false,
+          },
+          {
+            id: "region",
+            header: "Region",
+            question: "Which region?",
+            options: [{ label: "West", description: "West coast", value: "us-west" }],
+          },
+          {
+            id: "note",
+            header: "Note",
+            question: "Any notes?",
+            options: [],
+            required: false,
           },
         ],
       });
       const input = { ...request, kind: "user_input" } as const;
       const { events, responded, hook, asked, firstRead } = yield* harness({ initial: [] });
-      const answers = { targets: ["staging", "test"] };
+      const answers = { targets: ["Staging", "Test"], region: "West" };
       hook("a-approval", async () => ({ decision: "accept" }));
+      hook("b-empty", async () => ({ answers: {} }));
+      hook("c-partial", async () => ({ answers: { targets: answers.targets } }));
+      hook("d-invalid", async () => ({ answers: { ...answers, targets: ["Staging", "Other"] } }));
+      hook("e-short", async () => ({ answers: { ...answers, targets: ["Test"] } }));
       const questions: Array<PluginRuntimeRequest> = [];
-      hook("b-answers", async (value) => {
+      hook("f-answers", async (value) => {
         questions.push(value);
         return { answers };
       });
@@ -274,9 +307,20 @@ it.layer(NodeCrypto.layer)("runtime request hooks", (it) => {
       yield* firstRead;
       assert.isEmpty(asked);
       yield* Queue.offer(events, turnItemUpdatedEvent("event:question", question));
-      assert.deepInclude(yield* Queue.take(responded), { ...response, answers });
-      assert.deepStrictEqual(asked, ["a-approval", "b-answers"]);
+      assert.deepInclude(yield* Queue.take(responded), {
+        ...response,
+        answers: { targets: [" stage ", "test"], region: "us-west" },
+      });
+      assert.deepStrictEqual(asked, [
+        "a-approval",
+        "b-empty",
+        "c-partial",
+        "d-invalid",
+        "e-short",
+        "f-answers",
+      ]);
       assert.deepInclude(questions[0]?.questions[0], { id: "targets", multiSelect: true });
+      assert.isTrue(questions[0]?.questions[1]?.allowCustomAnswer);
     }),
   );
 
