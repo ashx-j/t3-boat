@@ -2,7 +2,7 @@ import { copySnapshot } from "./copySnapshot";
 import { composerRequiresModifier } from "@t3tools/client-runtime/composer-shortcut-context";
 import { voiceMessageDuration } from "@t3tools/shared/speech";
 import { recordingFile } from "../files/voiceWaveform";
-import { readVoiceRecording, saveVoiceRecording } from "../../lib/voiceRecordingStore";
+import { readDraftFile, saveVoiceRecording } from "../../lib/voiceRecordingStore";
 import { VoiceInputSetup } from "./VoiceInputSetup";
 import { useComposerTypingGuard } from "./useComposerTypingGuard";
 import { insertAttachmentReferencesForDraft } from "./composerAttachmentReferences";
@@ -1243,15 +1243,15 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
 
   // Not `canOperateThread`, which is also true for a thread whose VM cannot take a file yet.
   const canUpload = useCanOperateThreads(uploadEnvironmentId);
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- restores saved voice recordings from IndexedDB and starts or releases server attachment uploads as upload capability, limits and draft attachments change
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- restores saved files from IndexedDB and starts or releases server attachment uploads as upload capability, limits and draft attachments change
   useEffect(() => {
     let cancelled = false;
     const cancel = () => {
       cancelled = true;
     };
-    // In-app recordings keep their bytes in IndexedDB, so a reload restores them instead of asking to reattach.
+    // Recordings and files waiting for a cloud move have local bytes even without a server upload.
     for (const file of composerFiles.filter(composerFileNeedsReattach)) {
-      void readVoiceRecording(file).then((recovered) => {
+      void readDraftFile(file).then((recovered) => {
         if (!cancelled && recovered) {
           restoreComposerDraftFileBytes(attachmentDraftTarget, file.id, recovered);
         }

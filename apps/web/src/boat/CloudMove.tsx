@@ -232,7 +232,7 @@ export function useCloudMove(threadRef: ScopedThreadRef, close: () => void) {
       </Section>
       <LeftBehind work={work} title={gt`Stays on your machine`}>
         <p>{gt`Attachments, tool outputs and subagent reports`}</p>
-        <p>{gt`Ignored files and .env files`}</p>
+        <p>{gt`Ignored files and uncommitted changes to .env files`}</p>
       </LeftBehind>
     </div>
   );

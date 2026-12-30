@@ -257,7 +257,7 @@
   "11e8f92c18f13ca3": "Nicht gepushte Commits",
   "4d6851557ad60082": "Nicht committete Änderungen",
   "1ad68e0f3c56d555": "Anhänge, Tool-Ausgaben und Subagent-Berichte",
-  "f4eeadc1e764d859": "Ignorierte Dateien und .env-Dateien",
+  "109304f6022d2578": "Ignorierte Dateien und nicht committete Änderungen an .env-Dateien",
   "725b3ae717da8560": "Der Thread geht in Cloud weiter. Dieser hier wird erledigt, sobald Cloud alles hat, und eine neue Nachricht holt ihn zurück.",
   "81ab1ce018e96c08": "Zu Cloud verschieben",
   "e9a5c9f87673c76d": "Wird zu Cloud verschoben",

@@ -123,6 +123,13 @@ export function pickCloudModel(draftId: DraftId, cloud: CloudDraft) {
   return true;
 }
 
+export function cloudProjectWithSettings(project: EnvironmentProject) {
+  const settings = readEnvironment(project.environmentId)?.serverConfig?.settings;
+  return describeCloudProject(
+    settings ? { ...project, scripts: resolveProjectScripts(settings, project) } : project,
+  );
+}
+
 export function putDraftInCloud(
   draftId: DraftId,
   project: EnvironmentProject,
@@ -134,13 +141,10 @@ export function putDraftInCloud(
     return;
   const source = { environmentId: project.environmentId, projectId: project.id };
   const host = selectCloudHost(appAtomRegistry.get(cloudHostsAtom)(source), source.environmentId);
-  const settings = readEnvironment(source.environmentId)?.serverConfig?.settings;
   const cloud: CloudDraft = {
     environmentId: startableVmId(cloudDraftEnvironmentId(draft.threadId, source.projectId)),
     source,
-    project: describeCloudProject(
-      settings ? { ...project, scripts: resolveProjectScripts(settings, project) } : project,
-    ),
+    project: cloudProjectWithSettings(project),
     starterId: host?.environmentId ?? null,
     ...(cloudSetupStep(host) !== "ready" && { waitingForSetup: true }),
     ...choice,

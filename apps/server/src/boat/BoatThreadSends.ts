@@ -153,7 +153,7 @@ export class BoatThreadSends extends Context.Service<
     readonly changes: Stream.Stream<
       Pick<
         BoatCloudState,
-        "threadVms" | "sends" | "packing" | "moves" | "cancelledMoves" | "sources"
+        "threadVms" | "sends" | "packing" | "moves" | "cancelledMoves" | "keptVms" | "sources"
       >
     >;
     /**
@@ -282,6 +282,7 @@ function listed(
     version: _version,
     fingerprint: _fingerprint,
     replacedVms: _replacedVms,
+    keptVms: _keptVms,
     leftBranches: _leftBranches,
     checkout: _checkout,
     payload: _payload,
@@ -459,9 +460,13 @@ const make = Effect.gen(function* () {
     if (record?.state.phase !== "sent" && record?.state.phase !== "discarded") return;
     const { replacedVms, ...rest } = record;
     if (replacedVms === undefined) return;
+    const keptVms = [...(record.keptVms ?? [])];
     const left = yield* Effect.filter(replacedVms, (environmentId) =>
       vms.remove(environmentId).pipe(
-        Effect.as(false),
+        Effect.map(({ vm, keptBecause }) => {
+          if (vm === "kept") keptVms.push({ environmentId, keptBecause });
+          return false;
+        }),
         Effect.catch((cause) =>
           Effect.logWarning("Could not delete a VM that a new one replaced", { cause }).pipe(
             Effect.as(true),
@@ -469,7 +474,11 @@ const make = Effect.gen(function* () {
         ),
       ),
     );
-    yield* save(left.length === 0 ? rest : { ...rest, replacedVms: left });
+    yield* save({
+      ...rest,
+      ...(left.length > 0 && { replacedVms: left }),
+      ...(keptVms.length > 0 && { keptVms }),
+    });
   });
   const removeReplacedVmsLater = (threadId: ThreadId) =>
     locks
@@ -1634,6 +1643,9 @@ const make = Effect.gen(function* () {
                   ? [{ original, threadId, environmentId }]
                   : [];
               }),
+              keptVms: [...all.values()].flatMap(({ record, expired }) =>
+                expired ? [] : (record.keptVms ?? []),
+              ),
               cancelledMoves: [...all.values()].flatMap(
                 ({ record: { original, state, environmentId } }) =>
                   original &&

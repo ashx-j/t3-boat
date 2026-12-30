@@ -313,7 +313,8 @@ export function createThreadMoveAtoms(input: {
       );
       for (const target of [...delivered, ...pending]) {
         const { original, threadId } = target;
-        if (deleted.includes(threadId)) continue;
+        // An offline starter still holds the move. Keep its cancellation on the original.
+        if (target.delivered && deleted.includes(threadId)) continue;
         const move = { hostId, ...target, send: sends.get(threadId) ?? null };
         const other = moves.get(scopedThreadKey(original));
         if (!other || isNewer(move, other)) moves.set(scopedThreadKey(original), move);

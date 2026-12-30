@@ -1,4 +1,3 @@
-import { describeCloudProject } from "@t3tools/client-runtime/boat/cloud-draft";
 import {
   cloudMoveRequest,
   createThreadMoveAtoms,
@@ -38,7 +37,7 @@ import { openThreadHandoffDialog, readCanMoveThreads } from "../state/threadHand
 import { environmentThreadShells } from "../state/threads";
 import { waitForAtomValue } from "../state/waitForAtomValue";
 import { sendProjectFiles } from "./localWork";
-import { cloudHostsAtom } from "./pickCloud";
+import { cloudHostsAtom, cloudProjectWithSettings } from "./pickCloud";
 import { cloudOfHostAtom, isOnThreadVm, threadSends } from "./threadSends";
 
 const QUIET = { reportFailure: false, reportDefect: false };
@@ -68,7 +67,7 @@ export const threadMoves = createThreadMoveAtoms({
   ),
 });
 
-const readMove = (thread: ScopedThreadRef) =>
+export const readMove = (thread: ScopedThreadRef) =>
   appAtomRegistry.get(threadMoves.moveAtom(scopedThreadKey(thread)));
 
 export function offersCloud(thread: EnvironmentThreadShell) {
@@ -139,7 +138,7 @@ async function moveToCloud(input: {
     input: cloudMoveRequest({
       ...input,
       handoffId,
-      project: describeCloudProject(project),
+      project: cloudProjectWithSettings(project),
       conversation: conversation.value,
     }),
   });
@@ -216,7 +215,7 @@ export async function cancelMove({ hostId, send }: CloudThreadSend): Promise<boo
   return false;
 }
 
-/** Asks again what to take along, because the snapshot of this move is lost. */
+/** Asks again what to take along, after the snapshot or the target thread was lost. */
 export async function moveAgain(entry: CloudThreadSend) {
   const { original } = entry.send;
   if (original && (await cancelMove(entry))) openThreadHandoffDialog(original, "cloud");

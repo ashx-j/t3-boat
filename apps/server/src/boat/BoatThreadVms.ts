@@ -1340,7 +1340,8 @@ const make = Effect.gen(function* () {
     pair,
     read: list,
     exists: Effect.fn("BoatThreadVms.exists")(function* (environmentId) {
-      return (yield* find(environmentId)) !== undefined && !(yield* isForgotten(environmentId));
+      const sandbox = yield* find(environmentId);
+      return sandbox !== undefined && !isLost(sandbox) && !(yield* isForgotten(environmentId));
     }),
     onBoat: SubscriptionRef.changes(onBoat),
     wake,

@@ -28,12 +28,14 @@ import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { Link } from "@tanstack/react-router";
 import { msg, useMessages } from "gt-react";
 import { CloudAlertIcon } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 
 import type { ComposerBannerStackItem } from "../components/chat/ComposerBannerStack";
 import { Button } from "../components/ui/button";
 import { Spinner } from "../components/ui/spinner";
 import { stackedThreadToast, toastManager } from "../components/ui/toast";
+import { useComposerDraftStore } from "../composerDraftStore";
+import { saveDraftFile } from "../lib/voiceRecordingStore";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { boatEnvironment } from "../state/boat";
 import { useEnvironmentLabel } from "../state/environments";
@@ -49,6 +51,7 @@ import { isCopyOnlyAtom, threadSends } from "./threadSends";
 import { useAgentFilesNotice } from "./useAgentFilesNotice";
 
 const LIST_TIMEOUT_MS = 5_000;
+const savedFiles = new WeakMap<File, string>();
 
 const run = <W, A, E>(command: AtomCommand<W, A, E>, input: W) =>
   runAtomCommand(appAtomRegistry, command, input, { reportFailure: false, reportDefect: false });
@@ -59,6 +62,10 @@ export function useSendProgress(entry: CloudThreadSend | null) {
   const [isRetrying, setIsRetrying] = useState(false);
   const isTakingBack = useAtomValue(isTakingBackAtom(entry?.send.environmentId ?? null));
   const isCancelling = useAtomValue(isCancellingAtom(entry?.send.environmentId ?? null));
+  const wasDeleted = useAtomValue(
+    threadSends.deletedAtom,
+    (ids) => entry !== null && ids.includes(entry.send.threadId),
+  );
   const machine = useEnvironmentLabel(entry?.send.transfer?.from ?? null);
   if (entry === null) return null;
   const { send, hostId } = entry;
@@ -67,7 +74,8 @@ export function useSendProgress(entry: CloudThreadSend | null) {
   const isMove = send.original !== undefined;
   const isEnding = isTakingBack || isCancelling;
   const transferring = transfer?.from !== undefined && transfer.phase !== "arrived";
-  const canUseGitHub = canRetryFromGitHub(send);
+  const startsOver = failure && (lostSnapshot(failure) || (isMove && wasDeleted));
+  const canUseGitHub = !startsOver && canRetryFromGitHub(send);
 
   const showError = (title: string, result: AtomCommandResult<unknown, unknown>) => {
     if (result._tag === "Success" || isAtomCommandInterrupted(result)) return;
@@ -153,9 +161,9 @@ export function useSendProgress(entry: CloudThreadSend | null) {
         size="xs"
         variant="outline"
         disabled={isRetrying}
-        onClick={() => void (lostSnapshot(failure) ? moveAgain(entry) : retry())}
+        onClick={() => void (startsOver ? moveAgain(entry) : retry())}
       >
-        {lostSnapshot(failure) ? m(msg("Move again")) : m(msg("Try again"))}
+        {startsOver ? m(msg("Move again")) : m(msg("Try again"))}
       </Button>
     </>
   ) : null;
@@ -216,6 +224,17 @@ export function useCloudSend(threadRef: ScopedThreadRef) {
   const progress = useSendProgress(entry);
   const isUnsent = standsIn && entry?.send.state.phase !== "sent";
   const original = entry?.send.original;
+  const files = useComposerDraftStore((state) =>
+    isUnsent && original ? state.getComposerDraft(threadRef)?.files : undefined,
+  );
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Keep file bytes in IndexedDB while the pending VM cannot accept uploads.
+  useEffect(() => {
+    for (const { id, file } of files ?? []) {
+      if (!file || savedFiles.get(file) === id) continue;
+      savedFiles.set(file, id);
+      saveDraftFile(id, file);
+    }
+  }, [files]);
   const bannerItem =
     progress && original
       ? {

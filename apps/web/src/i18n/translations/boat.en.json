@@ -257,7 +257,7 @@
   "11e8f92c18f13ca3": "Unpushed commits",
   "4d6851557ad60082": "Uncommitted changes",
   "1ad68e0f3c56d555": "Attachments, tool outputs and subagent reports",
-  "f4eeadc1e764d859": "Ignored files and .env files",
+  "109304f6022d2578": "Ignored files and uncommitted changes to .env files",
   "725b3ae717da8560": "The thread continues in Cloud. This one settles once Cloud has everything, and a new message brings it back.",
   "81ab1ce018e96c08": "Move to Cloud",
   "e9a5c9f87673c76d": "Moving to Cloud",

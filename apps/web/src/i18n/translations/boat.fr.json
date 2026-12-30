@@ -257,7 +257,7 @@
   "11e8f92c18f13ca3": "Commits non poussés",
   "4d6851557ad60082": "Modifications non commitées",
   "1ad68e0f3c56d555": "Pièces jointes, sorties d’outils et rapports de sous-agents",
-  "f4eeadc1e764d859": "Fichiers ignorés et fichiers .env",
+  "109304f6022d2578": "Fichiers ignorés et modifications non commitées des fichiers .env",
   "725b3ae717da8560": "Le fil continue dans Cloud. Celui-ci est clos dès que Cloud a tout reçu, et un nouveau message le rouvre.",
   "81ab1ce018e96c08": "Déplacer vers Cloud",
   "e9a5c9f87673c76d": "Déplacement vers Cloud",

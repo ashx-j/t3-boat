@@ -1,4 +1,5 @@
 import { AttachmentCreateUploadUrlInput } from "@t3tools/contracts/assets";
+import { BoatKeptVm } from "@t3tools/contracts/boat/cloudState";
 import { BoatConversation } from "@t3tools/contracts/boat/threadMove";
 import { BoatLocalWorkInput } from "@t3tools/contracts/boat/localWork";
 import {
@@ -40,6 +41,7 @@ export const ThreadSendRecord = Schema.Struct({
    * them once the message is sent, taken back or deleted.
    */
   replacedVms: Schema.optionalKey(Schema.Array(EnvironmentId)),
+  keptVms: Schema.optionalKey(Schema.Array(BoatKeptVm)),
   /** Of a discarded one: the branches that its VM can have as they were on this machine. */
   leftBranches: Schema.optionalKey(Schema.Array(Schema.String)),
   state: Schema.Union([

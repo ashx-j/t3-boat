@@ -168,7 +168,7 @@ describe("moves on the starter", () => {
     ...state,
   });
 
-  function setup(first: BoatCloudState) {
+  function setup(first: BoatCloudState, deleted: ThreadId[] = []) {
     const registry = AtomRegistry.make();
     const cloudAtom = Atom.make(first).pipe(Atom.keepAlive);
     const connected = Atom.make(true).pipe(Atom.keepAlive);
@@ -190,7 +190,7 @@ describe("moves on the starter", () => {
       }),
       cloudAtom: () => cloudAtom,
       connectedAtom: () => connected,
-      deletedAtom: Atom.make([]),
+      deletedAtom: Atom.make(deleted),
       settleableAtom: () => threadAtom as never,
     });
     return { registry, cloudAtom, threadAtom, connected, moves };
@@ -223,6 +223,18 @@ describe("moves on the starter", () => {
     expect(registry.get(moves.moveAtom(originalKey))).toBeNull();
     expect(settled).toEqual([]);
     stop();
+  });
+
+  it("keeps a failed move cancellable on the original after deletion elsewhere", () => {
+    const failed = moveSend({ phase: "failed", failure: { reason: "no-answer" } });
+    const { registry, cloudAtom, moves } = setup(cloudOf({ sends: [failed] }), [failed.threadId]);
+    const current = () => registry.get(moves.moveAtom(originalKey));
+    expect(current()?.send).toEqual(failed);
+    registry.set(cloudAtom, cloudOf({ cancelledMoves: [original] }));
+    expect(current()).toBeNull();
+    expect(registry.get(moves.uncertainAtom(originalKey))).toBe(true);
+    registry.set(cloudAtom, cloudOf({ moves: [{ ...inCloud, original }] }));
+    expect(current()).toBeNull();
   });
 
   it("finishes a move that arrived while the original was settled", () => {

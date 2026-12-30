@@ -908,12 +908,13 @@ Decided:
 - The dialog that moves a thread to another machine offers Cloud for every thread of a GitHub project,
   also with no linked machine and without permission to use them. A missing key, template or agent is
   set up before the move. After provider setup the reminder opens the same thread with Cloud selected.
-  The dialog always says that ignored files and .env files stay behind. It names unpushed commits
-  without a count on an official server.
+  Ignored files and uncommitted changes to .env files stay behind. An unpushed commit travels
+  with every file in it. The dialog names unpushed commits without a count on an official server.
+  A move uses the same project setup script as a new cloud thread.
 - Before settling, the app asks the starter to confirm delivery and check with Boat that the VM
-  still exists. A cached link cannot confirm either. The app then checks the original's last position
+  still has its disk. A cached link cannot confirm either. The app then checks the original's last position
   and when it was last reopened, also after a reload. A manual settlement finishes the move even
-  if the user reopens the original. The position is the number of the newest turn that was not
+  if the user reopens the original with Undo. The position is the number of the newest turn that was not
   rewound. If the original went on since the snapshot, both threads stay open and the app says so.
 - Otherwise the app settles the original. `thread.settle` refuses to settle a thread if a turn is
   running or a message from the user is in the queue. It can cancel messages that T3 queued by itself.
@@ -923,11 +924,16 @@ Decided:
   the next one that connects does it.
 - A new message brings the original back by itself.
 - The app links the 2 threads on every device connected to the starter.
-- On cancellation the starter deletes the VM when the thread surely did not arrive, even if the
-  window closes. With `mayHaveArrived` it keeps the VM and warns every connected device before
+- If another machine deleted the failed move while the starter was offline, “Move again” on the
+  original cancels it on the starter before asking for a new snapshot.
+- On cancellation the starter asks Boat to delete the VM when the thread surely did not arrive,
+  even if the window closes. If Boat keeps it, the app says why and links to Boat.
+  With `mayHaveArrived` it keeps the VM and warns every connected device before
   another move. It lists these cancellations separately so an older app cannot treat them as deliveries.
-- Text typed in the pending cloud thread returns to the original below any text already there.
-  If that composer is occupied and the pending message has attachments, it gets a separate draft.
+- Each device remembers the original while the move is pending. Even if another device cancels
+  while this one is closed, its draft returns to the original below any text already there.
+  The browser keeps attached files in IndexedDB until it can upload them. If the original
+  composer is occupied and the pending message has attachments, it gets a separate draft.
 
 Proposed:
 

@@ -1017,6 +1017,34 @@ it.effect("admits only one move of an original across windows until it is cancel
   }).pipe(Effect.provide(layerServerDisk)),
 );
 
+it.effect("reports a machine Boat kept after cancellation even to a client that reconnects", () =>
+  Effect.gen(function* () {
+    const { server } = yield* fakeVms;
+    const kept = { environmentId: ENVIRONMENT, keptBecause: "key-not-allowed" as const };
+    const reported = BoatThreadSends.BoatThreadSends.use(({ changes }) =>
+      changes.pipe(
+        Stream.map(({ keptVms }) => keptVms),
+        Stream.filter((vms) => !!vms?.length),
+        Stream.runHead,
+        Effect.map(Option.getOrThrow),
+      ),
+    );
+    yield* Effect.gen(function* () {
+      const sends = yield* BoatThreadSends.BoatThreadSends;
+      yield* sends.send(move);
+      yield* sends.discardMove((yield* awaitSend("failed"))!);
+      assert.deepStrictEqual(yield* reported, [kept]);
+    }).pipe(
+      Effect.provide(
+        server(templateMissing, {
+          removed: Effect.succeed({ vm: "kept", keptBecause: kept.keptBecause }),
+        }),
+      ),
+    );
+    assert.deepStrictEqual(yield* reported.pipe(Effect.provide(server(Effect.never))), [kept]);
+  }).pipe(Effect.provide(layerServerDisk)),
+);
+
 it.effect("keeps a move through restart and deletes its VM on cancellation without a client", () =>
   Effect.gen(function* () {
     const { server, calls, removals } = yield* fakeVms;

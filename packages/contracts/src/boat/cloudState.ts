@@ -4,9 +4,15 @@ import { EnvironmentId } from "../baseSchemas.ts";
 import { BoatAgentFilesProblem } from "./agentFiles.ts";
 import { BoatThreadSource } from "./threadBranch.ts";
 import { BoatTemplate } from "./template.ts";
+import { BoatDeleteThreadResult } from "./threadDelete.ts";
 import { BoatMoveTarget, BoatOriginal } from "./threadMove.ts";
 import { BoatThreadSend } from "./threadSend.ts";
 import { BoatThreadVm } from "./threadVm.ts";
+
+export const BoatKeptVm = Schema.Struct({
+  environmentId: EnvironmentId,
+  keptBecause: BoatDeleteThreadResult.fields.keptBecause,
+});
 
 /** Sent whole at the start and after each change. */
 export const BoatCloudState = Schema.Struct({
@@ -19,6 +25,7 @@ export const BoatCloudState = Schema.Struct({
    */
   sends: Schema.Array(BoatThreadSend),
   sources: Schema.optionalKey(Schema.Array(BoatThreadSource)),
+  keptVms: Schema.optionalKey(Schema.Array(BoatKeptVm)),
   /** Separate so older clients never mistake a cancelled move for a delivery. */
   cancelledMoves: Schema.optionalKey(Schema.Array(BoatOriginal)),
   /** Delivered moves, including those older than the list of sends. */

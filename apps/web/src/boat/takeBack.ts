@@ -9,9 +9,11 @@ import {
   needsAgentSignIn,
   needsNewVm,
 } from "@t3tools/client-runtime/boat/thread-sends";
+import { isThreadMachine } from "@t3tools/client-runtime/boat/thread-machines";
 import { cancelledMoveDraft } from "@t3tools/client-runtime/boat/thread-move";
 import { parseScopedThreadKey, scopedProjectKey } from "@t3tools/client-runtime/environment";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
+import { enabledEnvironmentIds } from "@t3tools/client-runtime/state/connections";
 import {
   deriveLogicalProjectKeyFromSettings,
   selectProjectGroupingSettings,
@@ -22,7 +24,7 @@ import {
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
 import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
-import type { BoatDiscardSendResult } from "@t3tools/contracts/boat/threadSend";
+import { BoatThreadSend, type BoatDiscardSendResult } from "@t3tools/contracts/boat/threadSend";
 import type { ScopedProjectRef } from "@t3tools/contracts/environment";
 import * as Schema from "effect/Schema";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
@@ -48,10 +50,24 @@ import { boatEnvironment } from "../state/boat";
 import { readProject } from "../state/entities";
 import { environmentPresentations } from "../state/presentation";
 import { buildThreadRouteParams, isThreadRoutePathname } from "../threadRoutes";
+import { notifyKeptVms } from "./keptVm";
+import { cloudStateAtom } from "./cloudState";
 import { endVm, isUnlisted } from "./draftVms";
 import { isDeletedThread, leaveThread, listsSends, threadSends } from "./threadSends";
 
 const QUIET = { reportFailure: false, reportDefect: false };
+const MOVES_KEY = "t3code:cloud-pending-moves:v1";
+const PendingSend = Schema.Struct({
+  hostId: EnvironmentId,
+  send: Schema.Struct({
+    environmentId: EnvironmentId,
+    threadId: ThreadId,
+    original: BoatThreadSend.fields.original,
+    projectId: ProjectId,
+    projectEnvironmentId: Schema.optionalKey(EnvironmentId),
+  }),
+});
+const PendingMoves = Schema.Array(PendingSend);
 const SAVED_KEY = "t3code:cloud-take-backs:v1";
 /** `rewindToMessage` leaves the thread alone for a message that was taken back. */
 const NO_REWIND = {
@@ -77,15 +93,15 @@ const TakeBack = Schema.Struct({
 type TakeBack = typeof TakeBack.Type;
 const TakeBacks = Schema.Array(TakeBack);
 
-function readSaved(): ReadonlyArray<TakeBack> {
+function readSaved<A, I>(key: string, schema: Schema.Codec<ReadonlyArray<A>, I>) {
   try {
-    return getLocalStorageItem(SAVED_KEY, TakeBacks) ?? [];
+    return getLocalStorageItem(key, schema) ?? [];
   } catch {
     return [];
   }
 }
 
-const takeBacksAtom = Atom.make(readSaved()).pipe(Atom.keepAlive);
+const takeBacksAtom = Atom.make(readSaved(SAVED_KEY, TakeBacks)).pipe(Atom.keepAlive);
 
 /** Whether the message of this VM is on its way back into a draft. */
 export const isTakingBackAtom = Atom.family((environmentId: EnvironmentId | null) =>
@@ -361,7 +377,7 @@ async function leaveTakenBackThread(
   {
     hostId,
     send: { environmentId, original, projectId, projectEnvironmentId, threadId },
-  }: CloudThreadSend,
+  }: typeof PendingSend.Type,
   router: AppRouter,
 ) {
   const threadRef = { environmentId, threadId };
@@ -401,10 +417,21 @@ async function leaveTakenBackThread(
 
 /** Keeps what the user typed when a thread that still starts moves to another VM or goes away. */
 export function startFollowingSends(router: AppRouter): () => void {
-  let previous: ReadonlyMap<EnvironmentId, CloudThreadSend> = new Map();
+  const saved = readSaved(MOVES_KEY, PendingMoves);
+  const pending = new Map(saved.map((entry) => [entry.send.threadId, entry]));
+  // A starter can come online with an empty list if another device cancelled while this one was closed.
+  const following = Atom.make((get) => {
+    const catalog = get(threadSends.catalogValueAtom);
+    const hosts = new Map(
+      [...enabledEnvironmentIds(catalog)]
+        .filter((id) => !isThreadMachine(catalog.entries.get(id)))
+        .map((id) => [id, get(cloudStateAtom(id))]),
+    );
+    return { sends: get(threadSends.sendsAtom), hosts };
+  });
   return appAtomRegistry.subscribe(
-    threadSends.sendsAtom,
-    (sends) => {
+    following,
+    ({ sends, hosts }) => {
       const store = useComposerDraftStore.getState();
       const vmOf = new Map([...sends].map(([vmId, { send }]) => [send.threadId, vmId]));
       for (const key of vmOf.size === 0 ? [] : Object.keys(store.draftsByThreadKey)) {
@@ -413,14 +440,41 @@ export function startFollowingSends(router: AppRouter): () => void {
         if (!from || !vmId || vmId === from.environmentId) continue;
         store.moveComposerContent(from, { environmentId: vmId, threadId: from.threadId });
       }
-      for (const [vmId, entry] of previous) {
-        const { state, threadId } = entry.send;
-        if (sends.has(vmId) || vmOf.has(threadId) || state.phase === "sent") continue;
-        if (isDeletedThread(threadId)) continue;
-        if (appAtomRegistry.get(isTakingBackAtom(vmId)) || !listsSends(entry.hostId)) continue;
+      for (const host of hosts.values()) {
+        if (host?.keptVms?.length) notifyKeptVms(host.keptVms);
+      }
+      let changed = false;
+      for (const [threadId, entry] of pending) {
+        const { hostId, send } = entry;
+        const cloud = hosts.get(hostId);
+        if (!cloud || !listsSends(hostId)) continue;
+        // The sidebar can hide a deleted move before its starter hears of the cancellation.
+        const current = cloud.sends.find((other) => other.threadId === threadId);
+        if (current?.environmentId === send.environmentId && current.state.phase !== "sent")
+          continue;
+        pending.delete(threadId);
+        if (send.original) changed = true;
+        if (vmOf.has(threadId) || (!send.original && isDeletedThread(threadId))) continue;
+        if (appAtomRegistry.get(isTakingBackAtom(send.environmentId))) continue;
+        if (cloud.moves?.some((move) => move.threadId === threadId)) continue;
         void leaveTakenBackThread(entry, router);
       }
-      previous = sends;
+      for (const { hostId, send } of sends.values()) {
+        if (send.state.phase === "sent" || pending.has(send.threadId)) continue;
+        pending.set(send.threadId, { hostId, send });
+        if (send.original) changed = true;
+      }
+      if (changed) {
+        try {
+          setLocalStorageItem(
+            MOVES_KEY,
+            [...pending.values()].filter(({ send }) => send.original),
+            PendingMoves,
+          );
+        } catch {
+          // This window can still restore the draft until it closes.
+        }
+      }
     },
     { immediate: true },
   );
