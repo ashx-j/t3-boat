@@ -191,6 +191,7 @@ type ResolvedSecret = (reference: SecretReference) => string | undefined;
 interface CheckedSecret {
   readonly reference: SecretReference;
   readonly value: string;
+  readonly vaultRevision: number;
 }
 
 const sameReference = (a: SecretReference, b: SecretReference) =>
@@ -661,7 +662,7 @@ const makeReconcile = <R>(input: {
             keptUnavailable.set(instanceId, snapshot);
             return [];
           }
-          if (deferSecrets || parked?.pending) {
+          if (deferSecrets || parked?.pending || driverScopes.has(entry.driver)) {
             const scope = driverScopes.get(entry.driver) ?? parentScope;
             const batch = batches.get(scope) ?? [];
             batch.push(...needed);
@@ -897,6 +898,8 @@ export const makeProviderInstanceRegistry = Effect.fn(
       select: (rawInstanceId: string, entry: ProviderInstanceConfig) => boolean,
       checked?: CheckedSecret,
     ) {
+      const revision = checked?.vaultRevision ?? vaultRevision;
+      if (revision !== vaultRevision) return Effect.succeed([]);
       const { configMap } = yield* Ref.get(config);
       const targets = yield* Effect.filter(Object.entries(configMap), ([rawInstanceId, entry]) =>
         input.blockedReason?.(entry.driver) === undefined &&
@@ -915,7 +918,6 @@ export const makeProviderInstanceRegistry = Effect.fn(
       });
       if (references.length > 0 && (yield* FiberSet.size(driverReads)) > 0) return undefined;
 
-      const revision = vaultRevision;
       const previousUnavailable = yield* Ref.get(unavailable);
       const apply = Effect.fn("ProviderInstanceRegistry.applyReload")(function* (
         values: ReadonlyArray<string | undefined>,
@@ -1016,7 +1018,7 @@ export const makeProviderInstanceRegistry = Effect.fn(
           secretReferencesOf(driversById, entry).some((candidate) =>
             sameReference(candidate, reference),
           ),
-        { reference, value },
+        { reference, value, vaultRevision },
       );
 
   yield* reconcileWithR({ deferSecrets: true }).pipe(Effect.provideContext(driverContext));

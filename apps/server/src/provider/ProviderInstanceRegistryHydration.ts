@@ -66,7 +66,7 @@ export const deriveRegistryConfig = (settings: ServerSettings) => {
   for (const driver of BUILT_IN_DRIVERS) {
     if (driver.metadata.hasDefaultInstance === false) continue;
     const instanceId = defaultInstanceIdForDriver(driver.driverKind);
-    if (instanceId in merged) continue;
+    if (Object.hasOwn(merged, instanceId)) continue;
     merged[instanceId] = { driver: driver.driverKind };
   }
 
@@ -77,7 +77,7 @@ export const deriveRegistryConfig = (settings: ServerSettings) => {
     )) {
       if (projectOverride.enabled !== true) continue;
       const instanceId = rawInstanceId as ProviderInstanceId;
-      const existing = merged[instanceId];
+      const existing = Object.hasOwn(merged, instanceId) ? merged[instanceId] : undefined;
       if (existing === undefined) {
         // A driver registered later may supply this default without a saved instance.
         projectEnabledDefaults.add(instanceId);

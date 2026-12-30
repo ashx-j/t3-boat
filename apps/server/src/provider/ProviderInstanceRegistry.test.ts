@@ -1097,7 +1097,7 @@ describe("ProviderInstanceRegistry secret environment", () => {
   }
 
   it.effect("restores saved instances and owns its disabled default until removal", () => {
-    const { driver, resolver } = setup({});
+    const { driver, resolver, configMap: secretConfig, reading } = setup({});
     const builtIn = { ...driver, driverKind: ProviderDriverKind.make("builtIn") };
     const defaultId = defaultInstanceIdForDriver(driverKind);
     const configMap = { [instanceId]: { driver: driverKind } };
@@ -1136,7 +1136,19 @@ describe("ProviderInstanceRegistry secret environment", () => {
       const removeAgain = yield* addDriver(driver);
       yield* remove;
       expect(yield* registry.getInstance(instanceId)).toBeDefined();
+      const save = yield* mutator
+        .reconcile({
+          ...configMap,
+          [defaultId]: { ...secretConfig[instanceId]!, enabled: true },
+        })
+        .pipe(Effect.forkChild({ startImmediately: true }));
+      yield* Deferred.await(reading);
+      expect(save.pollUnsafe()).toEqual(Exit.void);
+      expect(yield* registry.listUnavailable).toMatchObject([
+        { instanceId: defaultId, unavailableReason: "Reading secrets…" },
+      ]);
       yield* removeAgain;
+      expect(yield* registry.listInstances).toEqual([]);
 
       const kind = ProviderDriverKind.make("constructor");
       const unload = yield* addDriver({ ...driver, driverKind: kind });
@@ -1156,10 +1168,11 @@ describe("ProviderInstanceRegistry secret environment", () => {
         enabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
       }),
     );
-    const defaultId = defaultInstanceIdForDriver(driverKind);
+    const kind = ProviderDriverKind.make("constructor");
+    const defaultId = defaultInstanceIdForDriver(kind);
     const settings = {
       ...DEFAULT_SERVER_SETTINGS,
-      providerInstances: { [instanceId]: { driver: driverKind, config: {} } },
+      providerInstances: { [instanceId]: { driver: kind, config: {} } },
       projectSettingsOverrides: {
         [ProjectId.make("project")]: {
           providerInstances: { [defaultId]: { enabled: true }, [instanceId]: { enabled: true } },
@@ -1171,14 +1184,14 @@ describe("ProviderInstanceRegistry secret environment", () => {
         drivers: [],
         ...deriveRegistryConfig(settings),
       });
-      const remove = yield* addDriver(driver);
+      const remove = yield* addDriver({ ...driver, driverKind: kind });
       expect((yield* registry.getInstance(defaultId))?.enabled).toBe(true);
       expect((yield* registry.getInstance(instanceId))?.enabled).toBe(true);
 
       const saved = ServerSettings.applyProviderInstanceMutation(settings, {
         operation: "upsert",
         instanceId: defaultId,
-        instance: { driver: driverKind, enabled: false, displayName: "Saved" },
+        instance: { driver: kind, enabled: false, displayName: "Saved" },
       });
       const reset = ServerSettings.applyProviderInstanceMutation(saved, {
         operation: "remove",
@@ -1535,8 +1548,13 @@ describe("ProviderInstanceRegistry secret environment", () => {
     });
   });
 
-  it.effect("discards a pending account's secret when the replacement vault cannot read it", () => {
-    const fixture = setup({ [secret.reference]: "previous-account" });
+  it.effect("discards pending reads and queued checks when the vault account changes", () => {
+    const companion = { ...secret, reference: "companion" };
+    const fixture = setup(
+      { [secret.reference]: "previous-account", [companion.reference]: "previous-companion" },
+      Schema.Struct({ apiKey: SettingsSecretValue }),
+      { apiKey: companion },
+    );
     return Effect.gen(function* () {
       const { registry, mutator, addDriver } = yield* makeProviderInstanceRegistry<never>({
         drivers: [],
@@ -1547,13 +1565,16 @@ describe("ProviderInstanceRegistry secret environment", () => {
         metadata: { ...fixture.driver.metadata, hasDefaultInstance: false },
       });
       yield* Deferred.await(fixture.reading);
-      fixture.vault.clear();
-      yield* mutator.reconcile(fixture.configMap, undefined, true);
-      const reload = yield* mutator
-        .reloadSecrets()
+      const check = yield* mutator
+        .applySecret(secret, "previous-checked")
         .pipe(Effect.forkChild({ startImmediately: true }));
+      expect(check.pollUnsafe()).toBeUndefined();
+      fixture.vault.delete(secret.reference);
+      fixture.vault.set(companion.reference, "new-companion");
+      yield* mutator.reconcile(fixture.configMap, undefined, true);
       yield* Deferred.succeed(fixture.gate, undefined);
-      yield* Fiber.join(reload);
+      expect(yield* Fiber.join(check)).toEqual([]);
+      yield* mutator.reloadSecrets();
 
       expect(fixture.created).toEqual([]);
       expect(yield* registry.listUnavailable).toMatchObject([
