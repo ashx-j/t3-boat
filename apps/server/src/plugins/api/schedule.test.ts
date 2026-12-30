@@ -4,6 +4,7 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as PubSub from "effect/PubSub";
 import * as TestClock from "effect/testing/TestClock";
+import { vi } from "vite-plus/test";
 
 import { makePluginActivation, type PluginPublication } from "../PluginApi.ts";
 import { makeFacadeContext } from "./facade.ts";
@@ -70,6 +71,25 @@ it.effect("uses server-local weekdays and stops timers before plugin cleanup", (
     yield* TestClock.adjust("2 minutes");
     assert.deepStrictEqual(runs, ["Wednesday"]);
     assert.throws(() => schedule.every(1000, record("late")), "ended");
+  }),
+);
+
+it.effect("moves a pending daily callback when the server changes time zones", () =>
+  Effect.gen(function* () {
+    vi.stubEnv("TZ", "Asia/Shanghai");
+    yield* Effect.addFinalizer(() => Effect.sync(() => vi.unstubAllEnvs()));
+    yield* TestClock.setTime(Date.parse("2026-07-01T01:29:00Z"));
+    const { schedule } = yield* setup;
+    let runs = 0;
+    schedule.at({ time: "09:30" }, () => {
+      runs++;
+    });
+    yield* TestClock.adjust("30 seconds");
+    vi.stubEnv("TZ", "Asia/Bangkok");
+    yield* TestClock.adjust("30 seconds");
+    assert.strictEqual(runs, 0);
+    yield* TestClock.adjust("1 hour");
+    assert.strictEqual(runs, 1);
   }),
 );
 

@@ -3,10 +3,11 @@ import type { PluginApi } from "@t3tools/plugin-sdk/server";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Equal from "effect/Equal";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
-import { nextScheduledRunAt } from "../../scheduledTasks/Schedule.ts";
+import { nextScheduledRunAt, rezonedFixedTimeSlot } from "../../scheduledTasks/Schedule.ts";
 import { type FacadeContext, pluginCodeScope } from "./facade.ts";
 
 const MIN_INTERVAL_MS = 1000;
@@ -43,13 +44,19 @@ export const makeScheduleApi = (facade: FacadeContext): PluginApi["schedule"] =>
         );
       }
       const untilNextRun = Effect.gen(function* () {
-        const next = nextScheduledRunAt(schedule.value, yield* localNow);
+        let now = yield* localNow;
+        let next = nextScheduledRunAt(schedule.value, now);
         if (next === null) return yield* Effect.never;
         // Timers can fire early or pause during system sleep, so recheck the wall clock.
         while (true) {
-          const remaining = DateTime.toEpochMillis(next) - DateTime.toEpochMillis(yield* localNow);
+          const remaining = DateTime.toEpochMillis(next) - DateTime.toEpochMillis(now);
           if (remaining <= 0) return;
           yield* Effect.sleep(Duration.millis(Math.min(remaining, WALL_CLOCK_CHECK_MS)));
+          const previousZone = now.zone;
+          now = yield* localNow;
+          if (!Equal.equals(previousZone, now.zone)) {
+            next = rezonedFixedTimeSlot(schedule.value, next, now) ?? next;
+          }
         }
       });
       return start(untilNextRun, handler);
