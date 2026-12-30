@@ -78,6 +78,13 @@ const PROVIDER_RUNTIME: PluginProviderRuntime = {
 // The registry holds its lock while creating each instance.
 const CREATE_DEADLINE = Duration.seconds(20);
 const SNAPSHOT_DEADLINE = Duration.seconds(20);
+const CLEANUP_DEADLINE = Duration.seconds(5);
+
+const observeInvalidPromise = (value: unknown) => {
+  if (!NodeUtil.types.isPromise(value)) return false;
+  value.catch(() => undefined);
+  return true;
+};
 
 const runPluginEffect = <A, E, R>(
   run: () => Effect.Effect<A, E, R> | undefined,
@@ -85,11 +92,7 @@ const runPluginEffect = <A, E, R>(
 ) =>
   Effect.suspend(() => {
     const result = run();
-    if (NodeUtil.types.isPromise(result)) {
-      result.catch(() => undefined);
-      return invalid();
-    }
-    if (!Effect.isEffect(result)) return invalid();
+    if (observeInvalidPromise(result) || !Effect.isEffect(result)) return invalid();
     // Interrupt without waiting for uninterruptible plugin work.
     return Effect.acquireUseRelease(
       Effect.forkDetach(result, { startImmediately: true }),
@@ -98,9 +101,9 @@ const runPluginEffect = <A, E, R>(
     );
   });
 
-const guardedRead = <A>(
-  read: () => Effect.Effect<A> | undefined,
-  failed: () => Effect.Effect<A>,
+const guardedRead = <A, E = never>(
+  read: () => Effect.Effect<A, E> | undefined,
+  failed: (cause?: Cause.Cause<E>) => Effect.Effect<A, E>,
   timedOut = failed,
 ) =>
   runPluginEffect(read, failed).pipe(
@@ -109,11 +112,12 @@ const guardedRead = <A>(
   );
 
 const guardedInstance = (instance: ProviderInstance): ProviderInstance => {
-  const { snapshot, driverKind, instanceId, displayName, accentColor } = instance;
+  const { snapshot, invalidateCaches, ...rest } = instance;
+  const { driverKind, instanceId, displayName, accentColor } = instance;
   // A stored Promise can reject before the first read. Leave getters for the read itself.
+  observeInvalidPromise(invalidateCaches);
   for (const field of ["getSnapshot", "refresh", "isAwaitingFirstCheck"]) {
-    const value: unknown = Object.getOwnPropertyDescriptor(snapshot, field)?.value;
-    if (NodeUtil.types.isPromise(value)) value.catch(() => undefined);
+    observeInvalidPromise(Object.getOwnPropertyDescriptor(snapshot, field)?.value);
   }
   const unavailable = (reason: string) =>
     buildUnavailableProviderSnapshot({ driverKind, instanceId, displayName, accentColor, reason });
@@ -126,14 +130,29 @@ const guardedInstance = (instance: ProviderInstance): ProviderInstance => {
           `The plugin's provider did not report its status within ${Duration.toSeconds(SNAPSHOT_DEADLINE)} seconds.`,
         ),
     );
-  const { refreshUsage } = snapshot;
   return {
-    ...instance,
+    ...rest,
+    ...(invalidateCaches && {
+      invalidateCaches: guardedRead(
+        () => invalidateCaches,
+        () => Effect.void,
+      ),
+    }),
     snapshot: {
       getSnapshot: read("getSnapshot"),
       refresh: read("refresh"),
       streamChanges: Stream.suspend(() => snapshot.streamChanges),
-      resolveMaintenance: (options) => snapshot.resolveMaintenance(options),
+      resolveMaintenance: (options) =>
+        guardedRead(
+          () => snapshot.resolveMaintenance(options),
+          () =>
+            Effect.succeed(
+              makeManualOnlyProviderMaintenanceCapabilities({
+                provider: driverKind,
+                packageName: null,
+              }),
+            ),
+        ),
       applyUsageLimits: (update) => snapshot.applyUsageLimits(update),
       ...("isAwaitingFirstCheck" in snapshot && {
         isAwaitingFirstCheck: guardedRead(
@@ -141,7 +160,13 @@ const guardedInstance = (instance: ProviderInstance): ProviderInstance => {
           () => Effect.succeed(false),
         ),
       }),
-      ...(refreshUsage && { refreshUsage: refreshUsage.bind(snapshot) }),
+      ...("refreshUsage" in snapshot && {
+        refreshUsage: (options) =>
+          guardedRead(
+            () => snapshot.refreshUsage?.(options),
+            (cause) => (cause && Cause.hasFails(cause) ? Effect.failCause(cause) : Effect.void),
+          ),
+      }),
     },
   };
 };
@@ -153,7 +178,15 @@ const withCreationScope = <A, E, R>(create: Effect.Effect<A, E, R>) =>
     (scope) => Scope.provide(create, scope),
     (scope, exit) =>
       Exit.isSuccess(exit)
-        ? Effect.addFinalizer((instanceExit) => Scope.close(scope, instanceExit))
+        ? Effect.addFinalizer((instanceExit) =>
+            // Only the wait expires. The plugin's finalizers keep running in their original order.
+            Scope.close(scope, instanceExit).pipe(
+              Effect.forkDetach({ startImmediately: true }),
+              Effect.flatMap(Fiber.join),
+              Effect.timeoutOption(CLEANUP_DEADLINE),
+              Effect.asVoid,
+            ),
+          )
         : Scope.close(scope, exit).pipe(Effect.forkDetach, Effect.asVoid),
   );
 
@@ -168,8 +201,7 @@ const guardedDriver = <Config>(
     configSchema: driver.configSchema,
     defaultConfig: () => {
       const config = driver.defaultConfig();
-      if (NodeUtil.types.isPromise(config)) {
-        config.catch(() => undefined);
+      if (observeInvalidPromise(config)) {
         throw new TypeError("The plugin's defaultConfig must be synchronous.");
       }
       return config;

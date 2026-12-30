@@ -1,6 +1,7 @@
 import { assert, expect, it } from "@effect/vitest";
 import { PluginId } from "@t3tools/contracts/plugins";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { ServerSettingsError } from "@t3tools/contracts/settings";
 import type { ProviderDriverCreateInput } from "@t3tools/plugin-sdk/server/providers";
 import * as AdapterHarness from "@t3tools/provider-testing/adapterHarness";
 import * as SecretResolver from "@t3tools/secret-provider-core/server/SecretResolver";
@@ -150,6 +151,112 @@ it.layer(layer)("plugin providers", (it) => {
       }),
   );
 
+  it.effect("stops waiting for a stuck worker on unload while its finalizers continue", () =>
+    Effect.gen(function* () {
+      const { api, registry, activation } = yield* setup;
+      const { driver, base } = yield* exampleInstance;
+      const finish = yield* Deferred.make<void>();
+      const closing = yield* Deferred.make<void>();
+      const closed = yield* Deferred.make<void>();
+      yield* Effect.addFinalizer(() => Deferred.succeed(finish, undefined));
+      yield* Effect.promise(() =>
+        api.registerDriver({
+          ...driver,
+          create: () =>
+            Effect.gen(function* () {
+              yield* Effect.addFinalizer(() => Deferred.succeed(closed, undefined));
+              yield* Deferred.await(finish).pipe(
+                Effect.uninterruptible,
+                Effect.forkScoped({ startImmediately: true }),
+              );
+              yield* Effect.addFinalizer(() => Deferred.succeed(closing, undefined));
+              return base;
+            }),
+        }),
+      );
+      const changes = yield* registry.subscribeChanges;
+      const removed = yield* PubSub.take(changes).pipe(
+        Effect.forkChild({ startImmediately: true }),
+      );
+      activation.controller.abort();
+      yield* Deferred.await(closing);
+      assert.isUndefined(removed.pollUnsafe());
+      yield* TestClock.adjust("5 seconds");
+      const result = removed.pollUnsafe();
+      assert.isFalse(yield* Deferred.isDone(closed));
+      yield* Deferred.succeed(finish, undefined);
+      yield* Deferred.await(closed);
+      assert.isDefined(result);
+      assert.isEmpty(yield* registry.listInstances);
+    }),
+  );
+
+  it.effect("bounds usage and model refresh work and keeps typed usage errors", () =>
+    Effect.gen(function* () {
+      const { api, registry, activation } = yield* setup;
+      const { driver, base, instanceId } = yield* exampleInstance;
+      const finish = yield* Deferred.make<void>();
+      yield* Effect.addFinalizer(() => Deferred.succeed(finish, undefined));
+      const stalled = Deferred.await(finish).pipe(Effect.uninterruptible);
+      const error = new ServerSettingsError({
+        operation: "read-file",
+        settingsPath: "settings.json",
+      });
+      const snapshot: typeof base.snapshot = {
+        ...base.snapshot,
+        refreshUsage(options) {
+          if (this !== snapshot) throw new Error("lost receiver");
+          return options?.fresh ? Effect.fail(error) : stalled;
+        },
+        resolveMaintenance(options) {
+          if (this !== snapshot) throw new Error("lost receiver");
+          const maintenance = Effect.succeed({
+            provider: kind,
+            packageName: "example",
+            update: null,
+          });
+          return options?.fresh ? maintenance : stalled.pipe(Effect.andThen(maintenance));
+        },
+      };
+      yield* Effect.promise(() =>
+        api.registerDriver({
+          ...driver,
+          create: () => Effect.succeed({ ...base, snapshot, invalidateCaches: stalled }),
+        }),
+      );
+      const instance = yield* registry.getInstance(instanceId);
+      assert.isDefined(instance);
+      assert.isDefined(instance.snapshot.refreshUsage);
+      assert.isDefined(instance.invalidateCaches);
+      const refresh = yield* Effect.all(
+        {
+          usage: instance.snapshot.refreshUsage(),
+          invalidate: instance.invalidateCaches,
+          maintenance: instance.snapshot.resolveMaintenance(),
+        },
+        { concurrency: "unbounded" },
+      ).pipe(Effect.forkChild({ startImmediately: true }));
+      yield* TestClock.adjust("20 seconds");
+      const completed = refresh.pollUnsafe();
+      yield* Deferred.succeed(finish, undefined);
+      assert.isDefined(completed);
+      assert.deepStrictEqual((yield* completed).maintenance, {
+        provider: kind,
+        packageName: null,
+        update: null,
+      });
+      assert.strictEqual(
+        yield* Effect.flip(instance.snapshot.refreshUsage({ fresh: true })),
+        error,
+      );
+      assert.strictEqual(
+        (yield* instance.snapshot.resolveMaintenance({ fresh: true })).packageName,
+        "example",
+      );
+      activation.controller.abort();
+    }),
+  );
+
   it.effect("bounds each snapshot read and retries the plugin on the next read", () =>
     Effect.gen(function* () {
       const { api, registry, activation } = yield* setup;
@@ -241,13 +348,14 @@ it.layer(layer)("plugin providers", (it) => {
     }),
   );
 
-  it.effect("observes eager promise rejections even if no one reads the snapshot", () =>
+  it.effect("observes eager promise rejections before any provider refresh", () =>
     Effect.gen(function* () {
       const { api, registry, activation } = yield* setup;
       const { driver, instanceId, base } = yield* exampleInstance;
       const create = () =>
         Effect.succeed({
           ...base,
+          invalidateCaches: Promise.reject("invalidation failed"),
           snapshot: {
             ...base.snapshot,
             getSnapshot: Promise.reject("snapshot failed"),
