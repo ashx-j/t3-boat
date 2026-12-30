@@ -369,7 +369,14 @@ describe("ProviderInstanceRegistry — multi-instance codex slice", () => {
     }).pipe(Effect.provide(layerTest)),
   );
 
-  const drainCases = ["last session", "removal", "failed swap", "access change", "rotated secret"];
+  const drainCases = [
+    "last session",
+    "removal",
+    "failed swap",
+    "access change",
+    "rotated secret",
+    "pending vault read",
+  ];
   it.effect.each(drainCases)("drains old catalogs on %s", (reason) =>
     Effect.gen(function* () {
       const instanceId = ProviderInstanceId.make("account-a");
@@ -398,20 +405,27 @@ describe("ProviderInstanceRegistry — multi-instance codex slice", () => {
         },
       };
       const rotate = reason === "rotated secret";
+      const pending = reason === "pending vault read";
+      let gate: Deferred.Deferred<void> | undefined;
       const secret = { provider: SecretProviderId.make("personal"), reference: "key" };
       const entry = {
         driver: driver.driverKind,
-        enabled: rotate,
-        ...(rotate && { environment: [{ name: "KEY", value: secret, sensitive: true }] }),
+        enabled: rotate || pending,
+        ...((rotate || pending) && {
+          environment: [{ name: "KEY", value: secret, sensitive: true }],
+        }),
         ...(reason !== "last session" && { config: { customModels: ["old"] } }),
       };
-      const { registry, mutator } = yield* makeProviderInstanceRegistry({
+      const { registry, mutator, addDriver } = yield* makeProviderInstanceRegistry({
         drivers: [driver],
         configMap: {},
       }).pipe(
         Effect.provideService(SecretResolver.SecretResolver, {
           label: (provider) => Effect.succeed(provider),
-          read: () => Effect.succeed([rotate && failCreate ? "new-key" : "old-key"]),
+          read: () =>
+            (gate ? Deferred.await(gate) : Effect.void).pipe(
+              Effect.as([rotate && failCreate ? "new-key" : "old-key"]),
+            ),
           invalidate: () => Effect.void,
         }),
       );
@@ -437,7 +451,22 @@ describe("ProviderInstanceRegistry — multi-instance codex slice", () => {
         if (rotate) return yield* Fiber.join(ended);
         failCreate = false;
       }
+      if (pending) {
+        const other = ProviderDriverKind.make("other");
+        yield* mutator.reconcile({
+          [instanceId]: entry,
+          [ProviderInstanceId.make("other")]: { ...entry, driver: other },
+        });
+        gate = yield* Deferred.make<void>();
+        const remove = yield* addDriver({ ...driver, driverKind: other });
+        yield* Effect.addFinalizer(() => remove);
+      }
       yield* mutator.reconcile({ [instanceId]: next });
+      if (gate) {
+        const changes = yield* registry.subscribeChanges;
+        yield* Deferred.succeed(gate, undefined);
+        yield* PubSub.take(changes);
+      }
       expect((yield* registry.getInstance(instanceId))!.orchestrationAdapter).not.toBe(first);
       yield* first.superseded!;
       yield* Fiber.interrupt(a);
@@ -1012,10 +1041,11 @@ describe("ProviderInstanceRegistry secret environment", () => {
         semaphore.withPermits(1)(
           Effect.gen(function* () {
             const personal = references.some((ref) => ref.provider === secret.provider);
+            const values = references.map((reference) => vault.get(reference.reference));
             yield* Deferred.succeed(personal ? reading : otherReading, undefined);
             yield* Deferred.await(personal ? gate : otherGate);
             reads.push(references.map((reference) => reference.reference));
-            return references.map((reference) => vault.get(reference.reference));
+            return values;
           }),
         ),
       invalidate: (references = []) =>
@@ -1494,19 +1524,57 @@ describe("ProviderInstanceRegistry secret environment", () => {
     });
   });
 
+  it.effect("discards a pending account's secret when the replacement vault cannot read it", () => {
+    const fixture = setup({ [secret.reference]: "previous-account" });
+    return Effect.gen(function* () {
+      const { registry, mutator, addDriver } = yield* makeProviderInstanceRegistry<never>({
+        drivers: [],
+        configMap: fixture.configMap,
+      });
+      const remove = yield* addDriver({
+        ...fixture.driver,
+        metadata: { ...fixture.driver.metadata, hasDefaultInstance: false },
+      });
+      yield* Deferred.await(fixture.reading);
+      fixture.vault.clear();
+      yield* mutator.reconcile(fixture.configMap, undefined, true);
+      const reload = yield* mutator
+        .reloadSecrets()
+        .pipe(Effect.forkChild({ startImmediately: true }));
+      yield* Deferred.succeed(fixture.gate, undefined);
+      yield* Fiber.join(reload);
+
+      expect(fixture.created).toEqual([]);
+      expect(yield* registry.listUnavailable).toMatchObject([
+        { instanceId, unavailableReason: expect.stringContaining("OPENAI_API_KEY") },
+      ]);
+      yield* remove;
+    }).pipe(Effect.provide(fixture.resolver));
+  });
+
   it.effect("starts without waiting for secrets to be read", () => {
     const fixture = setup({ [secret.reference]: "sk-live" });
     return Effect.gen(function* () {
-      const { registry } = yield* fixture.makeGated;
-      const changes = yield* registry.subscribeChanges;
+      const { registry, mutator, addDriver } = yield* fixture.makeGated;
+      yield* Deferred.await(fixture.reading);
+      const addedId = ProviderInstanceId.make("added");
+      yield* mutator.reconcile({ ...fixture.configMap, [addedId]: fixture.configMap[instanceId]! });
+      const remove = yield* addDriver({
+        ...fixture.driver,
+        driverKind: ProviderDriverKind.make("late"),
+      });
+      yield* remove;
 
       expect(yield* registry.getInstance(instanceId)).toBeUndefined();
       const [pending] = yield* registry.listUnavailable;
       expect(pending?.unavailableReason).toBe("Reading secrets…");
 
+      const changes = yield* registry.subscribeChanges;
       yield* Deferred.succeed(fixture.gate, undefined);
       yield* PubSub.take(changes);
+      yield* PubSub.take(changes);
       expect(yield* registry.getInstance(instanceId)).toBeDefined();
+      expect(yield* registry.getInstance(addedId)).toBeDefined();
       expect(yield* registry.listUnavailable).toEqual([]);
     });
   });

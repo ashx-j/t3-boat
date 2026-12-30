@@ -11,6 +11,7 @@ export interface ProviderInstanceRegistryMutatorShape {
   readonly reconcile: (
     configMap: ProviderInstanceConfigMap,
     projectEnabledDefaults?: ReadonlySet<ProviderInstanceId>,
+    vaultsChanged?: boolean,
   ) => Effect.Effect<void>;
   /** Re-reads the secrets of every instance, or one, and rebuilds those whose secrets changed. */
   readonly reloadSecrets: (instanceId?: ProviderInstanceId) => Effect.Effect<void>;

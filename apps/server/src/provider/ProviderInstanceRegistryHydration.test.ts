@@ -70,10 +70,10 @@ describe("layerSettingsWatcher", () => {
   const watch = (initial: ServerSettings | undefined) =>
     Effect.gen(function* () {
       const changes = yield* Queue.unbounded<ServerSettings>();
-      const reconciled = yield* Queue.unbounded<void>();
+      const reconciled = yield* Queue.unbounded<boolean>();
       let reloads = 0;
       const mutator = Layer.succeed(ProviderInstanceRegistryMutator, {
-        reconcile: () => Queue.offer(reconciled, undefined),
+        reconcile: (_, __, vaultsChanged) => Queue.offer(reconciled, vaultsChanged === true),
         reloadSecrets: () => Effect.sync(() => void reloads++),
         rebuild: () => Effect.void,
         applySecret: () => Effect.succeed([]),
@@ -87,7 +87,7 @@ describe("layerSettingsWatcher", () => {
         change: (settings: ServerSettings) =>
           Queue.offerAll(changes, [settings, settings]).pipe(
             Effect.andThen(Queue.take(reconciled)),
-            Effect.andThen(Queue.take(reconciled)),
+            Effect.tap(() => Queue.take(reconciled)),
           ),
       };
     });
@@ -99,11 +99,15 @@ describe("layerSettingsWatcher", () => {
         const settings = yield* ServerSettingsService;
         const { reloads, change } = yield* watch(yield* settings.getSettings);
 
-        yield* change(yield* settings.updateSettings({ secretProviders: provider("Personal") }));
+        expect(
+          yield* change(yield* settings.updateSettings({ secretProviders: provider("Personal") })),
+        ).toBe(true);
         expect(reloads()).toBe(1);
 
         // A label is not read by any vault, so renaming a provider retries nothing.
-        yield* change(yield* settings.updateSettings({ secretProviders: provider("Renamed") }));
+        expect(
+          yield* change(yield* settings.updateSettings({ secretProviders: provider("Renamed") })),
+        ).toBe(false);
         expect(reloads()).toBe(1);
       }).pipe(Effect.scoped, Effect.provide(ServerSettingsService.layerTest())),
   );

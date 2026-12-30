@@ -172,11 +172,12 @@ export const layerSettingsWatcher = (
             Effect.flatMap((current) =>
               Effect.gen(function* () {
                 const { configMap, projectEnabledDefaults } = deriveRegistryConfig(current);
-                yield* mutator.reconcile(configMap, projectEnabledDefaults);
+                const next = vaultConfigs(current);
+                const vaultsChanged = !NodeUtil.isDeepStrictEqual(secretProviders, next);
+                yield* mutator.reconcile(configMap, projectEnabledDefaults, vaultsChanged);
                 // Reconcile leaves instances parked on an unreadable secret alone,
                 // and a corrected secret provider is what can make them readable.
-                const next = vaultConfigs(current);
-                if (!NodeUtil.isDeepStrictEqual(secretProviders, next)) {
+                if (vaultsChanged) {
                   secretProviders = next;
                   yield* mutator.reloadSecrets();
                 }

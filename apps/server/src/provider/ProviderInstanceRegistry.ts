@@ -538,6 +538,7 @@ const buildEntry = Effect.fn("ProviderInstanceRegistry.buildEntry")(function* <R
 
 interface ReconcileOptions {
   readonly rebuild?: ReadonlySet<ProviderInstanceId>;
+  readonly vaultsChanged?: boolean;
   readonly deferSecrets?: boolean;
   readonly resolved?: ResolvedSecret;
   readonly carried?: ReadonlyMap<ProviderInstanceId, InstanceSecrets>;
@@ -561,6 +562,7 @@ const makeReconcile = <R>(input: {
   const draining = new Set<LiveEntry>();
   return ({
     rebuild = new Set(),
+    vaultsChanged = false,
     deferSecrets = false,
     resolved,
     carried = new Map(),
@@ -636,7 +638,8 @@ const makeReconcile = <R>(input: {
           if (kept || carried.has(instanceId)) return [];
 
           const snapshot = previousUnavailable.get(instanceId);
-          const parked = rebuild.has(instanceId) ? undefined : previousParked.get(instanceId);
+          const parked =
+            resolved || rebuild.has(instanceId) ? undefined : previousParked.get(instanceId);
           if (
             snapshot &&
             (retryUnavailable?.(instanceId, entry.driver) === false ||
@@ -713,15 +716,16 @@ const makeReconcile = <R>(input: {
         const parked = keptUnavailable.get(instanceId);
         if (parked !== undefined) {
           const secrets = previousParked.get(instanceId);
+          // Hydration will reload these references against the new vault after the old read finishes.
+          if (secrets)
+            builtParked.set(instanceId, vaultsChanged ? { entry } : { ...secrets, entry });
           if (secrets && !entryEqual(secrets.entry, entry)) {
-            builtParked.set(instanceId, { ...secrets, entry });
             builtUnavailable.set(instanceId, {
               ...parked,
               displayName: entry.displayName ?? entry.driver,
               accentColor: entry.accentColor,
             });
           } else {
-            if (secrets) builtParked.set(instanceId, secrets);
             builtUnavailable.set(instanceId, parked);
           }
           continue;
@@ -850,7 +854,7 @@ export const makeProviderInstanceRegistry = Effect.fn(
     parentScope,
   });
   const semaphore = yield* Semaphore.make(1);
-  // A driver-scoped vault prompt can outlive every instance that requested it.
+  // A vault prompt can outlive every instance that requested it.
   const driverReads = yield* FiberSet.make<void>();
   const reconcileWithR = Effect.fn("ProviderInstanceRegistry.reconcile")(function* (
     options?: ReconcileOptions,
@@ -862,28 +866,27 @@ export const makeProviderInstanceRegistry = Effect.fn(
         const values = yield* (yield* SecretResolver.SecretResolver).read(references);
         yield* semaphore.withPermits(1)(
           Effect.gen(function* () {
-            const rebuild = new Set<ProviderInstanceId>();
+            const ready = new Set<ProviderInstanceId>();
             // A settings edit or driver replacement may have started a newer read for the same id.
             for (const [id, parked] of yield* Ref.get(parkedSecrets)) {
-              if (parked.pending === references) rebuild.add(id);
+              if (parked.pending === references) ready.add(id);
             }
-            if (rebuild.size === 0) return;
+            if (ready.size === 0) return;
             yield* reconcileEntries({
-              rebuild,
-              retryUnavailable: (id) => rebuild.has(id),
+              retryUnavailable: (id) => ready.has(id),
               resolved: (ref) => values[references.findIndex((other) => sameReference(ref, other))],
             });
           }),
         );
       }).pipe(Effect.forkIn(scope));
-      if (scope !== parentScope || waiting) yield* FiberSet.add(driverReads, read);
+      yield* FiberSet.add(driverReads, read);
     }
   });
   const reconcile: ProviderInstanceRegistryMutator.ProviderInstanceRegistryMutatorShape["reconcile"] =
-    (configMap, projectEnabledDefaults) =>
+    (configMap, projectEnabledDefaults, vaultsChanged = false) =>
       semaphore.withPermits(1)(
         Ref.set(config, { configMap, projectEnabledDefaults }).pipe(
-          Effect.andThen(reconcileWithR()),
+          Effect.andThen(reconcileWithR({ vaultsChanged })),
           Effect.asVoid,
           Effect.provideContext(driverContext),
         ),
