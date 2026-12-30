@@ -102,6 +102,7 @@ import { turnScopedSelectionTransition } from "@t3tools/provider-core/server/sel
 import { isMuseCommand, museItemStatus, museToolPresentation } from "./itemPresentation.ts";
 
 const MUSE_PROVIDER = ProviderDriverKind.make("muse");
+const MAX_CUSTOM_ANSWER_LENGTH = 500;
 import { MuseProviderCapabilities } from "./capabilities.ts";
 
 const isOpenSessionError = Schema.is(ProviderAdapter.ProviderAdapterOpenSessionError);
@@ -1270,6 +1271,15 @@ export const makeMuseAdapter = Effect.fn("makeMuseAdapter")(function* (
                     description: option.description || option.label,
                   })),
                   multiSelect: question.selection.mode === "multiple",
+                  choiceOrTextLimits: {
+                    minSelections: Math.max(0, question.selection.minSelections ?? 0),
+                    ...(question.selection.maxSelections === undefined
+                      ? {}
+                      : {
+                          maxSelections: Math.max(0, question.selection.maxSelections),
+                        }),
+                    maxTextLength: MAX_CUSTOM_ANSWER_LENGTH,
+                  },
                   allowCustomAnswer: true,
                   required: true,
                 })),
@@ -2456,9 +2466,9 @@ export const makeMuseAdapter = Effect.fn("makeMuseAdapter")(function* (
                   question.options.some((option) => option.label === value),
                 );
                 const freeText = values.filter((value) => !selected.includes(value)).join("\n");
-                if (freeText.length > 500 || (!freeText && !selected.length))
+                if (freeText.length > MAX_CUSTOM_ANSWER_LENGTH || (!freeText && !selected.length))
                   return yield* protocolError(
-                    "Muse needs a nonempty answer with at most 500 custom characters",
+                    `Muse needs a nonempty answer with at most ${MAX_CUSTOM_ANSWER_LENGTH} custom characters`,
                   );
                 if (
                   (question.selection.mode === "single" && selected.length > 1) ||

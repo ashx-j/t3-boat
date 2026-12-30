@@ -853,20 +853,41 @@ describe("MuseAdapter", () => {
             options: [{ label: "Small" }, { label: "Large" }],
             selection: { mode: "single" },
           },
+          {
+            id: "areas",
+            header: "Areas",
+            question: "Which areas?",
+            options: [{ label: "Web" }, { label: "Server" }, { label: "Mobile" }],
+            selection: { mode: "multiple", minSelections: 2, maxSelections: 2 },
+          },
         ],
       });
       const pending = yield* turn.awaitRequest((request) => request.kind === "user_input");
+      const { turnItem } = yield* harness.awaitEventOf(
+        "turn_item.updated",
+        (event) =>
+          event.turnItem.type === "user_input_request" && event.turnItem.requestId === pending.id,
+      );
+      assert.strictEqual(turnItem.type, "user_input_request");
+      if (turnItem.type !== "user_input_request") return;
+      assert.deepInclude(turnItem.questions[1], {
+        choiceOrTextLimits: { minSelections: 2, maxSelections: 2, maxTextLength: 500 },
+      });
       yield* assertFails(
-        turn.respond({ requestId: pending.id, answers: { approach: ["Small", "Large"] } }),
+        turn.respond({
+          requestId: pending.id,
+          answers: { approach: ["Small", "Large"], areas: "Other" },
+        }),
       );
       assert.isFalse(fake.calls.some((call) => call.method === "userInput/answer"));
       yield* turn.respond({
         requestId: pending.id,
-        answers: { approach: ["Small", "Keep tests focused"] },
+        answers: { approach: ["Small", "Keep tests focused"], areas: "Other" },
       });
       const response = yield* fake.takeCall("userInput/answer");
       assert.deepStrictEqual(response.params.answers, [
         { questionId: "approach", selectedLabel: "Small", note: "Keep tests focused" },
+        { questionId: "areas", freeText: "Other" },
       ]);
       yield* fake.emit("userInput/settled", {
         userInputId: "question-1",

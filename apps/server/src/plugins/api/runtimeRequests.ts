@@ -125,23 +125,24 @@ const questionResponse = (
       if (previous !== undefined && previous !== value && labels.includes(label)) return undefined;
       options.set(label, value);
     }
+    const limits = question.choiceOrTextLimits;
     if (typeof answer === "string" && !options.has(answer)) {
+      if (limits && answer.length > limits.maxTextLength) return undefined;
       if (question.allowCustomAnswer === false || answer.trim().length === 0) return undefined;
       if (question.multiSelect && question.required && question.minSelections) return undefined;
       entries.push([question.id, answer]);
       continue;
     }
-    if (!question.multiSelect) {
-      if (typeof answer !== "string") return undefined;
-      entries.push([question.id, options.get(answer) ?? answer]);
-      continue;
-    }
+    if (!question.multiSelect && typeof answer !== "string") return undefined;
     const selected = new Set<string>();
     for (const label of labels) {
       const value = options.get(label);
       if (
         value === undefined &&
-        (options.size > 0 || question.allowCustomAnswer === false || !label.trim())
+        (limits !== undefined ||
+          options.size > 0 ||
+          question.allowCustomAnswer === false ||
+          !label.trim())
       ) {
         return undefined;
       }
@@ -150,7 +151,17 @@ const questionResponse = (
     if (selected.size === 0 ? question.required : selected.size < (question.minSelections ?? 1)) {
       return undefined;
     }
-    entries.push([question.id, [...selected]]);
+    if (
+      limits &&
+      (selected.size < limits.minSelections || selected.size > (limits.maxSelections ?? Infinity))
+    ) {
+      return undefined;
+    }
+    if (typeof answer === "string" && !question.multiSelect) {
+      entries.push([question.id, options.get(answer) ?? answer]);
+    } else {
+      entries.push([question.id, [...selected]]);
+    }
   }
   if (pending.size > 0 || entries.length === 0) return undefined;
   return { answers: Object.fromEntries(entries) };

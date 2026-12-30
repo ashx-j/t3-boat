@@ -345,6 +345,41 @@ it.layer(NodeCrypto.layer)("runtime request hooks", (it) => {
     }),
   );
 
+  it.effect("checks choice counts separately from free text before resolving a live question", () =>
+    Effect.gen(function* () {
+      const question = makeTurnItem(threadId, item.id, now, {
+        type: "user_input_request",
+        requestId,
+        status: "waiting",
+        questions: [
+          {
+            id: "areas",
+            header: "Areas",
+            question: "Which areas?",
+            options: ["Web", "Server", "Mobile"].map((label) => ({ label, description: label })),
+            multiSelect: true,
+            required: true,
+            allowCustomAnswer: true,
+            choiceOrTextLimits: { minSelections: 2, maxSelections: 2, maxTextLength: 500 },
+          },
+        ],
+      });
+      const { events, responded, hook, asked } = yield* harness({
+        initial: [turnItemUpdatedEvent("event:question", question)],
+      });
+      hook("a-short", async () => ({ answers: { areas: ["Web"] } }));
+      hook("b-long", async () => ({ answers: { areas: ["Web", "Server", "Mobile"] } }));
+      hook("c-oversize", async () => ({ answers: { areas: "x".repeat(501) } }));
+      hook("d-text", async () => ({ answers: { areas: "Other" } }));
+      yield* Queue.offer(events, { ...pending, payload: { ...request, kind: "user_input" } });
+      assert.deepInclude(yield* Queue.take(responded), {
+        ...response,
+        answers: { areas: "Other" },
+      });
+      assert.deepStrictEqual(asked, ["a-short", "b-long", "c-oversize", "d-text"]);
+    }),
+  );
+
   it.effect(
     "replaces a pending approval when the provider changes its prompt under the same id",
     () =>
