@@ -49,7 +49,11 @@ it.effect("aborts slow generators and skips unusable answers before formatting t
       asked.resolve(signal);
       return new Promise(() => undefined);
     });
-    api.register("branchName", () => ({ branch: "" }));
+    api.register("branchName", (input) => {
+      Object.assign(input, { message: "Other message" });
+      if (input.naming) Object.assign(input.naming, { instructions: "Other prefix" });
+      return { branch: "" };
+    });
     api.register("branchName", ({ message, naming }) => ({
       branch: `${naming?.instructions} ${message}`,
     }));

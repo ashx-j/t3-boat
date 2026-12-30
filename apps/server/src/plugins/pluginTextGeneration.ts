@@ -48,7 +48,7 @@ export const withPluginTextGeneration = (
     if (generators.length === 0) return yield* fallback();
     const request = omitUndefined(input);
     for (const generate of generators) {
-      const answer = decode(yield* generate(request));
+      const answer = decode(yield* generate(structuredClone(request)));
       if (Option.isSome(answer)) return answer.value;
     }
     return yield* fallback();
