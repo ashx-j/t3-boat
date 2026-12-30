@@ -9016,6 +9016,19 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
           }
         });
 
+        // A queued prompt can own the notice even when Claude answers its run first.
+        const settleWakeDuringPrompt = Effect.fnUntraced(function* (
+          nativeThreadId: string,
+          result: SDKResultMessage,
+        ) {
+          if (!isClaudeTaskNotificationOriginResult(result)) return;
+          if (result.num_turns === 0 && !isClaudeEmptyTaskNotificationSuccess(result)) return;
+          if (result.origin.runId !== undefined) {
+            yield* releaseHeldTurnNotifications(nativeThreadId, result);
+          }
+          if (result.num_turns !== 0) yield* clearWakeReports(nativeThreadId);
+        });
+
         // A finished subagent awaiting its report must not count as a running subagent.
         const subagentWakeTask = (
           taskId: string,
@@ -15807,30 +15820,22 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
 
           if (
             isClaudeTaskNotificationOriginResult(message) &&
-            !isClaudeProviderContinuationTurn(context.input) &&
-            message.num_turns === 0
-          ) {
-            yield* Effect.logDebug("orchestration-v2.claude-task-notification-result-dropped", {
-              providerTurnId: context.providerTurnId,
-              num_turns: message.num_turns,
-              stop_reason: message.stop_reason,
-              terminal_reason: message.terminal_reason,
-              uuid: message.uuid,
-              session_id: message.session_id,
-              createdBy: context.input.message.createdBy,
-              creationSource: context.input.message.creationSource,
-            });
-            return;
-          }
-
-          if (
-            isClaudeTaskNotificationOriginResult(message) &&
             !isClaudeProviderContinuationTurn(context.input)
           ) {
-            if (message.origin.runId !== undefined) {
-              yield* releaseHeldTurnNotifications(liveQuery.nativeThreadId, message);
+            yield* settleWakeDuringPrompt(liveQuery.nativeThreadId, message);
+            if (message.num_turns === 0) {
+              yield* Effect.logDebug("orchestration-v2.claude-task-notification-result-dropped", {
+                providerTurnId: context.providerTurnId,
+                num_turns: message.num_turns,
+                stop_reason: message.stop_reason,
+                terminal_reason: message.terminal_reason,
+                uuid: message.uuid,
+                session_id: message.session_id,
+                createdBy: context.input.message.createdBy,
+                creationSource: context.input.message.creationSource,
+              });
+              return;
             }
-            yield* clearWakeReports(liveQuery.nativeThreadId);
             yield* Effect.logInfo("orchestration-v2.claude-task-notification-result-accepted", {
               providerTurnId: context.providerTurnId,
               num_turns: message.num_turns,
@@ -16283,6 +16288,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             const held = context.heldRootFrames.splice(0);
             context.gatedFramesBeforeEcho = 0;
             if (message.num_turns === 0) {
+              yield* settleWakeDuringPrompt(liveQuery.nativeThreadId, message);
               context.heldRootFrames.push(...held);
               yield* Effect.logDebug("orchestration-v2.claude-result-for-other-turn-dropped", {
                 providerTurnId: context.providerTurnId,
@@ -16311,12 +16317,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               return;
             }
             // Foreign output already streamed; exclude its result so only the prompt's own echoing result settles the turn.
-            if (isClaudeTaskNotificationOriginResult(message)) {
-              if (message.origin.runId !== undefined) {
-                yield* releaseHeldTurnNotifications(liveQuery.nativeThreadId, message);
-              }
-              yield* clearWakeReports(liveQuery.nativeThreadId);
-            }
+            yield* settleWakeDuringPrompt(liveQuery.nativeThreadId, message);
             yield* Effect.logInfo("orchestration-v2.claude-result-for-other-turn", {
               providerTurnId: context.providerTurnId,
               origin: message.origin?.kind,

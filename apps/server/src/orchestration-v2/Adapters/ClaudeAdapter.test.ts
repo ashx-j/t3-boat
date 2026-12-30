@@ -11312,9 +11312,13 @@ describe("ClaudeAdapter background tasks, wakes, ScheduleWakeup, Monitor, Stop &
       }).pipe(Effect.provide(layerAdapterTest)),
   );
 
+  const agentPair = { first: "local_agent", second: "local_agent" } as const;
   it.effect.each([
-    { timing: "queued prompt", first: "local_agent", second: "local_agent" },
-    { timing: "queued prompt without echo", first: "local_agent", second: "local_agent" },
+    { timing: "queued prompt", ...agentPair, echo: "result", empty: false },
+    { timing: "queued prompt without echo", ...agentPair, echo: "none", empty: false },
+    { timing: "empty before early echo", ...agentPair, echo: "early", empty: true },
+    { timing: "empty before result echo", ...agentPair, echo: "result", empty: true },
+    { timing: "empty without echo", ...agentPair, echo: "none", empty: true },
     { timing: "during wake", first: "local_bash", second: "local_bash" },
     { timing: "before tool round", first: "local_bash", second: "local_bash" },
     { timing: "buffered", first: "local_bash", second: "local_bash" },
@@ -11328,8 +11332,10 @@ describe("ClaudeAdapter background tasks, wakes, ScheduleWakeup, Monitor, Stop &
     { timing: "idle", first: "local_bash", second: "local_agent" },
     { timing: "idle", first: "local_bash", second: "local_workflow" },
     { timing: "idle", first: "local_agent", second: "local_bash" },
-  ] as const)("concurrent wakes: $timing ($first, $second)", ({ timing, first, second }) =>
+  ] as const)("concurrent wakes: $timing ($first, $second)", (scenario) =>
     Effect.gen(function* () {
+      const { timing, first, second } = scenario;
+      const queued = "echo" in scenario ? scenario : undefined;
       const h = yield* makeClaudeHarness();
       const tasks = ["first", "second"].map((name, index) => ({
         taskType: index === 0 ? first : second,
@@ -11348,12 +11354,14 @@ describe("ClaudeAdapter background tasks, wakes, ScheduleWakeup, Monitor, Stop &
           }),
         ),
         ...(timing === "active" || timing === "buffered" ? notices : []),
-        timing === "queued prompt"
+        ...(queued?.echo === "early"
+          ? [F.raw({ ...F.assistantText("Started."), user_message_uuid: h.claude.promptUuid(0) })]
+          : []),
+        queued && queued.echo !== "none"
           ? F.result({ userMessageUuid: h.claude.promptUuid(0) })
           : turnOneResult,
       ]);
       yield* h.awaitTerminal(1);
-      const queued = timing === "queued prompt" || timing === "queued prompt without echo";
       if (queued) yield* h.startTurn("Check the build.");
       if (timing === "idle" || queued) yield* h.claude.emitAll(notices);
       const duringWake = timing === "during wake" || timing === "before tool round";
@@ -11367,19 +11375,24 @@ describe("ClaudeAdapter background tasks, wakes, ScheduleWakeup, Monitor, Stop &
           F.toolResult({ toolUseId: "read", content: "one" }),
         ]);
       }
-      yield* h.claude.emitAndWait(F.assistantText("First done."));
+      if (!queued?.empty) yield* h.claude.emitAndWait(F.assistantText("First done."));
       yield* h.claude.emitAndWait(
         F.result({
-          result: "First done.",
+          ...(queued?.empty
+            ? { result: "", numTurns: 0, terminalReason: null }
+            : { result: "First done." }),
           origin: { kind: "task-notification", runId: "run-first" },
         }),
       );
       if (timing !== "buffered") {
-        if (timing === "queued prompt") {
+        if (queued && (queued.empty || queued.echo !== "none")) {
           assert.lengthOf(h.harness.terminals(), 1);
           yield* h.claude.emitAll([
             F.init(),
-            F.result({ result: "Build passed.", userMessageUuid: h.claude.promptUuid(1) }),
+            F.result({
+              result: "Build passed.",
+              ...(queued.echo === "none" ? {} : { userMessageUuid: h.claude.promptUuid(1) }),
+            }),
           ]);
         } else if (!queued) {
           yield* h.awaitContinuation(1);
