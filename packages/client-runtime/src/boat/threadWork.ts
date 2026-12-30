@@ -1,6 +1,7 @@
 import { type EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   BoatCreateThreadBranchResult,
+  BoatSkippedFiles,
   BoatThreadBranchError,
   type BoatThreadSource,
 } from "@t3tools/contracts/boat/threadBranch";
@@ -214,12 +215,16 @@ const resultFields = {
 };
 export const ThreadBranch = Schema.Union([
   Schema.Struct({ ...resultFields, branch: Schema.String }),
-  Schema.Struct({ ...resultFields, folder: Schema.String }),
+  Schema.Struct({
+    ...resultFields,
+    folder: Schema.String,
+    skipped: Schema.optionalKey(BoatSkippedFiles),
+  }),
 ]);
 export type ThreadBranch = typeof ThreadBranch.Type;
 
 /** Counts and turn times cannot distinguish edits made in a terminal. */
-export function hasAllWork(branch: ThreadBranch | null, shown: ShownThreadWork): boolean {
+function matchesWork(branch: ThreadBranch | null, shown: ShownThreadWork): boolean {
   if (!branch || branch.threadId !== shown.threadId) return false;
   if ("freshness" in shown && shown.freshness !== "current") return false;
   const { work } = shown;
@@ -232,6 +237,16 @@ export function hasAllWork(branch: ThreadBranch | null, shown: ShownThreadWork):
       ? work.fingerprint
       : undefined;
   return !!fingerprint && branch.fingerprint === fingerprint;
+}
+
+export function hasAllWork(branch: ThreadBranch | null, shown: ShownThreadWork) {
+  return matchesWork(branch, shown) && !(branch && "folder" in branch && branch.skipped);
+}
+
+export function skippedFiles(branch: ThreadBranch | null, shown: ShownThreadWork | null) {
+  if (!branch || !("folder" in branch) || !branch.skipped || !shown || !matchesWork(branch, shown))
+    return null;
+  return { reason: "files" as const, ...branch.skipped };
 }
 
 /** Why the work that came home may not be all of it. Null when it is, or nothing came home. */
@@ -571,12 +586,6 @@ export function threadBranchErrorText(
     case "partial-clone":
       return resolve(msg("This checkout is a partial clone and lacks files. A full clone works."));
     case "not-accepted":
-      if (folder)
-        return resolve(
-          msg(
-            "T3 Code refused this folder. Check for links, unsafe names or files that run when opened.",
-          ),
-        );
       return resolve(
         msg("T3 Code refused this work, because it is too large, damaged or not safe."),
       );

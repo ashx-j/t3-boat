@@ -484,7 +484,7 @@ it.live("requires the sent commit or, for a first commit, the original project f
   ),
 );
 
-it.live("publishes only complete folders, without Git, ignored files or links", () =>
+it.live("publishes the folder with safe links and reports paths that cannot come home", () =>
   Effect.gen(function* () {
     const { fs, origin } = yield* openRoute;
     const { home, vm, git, write } = yield* makeCheckouts;
@@ -534,13 +534,36 @@ it.live("publishes only complete folders, without Git, ignored files or links", 
       (yield* Effect.flip(fetch("full", Number.MAX_SAFE_INTEGER))).failure.reason,
       "no-space",
     );
-    yield* fs.symlink("../original", vm + "/link");
-    assert.equal((yield* Effect.flip(fetch("unsafe"))).failure.reason, "not-accepted");
-    yield* fs.remove(vm + "/link");
-    yield* write(vm, { ".vscode/tasks.json": "{}" });
-    assert.equal((yield* Effect.flip(fetch("unsafe"))).failure.reason, "not-accepted");
-    yield* fs.remove(vm + "/.vscode", { recursive: true });
-    yield* write(vm, { "Sub/other": "case" });
+    yield* write(vm, {
+      ".claude/settings.json": "{}",
+      ".vscode/tasks.json": "{}",
+      ".envrc": "export EXAMPLE=1",
+      "AGENTS.md": "rules",
+      "Sub/other": "case",
+      "NUL.txt": "allowed here",
+      'a:"b': "allowed too",
+    });
+    yield* fs.symlink("AGENTS.md", vm + "/CLAUDE.md");
+    yield* fs.symlink("../AGENTS.md", vm + "/sub/inner");
+    yield* fs.symlink("../original", vm + "/outer");
+    yield* fs.symlink("..", vm + "/sub/up");
+    yield* fs.symlink("sub/up/../original", vm + "/chain");
+    const partial = yield* fetch("partial");
+    assert("folder" in partial);
+    assert.deepEqual(partial.skipped, { count: 2, paths: ["chain", "outer"] });
+    const output = partial.folder;
+    assert.equal(yield* fs.readLink(output + "/CLAUDE.md"), "AGENTS.md");
+    assert.equal(yield* fs.readFileString(output + "/sub/inner"), "rules");
+    assert.equal(yield* fs.readLink(output + "/sub/up"), "..");
+    assert.equal(yield* fs.readFileString(output + "/.claude/settings.json"), "{}");
+    assert.equal(yield* fs.readFileString(output + "/.vscode/tasks.json"), "{}");
+    assert.equal(yield* fs.readFileString(output + "/.envrc"), "export EXAMPLE=1");
+    assert.equal(yield* fs.readFileString(output + "/Sub/other"), "case");
+    assert.equal(yield* fs.readFileString(output + "/NUL.txt"), "allowed here");
+    assert.equal(yield* fs.readFileString(output + '/a:"b'), "allowed too");
+    assert.isFalse(yield* fs.exists(output + "/outer"));
+    assert.isFalse(yield* fs.exists(output + "/chain"));
+    yield* write(vm, { "bad\nname": "invalid" });
     assert.equal((yield* Effect.flip(fetch("unsafe"))).failure.reason, "not-accepted");
     assert.isFalse(
       (yield* fs.readDirectory(home)).some(

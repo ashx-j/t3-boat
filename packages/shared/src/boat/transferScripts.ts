@@ -1,5 +1,6 @@
 export const plainFolderExcluded =
-  /(^|\/)(\.git|\.env[^/]*|node_modules|\.ssh|\.aws|\.gnupg|\.kube|\.docker\/config\.json|\.npmrc|\.netrc|_netrc|\.git-credentials|[^/]*\.(pem|key|p12|pfx)|id_(rsa|dsa|ecdsa|ed25519|ed448|xmss)[^/]*)(\/|$)/i;
+  // oxlint-disable-next-line no-useless-escape -- macOS awk needs escaped slashes inside character classes.
+  /(^|\/)(\.git[. ]*|git~[0-9]+[. ]*|\.env[^\/]*|node_modules|\.ssh|\.aws|\.gnupg|\.kube|\.docker\/config\.json|\.npmrc|\.netrc|_netrc|\.git-credentials|[^\/]*\.(pem|key|p12|pfx)|id_(rsa|dsa|ecdsa|ed25519|ed448|xmss)[^\/]*)(\/|$)/i;
 export const plainFolderAttributes = "* -text -eol -filter -ident -working-tree-encoding";
 
 export const commonScript = String.raw`
@@ -489,36 +490,95 @@ if [ "$T3B_MODE" = folder ]; then
   [ ! -e "$folder" ] && [ ! -L "$folder" ] || refuse folder-exists
   available=$(space "$parent")
   [ "$needed" -lt $((available - available / 10)) ] || refuse no-space
-  vm -c core.quotePath=false ls-tree -rt refs/t3b/result >"$tmp/names" || refuse invalid-result
-  # Include directories: merging two differently cased parents can change which code a file loads.
-  awk -F '\t' '
-    !/^(100644|100755|040000) / || NF!=2 || $2 ~ /^"/ {exit 1}
+  windows=0
+  if command -v cygpath >/dev/null 2>&1; then windows=1; fi
+  vm ls-tree -rtzl refs/t3b/result >"$tmp/tree" || refuse invalid-result
+  # Preserve quotes and backslashes. Map embedded newlines to another forbidden control character.
+  tr '\012\000' '\001\012' <"$tmp/tree" >"$tmp/names" || refuse no-space
+  LC_ALL=C awk -F '\t' -v windows="$windows" '
+    NF!=2 || $2 ~ /[[:cntrl:]]|(^|\/)\.\.?($|\/)|^\/|\/\// {exit 1}
     {
+      split($1,info,/ +/)
+      mode=info[1]
+      if (mode !~ /^(100644|100755|040000|120000)$/) exit 1
       p=tolower($2)
+      if (mode!="040000") sub(/\.envrc$/, "envrc", p)
       if (p ~ /${plainFolderExcluded.source}/) exit 1
-      if (seen[p]++ || p ~ /[<>:"\\|?*[:cntrl:]]|[. ](\/|$)/) exit 1
-      if (p ~ /(^|\/)(con|prn|aux|nul|com[1-9]|lpt[1-9])(\.|\/|$)/) exit 1
-      if (p ~ /(^|\/)(\.git|git~[0-9]+|\.vscode|\.idea|\.devcontainer|\.envrc|\.direnv|\.husky|\.t3|\.claude|\.cursor|\.codex|desktop\.ini|autorun\.inf)(\/|$)/) exit 1
-      if (p ~ /\.(code-workspace|lnk|url|scf|desktop)$/) exit 1
+      if (windows && (p ~ /[<>:"\\|?*]|[. ](\/|$)/ ||
+          p ~ /(^|\/)(con|prn|aux|nul|conin\$|conout\$|(com|lpt)([1-9]|¹|²|³)) *(\.|\/|$)/)) mode=(mode=="040000" ? "skip-dir" : "skip")
+      if (mode=="120000" && info[4]>4096) mode="skip"
+      print mode "\t" info[3] "\t" $2
     }
-  ' "$tmp/names" || refuse invalid-name
+  ' "$tmp/names" >"$tmp/entries" || refuse invalid-name
   partial=$(mktemp -d "$parent/.t3b-partial-XXXXXX") || refuse folder-write
   stage=$partial/$T3B_NAME
   mkdir "$stage" || refuse folder-write
+  : >"$tmp/skipped"
+  : >"$tmp/links"
+  skip() { printf '%s\n' "$file" >>"$tmp/skipped"; }
+  write_error() {
+    if grep -qi 'no space left on device' "$tmp/err"; then refuse no-space; fi
+    if grep -Eqi 'file name too long|filename too long|invalid argument|illegal byte sequence' "$tmp/err"; then return; fi
+    refuse folder-write
+  }
+  # Reserve names on the destination disk before checkout. Never combine colliding directories.
+  blocked=
+  tab=$(printf '\t')
+  while IFS="$tab" read -r mode oid file; do
+    if [ -n "$blocked" ]; then
+      case "$file" in "$blocked"/*) [ "$mode" = 040000 ] || [ "$mode" = skip-dir ] || skip; continue ;; esac
+      blocked=
+    fi
+    dest=$stage/$file
+    if [ "$mode" = skip-dir ]; then
+      blocked=$file
+    elif [ "$mode" = skip ] || [ -e "$dest" ]; then
+      if [ "$mode" = 040000 ]; then blocked=$file; else skip; fi
+    elif [ "$mode" = 040000 ]; then
+      mkdir "$dest" 2>"$tmp/err" || { write_error; blocked=$file; }
+    elif ! printf '' 2>"$tmp/err" >"$dest"; then
+      write_error
+      skip
+    elif [ "$mode" = 120000 ]; then
+      printf '%s\t%s\n' "$oid" "$file" >>"$tmp/links"
+    else
+      printf '%s %s\t%s\0' "$mode" "$oid" "$file" >&3
+    fi
+  done <"$tmp/entries" 3>"$tmp/index"
   echo '${plainFolderAttributes}' >"$g/info/attributes"
   extract() {
-    vm -c core.protectNTFS=true -c core.protectHFS=true --work-tree="$stage" "$@"
+    vm -c core.protectNTFS="$windows" -c core.protectHFS=true -c core.ignoreCase=false -c core.precomposeUnicode=false --work-tree="$stage" "$@"
   }
-  extract read-tree refs/t3b/result || refuse invalid-name
-  if ! extract checkout-index --all 2>"$tmp/err"; then
-    if grep -qi 'no space left on device' "$tmp/err"; then refuse no-space; fi
-    refuse invalid-name
-  fi
-  # Catch aliases specific to this disk, including Unicode normalization.
-  find "$stage" -mindepth 1 -print >"$tmp/written" || refuse folder-write
-  [ "$(wc -l <"$tmp/written")" -eq "$(wc -l <"$tmp/names")" ] || refuse invalid-name
+  extract update-index -z --index-info <"$tmp/index" || refuse invalid-name
+  extract checkout-index --force --all 2>"$tmp/err" || { write_error; refuse invalid-name; }
+  # A parent step after any other component could walk up from a link to a shallower directory.
+  safe_link() {
+    case "$target" in ''|/*|*\\*|[A-Za-z]:*) return 1 ;; esac
+    left=$file
+    rest=$target/
+    while [ "${"${rest#../}"}" != "$rest" ]; do
+      case "$left" in */*) left=${"${left#*/}"} ;; *) return 1 ;; esac
+      rest=${"${rest#../}"}
+    done
+    case "/$rest" in */../*) return 1 ;; esac
+  }
+  while IFS="$tab" read -r oid file; do
+    dest=$stage/$file
+    rm "$dest"
+    vm cat-file blob "$oid" >"$tmp/link" || refuse invalid-result
+    target=$(LC_ALL=C tr -d '[:cntrl:]' <"$tmp/link")
+    if ! printf %s "$target" | cmp -s - "$tmp/link" || ! safe_link; then skip; continue; fi
+    MSYS=winsymlinks:nativestrict ln -s -- "$target" "$dest" 2>"$tmp/err" || {
+      if grep -qi 'no space left on device' "$tmp/err"; then refuse no-space; fi
+      skip
+      continue
+    }
+    if [ ! -L "$dest" ]; then rm -rf "$dest"; skip; fi
+  done <"$tmp/links"
+  skipped=$(awk 'END {print NR}' "$tmp/skipped")
+  paths=$(head -n 5 "$tmp/skipped" | head -c 1500 | od -An -v -tx1 | tr -d ' \t\n')
   mv -n "$stage" "$parent/" || refuse folder-write
   [ ! -d "$stage" ] || refuse folder-exists
-  printf 'T3B:folder:%s!\n' "$(printf %s "$folder" | od -An -v -tx1 | tr -d ' \t\n')"
+  printf 'T3B:folder:%s:%s:%s!\n' "$skipped" "$paths" "$(printf %s "$folder" | od -An -v -tx1 | tr -d ' \t\n')"
 fi
 `;

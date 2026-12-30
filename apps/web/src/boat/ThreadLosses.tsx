@@ -14,6 +14,8 @@ import {
   ignoredFilesText,
   threadWorkAction,
   retentionText,
+  leftOutText,
+  skippedFiles,
   workAfterDownload,
   threadWorkAmount,
 } from "@t3tools/client-runtime/boat/thread-work";
@@ -153,9 +155,14 @@ export function ThreadLosses({ threadRef }: { readonly threadRef: ScopedThreadRe
     );
   }
   const { isUncertain, work } = losses;
-  const paths = fileLossPaths(losses);
+  const skipped = isUncertain ? null : skippedFiles(branch, shown);
+  const paths = skipped?.paths ?? fileLossPaths(losses);
   const ignored = work && ignoredFilesText(work, m);
-  const amount = paths && work ? threadWorkAmount(work, m) : workLossText(losses, m);
+  const amount = skipped
+    ? leftOutText(skipped, m)
+    : paths && work
+      ? threadWorkAmount(work, m)
+      : workLossText(losses, m);
   const action = shown && threadWorkAction(shown, source ?? false);
   const offered = action === "branch" || action === "folder" ? shown : null;
   const savedIn = !isUncertain && shown && branch && hasAllWork(branch, shown) ? branch : null;

@@ -1534,10 +1534,17 @@ Proposed:
   started a repository there. It carries no history. The VM lists the files and what stays at a stop
   too. Both reads compare names, modes, sizes and nanosecond modification and change times, so an
   edit with the same file count brings the warning back without reading every file at each stop.
-- The script refuses links, names that collide without case, reserved names and settings that can run
-  commands when opening a folder. A link safe on one machine might lead outside the folder on another.
-  It writes into a temporary folder on the destination disk and moves the finished folder into place
-  without replacing anything. A conflict leaves the work on the VM.
+- Editor and agent settings travel like other files, including `.envrc`. The receiving machine checks
+  link targets itself. A link may point up only at the start of its relative target and at most as
+  many times as the depth of its folder. Otherwise a chain could climb out through an earlier link.
+  The script creates links last, so no file is ever written through a link.
+- The script reserves names on the destination disk. When two names coincide there it keeps the
+  first, without combining directories. It skips names the disk cannot store and links it cannot
+  safely create. The panel names the first few and the row and delete question still warn about
+  the skipped files. A newer edit brings back the warning for the whole folder.
+- An invalid tree, control characters or excluded names in the download stop the transfer.
+  The script works in a temporary folder on the destination disk and moves the finished folder
+  into place without replacing anything. A conflict leaves the work on the VM.
 - For a plain folder the starter keeps the id of the commit that went to the VM. For an official
   server it learns that id only from the VM. Before merging, the sender must verify the base
   against its own snapshot of what it sent.

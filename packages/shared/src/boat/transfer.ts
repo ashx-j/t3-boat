@@ -87,6 +87,11 @@ export function transferEnvironment(action: TransferAction, windows: boolean) {
     : null;
 }
 
+function decodeHex(hex: string) {
+  const bytes = Uint8Array.from(hex.match(/../g) ?? [], (byte) => Number.parseInt(byte, 16));
+  return new TextDecoder().decode(bytes);
+}
+
 export function terminalResult(text: string, mode: TransferAction["mode"]) {
   const version = /git version (\d+)\.(\d+)/.exec(text);
   if (!version && !text.includes("T3B:started!")) return { status: "git-missing" } as const;
@@ -105,18 +110,22 @@ export function terminalResult(text: string, mode: TransferAction["mode"]) {
     if (count)
       return { status: "count", files: Number(count[1]), bytes: Number(count[2]) } as const;
   }
-  if (mode === "branch" || mode === "folder") {
-    const [, hex, created] =
-      (mode === "folder"
-        ? /T3B:folder:((?:[0-9a-f]{2})+)!/
-        : /T3B:branch:((?:[0-9a-f]{2})+):([01])!/
-      ).exec(text) ?? [];
-    if (hex) {
-      const bytes = Uint8Array.from(hex.match(/../g) ?? [], (byte) => Number.parseInt(byte, 16));
-      const name = new TextDecoder().decode(bytes);
-      if (mode === "folder") return { status: "folder", folder: name } as const;
-      return { status: "branch", branch: name, created: created === "1" } as const;
+  if (mode === "folder") {
+    const [, count, paths, folder] =
+      /T3B:folder:(\d+):((?:[0-9a-f]{2})*):((?:[0-9a-f]{2})+)!/.exec(text) ?? [];
+    if (folder && count && paths !== undefined) {
+      return {
+        status: "folder",
+        folder: decodeHex(folder),
+        ...(Number(count) > 0 && {
+          skipped: { count: Number(count), paths: decodeHex(paths).split("\n").filter(Boolean) },
+        }),
+      } as const;
     }
+  }
+  if (mode === "branch") {
+    const [, hex, created] = /T3B:branch:((?:[0-9a-f]{2})+):([01])!/.exec(text) ?? [];
+    if (hex) return { status: "branch", branch: decodeHex(hex), created: created === "1" } as const;
   }
   return { status: "failed" } as const;
 }
@@ -146,7 +155,12 @@ const REASONS: Readonly<
 export function transferResult(
   answer: ReturnType<typeof terminalResult> | { readonly status: "path-too-long" },
 ): BoatTakeThreadWorkResult | BoatThreadBranchError {
-  if (answer.status === "folder") return { folder: answer.folder, created: true };
+  if (answer.status === "folder")
+    return {
+      folder: answer.folder,
+      created: true,
+      ...(answer.skipped && { skipped: answer.skipped }),
+    };
   if (answer.status === "branch") return { branch: answer.branch, created: answer.created };
   return new BoatThreadBranchError({
     failure: {

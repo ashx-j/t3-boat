@@ -105,12 +105,21 @@ export type BoatGetThreadWorkResult = typeof BoatGetThreadWorkResult.Type;
 export const BoatTakeThreadWorkInput = Schema.Struct({ tryId: WorkTry.tryId });
 export type BoatTakeThreadWorkInput = typeof BoatTakeThreadWorkInput.Type;
 
+export const BoatSkippedFiles = Schema.Struct({
+  count: NonNegativeInt,
+  paths: Schema.Array(Schema.String),
+});
+
 export const BoatTakeThreadWorkResult = Schema.Union([
   Schema.Struct({
     branch: BoatCreateThreadBranchResult.fields.branch,
     created: BoatCreateThreadBranchResult.fields.created,
   }),
-  Schema.Struct({ folder: Schema.String, created: Schema.Boolean }),
+  Schema.Struct({
+    folder: Schema.String,
+    created: Schema.Boolean,
+    skipped: Schema.optionalKey(BoatSkippedFiles),
+  }),
 ]);
 export type BoatTakeThreadWorkResult = typeof BoatTakeThreadWorkResult.Type;
 

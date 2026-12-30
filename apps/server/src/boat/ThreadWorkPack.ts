@@ -581,7 +581,7 @@ const makeWith = Effect.fnUntraced(function* (
     const status = yield* git.readStatus(cwd, config);
     const ignored = [...status.ignoredFiles, ...status.ignoredFolders];
     const files = status.untracked.filter((file) => {
-      if (!plainFolderExcluded.test(file)) return true;
+      if (!plainFolderExcluded.test(file.replace(/\.envrc$/i, "envrc"))) return true;
       ignored.push(file);
       return false;
     });

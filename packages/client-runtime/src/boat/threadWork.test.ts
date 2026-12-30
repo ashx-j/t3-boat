@@ -12,6 +12,7 @@ import {
   liveThreadWork,
   shownWorkCopy,
   resultTargets,
+  skippedFiles,
   threadWorkAction,
   threadWorkTargets,
   workAfterDownload,
@@ -270,6 +271,13 @@ describe("the work of a cloud thread that GitHub lacks", () => {
       savedAt: copy.savedAt,
       fingerprint: work.fingerprint!,
     };
+    const partial = { ...saved, skipped: { count: 1, paths: ["outer"] } };
+    expect(hasAllWork(partial, shown)).toBe(false);
+    expect(skippedFiles(partial, shown)).toEqual({ reason: "files", ...partial.skipped });
+    expect(skippedFiles(partial, { ...shown, freshness: "older" })).toBeNull();
+    expect(
+      skippedFiles(partial, { ...shown, work: { ...shown.work, fingerprint: "changed" } }),
+    ).toBeNull();
     expect(hasAllWork(saved, shown)).toBe(true);
     expect(hasAllWork(saved, { ...shown, freshness: "older" })).toBe(false);
     expect(hasAllWork(saved, { ...shown, work: { ...shown.work, fingerprint: "changed" } })).toBe(

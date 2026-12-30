@@ -20,6 +20,7 @@ import {
   threadWorkAmount,
   resultMode,
   retentionText,
+  skippedFiles,
   workAfterDownload,
 } from "@t3tools/client-runtime/boat/thread-work";
 import { parseScopedThreadKey, scopedThreadKey } from "@t3tools/client-runtime/environment";
@@ -177,7 +178,8 @@ function ThreadWorkLine({ shown }: { readonly shown: ShownThreadWork }) {
   const canWake =
     action === "wake" && !isConnected && sleep?.power !== "failed" && !(sleep && isWaking(sleep));
   const hasDetails = work !== null && namedLeftOut(work).some(({ paths }) => paths.length > 0);
-  const amount = work && threadWorkAmount(work, m);
+  const skipped = skippedFiles(branch, shown);
+  const amount = skipped ? leftOutText(skipped, m) : work && threadWorkAmount(work, m);
   const noProject = shown.source === "empty" || shown.source === "files";
   const retention = retentionText(source, m);
   let label;
@@ -298,6 +300,7 @@ export function BranchButton(props: {
     picked,
   });
   const { away, copy, isComplete, target, targets } = plan;
+  const skipped = skippedFiles(branch, shown);
   const isPending = attempt.state === "preparing" || attempt.state === "downloading";
   const isAsking = attempt.state === "asking";
   const machine = target?.machine ?? target?.project?.title ?? "";
@@ -375,9 +378,9 @@ export function BranchButton(props: {
       >
         <div className="flex flex-col gap-3 text-sm">
           {branch === null ? null : (
-            <CreatedBranch key={createdCount} branch={branch} isComplete={isComplete} />
+            <CreatedBranch key={createdCount} branch={branch} isCurrent={isComplete || !!skipped} />
           )}
-          {isComplete ? null : (
+          {isComplete || skipped ? null : (
             <div className="flex flex-col gap-1">
               {folder ? (
                 <p>
@@ -604,8 +607,8 @@ function LeftOut(props: { readonly work: BoatThreadWork; readonly disk: ShownThr
   );
 }
 
-function CreatedBranch(props: { readonly branch: ThreadBranch; readonly isComplete: boolean }) {
-  const { branch, isComplete } = props;
+function CreatedBranch(props: { readonly branch: ThreadBranch; readonly isCurrent: boolean }) {
+  const { branch, isCurrent } = props;
   const gt = useGT();
   const m = useMessages();
   const folder = "folder" in branch;
@@ -621,7 +624,7 @@ function CreatedBranch(props: { readonly branch: ThreadBranch; readonly isComple
       <p className="font-medium text-muted-foreground text-xs">
         {folder ? (
           gt`Folder saved`
-        ) : branch.created || !isComplete ? (
+        ) : branch.created || !isCurrent ? (
           <T>Branch created</T>
         ) : (
           <T>You already have this branch</T>
@@ -647,7 +650,12 @@ function CreatedBranch(props: { readonly branch: ThreadBranch; readonly isComple
         </SharedTooltipTrigger>
       </div>
       <p className="truncate text-muted-foreground text-xs">{branch.place}</p>
-      {isComplete ? null : (
+      {folder && branch.skipped ? (
+        <p className="wrap-anywhere text-warning-foreground text-xs">
+          {gt`Not downloaded: ${{ paths: branch.skipped.paths.join(", ") }}`}
+        </p>
+      ) : null}
+      {isCurrent ? null : (
         <p className="text-warning-foreground text-xs">
           {folder ? gt`This folder may lack newer work.` : gt`This branch may lack newer work.`}
         </p>
