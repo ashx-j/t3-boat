@@ -353,24 +353,23 @@ const makeRegistry = Effect.fn("makeSourceControlProviderRegistry")(function* (i
     timeToLive: (exit) => (Exit.isSuccess(exit) ? PROVIDER_DETECTION_CACHE_TTL : Duration.zero),
   });
 
-  const resolveHandle: SourceControlProviderRegistry["Service"]["resolveHandle"] = (input) =>
-    (input.context === undefined
+  let cachedFor = sourceControlDefinitions.definitions;
+  const resolveHandle: SourceControlProviderRegistry["Service"]["resolveHandle"] = Effect.fn(
+    "SourceControlProviderRegistry.resolveHandle",
+  )(function* (input) {
+    // A newly registered or removed host can change both cached answers for the same checkout.
+    if (cachedFor !== sourceControlDefinitions.definitions) {
+      cachedFor = sourceControlDefinitions.definitions;
+      yield* Cache.invalidateAll(unknownRemoteCache);
+      yield* Cache.invalidateAll(providerContextCache);
+    }
+    const context = yield* input.context === undefined
       ? Cache.get(providerContextCache, input.cwd)
-      : refineContext(input.cwd, input.context)
-    ).pipe(
-      Effect.flatMap((context) => {
-        const kind = context?.provider.kind ?? SourceControlProviderKind.make("unknown");
-        return get(kind).pipe(
-          Effect.map(
-            (provider) =>
-              ({
-                provider: bindProviderContext(provider, context),
-                context,
-              }) satisfies SourceControlProviderHandle,
-          ),
-        );
-      }),
-    );
+      : refineContext(input.cwd, input.context);
+    const kind = context?.provider.kind ?? SourceControlProviderKind.make("unknown");
+    const provider = yield* get(kind);
+    return { provider: bindProviderContext(provider, context), context };
+  });
 
   return SourceControlProviderRegistry.of({
     resolveLink: Effect.fn("SourceControlProviderRegistry.resolveLink")((link) => {
@@ -387,7 +386,7 @@ const makeRegistry = Effect.fn("makeSourceControlProviderRegistry")(function* (i
     resolve: Effect.fn("SourceControlProviderRegistry.resolve")(function (input) {
       return resolveHandle(input).pipe(Effect.map((handle) => handle.provider));
     }),
-    discover: input.discoverySpecs().pipe(
+    discover: Effect.suspend(() => input.discoverySpecs()).pipe(
       Effect.flatMap((discoverySpecs) =>
         Effect.forEach(
           discoverySpecs,
@@ -431,7 +430,7 @@ export const makeWithProviders = Effect.fn("makeSourceControlProviderRegistryWit
 );
 
 const make = Effect.gen(function* () {
-  const drivers = yield* BuiltInDrivers.SourceControlDrivers;
+  const drivers = yield* BuiltInDrivers.withPlugins;
   return yield* makeRegistry({
     get: (kind) =>
       drivers.get(kind).pipe(Effect.map((instance) => instance?.sourceControl ?? null)),

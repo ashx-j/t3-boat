@@ -1,6 +1,25 @@
 import { expect, it } from "@effect/vitest";
+import { SourceControlProviderKind } from "@t3tools/contracts/sourceControl";
+import { makeSourceControlDefinitionRegistry } from "@t3tools/source-control-core/shared/definition";
 
 import { changeRequestsClosedBy, sourceControlDefinitions } from "./sourceControlDefinitions.ts";
+
+it("removes only the original registration even if the host changes its kind", () => {
+  const github = sourceControlDefinitions.get("github");
+  const registry = makeSourceControlDefinitionRegistry([github]);
+  const kind = SourceControlProviderKind.make("examplegit");
+  const definition = { ...registry.get("unknown"), kind };
+  const remove = registry.register(definition);
+  definition.kind = github.kind;
+  remove();
+  expect(registry.find(github.kind)).toBe(github);
+  expect(registry.find(kind)).toBeUndefined();
+
+  definition.kind = kind;
+  registry.register(definition);
+  remove();
+  expect(registry.find(kind)).toBe(definition);
+});
 
 it.each([
   ["https://github.com/Acme/Web/issues/42", "github", "github.com", "acme/web", "42"],
