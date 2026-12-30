@@ -5,6 +5,7 @@ import {
   type CodexSteerUpdate,
 } from "./CodexSteerReceipts.ts";
 import * as DocumentText from "../../provider/DocumentText.ts";
+import { codexPluginContext, makeCodexPluginSkillRoots } from "../../plugins/codexPluginContext.ts";
 import { brokenRuntimeError } from "../../provider/providerCompatibility.ts";
 import {
   revertCodexThread,
@@ -1030,6 +1031,7 @@ export const buildCodexTurnStartParams = Effect.fn("CodexAdapter.buildCodexTurnS
     readonly homeWidgetsAvailable?: boolean;
     readonly subscriptionSharing?: boolean;
     readonly appContext?: ProviderAdapter.ProviderAdapterTurnInput["appContext"];
+    readonly pluginInstructions?: ReadonlyArray<string> | undefined;
     /** Set only for a model that offers Cyber Access; custom models never do. */
     readonly cyberAccess?: { readonly defaultProgram: string | undefined } | undefined;
     /** The user's `model_reasoning_summary` from the Codex config, when set. */
@@ -1083,12 +1085,14 @@ export const buildCodexTurnStartParams = Effect.fn("CodexAdapter.buildCodexTurnS
       workspaceInstructions === ""
         ? undefined
         : { t3_code_workspace: { kind: "application" as const, value: workspaceInstructions } };
+    const pluginContext = codexPluginContext(input.pluginInstructions);
     const additionalContext =
       t3Context === undefined &&
       workspaceContext === undefined &&
+      pluginContext === undefined &&
       Object.keys(appContext).length === 0
         ? undefined
-        : { ...t3Context, ...workspaceContext, ...appContext };
+        : { ...t3Context, ...workspaceContext, ...pluginContext, ...appContext };
     return yield* decodeCodexTurnStartParams({
       threadId: input.nativeThreadId,
       input: input.codexInput,
@@ -2713,6 +2717,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
           environment: resolvedRuntime?.environment ?? adapterOptions.environment,
         });
         const pluginSkillsReady = yield* makeCodexPluginSkillsReady(client);
+        const applyPluginSkillRoots = yield* makeCodexPluginSkillRoots(client);
         const backgroundCompactionEnabled = input.backgroundCompaction ?? Effect.succeed(false);
         const codexZone = codexTimeZone(resolvedRuntime?.environment ?? adapterOptions.environment);
         const additionalContextByThread = yield* Ref.make(
@@ -9628,9 +9633,11 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                 (flags) => flags.homeWidgets,
               ),
               subscriptionSharing: adapterOptions.resolveRuntime !== undefined,
+              pluginInstructions: turnInput.plugins?.instructions,
               ...(turnInput.appContext === undefined ? {} : { appContext: turnInput.appContext }),
               ...(configuredReasoningSummary === undefined ? {} : { configuredReasoningSummary }),
             });
+            yield* applyPluginSkillRoots(turnInput.plugins?.skillFolders ?? []);
             const pendingTurn = { turnInput, hasPrompt: codexInput.length > 0, startSent: false };
             yield* Ref.update(pendingRootTurns, (current) => {
               const updated = new Map(current);

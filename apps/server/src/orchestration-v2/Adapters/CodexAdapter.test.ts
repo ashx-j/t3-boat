@@ -990,6 +990,76 @@ describe("CodexAdapter session lifecycle & initialize", () => {
 });
 
 describe("CodexAdapter model, approvals, MCP & steering", () => {
+  it.effect(
+    "sends active plugin instructions each turn and replaces skill roots only on changes",
+    () =>
+      Effect.gen(function* () {
+        const { thread, controller } = yield* openCodexHarness();
+        const notes = { plugin: "/plugins/notes", skills: "/plugins/notes/skills" };
+        const docs = { plugin: "/plugins/docs", skills: "/plugins/docs/skills" };
+        const instructions = ["Use pnpm.", "Keep notes."];
+        yield* thread.turn("Before activation.");
+        yield* thread.turn("Take notes.", {
+          plugins: { instructions, skillFolders: [notes] },
+          appContext: [{ key: "mcp_app_notes", text: "Last meeting" }],
+        });
+        yield* thread.turn("Continue.", {
+          plugins: { instructions: ["Keep notes."], skillFolders: [{ ...notes }] },
+        });
+        yield* thread.turn("Write docs.", { plugins: { instructions: [], skillFolders: [docs] } });
+        yield* thread.turn("After disable.");
+        yield* thread.turn("Continue.");
+
+        const updates = controller
+          .requests()
+          .filter(({ method }) => method === "skills/extraRoots/set" || method === "turn/start")
+          .map(({ method, params }) => {
+            if (method === "skills/extraRoots/set") return params;
+            return Predicate.hasProperty(params, "additionalContext")
+              ? params.additionalContext
+              : undefined;
+          });
+        assert.deepEqual(updates, [
+          undefined,
+          { extraRoots: [notes.skills] },
+          {
+            t3_code_plugin_01: { kind: "application", value: "Use pnpm." },
+            t3_code_plugin_02: { kind: "application", value: "Keep notes." },
+            mcp_app_notes: { kind: "untrusted", value: "Last meeting" },
+          },
+          { t3_code_plugin_01: { kind: "application", value: "Keep notes." } },
+          { extraRoots: [docs.skills] },
+          undefined,
+          { extraRoots: [] },
+          undefined,
+          undefined,
+        ]);
+      }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
+  );
+
+  it.effect("continues after Codex refuses plugin skill roots without asking again each turn", () =>
+    Effect.gen(function* () {
+      const { thread, controller } = yield* openCodexHarness({
+        client: {
+          onRequest: (method, _params, _ctrl, fallback) =>
+            method === "skills/extraRoots/set"
+              ? Effect.fail(codexRpcError(method, -32601, "Method not found"))
+              : fallback(),
+        },
+      });
+      const plugins = {
+        instructions: [],
+        skillFolders: [{ plugin: "/plugins/notes", skills: "/plugins/notes/skills" }],
+      };
+      yield* thread.turn("Take notes.", { plugins });
+      yield* thread.turn("Continue.", { plugins });
+      assert.lengthOf(
+        controller.requests().filter(({ method }) => method === "skills/extraRoots/set"),
+        1,
+      );
+    }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
+  );
+
   // regression: #53556 a resume that moves a thread to another model sends no thread/settings/updated
   it.effect("records the model Codex resumed the thread on over an older settings update", () =>
     Effect.gen(function* () {
