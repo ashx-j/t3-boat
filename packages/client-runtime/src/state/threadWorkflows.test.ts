@@ -480,11 +480,25 @@ describe("thread workflows", () => {
         } as never,
       }),
     ).toBe(false);
+    expect(
+      canForkProjectedAssistantItem({
+        projectedItem: {
+          item: {
+            type: "assistant_message",
+            runId: "reply",
+            status: "completed",
+            providerThreadId: null,
+            nodeId: null,
+          },
+        } as never,
+      }),
+    ).toBe(false);
   });
 
   it("merges the newest provider-finished run while checkpoint capture is pending", () => {
     const projection = {
       runs: [
+        { id: "plugin-reply", status: "completed", ordinal: 4, commandReply: true },
         { id: "newest-queued", status: "queued", ordinal: 3 },
         { id: "older-completed", status: "completed", ordinal: 1 },
         { id: "newest-finished", status: "waiting", ordinal: 2 },

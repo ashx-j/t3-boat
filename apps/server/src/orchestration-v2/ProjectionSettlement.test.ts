@@ -380,6 +380,7 @@ it.effect("sql: blocked tool calls hold settlement until the user opens the thre
     const store = yield* ProjectionStore.ProjectionStoreV2;
     const denied = yield* createThread("denied");
     const deniedRun = yield* createRun(denied, "completed", 1, { permissionDenied: true });
+    yield* createRun(denied, "completed", 2, { commandReply: true });
     const held = yield* createThread("denied-held-successor");
     const heldBehind = yield* createRun(held, "completed", 1, { permissionDenied: true });
     yield* createRun(held, "queued", 2, { queueHeld: true });

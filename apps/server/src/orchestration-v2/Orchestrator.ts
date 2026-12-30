@@ -100,6 +100,7 @@ import {
   ThreadLinkedPullRequest,
 } from "@t3tools/contracts/threadPullRequest";
 import {
+  isCommandReplyRun,
   latestExecutedRun,
   latestRootProviderFailure,
   orchestrationV2WorktreePending,
@@ -876,7 +877,12 @@ function wakeWorkStartedAt(
     return {};
   }
   const previous = projection.runs
-    .flatMap((run) => (run.startedAt === null ? [] : [{ run, startedAt: run.startedAt }]))
+    // A plugin command's reply ran no agent, so it is not work a wake continues.
+    .flatMap((run) =>
+      run.startedAt === null || run.commandReply === true
+        ? []
+        : [{ run, startedAt: run.startedAt }],
+    )
     .toSorted(
       (left, right) =>
         DateTime.Order(right.startedAt, left.startedAt) || right.run.ordinal - left.run.ordinal,
@@ -1699,7 +1705,9 @@ function queuedRunCancellationEvents(
 
 function latestStartedRun(runs: ReadonlyArray<OrchestrationV2Run>): OrchestrationV2Run | undefined {
   return runs
-    .filter((run) => run.status !== "queued" && !cancelledBeforeStart(run))
+    .filter(
+      (run) => run.status !== "queued" && !cancelledBeforeStart(run) && !isCommandReplyRun(run),
+    )
     .reduce<OrchestrationV2Run | undefined>(
       (latest, run) => (latest === undefined || run.ordinal > latest.ordinal ? run : latest),
       undefined,
@@ -2098,6 +2106,8 @@ function rootProviderThreadsForProvider(
 }
 
 function isHandoffSourceRun(run: OrchestrationV2Run): boolean {
+  // A plugin command's reply never ran a provider, so it carries no history to hand off.
+  if (isCommandReplyRun(run)) return false;
   return (
     run.status === "completed" ||
     run.status === "failed" ||
@@ -3211,7 +3221,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     }: Pick<OrchestrationV2ThreadProjection, "thread" | "runs" | "messages">,
     message: Pick<OrchestrationV2ConversationMessage, "scheduledTaskId" | "idleCompaction">,
   ) {
-    const previous = runs.findLast((run) => run.status === "completed");
+    const previous = runs.findLast((run) => run.status === "completed" && !isCommandReplyRun(run));
     if (
       (message.scheduledTaskId === undefined && message.idleCompaction === undefined) ||
       previous === undefined ||
@@ -3715,7 +3725,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             }),
         ),
       );
-      const latestCompletedRun = projection.runs.findLast((run) => run.status === "completed");
+      const latestCompletedRun = projection.runs.findLast(
+        (run) => run.status === "completed" && !isCommandReplyRun(run),
+      );
       const latestHandoffRun = projection.runs.findLast(isHandoffSourceRun);
       const targetLastCompletedRun = lastDeliveredRunForProviderThread(
         projection,
@@ -4529,7 +4541,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   // A run completes before its turn-end checkpoint capture. Steers and queued turns advance when
   // the capture commits and repeats the update, after the deliveries ahead of it on the lane.
   const awaitsCheckpointCapture = (run: OrchestrationV2Run) =>
-    run.status !== "completed" || run.checkpointId !== null
+    run.status !== "completed" || run.checkpointId !== null || isCommandReplyRun(run)
       ? Effect.succeed(false)
       : effectOutbox.get(`effect:checkpoint.capture:${run.id}`).pipe(
           Effect.map(
@@ -8056,6 +8068,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         cause: `Merge-back source run ${sourceRun.id} is ${sourceRun.status}; only provider-finished runs are supported.`,
       });
     }
+    if (isCommandReplyRun(sourceRun)) {
+      return yield* new OrchestratorDispatchError({
+        commandId: command.commandId,
+        commandType: command.type,
+        cause: `Merge-back source run ${sourceRun.id} is a plugin command's reply, which has no agent turn to bring back.`,
+      });
+    }
 
     const forkTransfer = sourceProjection.contextTransfers.findLast(
       (transfer) =>
@@ -9370,6 +9389,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             run.id !== source.id &&
             run.status !== "queued" &&
             !cancelledBeforeStart(run) &&
+            !isCommandReplyRun(run) &&
             runRanAfter(run, source),
         ) ||
         restartContinuationBlockReason(
@@ -9562,21 +9582,40 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       projection = applyToProjection(projection, event);
     }
     const userMessages = projection.messages.filter((message) => message.role === "user");
-    // The recent runs can hold only a `/compact` while an older prompt
-    // exists, so when every loaded prompt is one, every user message is checked.
-    const onlyMaintenanceHistory = [
-      ...userMessages,
-      ...projection.turnItems.flatMap((item) => (item.type === "user_message" ? [item] : [])),
-    ].every(isNativeMaintenanceCommand)
+    // A command reply leaves the first provider prompt to seed the title.
+    const onlyMaintenance = (
+      messages: ReadonlyArray<
+        Parameters<typeof isNativeMaintenanceCommand>[0] & { readonly runId: RunId | null }
+      >,
+      runs: ReadonlyArray<OrchestrationV2Run>,
+    ) => {
+      let replies: Set<RunId> | undefined;
+      return messages.every((message) => {
+        if (isNativeMaintenanceCommand(message)) return true;
+        if (message.runId === null) return false;
+        replies ??= new Set(runs.filter(isCommandReplyRun).map((run) => run.id));
+        return replies.has(message.runId);
+      });
+    };
+    // Recent runs can omit an older prompt, so check the full history before naming the thread.
+    const onlyMaintenanceHistory = onlyMaintenance(
+      [
+        ...userMessages,
+        ...projection.turnItems.flatMap((item) => (item.type === "user_message" ? [item] : [])),
+      ],
+      projection.runs,
+    )
       ? projectionStore
-          .getThreadRecords(command.threadId, ["messages"], { messageRoles: ["user"] })
+          .getThreadRecords(command.threadId, ["messages", "runs"], { messageRoles: ["user"] })
           .pipe(
             // A thread this command creates has no stored messages yet.
             Effect.catchTags({
-              ProjectionStoreThreadNotFoundError: () => Effect.succeed({ messages: [] }),
+              ProjectionStoreThreadNotFoundError: () => Effect.succeed({ messages: [], runs: [] }),
             }),
-            Effect.map(({ messages }) => [...messages, ...userMessages]),
-            Effect.map((all) => all.length > 0 && all.every(isNativeMaintenanceCommand)),
+            Effect.map(({ messages, runs }) => {
+              const all = [...messages, ...userMessages];
+              return all.length > 0 && onlyMaintenance(all, [...runs, ...projection.runs]);
+            }),
             mapDispatchError(command),
           )
       : Effect.succeed(false);
@@ -10712,7 +10751,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     const attemptId = idAllocator.derive.runAttempt({ runId, attemptOrdinal: 1 });
     const rootNodeId = idAllocator.derive.rootNode({ runId });
     const contextBoundary = freshContext ? ordinal : contextBoundaryOrdinal(projection);
-    const latestCompletedRun = projection.runs.findLast((run) => run.status === "completed");
+    const latestCompletedRun = projection.runs.findLast(
+      (run) => run.status === "completed" && !isCommandReplyRun(run),
+    );
     const latestHandoffRun = projection.runs.findLast(isHandoffSourceRun);
     const legacyImportItems =
       projection.thread.historyOrigin === "v1_import" && contextBoundary === 0
@@ -17222,7 +17263,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       ],
     });
     const hasBackgroundWork =
-      run?.id === projection.runs.findLast((candidate) => candidate.status !== "queued")?.id &&
+      run?.id ===
+        projection.runs.findLast(
+          (candidate) => candidate.status !== "queued" && !isCommandReplyRun(candidate),
+        )?.id &&
       derivePendingBackgroundWork({
         latestRun: run,
         providerThreads: projection.providerThreads,
@@ -17911,7 +17955,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       )
         ? Effect.void
         : Ref.update(effects, (existing) => [...existing, delegatedTasksStopEffect(command)]);
-    const latestRun = projection.runs.findLast((run) => run.status !== "queued");
+    const latestRun = projection.runs.findLast(
+      (run) => run.status !== "queued" && !isCommandReplyRun(run),
+    );
     const target =
       projection.runs.findLast(
         (run) =>

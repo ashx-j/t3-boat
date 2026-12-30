@@ -61,7 +61,11 @@ import {
   derivePendingBackgroundWork,
   turnItemUpdateCanEndBackgroundWork,
 } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
-import { latestUnheldRun, runRanAfter } from "@t3tools/shared/orchestrationV2ThreadError";
+import {
+  isCommandReplyRun,
+  latestUnheldRun,
+  runRanAfter,
+} from "@t3tools/shared/orchestrationV2ThreadError";
 import { threadTranscriptHeader } from "@t3tools/shared/threadTranscript";
 import { AgentScope } from "@t3tools/shared/AgentScope";
 import * as Clock from "effect/Clock";
@@ -729,7 +733,17 @@ export function isTerminalRunStatus(
 function latestRun(
   projection: Pick<OrchestrationV2ThreadProjection, "runs">,
 ): OrchestrationV2Run | undefined {
-  return projection.runs.toSorted((left, right) => right.ordinal - left.ordinal)[0];
+  let latest: OrchestrationV2Run | undefined;
+  let latestWork: OrchestrationV2Run | undefined;
+  let busy = false;
+  for (const run of projection.runs) {
+    busy ||= !isTerminalRunStatus(run.status);
+    if (latest === undefined || run.ordinal > latest.ordinal) latest = run;
+    if (!isCommandReplyRun(run) && (latestWork === undefined || run.ordinal > latestWork.ordinal)) {
+      latestWork = run;
+    }
+  }
+  return busy ? latestWork : latest;
 }
 
 export function latestActiveRun(
@@ -1646,7 +1660,8 @@ const make = Effect.gen(function* () {
     });
     const delegatedWorkResult = Effect.fnUntraced(function* (run: OrchestrationV2Run) {
       // A named run removed before it started has no work; another run's reply is not its answer.
-      if (input.runId !== undefined && neverStarted(run)) return { resultRun: run, runs: [] };
+      if (input.runId !== undefined && (neverStarted(run) || isCommandReplyRun(run)))
+        return { resultRun: run, runs: [] };
       const all = yield* readDelegatedWork(input);
       // A run's work is its own tasks and the wakes they lead to, not what a message sent to the
       // thread after it started: that would hold it until the whole queue drains. A later run
@@ -1752,7 +1767,9 @@ const make = Effect.gen(function* () {
       const kept = (runId: RunId | null | undefined) => runId == null || !dropped.has(runId);
       const records = {
         ...all,
-        runs: all.runs.filter((run) => kept(run.id)).map((run) => withOwnLostWork(run, kept)),
+        runs: all.runs
+          .filter((run) => kept(run.id) && !isCommandReplyRun(run))
+          .map((run) => withOwnLostWork(run, kept)),
         // A held answer keeps the wait open, and only its message tells it from a held wake.
         messages: [...all.messages, ...laterMessages].filter((message) => kept(message.runId)),
         subagents: all.subagents.filter((task) => kept(task.runId)),

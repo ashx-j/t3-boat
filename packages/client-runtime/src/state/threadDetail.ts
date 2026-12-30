@@ -923,7 +923,10 @@ export function createEnvironmentThreadDetailAtoms<E>(
       const activeRun = current ? resolveActiveThreadRun(current) : null;
       if (activeRun && !canForkFromRun(activeRun)) return null;
       const projectedItem = get(quietVisibleTurnItemsAtomFamily(key)).findLast(
-        ({ item }) => item.type === "assistant_message" && item.status === "completed",
+        (row) =>
+          row.item.type === "assistant_message" &&
+          row.item.status === "completed" &&
+          (row.item.runId === null || canForkProjectedAssistantItem({ projectedItem: row })),
       );
       // A jump can leave an older reply on screen with newer history still missing above the seam.
       const history = get(historyAtomFamily(key));

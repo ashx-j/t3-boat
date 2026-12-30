@@ -286,7 +286,7 @@ it.effect("does not carry the source's rollback, limit recovery, move or title j
   }),
 );
 
-it.effect("rejects in-progress and rolled-back fork sources", () =>
+it.effect("rejects in-progress runs, rolled-back runs and command replies as fork sources", () =>
   Effect.gen(function* () {
     for (const status of ["running", "rolled_back"] as const) {
       const sourceRun = makeSourceRun(status);
@@ -296,6 +296,9 @@ it.effect("rejects in-progress and rolled-back fork sources", () =>
       assert.equal(error.targetThreadId, targetThreadId);
       assert.equal(error.cause, ThreadForkService.forkableSourceRunStatusError(sourceRun));
     }
+    const reply = { ...makeSourceRun("completed"), providerThreadId: null, commandReply: true };
+    const error = yield* planFork(reply).pipe(Effect.flip);
+    assert.equal(error.cause, ThreadForkService.commandReplyForkSourceError(reply));
   }),
 );
 

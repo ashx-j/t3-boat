@@ -470,6 +470,72 @@ it.effect("sendToThread steer starts one turn when no turn is running", () => {
   }).pipe(Effect.provide(makeLayer()));
 });
 
+it.effect("rejects a command reply as the source of a merge-back", () =>
+  Effect.gen(function* () {
+    const threads = yield* ThreadManagementService.ThreadManagementService;
+    const sink = yield* EventSink.EventSinkV2;
+    const now = yield* DateTime.now;
+    const parent = makeThread(ThreadId.make("thread:parent"), now);
+    const fork = ThreadId.make("thread:fork");
+    yield* sink.write({ events: [threadCreatedEvent("parent", parent)] });
+    yield* threads.dispatch({
+      type: "thread.fork",
+      commandId: CommandId.make("fork"),
+      sourceThreadId: parent.id,
+      targetThreadId: fork,
+      sourcePoint: { type: "latest_stable" },
+      sideChat: true,
+      createdBy: "user",
+      creationSource: "web",
+    });
+    const reply = makeRun(fork, RunId.make("reply"), now, { commandReply: true });
+    yield* sink.write({ events: [runEvent("reply", "run.created", reply)] });
+    const error = yield* Effect.flip(
+      threads.dispatch({
+        type: "thread.merge_back",
+        commandId: CommandId.make("merge"),
+        sourceThreadId: fork,
+        targetThreadId: parent.id,
+        sourcePoint: { type: "run", runId: reply.id },
+        createdBy: "user",
+        creationSource: "web",
+      }),
+    );
+    expect(error).toMatchObject({
+      _tag: "OrchestratorDispatchError",
+      cause: expect.stringContaining("plugin command's reply"),
+    });
+  }).pipe(Effect.provide(makeLayer())),
+);
+
+it.effect("waitForThread follows the provider turn past a command reply", () =>
+  Effect.gen(function* () {
+    const threads = yield* ThreadManagementService.ThreadManagementService;
+    const sink = yield* EventSink.EventSinkV2;
+    const now = yield* DateTime.now;
+    const thread = makeThread(ThreadId.make("thread:command-reply"), now);
+    const turn = makeRun(thread.id, RunId.make("turn"), now, { status: "running" });
+    const reply = makeRun(thread.id, RunId.make("reply"), now, { ordinal: 2, commandReply: true });
+    yield* sink.write({
+      events: [
+        threadCreatedEvent("thread", thread),
+        runEvent("turn", "run.created", turn),
+        runEvent("reply", "run.created", reply),
+      ],
+    });
+    const input = { threadId: thread.id, projectId: thread.projectId, timeoutMs: 1000 };
+    const started = yield* threads.waitForThread({ ...input, untilStarted: true });
+    expect(started.run?.id).toBe(turn.id);
+    yield* sink.write({
+      events: [runEvent("done", "run.updated", { ...turn, status: "completed", completedAt: now })],
+    });
+    const settled = yield* threads.waitForThread({ ...input, untilDelegatedWorkSettled: true });
+    expect(settled.resultRun?.id).toBe(turn.id);
+    const named = yield* threads.waitForThread({ ...input, runId: reply.id });
+    expect(named.run?.id).toBe(reply.id);
+  }).pipe(Effect.provide(makeLayer())),
+);
+
 it.effect(
   "waitForThread waits past an ended run for delegated work, not for an independent queued message",
   () => {

@@ -6,6 +6,7 @@ import {
 } from "@t3tools/contracts/orchestrationV2";
 import { copySorted } from "@t3tools/shared/Array";
 import { isSlashCommand } from "@t3tools/shared/composerTrigger";
+import { isCommandReplyRun } from "@t3tools/shared/orchestrationV2ThreadError";
 import { mSource, msg } from "gt-i18n";
 import type { M } from "gt-i18n";
 
@@ -73,7 +74,9 @@ export function resolveActiveThreadRun(projection: Pick<Projection, "runs">): Ru
 export function resolveLatestMergeBackRun(projection: Pick<Projection, "runs">): Run | null {
   const latestProviderFinishedRun = projection.runs.reduce<Run | null>(
     (latest, run) =>
-      MERGE_BACK_RUN_STATUSES.has(run.status) && (latest === null || run.ordinal > latest.ordinal)
+      MERGE_BACK_RUN_STATUSES.has(run.status) &&
+      !isCommandReplyRun(run) &&
+      (latest === null || run.ordinal > latest.ordinal)
         ? run
         : latest,
     null,
@@ -321,8 +324,8 @@ export function queuedRunMoves(
   ] as const;
 }
 
-export function canForkFromRun(run: Pick<Run, "status">): boolean {
-  return FORKABLE_RUN_STATUSES.has(run.status);
+export function canForkFromRun(run: Pick<Run, "status" | "commandReply">): boolean {
+  return FORKABLE_RUN_STATUSES.has(run.status) && !isCommandReplyRun(run);
 }
 
 export function canForkProjectedAssistantItem(input: {
@@ -333,6 +336,8 @@ export function canForkProjectedAssistantItem(input: {
   if (item.type !== "assistant_message" || item.runId === null || item.status !== "completed") {
     return false;
   }
+  // A command reply has no provider turn, even when its run is outside the loaded page.
+  if (item.providerThreadId === null && item.nodeId === null) return false;
   if (input.capabilities === undefined) {
     // Historical and inherited rows may outlive their provider-session record.
     // Keep the portable server-side fallback available when capability evidence

@@ -9685,6 +9685,36 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
       yield* sql`DELETE FROM orchestration_v2_projection_runs WHERE run_id = ${queuedRunId}`;
       yield* assertSummary("Plan limit reached.", "usage_limit");
       yield* sql`DELETE FROM orchestration_v2_projection_runs WHERE run_id = ${cancelledRunId}`;
+      const reply = makeRun(
+        threadId,
+        RunId.make("run:limit-shell:reply"),
+        DateTime.add(now, { seconds: 1 }),
+        {
+          ordinal: original.ordinal + 1,
+          commandReply: true,
+        },
+      );
+      yield* store.apply(runEvent("event:limit-shell:reply", "run.created", reply));
+      yield* assertSummary("Plan limit reached.", "usage_limit");
+      for (const filter of [
+        { includeLatestExecutedRun: true, runStatuses: [] },
+        { latestStartedRunOnly: true },
+        { stopRunIds: [] },
+      ] as const) {
+        const { runs } = yield* store.getThreadRecords(threadId, ["runs"], filter);
+        assert.deepEqual(
+          runs.map((run) => run.id),
+          [original.id],
+        );
+      }
+      yield* store.apply(
+        runEvent("event:limit-shell:rewind", "run.updated", {
+          ...reply,
+          status: "rolled_back",
+        }),
+      );
+      yield* assertSummary(null, null);
+      yield* sql`DELETE FROM orchestration_v2_projection_runs WHERE run_id = ${reply.id}`;
       const [originalRow] = yield* sql<{
         payload_json: string;
       }>`SELECT payload_json FROM orchestration_v2_projection_threads WHERE thread_id = ${threadId}`;

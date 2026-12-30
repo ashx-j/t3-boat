@@ -1,4 +1,5 @@
 import {
+  isCommandReplyRun,
   latestExecutedRun,
   latestRootProviderFailure,
   latestRootProviderFailureItem,
@@ -594,6 +595,7 @@ function threadErrorSource(
   let ended: ThreadStructure["runs"][number] | null = null;
   for (const run of projection.runs) {
     if (run.status !== "failed" && run.status !== "completed") continue;
+    if (isCommandReplyRun(run)) continue;
     if (ended === null || run.ordinal > ended.ordinal) ended = run;
   }
   if (ended === null) return null;

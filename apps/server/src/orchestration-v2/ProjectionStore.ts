@@ -92,6 +92,7 @@ import { isSlashCommandMessage } from "./ContextHandoffDelivery.ts";
 import { unsentManualContinuationSource } from "@t3tools/shared/orchestrationV2ManualContinuation";
 import { truncatedCommandNotificationPrefix } from "@t3tools/shared/toolActivity";
 import {
+  isCommandReplyRun,
   latestRootProviderFailure,
   latestUnheldRun,
   refusedContinuationRetryAt,
@@ -2592,8 +2593,7 @@ export function threadShellFromProjection(
         (left, right) =>
           DateTime.toEpochMillis(right.updatedAt) - DateTime.toEpochMillis(left.updatedAt),
       )[0] ?? null;
-  // T3 Code's own idle compactions stay out of the shell unless they fail, so thread lists,
-  // notifications and the relay keep presenting the user's last turn.
+  // Idle compactions and command replies can take a higher ordinal than the user's last turn.
   const runs = projection.runs.filter((run) => !isSilentRunForShell(run, projection));
   const latestRun =
     usageLimitRunPresentedAsLatest(
@@ -2850,6 +2850,7 @@ export function isSilentRunForShell(
   run: OrchestrationV2ThreadProjection["runs"][number],
   projection: Pick<OrchestrationV2ThreadProjection, "messages" | "turnItems">,
 ): boolean {
+  if (isCommandReplyRun(run)) return true;
   return (
     run.status !== "failed" &&
     projection.messages.some(
@@ -5500,6 +5501,15 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
     const threadColumn = (ids: ReadonlyArray<unknown> | undefined, column = "thread_id") =>
       sql.literal(ids === undefined ? column : `+${column}`);
 
+    // Mirrors isCommandReplyRun, including after a rollback.
+    const isCommandReplyRunRow = (alias = "orchestration_v2_projection_runs") => {
+      const run = sql.literal(alias);
+      return sql`(
+        ${run}.status = 'completed'
+        AND json_extract(${run}.payload_json, '$.commandReply') IS 1
+      )`;
+    };
+
     const runIdsMatch = (
       threadId: ThreadId,
       ids: ReadonlyArray<RunId>,
@@ -5554,7 +5564,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         SELECT run_id FROM (
           SELECT run_id
           FROM orchestration_v2_projection_runs
-          WHERE thread_id = ${threadId} ${forStop ? sql`AND status <> 'queued'` : sql``}
+          WHERE thread_id = ${threadId}
+            ${forStop ? sql`AND status <> 'queued' AND NOT ${isCommandReplyRunRow()}` : sql``}
           ORDER BY ordinal DESC
           LIMIT 1
         )
@@ -5565,6 +5576,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           WHERE thread_id = ${threadId}
             AND status <> 'queued'
             AND NOT (status = 'cancelled' AND json_extract(payload_json, '$.startedAt') IS NULL)
+            AND NOT ${isCommandReplyRunRow()}
           ORDER BY completed_at IS NULL DESC, completed_at DESC, ordinal DESC, run_id DESC
           LIMIT 1
         )
@@ -5636,6 +5648,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           SELECT run_id FROM orchestration_v2_projection_runs
             INDEXED BY orchestration_v2_projection_runs_thread_ordinal_idx
           WHERE thread_id = ${threadId} AND status = 'completed'
+            AND NOT ${isCommandReplyRunRow()}
           ORDER BY ordinal DESC LIMIT 1
         )
         UNION
@@ -5643,6 +5656,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           SELECT run_id FROM orchestration_v2_projection_runs
             INDEXED BY orchestration_v2_projection_runs_started_idx
           WHERE thread_id = ${threadId} AND status = 'completed' AND json_valid(payload_json)
+            AND NOT ${isCommandReplyRunRow()}
           ORDER BY json_extract(payload_json, '$.startedAt') DESC, ordinal DESC LIMIT 1
         )
         UNION
@@ -5650,6 +5664,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           SELECT run_id FROM orchestration_v2_projection_runs
             INDEXED BY orchestration_v2_projection_runs_model_anchor_idx
           WHERE thread_id = ${threadId} AND status = 'completed' AND model_anchor = 1
+            AND NOT ${isCommandReplyRunRow()}
           ORDER BY completed_at IS NULL DESC, completed_at DESC, ordinal DESC LIMIT 1
         )
         UNION
@@ -5677,6 +5692,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             FROM orchestration_v2_projection_runs
               INDEXED BY orchestration_v2_projection_runs_thread_ordinal_idx
             WHERE thread_id = ${threadId} AND status = 'completed'
+              AND NOT ${isCommandReplyRunRow()}
             ORDER BY ordinal DESC
             LIMIT 1
           )
@@ -5924,6 +5940,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 status = 'cancelled'
                 AND json_extract(payload_json, '$.startedAt') IS NULL
               )
+              AND NOT ${isCommandReplyRunRow()}
             -- latestExecutedRun: the run that ended last (runRanAfter).
             ORDER BY completed_at IS NULL DESC, completed_at DESC, ordinal DESC,
               run_id DESC
@@ -6347,6 +6364,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                       SELECT run_id FROM orchestration_v2_projection_runs
                       WHERE thread_id = ${threadId}
                         AND +status <> 'queued'
+                        AND NOT ${isCommandReplyRunRow()}
                         -- cancelledBeforeStart
                         AND NOT (
                           +status = 'cancelled'
@@ -7705,6 +7723,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 latest.status = 'cancelled'
                 AND json_extract(latest.payload_json, '$.startedAt') IS NULL
               )
+              AND NOT ${isCommandReplyRunRow("latest")}
             -- latestExecutedRun: the run that ended last (runRanAfter).
             ORDER BY latest.completed_at IS NULL DESC, latest.completed_at DESC,
               latest.ordinal DESC, latest.run_id DESC
@@ -8403,6 +8422,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             SELECT run_id FROM orchestration_v2_projection_runs
               INDEXED BY orchestration_v2_projection_runs_thread_ordinal_idx
             WHERE thread_id = ${threadId} AND status = 'completed'
+              AND NOT ${isCommandReplyRunRow()}
             ORDER BY ordinal DESC LIMIT 1
           )
           UNION ALL
@@ -8412,6 +8432,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             WHERE thread_id = ${threadId} AND status <> 'queued'
               AND NOT (status = 'cancelled' AND json_extract(payload_json, '$.startedAt') IS NULL)
               AND status = 'completed'
+              AND NOT ${isCommandReplyRunRow()}
             ORDER BY completed_at IS NULL DESC, completed_at DESC, ordinal DESC, run_id DESC LIMIT 1
           )
           UNION ALL
@@ -8427,6 +8448,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                   FROM orchestration_v2_projection_runs
                     INDEXED BY orchestration_v2_projection_runs_thread_ordinal_idx
                   WHERE thread_id = ${threadId} AND status = 'completed'
+                    AND NOT ${isCommandReplyRunRow()}
                   ORDER BY ordinal DESC LIMIT 1
                 )
                   AND latest_attempt.provider_thread_id = ${providerId}
@@ -8552,7 +8574,9 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             // A delivered ordinary prompt on this native session subsumes earlier completed
             // prompts for retry, interruption and ordinal decisions. A rewind or an unsent
             // command can expose the earlier history again.
-            const last = recent.runs.findLast((source) => source.status === "completed");
+            const last = recent.runs.findLast(
+              (source) => source.status === "completed" && !isCommandReplyRun(source),
+            );
             const starting = recent.runs.find((source) => source.id === runId);
             const accepted = recent.attempts.find((source) => source.id === last?.activeAttemptId);
             const lastTurn = recent.providerTurns.findLast(
@@ -8587,7 +8611,9 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 recent.runs.some(
                   (source) =>
                     (source.status === "rolled_back" && source.ordinal > last.ordinal) ||
-                    (source.status === "completed" && runRanAfter(source, last)),
+                    (source.status === "completed" &&
+                      !isCommandReplyRun(source) &&
+                      runRanAfter(source, last)),
                 ) ||
                 contextHandoffs.some(
                   (handoff) =>
@@ -9031,6 +9057,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 SELECT rowid FROM (
                   SELECT latest.rowid FROM orchestration_v2_projection_runs AS latest
                   WHERE latest.thread_id = ${threadId}
+                    AND CASE WHEN json_valid(latest.payload_json)
+                      THEN NOT ${isCommandReplyRunRow("latest")} ELSE 1 END
                   ORDER BY latest.ordinal DESC LIMIT 1
                 )
                 UNION
@@ -13252,16 +13280,19 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
     const isSilentShellRun = (alias: string) => {
       const run = sql.literal(alias);
       return sql`(
-        ${run}.status <> 'failed'
-        AND EXISTS (
-          SELECT 1 FROM orchestration_v2_projection_messages prompt
-          WHERE prompt.message_id = json_extract(${run}.payload_json, '$.userMessageId')
-            AND ${isIdleCompactionMessage("prompt")}
-        ) AND NOT EXISTS (
-          SELECT 1 FROM orchestration_v2_projection_turn_items compaction
-          WHERE compaction.thread_id = ${run}.thread_id AND compaction.run_id = ${run}.run_id
-            AND compaction.type = 'compaction'
-            AND compaction.status = 'failed'
+        ${isCommandReplyRunRow(alias)}
+        OR (
+          ${run}.status <> 'failed'
+          AND EXISTS (
+            SELECT 1 FROM orchestration_v2_projection_messages prompt
+            WHERE prompt.message_id = json_extract(${run}.payload_json, '$.userMessageId')
+              AND ${isIdleCompactionMessage("prompt")}
+          ) AND NOT EXISTS (
+            SELECT 1 FROM orchestration_v2_projection_turn_items compaction
+            WHERE compaction.thread_id = ${run}.thread_id AND compaction.run_id = ${run}.run_id
+              AND compaction.type = 'compaction'
+              AND compaction.status = 'failed'
+          )
         )
       )`;
     };
@@ -13317,6 +13348,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           candidate.status = 'cancelled'
           AND json_extract(candidate.payload_json, '$.startedAt') IS NULL
         )
+        AND NOT ${isCommandReplyRunRow("candidate")}
       ORDER BY candidate.completed_at IS NULL DESC, candidate.completed_at DESC,
         candidate.ordinal DESC, candidate.run_id DESC
       LIMIT 1
