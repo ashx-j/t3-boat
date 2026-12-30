@@ -22,7 +22,7 @@ import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 
-type AcpAgentDriverEnv =
+export type AcpAgentDriverEnv =
   | PluginProviderDriverEnv
   | IdAllocator.IdAllocatorV2
   | McpProviderSessions.McpProviderSessions;
