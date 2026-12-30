@@ -87,12 +87,14 @@ interface PluginSlashCommand {
   readonly inputHint?: string;
 }
 
-type PluginTextGenerationKind =
-  | "threadTitle"
-  | "commitMessage"
-  | "prContent"
-  | "branchName"
-  | "reviewGuide";
+export const PluginTextGenerationKind = Schema.Literals([
+  "threadTitle",
+  "commitMessage",
+  "prContent",
+  "branchName",
+  "reviewGuide",
+]);
+export type PluginTextGenerationKind = typeof PluginTextGenerationKind.Type;
 
 type TextGenerator = (input: Schema.JsonObject) => Effect.Effect<unknown>;
 
