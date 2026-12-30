@@ -3145,6 +3145,7 @@ export function makeClaudeQueryOptions(input: {
   readonly supportedDialogKinds?: ClaudeQueryOptions["supportedDialogKinds"];
   readonly allowDangerouslySkipPermissions?: boolean;
   readonly appendSystemPromptFileText?: string;
+  readonly plugins?: ProviderAdapter.ProviderAdapterTurnInput["plugins"];
   // Flag settings, because a user's settings.json env beats the process env in Claude Code.
   readonly toolSearchOverride?: "true";
   /**
@@ -3182,8 +3183,10 @@ export function makeClaudeQueryOptions(input: {
   if (requestThinkingSummaries && extraArgs["thinking-display"] === undefined) {
     extraArgs["thinking-display"] = "summarized";
   }
-  const pluginDirectories =
-    input.settings === undefined ? [] : claudeLaunchArgPluginDirectories(input.settings.launchArgs);
+  const pluginDirectories = claudeLaunchArgPluginDirectories(
+    input.settings?.launchArgs,
+    input.plugins?.skillFolders,
+  );
   // A bare --plugin-dir still reaches Claude, which reports the missing path.
   if (launchArgPluginDir === null) extraArgs["plugin-dir"] = null;
   const threadIdentity: ClaudeAgentSdkThreadIdentity = input.resume
@@ -3319,6 +3322,7 @@ export function makeClaudeQueryOptions(input: {
               (deviceInstructions
                 ? `\n${T3_CODE_DEVICE_TOOL_INSTRUCTIONS_WITH_TOOL_SEARCH}\n`
                 : "")),
+        ...(input.plugins?.instructions ?? []),
         ...launchAppendSystemPrompt,
       ].join("\n\n"),
     },
@@ -4793,9 +4797,11 @@ export function claudeEffectiveQueryPolicyKey(
   },
   // Folders are fixed when a query starts, so a changed list needs a new one.
   workspace?: ProviderAdapter.ProviderAdapterRuntimePolicy["workspace"],
+  plugins?: ProviderAdapter.ProviderAdapterTurnInput["plugins"],
 ): string {
   return JSON.stringify({
     workspace,
+    plugins,
     environment: mcpOverrides.environmentKey ?? "[]",
     runtimePolicy: claudeRuntimeQueryPolicyKey({
       ...queryPolicy,
@@ -6698,7 +6704,7 @@ interface ClaudeLiveQueryContext {
   readonly launchArgSettings: ClaudeSdkSettings | undefined;
   readonly query: ClaudeAgentSdkQuerySession;
   readonly queryPolicyKey: string;
-  /** Leaves out what may change without ending background work: folders and renewed tokens. */
+  /** Leaves out workspace folders and renewed tokens that can wait for a later process. */
   readonly backgroundWorkPolicyKey: string;
   readonly mcpToolsFingerprint: string | undefined;
   selection: CompiledClaudeModelSelection;
@@ -7603,11 +7609,15 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
     return "";
   });
 
-  const userInvocableSkills = (cwd: string | null, hookSkills?: Set<string>) =>
+  const userInvocableSkills = (
+    turn: ProviderAdapter.ProviderAdapterTurnInput,
+    hookSkills?: Set<string>,
+  ) =>
     discoverClaudeSkills(
       adapterOptions.settings,
-      cwd ?? undefined,
+      turn.runtimePolicy.cwd ?? undefined,
       adapterOptions.environment,
+      turn.plugins?.skillFolders,
     ).pipe(
       Effect.tap((skills) =>
         Effect.sync(() => {
@@ -17150,13 +17160,19 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             queryPolicy,
             { ...mcpOverrides, environmentKey },
             turnInput.runtimePolicy.workspace,
+            turnInput.plugins,
           );
-          const backgroundWorkPolicyKey = claudeEffectiveQueryPolicyKey(queryPolicy, {
-            ...mcpOverrides,
-            environmentKey: ProviderAdapter.runtimePolicyEnvironmentAccountKey(
-              turnInput.runtimePolicy,
-            ),
-          });
+          const backgroundWorkPolicyKey = claudeEffectiveQueryPolicyKey(
+            queryPolicy,
+            {
+              ...mcpOverrides,
+              environmentKey: ProviderAdapter.runtimePolicyEnvironmentAccountKey(
+                turnInput.runtimePolicy,
+              ),
+            },
+            undefined,
+            turnInput.plugins,
+          );
           const resumeSessionAt = yield* getNativeConversationHeadId(turnInput.providerThread);
           const existing = yield* Ref.get(queryContext);
           // Continuations keep the live process regardless of selection; one the process can
@@ -17183,7 +17199,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             }
             return existing;
           }
-          // A changed folder list or a renewed token alone must not end background work, including a
+          // A changed workspace or a renewed token alone must not end background work, including a
           // finished task whose notification has not arrived yet; a later process picks them up.
           const queryPolicyKey =
             existing !== null &&
@@ -17477,6 +17493,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             onElicitation,
             onStop,
             supportedDialogKinds: ["resume_return"],
+            plugins: turnInput.plugins,
             ...(appendSystemPromptFileText === undefined ? {} : { appendSystemPromptFileText }),
             ...(toolSearchOverride === undefined ? {} : { toolSearchOverride }),
             claudeInChrome,
@@ -17938,10 +17955,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             }
             // Plain prompts can launch Claude while skill discovery runs; promotion still needs the
             // installed names cached before the turn begins accepting steers.
-            const loadTurnSkills = userInvocableSkills(
-              turnInput.runtimePolicy.cwd,
-              hookSkills,
-            ).pipe(
+            const loadTurnSkills = userInvocableSkills(turnInput, hookSkills).pipe(
               Effect.tap((loaded) =>
                 Effect.sync(() => {
                   runningTurnSkills.set(turnInput.providerThread.id, {
@@ -18591,7 +18605,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             // A skill expands only from a `/name` block, which Claude Code holds for a turn of its own,
             // so a steer naming one would sit unread until this turn ends. Declining runs it next.
             if (hasClaudeSkillMention(turnInput.message.text)) {
-              const skills = yield* userInvocableSkills(currentTurn.input.runtimePolicy.cwd);
+              const skills = yield* userInvocableSkills(currentTurn.input);
               if (steerInvokesClaudeSkill(turnInput.message.text, skills)) {
                 return yield* new ProviderAdapter.ProviderAdapterSteerDeclinedError({
                   driver: CLAUDE_PROVIDER,

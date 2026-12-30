@@ -226,6 +226,7 @@ interface ClaudeTurnOptions {
   readonly providerThread?: OrchestrationV2ProviderThread;
   readonly appThread?: Partial<OrchestrationV2AppThread>;
   readonly appContext?: ProviderAdapter.ProviderAdapterTurnInput["appContext"];
+  readonly plugins?: ProviderAdapter.ProviderAdapterTurnInput["plugins"];
   readonly inlineContextLength?: number;
   readonly createdBy?: ProviderAdapter.ProviderAdapterTurnMessage["createdBy"];
   readonly creationSource?: ProviderAdapter.ProviderAdapterTurnMessage["creationSource"];
@@ -359,6 +360,7 @@ const makeClaudeHarness = Effect.fn("ClaudeAdapter.test.makeHarness")(function* 
           ? {}
           : { nativeThreadHasTurns: opts.nativeThreadHasTurns }),
         ...(opts.appContext === undefined ? {} : { appContext: opts.appContext }),
+        ...(opts.plugins === undefined ? {} : { plugins: opts.plugins }),
         ...(opts.inlineContextLength === undefined
           ? {}
           : { inlineContextLength: opts.inlineContextLength }),
@@ -4585,6 +4587,85 @@ describe("ClaudeAdapter attachments, native fork & background compaction", () =>
 });
 
 describe("ClaudeAdapter skills, steering & model/selection updates", () => {
+  it.effect(
+    "dispatches prepared plugin skills and refreshes Claude when plugin context changes",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const homePath = yield* fs.makeTempDirectoryScoped({ prefix: "t3-claude-plugins-" });
+        const plugin = path.join(homePath, "prepared");
+        const skills = path.join(plugin, "skills");
+        yield* fs.makeDirectory(path.join(plugin, ".claude-plugin"), { recursive: true });
+        yield* fs.writeFileString(
+          path.join(plugin, ".claude-plugin", "plugin.json"),
+          '{"name":"acme"}',
+        );
+        yield* fs.makeDirectory(path.join(skills, "notes"), { recursive: true });
+        yield* fs.writeFileString(
+          path.join(skills, "notes", "SKILL.md"),
+          "---\nname: alias\n---\n",
+        );
+        const h = yield* makeClaudeHarness({
+          settings: {
+            ...DEFAULT_CLAUDE_SETTINGS,
+            homePath,
+            launchArgs: "--plugin-dir ./mine --append-system-prompt Mine",
+          },
+          runtimePolicy: { cwd: homePath },
+        });
+        const plugins = { instructions: ["Use pnpm."], skillFolders: [{ plugin, skills }] };
+        const prompt = "$acme:notes draft";
+        const turn = yield* h.startTurn("Start work", { plugins });
+        const opened = h.claude.latestOptions()!;
+        assert.deepEqual(opened.plugins, [
+          { type: "local", path: "./mine" },
+          { type: "local", path: plugin },
+        ]);
+        const currentAppend = () => {
+          const systemPrompt = h.claude.latestOptions()?.systemPrompt;
+          return typeof systemPrompt === "object" && "append" in systemPrompt
+            ? systemPrompt.append
+            : undefined;
+        };
+        assert.match(currentAppend() ?? "", /\n\nUse pnpm\.\n\nMine$/);
+        assert.isTrue(
+          yield* h.adapter.needsOwnTurn!({ text: prompt, providerThreadId: h.providerThread.id }),
+        );
+        const declined = yield* h.steerTurn(turn, prompt).pipe(Effect.flip);
+        assert.equal(declined._tag, "ProviderAdapterSteerDeclinedError");
+        yield* h.finishTurn();
+
+        yield* h.startTurn(prompt, { plugins });
+        assert.strictEqual(h.claude.latestOptions(), opened);
+        const content = h.claude.offers().at(-1)?.message.content;
+        assert.deepEqual(content?.at(-1), { type: "text", text: "/acme:notes draft" });
+        yield* h.finishTurn();
+
+        const instructions = ["Use npm."];
+        yield* h.startTurn("Continue", { plugins: { ...plugins, instructions } });
+        assert.include(currentAppend(), "Use npm.");
+        yield* h.finishTurn();
+
+        yield* h.startTurn(prompt, { plugins: { instructions, skillFolders: [] } });
+        assert.deepEqual(h.claude.latestOptions()?.plugins, [{ type: "local", path: "./mine" }]);
+        assert.equal(h.claude.offers().at(-1)?.message.content, `Ultrathink:\n${prompt}`);
+        yield* h.finishTurn();
+
+        yield* h.startTurn("Continue");
+        assert.notInclude(currentAppend(), "Use npm.");
+        assert.equal(h.claude.processCount(), 4);
+
+        yield* h.claude.emitAndWait(wakeTaskStarted);
+        yield* h.finishTurn();
+        const blocked = yield* h.startTurn(prompt, { plugins }).pipe(Effect.flip);
+        assert.instanceOf(
+          blocked.cause,
+          ClaudeAdapter.ClaudeBackgroundWorkBlocksQueryReplacementError,
+        );
+      }).pipe(Effect.provide(layerAdapterTest)),
+  );
+
   it.effect("carries earlier user-only skill instructions on sends with attachments", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
