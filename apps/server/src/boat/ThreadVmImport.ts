@@ -14,6 +14,7 @@ import {
 } from "@t3tools/contracts/boat/threadMove";
 import { threadMoveMessageId } from "@t3tools/contracts/orchestratorMcp";
 import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
+import { plainFolderAttributes } from "@t3tools/shared/boat/transferScripts";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -100,6 +101,12 @@ const make = Effect.gen(function* () {
           if (resume) yield* fs.remove(path.join(repository, "index.lock"), { force: true });
           yield* writeFileStringAtomically({ filePath: marker, contents: worktreePath }).pipe(
             Effect.provide(context),
+            Effect.andThen(
+              writeFileStringAtomically({
+                filePath: path.join(repository, "info", "attributes"),
+                contents: plainFolderAttributes,
+              }).pipe(Effect.provide(context)),
+            ),
             Effect.andThen(execute(worktreePath, [...args, "read-tree", folder.head])),
             Effect.andThen(
               execute(worktreePath, [...args, "checkout-index", "--all", "--force"], {

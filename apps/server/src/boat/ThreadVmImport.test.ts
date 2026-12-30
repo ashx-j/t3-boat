@@ -291,7 +291,8 @@ it.effect("preserves an unmarked checkout and a shared one after the moved threa
 
 it.effect("retries a folder move after the thread write without replacing the agent's files", () =>
   Effect.gen(function* () {
-    const { mine, git } = yield* makeCheckouts;
+    const { mine, git, commit } = yield* makeCheckouts;
+    yield* commit(mine, { ".gitattributes": "in/a text eol=crlf\n" });
     const fs = yield* FileSystem.FileSystem;
     const { stateDir, baseDir } = yield* ServerConfig.ServerConfig;
     const { projectId } = yield* (yield* ManagedProjectFolders).ensureScratchProject;

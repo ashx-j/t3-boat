@@ -460,9 +460,11 @@ Proposed:
 - A plain folder leaves out all names starting with `.env`, along with `node_modules`, `.ssh`, `.aws`, `.gnupg`, `.kube`, `.docker/config.json`,
   `.npmrc`, `.netrc`, `_netrc`, `.git-credentials`, and files ending in `.pem`, `.key`, `.p12` or `.pfx`.
   Names starting with `id_rsa`, `id_dsa`, `id_ecdsa`, `id_ed25519`, `id_ed448` or `id_xmss` stay too.
-  These rules apply at any depth and ignore case. A fixed list cannot know every secret.
+  These rules apply at any depth and ignore case. A hard link counts by its own name, like a copy.
+  A fixed list cannot know every secret. Empty folders do not travel.
 - The starter and the official server run the same Git script for a plain folder. The starter saves
   the temporary repository with the send. The official server pushes it directly to the VM.
+  Both ignore Git attributes to preserve file bytes and retry once if files change during packing.
 - Before the send the composer says what stays, and for a plain folder also what goes, with the number of
   files and their size. An official server has no call that lists ignored files, so for those the composer
   has only a general sentence. Afterwards the thread names what stayed.

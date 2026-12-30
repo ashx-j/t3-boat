@@ -42,8 +42,10 @@ import {
   type TransferAction,
 } from "../packages/client-runtime/src/boat/transferTerminal.ts";
 import {
+  changingFile,
   checkTransferTree,
   plainFiles,
+  plainRepoFiles,
   prepareTransferFixture,
   transferFixture as fixture,
   writeTransferFiles as write,
@@ -219,10 +221,14 @@ export const checkTransfer = Effect.fn("checkBoat.transfer")(function* ({
   const receiver = yield* serveGit(root, token);
   const remote = { url: receiver.url, token };
   yield* Console.log("Official nightly", descriptor.serverVersion);
-  const perform = Effect.fn("checkBoat.perform")(function* (cwd: string, action: TransferAction) {
+  const perform = Effect.fn("checkBoat.perform")(function* (
+    cwd: string,
+    action: TransferAction,
+    env?: Record<string, string>,
+  ) {
     const result = yield* runTransferTerminal(
       {
-        open: client["terminal.open"],
+        open: (input) => client["terminal.open"]({ ...input, env: { ...input.env, ...env } }),
         attach: client["terminal.attach"],
         write: client["terminal.write"],
         close: client["terminal.close"],
@@ -358,16 +364,17 @@ export const checkTransfer = Effect.fn("checkBoat.transfer")(function* ({
       (yield* git(vm, "rev-list", "--count", "refs/t3b/head")) === "1",
     "Wrong snapshot of a repository without a commit",
   );
-  yield* write(folder, plainFiles);
+  yield* git(root, "init", "-q", folder);
+  yield* write(folder, { ...plainFiles, ...plainRepoFiles });
   const count = yield* perform(root, { mode: "count", folder });
   yield* check(
-    count.status === "count" && count.files === 2 && count.bytes === 10,
+    count.status === "count" && count.files === 3 && count.bytes === 30,
     "Wrong folder count",
   );
   yield* git(vm, "update-ref", "-d", "refs/t3b/answer");
   yield* perform(root, { ...send, base: null, folder });
   yield* check(
-    (yield* answer()) === "done" && (yield* names()) === "mixed.txt\nsub/notes.txt",
+    (yield* answer()) === "done" && (yield* names()) === ".gitattributes\nmixed.txt\nsub/notes.txt",
     "Wrong folder snapshot",
   );
   yield* git(vm, "update-ref", "refs/t3b/result", "refs/t3b/head");
@@ -384,6 +391,8 @@ export const checkTransfer = Effect.fn("checkBoat.transfer")(function* ({
       sent === receiver.pushes(),
     "Folder failed to round trip",
   );
+  yield* perform(root, { ...send, base: null, folder }, changingFile(folder));
+  yield* check((yield* answer()) === "refused=changing", "Sent a file that kept changing");
   yield* check(
     !(yield* fs.readDirectory(root)).some((name) => name.startsWith("t3b-")),
     "Temporary files remained",

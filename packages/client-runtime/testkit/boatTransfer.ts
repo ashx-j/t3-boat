@@ -97,7 +97,13 @@ export const transferFixture = {
   ],
 };
 
+export const plainRepoFiles = { ".git/info/exclude": "private", private: "excluded" };
+
+// Git appends to this file on every command, including the check after each snapshot.
+export const changingFile = (folder: string) => ({ GIT_TRACE: folder + "/sub/notes.txt" });
+
 export const plainFiles = {
+  ".gitattributes": "*.txt text eol=crlf\n",
   "mixed.txt": "a\r\nb\n",
   "sub/notes.txt": "notes",
   ".env": "secret",

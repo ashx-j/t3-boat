@@ -804,7 +804,11 @@ export function threadSendFailureText(
         case "unreadable":
           return resolve(msg("Git cannot read a file. Check file permissions."));
         case "invalid-name":
-          return resolve(msg("Git cannot list a file name. Rename it or send only commits."));
+          return resolve(msg("Git cannot transfer a file name. Rename the file and try again."));
+        case "changing":
+          return resolve(
+            msg("Files kept changing during the transfer. Pause writes and try again."),
+          );
         case "missing-object":
         case "partial-clone":
           return resolve(msg("Git needs missing objects. Use a full clone."));

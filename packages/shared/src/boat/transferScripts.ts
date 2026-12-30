@@ -1,3 +1,5 @@
+export const plainFolderAttributes = "* -text -eol -filter -ident -working-tree-encoding";
+
 export const commonScript = String.raw`
 set -eu
 exec </dev/null
@@ -196,9 +198,15 @@ else
   kind=folder
   [ -z "$T3B_BASE" ] || refuse base
   files=1
+  if [ -e .git ]; then
+    exclude=$(git rev-parse --git-path info/exclude) || refuse unreadable
+    if [ -f "$exclude" ]; then cat "$exclude" >"$g/info/exclude" || refuse unreadable; fi
+  fi
+  echo '${plainFolderAttributes}' >"$g/info/attributes"
   export GIT_DIR="$g" GIT_WORK_TREE="$(pwd -W 2>/dev/null || pwd)"
   git config core.bare false
-  printf '%s/\n' node_modules .ssh .aws .gnupg .kube >"$g/info/exclude"
+  echo >>"$g/info/exclude"
+  printf '%s/\n' node_modules .ssh .aws .gnupg .kube >>"$g/info/exclude"
 fi
 root=$(pwd -P)
 case "$(pwd -W 2>/dev/null || pwd -P)" in /|[a-zA-Z]:/) refuse root ;; esac
@@ -211,6 +219,10 @@ while :; do
   ancestor=$parent
 done
 case "$(cd "$tmp" && pwd -P)/" in "$root/"*) refuse root ;; esac
+`;
+
+/** Goes on where `sendScript` ends, because a terminal takes no variable above 8,192 characters. */
+export const sendRestScript = String.raw`
 head=$start
 if [ "$files" = 1 ]; then
   source_git() {
@@ -218,7 +230,10 @@ if [ "$files" = 1 ]; then
       -c lfs.storage="$tmp/lfs" -c core.safecrlf=false -c core.quotePath=false -c core.hooksPath=/dev/null "$@"
   }
   inspect() {
-    source_git "$@" 2>"$tmp/err" || refuse unreadable
+    source_git "$@" 2>"$tmp/err" || {
+      if grep -q 'No space left on device' "$tmp/err"; then refuse no-space; fi
+      refuse unreadable
+    }
     if grep -q '^warning: could not open directory' "$tmp/err"; then refuse unreadable; fi
   }
   [ ! -f "$(git rev-parse --git-path MERGE_HEAD)" ] && [ -z "$(source_git ls-files -u)" ] || refuse conflicts
@@ -239,6 +254,10 @@ if [ "$files" = 1 ]; then
     {print file}
   ' "$tmp/status" >"$tmp/paths"
   if [ "$T3B_MODE" = count ]; then
+    if [ -n "$T3B_TMP" ]; then
+      stayed >"$tmp/report"
+      { head -c 8192 "$tmp/report"; printf '\n'; } | sed '$d'
+    fi
     if [ ! -s "$tmp/paths" ]; then echo 'T3B:count:0:0!'; exit 0; fi
     sed 's|^|./|' "$tmp/paths" | tr '\n' '\0' | xargs -0 ls -ldn >"$tmp/stat" || refuse unreadable
     awk '{n++; bytes+=$5} END {printf "\nT3B:count:%d:%.0f!\n",n,bytes}' "$tmp/stat"
@@ -258,7 +277,13 @@ if [ "$files" = 1 ]; then
       touch -t "$(date -r "$own" -v-1S +%Y%m%d%H%M.%S)" "$tmp/index"
   fi
   if [ "$kind" = folder ]; then
-    inspect update-index --add --stdin <"$tmp/paths"
+    for attempt in 1 2; do
+      inspect update-index --add --stdin <"$tmp/paths"
+      source_git diff-files --quiet && break
+      [ "$?" = 1 ] || refuse unreadable
+      [ "$attempt" = 1 ] || refuse changing
+      rm "$GIT_INDEX_FILE"
+    done
   else
     {
       printf ':(top,glob,icase)**/%s\n' '.env' '.env.*' '.env/**' '.env.*/**'
@@ -287,10 +312,6 @@ if [ "$files" = 1 ]; then
     head=$(commit "$tree" -p "$start" -m 'Uncommitted changes')
   fi
 fi
-`;
-
-/** Goes on where `sendScript` ends, because a terminal takes no variable above 8,192 characters. */
-export const sendRestScript = String.raw`
 # Commits that are only on another branch of GitHub's count as missing.
 if [ "$kind" = repo ] && [ -n "$branch" ] && [ "$head" = "$start" ] && on_github &&
   git merge-base --is-ancestor "$start" "refs/remotes/$T3B_REMOTE/$branch"; then nothing; fi
@@ -433,6 +454,7 @@ else
     vm ls-tree -r --name-only refs/t3b/result >"$tmp/names"
     awk '{if (seen[tolower($0)]++) exit 1}' "$tmp/names" || refuse same-name
   fi
+  echo '${plainFolderAttributes}' >"$g/info/attributes"
   vm --work-tree="$folder" read-tree refs/t3b/result
   vm --work-tree="$folder" checkout-index --all || refuse invalid-name
   partial=

@@ -299,6 +299,7 @@ export class BoatThreadSendError extends Schema.TaggedError<BoatThreadSendError>
       }),
       Schema.Struct({
         reason: Schema.Literal("local-work-unreadable"),
+        transferProblem: Schema.optionalKey(Schema.String),
         /** Git's reason, in English. */
         message: Schema.String,
         ...GitHubBase,

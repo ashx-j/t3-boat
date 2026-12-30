@@ -8,8 +8,10 @@ import * as SecureRandom from "effect/crypto/SecureRandom";
 
 import { transferEnvironment } from "../../../../packages/client-runtime/src/boat/transferTerminal.ts";
 import {
+  changingFile,
   checkTransferTree,
   plainFiles,
+  plainRepoFiles,
   prepareTransferFixture,
   transferFixture,
 } from "../../../../packages/client-runtime/testkit/boatTransfer.ts";
@@ -390,7 +392,7 @@ it.effect(
 
 it.effect("counts and packs only the thread folder, even after git init or removal", () =>
   Effect.gen(function* () {
-    const { git, write, look } = yield* makeTravel;
+    const { git, write, look, home } = yield* makeTravel;
     const fs = yield* FileSystem.FileSystem;
     const folders = yield* ManagedProjectFolders;
     const { projectId } = yield* folders.ensureScratchProject;
@@ -419,18 +421,39 @@ it.effect("counts and packs only the thread folder, even after git init or remov
     const names = Effect.fnUntraced(function* () {
       const packed = yield* pack;
       assert.includeMembers([...packed.sent.leftBehind.ignoredPaths], [".env", "sub/.ENVexample"]);
-      return yield* git(packed.push!.repository, "ls-tree", "-r", "--name-only", packed.push!.head);
+      const { repository, head } = packed.push!;
+      assert.equal(yield* git(repository, "cat-file", "-p", head + ":mixed.txt"), "a\r\nb");
+      return yield* git(repository, "ls-tree", "-r", "--name-only", head);
     });
     yield* write(folder, plainFiles);
-    assert.deepEqual((yield* count).folder, { files: 2, bytes: 10 });
-    assert.equal(yield* names(), "mixed.txt\nsub/notes.txt");
+    const preview = yield* count;
+    assert.deepEqual(preview.folder, { files: 3, bytes: 30 });
+    assert.includeMembers([...preview.leftBehind.ignoredPaths], [".env", "sub/.ENVexample"]);
+    assert.equal(yield* names(), ".gitattributes\nmixed.txt\nsub/notes.txt");
     assert.isFalse(yield* fs.exists(folder + "/.git"));
     yield* git(folder, "init", "-q");
+    yield* write(folder, plainRepoFiles);
     yield* git(folder, "add", ".env");
     yield* git(folder, "commit", "-qm", "private");
     const before = yield* look(folder);
-    assert.equal(yield* names(), "mixed.txt\nsub/notes.txt");
+    assert.equal(yield* names(), ".gitattributes\nmixed.txt\nsub/notes.txt");
     assert.deepEqual(yield* look(folder), before);
+    const changed = yield* (yield* ProcessRunner.ProcessRunner).run({
+      command: "git",
+      args: ["t3b"],
+      cwd: home,
+      env: {
+        ...transferEnvironment({ mode: "count", folder }, false),
+        ...changingFile(folder),
+        T3B_TMP: home,
+        T3B_MODE: "pack",
+      },
+    });
+    assert.include(changed.stderr, "T3B:refused:changing!");
+    const trace = yield* fs.readFileString(changingFile(folder).GIT_TRACE);
+    assert.lengthOf(trace.match(/built-in: git update-index/g) ?? [], 2);
+    yield* write(folder, { "invalid\nname": "file" });
+    assert.include((yield* pack.pipe(Effect.flip)).failure, { transferProblem: "invalid-name" });
     yield* fs.remove(folder, { recursive: true });
     assert.deepEqual((yield* count).folder, { files: 0, bytes: 0 });
     const empty = yield* pack;

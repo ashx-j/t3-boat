@@ -64,8 +64,13 @@ export class LocalWork extends Context.Service<
 >()("t3/boat/LocalWork") {}
 
 const failed = (failure: BoatThreadSendError["failure"]) => new BoatThreadSendError({ failure });
-const unreadable = (message: string) =>
-  failed({ reason: "local-work-unreadable", message, githubBranch: null });
+const unreadable = (message: string, transferProblem?: string) =>
+  failed({
+    reason: "local-work-unreadable",
+    message,
+    githubBranch: null,
+    ...(transferProblem && { transferProblem }),
+  });
 
 const asSendError = <A, R>(
   effect: Effect.Effect<A, BoatThreadSendError | CheckoutWork.CheckoutWorkError, R>,
@@ -228,7 +233,11 @@ const make = Effect.gen(function* () {
     const directory = path.join(stateDir, SENDS_FOLDER);
     yield* fs.makeDirectory(directory, { recursive: true, mode: 0o700 });
     return yield* fs.makeTempDirectoryScoped({ directory, prefix: UNFINISHED_PREFIX });
-  }).pipe(Effect.mapError(({ message }) => unreadable(message)));
+  }).pipe(
+    Effect.mapError(({ message }) =>
+      unreadable(message, message.includes("ENOSPC") ? "no-space" : undefined),
+    ),
+  );
 
   const readProject = Effect.fn("BoatLocalWork.readProject")(function* (projectId: ProjectId) {
     const project = yield* projects.getById(projectId).pipe(
@@ -327,7 +336,9 @@ const make = Effect.gen(function* () {
     const cwd = yield* makeFolder;
     const env = transferEnvironment({ mode: "count", folder }, false);
     if (!env) return yield* failed({ reason: "invalid-workspace" });
-    const { stdout, code } = yield* runner
+    const folderError = (problem?: string) =>
+      unreadable("Git could not read the thread folder.", problem);
+    const { stdout, stderr, code } = yield* runner
       .run({
         command: "git",
         args: ["t3b"],
@@ -335,12 +346,22 @@ const make = Effect.gen(function* () {
         env: { ...env, T3B_TMP: cwd, T3B_MODE: mode },
         timeout: mode === "count" ? "10 seconds" : "60 minutes",
       })
-      .pipe(Effect.mapError(() => unreadable("Git could not read the thread folder.")));
-    if (code !== 0) return yield* unreadable("Git could not read the thread folder.");
+      .pipe(
+        Effect.mapError((error) =>
+          folderError(error._tag === "ProcessSpawnError" ? "git-missing" : undefined),
+        ),
+      );
+    // Excluded file names may themselves contain terminal markers.
+    const markers = (stdout + "\n" + stderr).match(/^T3B:.*$/gm) ?? [];
+    const result = terminalResult(markers.join("\n"), "count");
+    if (code !== 0) {
+      if (result.status === "refused") return yield* folderError(result.reason);
+      if (stderr.includes("No space left on device")) return yield* folderError("no-space");
+      return yield* folderError(result.status === "git-missing" ? "git-missing" : undefined);
+    }
     const { work, head, needed } = ThreadTransfer.parse(stdout);
     const bundlePath = path.join(cwd, "bundle");
     if (mode === "count") {
-      const result = terminalResult(stdout, "count");
       if (result.status !== "count") return yield* unreadable("Could not count the files.");
       const { files, bytes } = result;
       return { sent: { ...work, folder: { files, bytes } }, branch: null, start: null, bundlePath };

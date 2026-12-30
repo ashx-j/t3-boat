@@ -254,7 +254,7 @@ export function useCloudMove(threadRef: ScopedThreadRef, close: () => void) {
         <p>{gt`Attachments, tool outputs and subagent reports`}</p>
         <p>
           {scratch
-            ? gt`Ignored files, node_modules, Git history, known credential files and .env files`
+            ? gt`Git history including unpushed commits, ignored files, node_modules, known credential files and .env files`
             : gt`Ignored files and uncommitted changes to .env files`}
         </p>
       </LeftBehind>
