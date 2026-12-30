@@ -188,6 +188,8 @@ const setup = Effect.fn("SecretCheckTest.setup")(function* (
     reload: mutator.reloadSecrets(),
     reloadDependent: mutator.reloadSecrets(dependent),
     resolver: yield* SecretResolver.SecretResolver.pipe(Effect.provide(resolverContext)),
+    setShared: (enabled: boolean) =>
+      mutator.reconcile({ ...configMap, [unrelated]: { ...instanceConfig(wanted), enabled } }),
     setReferences: (...refs: SecretReference[]) =>
       mutator.reconcile({ ...configMap, [dependent]: instanceConfig(...refs) }),
   };
@@ -208,6 +210,61 @@ const layerTest = Layer.mergeAll(
 
 it.layer(layerTest)("SecretCheck", (it) => {
   const companion = { ...wanted, reference: "fake://companion" };
+  const setupBlockedRead = Effect.fn("SecretCheckTest.setupBlockedRead")(function* (
+    ...companions: SecretReference[]
+  ) {
+    const reading = yield* Deferred.make<void>();
+    const release = yield* Deferred.make<void>();
+    const blockedRead = Deferred.succeed(reading, undefined).pipe(
+      Effect.andThen(Deferred.await(release)),
+      Effect.as("other-key"),
+    );
+    const server = yield* setup(
+      new Map([
+        [wanted.reference, ["old-key", "new-key", "next-key"]],
+        [companion.reference, ["old-companion", "new-companion"]],
+        [other.reference, ["other-key", blockedRead]],
+      ]),
+      ...companions,
+    );
+    const readsBefore = server.reads.length;
+    const read = yield* server.resolver.read([other], { fresh: true }).pipe(Effect.forkChild);
+    yield* Deferred.await(reading);
+    return {
+      ...server,
+      readsBefore,
+      release: Deferred.succeed(release, undefined).pipe(Effect.andThen(Fiber.join(read))),
+    };
+  });
+
+  it.effect(
+    "a full reload rotates a shared secret for an instance enabled during invalidation",
+    () =>
+      Effect.gen(function* () {
+        const server = yield* setupBlockedRead();
+        yield* server.setShared(false);
+        const createdBefore = server.created.length;
+        const reload = yield* server.reload.pipe(Effect.forkChild({ startImmediately: true }));
+        yield* server.setShared(true);
+        yield* server.release;
+        yield* Fiber.join(reload);
+
+        assert.deepStrictEqual(server.created.slice(createdBefore), [
+          { instanceId: dependent, secrets: ["new-key"] },
+          { instanceId: unrelated, secrets: ["new-key"] },
+        ]);
+        assert.deepStrictEqual(server.reads.slice(server.readsBefore), [
+          other.reference,
+          wanted.reference,
+        ]);
+        const beforeTargeted = server.created.length;
+        yield* server.reloadDependent;
+        assert.deepStrictEqual(server.created.slice(beforeTargeted), [
+          { instanceId: dependent, secrets: ["next-key"] },
+        ]);
+      }),
+  );
+
   it.effect.each([
     { edit: "remove", refs: [wanted], expected: ["new-key"] },
     { edit: "reorder", refs: [companion, wanted], expected: ["new-companion", "new-key"] },
@@ -222,35 +279,21 @@ it.layer(layerTest)("SecretCheck", (it) => {
     "keeps the right credentials when a reload overlaps a reference edit ($edit)",
     ({ refs, expected }) =>
       Effect.gen(function* () {
-        const reading = yield* Deferred.make<void>();
-        const release = yield* Deferred.make<void>();
-        const blockedRead = Deferred.succeed(reading, undefined).pipe(
-          Effect.andThen(Deferred.await(release)),
-          Effect.as("other-key"),
-        );
-        const server = yield* setup(
-          new Map([
-            [wanted.reference, ["old-key", "new-key"]],
-            [companion.reference, ["old-companion", "new-companion"]],
-            [other.reference, ["other-key", blockedRead]],
-          ]),
-          companion,
-        );
-        const readsBefore = server.reads.length;
-        const read = yield* server.resolver.read([other], { fresh: true }).pipe(Effect.forkChild);
-        yield* Deferred.await(reading);
+        const server = yield* setupBlockedRead(companion);
+        const createdBefore = server.created.length;
         const reload = yield* server.reloadDependent.pipe(
           Effect.forkChild({ startImmediately: true }),
         );
         yield* server.setReferences(...refs);
+        yield* server.release;
+        yield* Fiber.join(reload);
         const changes = yield* server.registry.subscribeChanges;
         if (!(yield* server.registry.getInstance(dependent))) yield* PubSub.take(changes);
-        yield* Deferred.succeed(release, undefined);
-        yield* Fiber.join(read);
-        yield* Fiber.join(reload);
 
-        assert.deepStrictEqual(server.created.at(-1), { instanceId: dependent, secrets: expected });
-        assert.deepStrictEqual(server.reads.slice(readsBefore), [
+        assert.deepStrictEqual(server.created.slice(createdBefore), [
+          { instanceId: dependent, secrets: expected },
+        ]);
+        assert.deepStrictEqual(server.reads.slice(server.readsBefore), [
           other.reference,
           wanted.reference,
           companion.reference,

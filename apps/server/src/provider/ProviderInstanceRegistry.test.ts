@@ -482,13 +482,10 @@ describe("ProviderInstanceRegistry — multi-instance codex slice", () => {
       if (reload) yield* Deferred.await(invalidating);
       yield* mutator.reconcile({ [instanceId]: next });
       if (reload) {
-        const changes = yield* registry.subscribeChanges;
-        if (!(yield* registry.getInstance(instanceId))) yield* PubSub.take(changes);
-        expect(keys).toEqual(["old-key", "old-key"]);
         yield* Deferred.succeed(release, undefined);
         yield* Fiber.join(reload);
         if (reason === "reload with rotation") {
-          expect(keys).toEqual(["old-key", "old-key", "new-key"]);
+          expect(keys).toEqual(["old-key", "new-key"]);
           return yield* Fiber.join(ended);
         }
         expect(keys).toEqual(["old-key", "old-key"]);

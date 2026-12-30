@@ -850,6 +850,12 @@ export const makeProviderInstanceRegistry = Effect.fn(
   const secretUpdates = yield* Semaphore.make(1);
   // A vault prompt can outlive every instance that requested it.
   const driverReads = yield* FiberSet.make<void | ReadonlyArray<ProviderInstanceId>>();
+  let activeReload:
+    | {
+        readonly references: ReadonlyArray<SecretReference>;
+        readonly fiber: Fiber.Fiber<ReadonlyArray<ProviderInstanceId>>;
+      }
+    | undefined;
   let vaultRevision = 0;
   const reconcileWithR = Effect.fn("ProviderInstanceRegistry.reconcile")(function* (
     options?: ReconcileOptions,
@@ -858,7 +864,17 @@ export const makeProviderInstanceRegistry = Effect.fn(
     const deferSecrets = options?.vaultsChanged || (yield* FiberSet.size(driverReads)) > 0;
     const batches = yield* reconcileEntries(deferSecrets ? { ...options, deferSecrets } : options);
     for (const [scope, references] of batches) {
+      const reload = activeReload;
       const read = yield* Effect.gen(function* () {
+        // Cache hits bypass the resolver lock, so wait for an overlapping reload to invalidate them.
+        if (
+          reload &&
+          references.some((ref) => reload.references.some((other) => sameReference(ref, other)))
+        ) {
+          yield* Fiber.await(reload.fiber);
+          const parked = yield* Ref.get(parkedSecrets);
+          if (![...parked.values()].some((item) => item.pending === references)) return;
+        }
         const values = yield* (yield* SecretResolver.SecretResolver).read(references);
         yield* semaphore.withPermits(1)(
           Effect.gen(function* () {
@@ -899,13 +915,15 @@ export const makeProviderInstanceRegistry = Effect.fn(
       const revision = checked?.vaultRevision ?? vaultRevision;
       if (revision !== vaultRevision) return Effect.succeed([]);
       const { configMap } = yield* Ref.get(config);
-      const targets = yield* Effect.filter(Object.entries(configMap), ([rawInstanceId, entry]) =>
-        input.blockedReason?.(entry.driver) === undefined &&
-        select(rawInstanceId, entry) &&
-        secretReferencesOf(driversById, entry).length > 0
-          ? isEntryEnabled(driversById, entry)
-          : Effect.succeed(false),
-      );
+      const selectTargets = (map: ProviderInstanceConfigMap) =>
+        Effect.filter(Object.entries(map), ([rawInstanceId, entry]) =>
+          input.blockedReason?.(entry.driver) === undefined &&
+          select(rawInstanceId, entry) &&
+          secretReferencesOf(driversById, entry).length > 0
+            ? isEntryEnabled(driversById, entry)
+            : Effect.succeed(false),
+        );
+      const targets = yield* selectTargets(configMap);
       if (targets.length === 0) return Effect.succeed([]);
       const live = yield* Ref.get(entries);
       const references = targets.flatMap(([id, entry]) => {
@@ -934,19 +952,18 @@ export const makeProviderInstanceRegistry = Effect.fn(
         const ids: ProviderInstanceId[] = [];
         const retry = new Set<ProviderInstanceId>();
         const carried = new Map<ProviderInstanceId, InstanceSecrets>();
-        for (const [rawInstanceId, original] of targets) {
+        // Settings may have enabled another instance sharing a refreshed reference.
+        const currentTargets = latest === configMap ? targets : yield* selectTargets(latest);
+        for (const [rawInstanceId, entry] of currentTargets) {
           const id = ProviderInstanceId.make(rawInstanceId);
-          const entry = latest[id];
+          const original = configMap[id];
           const current = currentEntries.get(id);
           if (
-            !entry ||
-            entry.driver !== original.driver ||
+            (original && entry.driver !== original.driver) ||
             driverScopes.get(entry.driver) !== registrations.get(entry.driver) ||
-            input.blockedReason?.(entry.driver) !== undefined ||
-            (entry !== original && !(yield* isEntryEnabled(driversById, entry)))
+            input.blockedReason?.(entry.driver) !== undefined
           )
             continue;
-          // A settings edit can rebuild from the cache before invalidation and change the slots.
           const needed = secretReferencesOf(driversById, entry);
           const updates = needed.filter(refreshed);
           if (updates.length === 0) continue;
@@ -988,6 +1005,12 @@ export const makeProviderInstanceRegistry = Effect.fn(
         const values = yield* resolver.read(references);
         return yield* semaphore.withPermits(1)(apply(values));
       }).pipe(Effect.forkChild);
+      if (!checked) {
+        activeReload = { references, fiber: refresh };
+        refresh.addObserver(() => {
+          activeReload = undefined;
+        });
+      }
       yield* FiberSet.add(driverReads, refresh);
       return Fiber.join(refresh);
     },
