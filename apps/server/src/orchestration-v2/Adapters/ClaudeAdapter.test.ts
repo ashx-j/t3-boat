@@ -226,6 +226,7 @@ interface ClaudeTurnOptions {
   readonly providerThread?: OrchestrationV2ProviderThread;
   readonly appThread?: Partial<OrchestrationV2AppThread>;
   readonly appContext?: ProviderAdapter.ProviderAdapterTurnInput["appContext"];
+  readonly plugins?: ProviderAdapter.ProviderAdapterTurnInput["plugins"];
   readonly inlineContextLength?: number;
   readonly createdBy?: ProviderAdapter.ProviderAdapterTurnMessage["createdBy"];
   readonly creationSource?: ProviderAdapter.ProviderAdapterTurnMessage["creationSource"];
@@ -359,6 +360,7 @@ const makeClaudeHarness = Effect.fn("ClaudeAdapter.test.makeHarness")(function* 
           ? {}
           : { nativeThreadHasTurns: opts.nativeThreadHasTurns }),
         ...(opts.appContext === undefined ? {} : { appContext: opts.appContext }),
+        ...(opts.plugins === undefined ? {} : { plugins: opts.plugins }),
         ...(opts.inlineContextLength === undefined
           ? {}
           : { inlineContextLength: opts.inlineContextLength }),
@@ -470,6 +472,14 @@ const makeClaudeHarness = Effect.fn("ClaudeAdapter.test.makeHarness")(function* 
 });
 
 type ClaudeHarness = Effect.Success<ReturnType<typeof makeClaudeHarness>>;
+
+const assertPluginChangeBlocked = Effect.fnUntraced(function* (h: ClaudeHarness) {
+  const blocked = yield* h
+    .startTurn("Continue", { plugins: { instructions: ["Use pnpm."], skillFolders: [] } })
+    .pipe(Effect.flip);
+  assert.instanceOf(blocked.cause, ClaudeAdapter.ClaudeBackgroundWorkBlocksQueryReplacementError);
+  assert.equal(h.claude.closeCount(), 0);
+});
 
 const yieldTicks = (ticks: number): Effect.Effect<void> =>
   Effect.gen(function* () {
@@ -4585,6 +4595,85 @@ describe("ClaudeAdapter attachments, native fork & background compaction", () =>
 });
 
 describe("ClaudeAdapter skills, steering & model/selection updates", () => {
+  it.effect(
+    "dispatches prepared plugin skills and refreshes Claude when plugin context changes",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const homePath = yield* fs.makeTempDirectoryScoped({ prefix: "t3-claude-plugins-" });
+        const plugin = path.join(homePath, "prepared");
+        const skills = path.join(plugin, "skills");
+        yield* fs.makeDirectory(path.join(plugin, ".claude-plugin"), { recursive: true });
+        yield* fs.writeFileString(
+          path.join(plugin, ".claude-plugin", "plugin.json"),
+          '{"name":"acme"}',
+        );
+        yield* fs.makeDirectory(path.join(skills, "notes"), { recursive: true });
+        yield* fs.writeFileString(
+          path.join(skills, "notes", "SKILL.md"),
+          "---\nname: alias\n---\n",
+        );
+        const h = yield* makeClaudeHarness({
+          settings: {
+            ...DEFAULT_CLAUDE_SETTINGS,
+            homePath,
+            launchArgs: "--plugin-dir ./mine --append-system-prompt Mine",
+          },
+          runtimePolicy: { cwd: homePath },
+        });
+        const plugins = { instructions: ["Use pnpm."], skillFolders: [{ plugin, skills }] };
+        const prompt = "$acme:notes draft";
+        const turn = yield* h.startTurn("Start work", { plugins });
+        const opened = h.claude.latestOptions()!;
+        assert.deepEqual(opened.plugins, [
+          { type: "local", path: "./mine" },
+          { type: "local", path: plugin },
+        ]);
+        const currentAppend = () => {
+          const systemPrompt = h.claude.latestOptions()?.systemPrompt;
+          return typeof systemPrompt === "object" && "append" in systemPrompt
+            ? systemPrompt.append
+            : undefined;
+        };
+        assert.match(currentAppend() ?? "", /\n\nUse pnpm\.\n\nMine$/);
+        assert.isTrue(
+          yield* h.adapter.needsOwnTurn!({ text: prompt, providerThreadId: h.providerThread.id }),
+        );
+        const declined = yield* h.steerTurn(turn, prompt).pipe(Effect.flip);
+        assert.equal(declined._tag, "ProviderAdapterSteerDeclinedError");
+        yield* h.finishTurn();
+
+        yield* h.startTurn(prompt, { plugins });
+        assert.strictEqual(h.claude.latestOptions(), opened);
+        const content = h.claude.offers().at(-1)?.message.content;
+        assert.deepEqual(content?.at(-1), { type: "text", text: "/acme:notes draft" });
+        yield* h.finishTurn();
+
+        const instructions = ["Use npm."];
+        yield* h.startTurn("Continue", { plugins: { ...plugins, instructions } });
+        assert.include(currentAppend(), "Use npm.");
+        yield* h.finishTurn();
+
+        yield* h.startTurn(prompt, { plugins: { instructions, skillFolders: [] } });
+        assert.deepEqual(h.claude.latestOptions()?.plugins, [{ type: "local", path: "./mine" }]);
+        assert.equal(h.claude.offers().at(-1)?.message.content, `Ultrathink:\n${prompt}`);
+        yield* h.finishTurn();
+
+        yield* h.startTurn("Continue");
+        assert.notInclude(currentAppend(), "Use npm.");
+        assert.equal(h.claude.processCount(), 4);
+
+        yield* h.claude.emitAndWait(wakeTaskStarted);
+        yield* h.finishTurn();
+        const blocked = yield* h.startTurn(prompt, { plugins }).pipe(Effect.flip);
+        assert.instanceOf(
+          blocked.cause,
+          ClaudeAdapter.ClaudeBackgroundWorkBlocksQueryReplacementError,
+        );
+      }).pipe(Effect.provide(layerAdapterTest)),
+  );
+
   it.effect("carries earlier user-only skill instructions on sends with attachments", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
@@ -5929,9 +6018,11 @@ describe("ClaudeAdapter MCP apps, startup status & elicitations", () => {
     overrides?: FakeClaudeQueryOptions["mcp"],
     toolName = "mcp__probe_server__show_weather",
     toolUseResult: unknown = { content: '{"tempC":21}', structuredContent: { tempC: 21 } },
+    launch: Pick<ClaudeHarnessOptions, "settings" | "fileSystem"> = {},
   ) {
     const mcpRequests: Array<unknown> = [];
     const h = yield* makeClaudeHarness({
+      ...launch,
       query: {
         mcp: {
           mcpServerStatus: Effect.sync(() => {
@@ -6218,13 +6309,44 @@ describe("ClaudeAdapter MCP apps, startup status & elicitations", () => {
     Effect.gen(function* () {
       const calling = yield* Deferred.make<void>();
       const finishCall = yield* Deferred.make<void>();
-      const { h } = yield* runMcpAppTurn({
-        callMcpTool: () =>
-          Deferred.succeed(calling, undefined).pipe(
-            Effect.andThen(Deferred.await(finishCall)),
-            Effect.as({ content: [{ type: "text", text: "refreshed" }] }),
-          ),
-      });
+      const fs = yield* FileSystem.FileSystem;
+      const reading = yield* Deferred.make<void>();
+      const resume = yield* Deferred.make<void>();
+      let replacing = false;
+      const { h } = yield* runMcpAppTurn(
+        {
+          callMcpTool: () =>
+            Deferred.succeed(calling, undefined).pipe(
+              Effect.andThen(Deferred.await(finishCall)),
+              Effect.as({ content: [{ type: "text", text: "refreshed" }] }),
+            ),
+        },
+        undefined,
+        undefined,
+        {
+          settings: {
+            ...DEFAULT_CLAUDE_SETTINGS,
+            launchArgs: "--append-system-prompt-file rules.md",
+          },
+          fileSystem: {
+            ...fs,
+            readFileString: (file, encoding) =>
+              !file.endsWith("rules.md")
+                ? fs.readFileString(file, encoding)
+                : replacing
+                  ? Deferred.succeed(reading, undefined).pipe(
+                      Effect.andThen(Deferred.await(resume)),
+                      Effect.as("Rules"),
+                    )
+                  : Effect.succeed("Rules"),
+          },
+        },
+      );
+      replacing = true;
+      const replacement = yield* h
+        .startTurn("Continue", { plugins: { instructions: ["Use pnpm."], skillFolders: [] } })
+        .pipe(Effect.flip, Effect.forkScoped);
+      yield* Deferred.await(reading);
       const call = yield* h.runtime
         .mcpApps!.callTool({
           providerThread: h.providerThread,
@@ -6251,6 +6373,13 @@ describe("ClaudeAdapter MCP apps, startup status & elicitations", () => {
       assert.deepInclude(card.turnItem, { runId: null, prompt: "Refresh now?" });
       assert.isTrue(yield* h.runtime.hasPendingBackgroundWork!);
       assert.isTrue(yield* h.runtime.preparedCompactionBlocked!(h.lastProviderThread()));
+      yield* Deferred.succeed(resume, undefined);
+      const blocked = yield* Fiber.join(replacement);
+      assert.instanceOf(
+        blocked.cause,
+        ClaudeAdapter.ClaudeBackgroundWorkBlocksQueryReplacementError,
+      );
+      assert.equal(h.claude.closeCount(), 0);
       yield* h.runtime.respondToRuntimeRequest({ requestId: request.id, decision: "accept" });
       assert.deepEqual(yield* Fiber.join(asked), { action: "accept", content: {} });
       yield* Deferred.succeed(finishCall, undefined);
@@ -8105,6 +8234,14 @@ describe("ClaudeAdapter streaming, thinking, tool outputs, errors, usage & compa
       // Resuming in a new process would end the dev server.
       yield* h.startTurn("Is it up?");
       yield* h.finishTurn();
+      assert.equal(h.claude.closeCount(), 0);
+      const blocked = yield* h
+        .startTurn("Continue", { plugins: { instructions: ["Use pnpm."], skillFolders: [] } })
+        .pipe(Effect.flip);
+      assert.instanceOf(
+        blocked.cause,
+        ClaudeAdapter.ClaudeBackgroundWorkBlocksQueryReplacementError,
+      );
       assert.equal(h.claude.closeCount(), 0);
       serverListening = false;
 
@@ -10564,8 +10701,9 @@ describe("ClaudeAdapter background tasks, wakes, ScheduleWakeup, Monitor, Stop &
     { change: "shutdown", rescheduled: true, firedAfter: "60 seconds" },
     { change: "shutdown", rescheduled: false, firedAfter: "30 seconds" },
     { change: "add server", rescheduled: false, firedAfter: "60 seconds" },
+    { change: "add plugin", rescheduled: false, firedAfter: "60 seconds" },
   ] as const)(
-    "ScheduleWakeup survives an MCP gateway change ($change, rescheduled=$rescheduled, after=$firedAfter)",
+    "ScheduleWakeup survives an MCP gateway or plugin change ($change, rescheduled=$rescheduled, after=$firedAfter)",
     ({ change, rescheduled, firedAfter }) =>
       Effect.gen(function* () {
         let changed = false;
@@ -10611,8 +10749,12 @@ describe("ClaudeAdapter background tasks, wakes, ScheduleWakeup, Monitor, Stop &
         );
 
         changed = true;
+        const pluginChange =
+          change === "add plugin"
+            ? { plugins: { instructions: ["Use pnpm."], skillFolders: [] } }
+            : {};
         const refused = yield* h
-          .startTurn("Read my files.", { providerTurnOrdinal: 3 })
+          .startTurn("Read my files.", { providerTurnOrdinal: 3, ...pluginChange })
           .pipe(Effect.flip);
         assert.instanceOf(
           refused.cause,
@@ -10621,7 +10763,7 @@ describe("ClaudeAdapter background tasks, wakes, ScheduleWakeup, Monitor, Stop &
         assert.equal(h.claude.closeCount(), 0);
 
         // Reverting the refused message, which Claude never got, leaves the wakeup scheduled.
-        const reverted = yield* h.runtime.rollbackThread({
+        const revertRefused = h.runtime.rollbackThread({
           providerThread: h.lastProviderThread(),
           target: {
             type: "provider_turn",
@@ -10632,13 +10774,24 @@ describe("ClaudeAdapter background tasks, wakes, ScheduleWakeup, Monitor, Stop &
           providerThreadTurns: [keptTurn],
           restoreFiles: false,
         });
-        assert.isTrue(reverted.providerThread.rollbackKeptBackgroundWork);
+        assert.isTrue((yield* revertRefused).providerThread.rollbackKeptBackgroundWork);
         assert.equal(h.claude.closeCount(), 0);
         assert.isTrue(backgroundWorkHoldsCompletion(h.publishedRoster()));
 
         yield* TestClock.adjust(firedAfter);
         yield* h.claude.emitAndWait(wakeTurnInit);
         yield* h.awaitContinuation(1);
+        if (change === "add plugin") {
+          const pending = yield* h
+            .startTurn("Before the wake attaches", { providerTurnOrdinal: 4, ...pluginChange })
+            .pipe(Effect.flip);
+          assert.instanceOf(
+            pending.cause,
+            ClaudeAdapter.ClaudeBackgroundWorkBlocksQueryReplacementError,
+          );
+          assert.isTrue((yield* revertRefused).providerThread.rollbackKeptBackgroundWork);
+          assert.equal(h.claude.closeCount(), 0);
+        }
         assert.isFalse(yield* h.runtime.releaseOnNetworkChange!);
         const now = yield* DateTime.now;
         yield* h.startWakeTurn("say WOKE", { providerTurnOrdinal: 4 });
@@ -10658,7 +10811,7 @@ describe("ClaudeAdapter background tasks, wakes, ScheduleWakeup, Monitor, Stop &
         assert.equal(backgroundWorkHoldsCompletion(h.publishedRoster()), rescheduled);
         assert.equal(yield* h.hasPendingBackgroundWork, rescheduled);
         if (!rescheduled) {
-          yield* h.startTurn("Read my files.", { providerTurnOrdinal: 5 });
+          yield* h.startTurn("Read my files.", { providerTurnOrdinal: 5, ...pluginChange });
           assert.equal(h.claude.processCount(), 2);
           assert.equal(h.claude.latestOptions()?.resume, NATIVE_SESSION);
           if (change === "add server") {
@@ -10745,6 +10898,7 @@ describe("ClaudeAdapter background tasks, wakes, ScheduleWakeup, Monitor, Stop &
               isCommand ? [WAKE_TASK_ID] : [],
             );
 
+            yield* assertPluginChangeBlocked(h);
             yield* h.claude.emitAndWait(wakeTurnInit);
             yield* h.claude.emitAndWait(wakeAssistant);
             yield* h.awaitContinuation(1);
@@ -10757,6 +10911,81 @@ describe("ClaudeAdapter background tasks, wakes, ScheduleWakeup, Monitor, Stop &
             assert.isFalse(yield* h.runtime.preparedCompactionBlocked!(h.lastProviderThread()));
           }),
         );
+
+        const emptyWakeResult = () =>
+          F.result({
+            result: "",
+            numTurns: 0,
+            origin: { kind: "task-notification" },
+            terminalReason: null,
+          });
+        // Older CLIs report no run ID when the wake finishes ahead of a queued prompt.
+        for (const wake of [
+          "reply",
+          "reply without init",
+          "overlap without init",
+          "empty",
+          "later notice",
+          ...(isCommand ? [] : ["later stop"]),
+        ]) {
+          yield* Effect.scoped(
+            Effect.gen(function* () {
+              const h = yield* makeClaudeHarness();
+              const overlap = wake === "overlap without init";
+              const second = { taskId: "task-second", toolUseId: "toolu_second" };
+              yield* h.startTurn("Run sleep in the background.");
+              yield* h.claude.emitAll([
+                firstStarted,
+                ...(overlap ? [taskStarted(second.taskId, second.toolUseId)] : []),
+                F.result({ userMessageUuid: h.claude.promptUuid(0) }),
+              ]);
+              yield* h.awaitTerminal(1);
+              yield* h.startTurn("Check the build.");
+              const later = wake === "later notice" || wake === "later stop";
+              const notice =
+                wake === "later stop"
+                  ? F.taskNotification({
+                      taskId: WAKE_TASK_ID,
+                      toolUseId: WAKE_TOOL_USE_ID,
+                      status: "stopped",
+                    })
+                  : wakeNotification;
+              const init = overlap || wake === "reply without init" ? [] : [wakeTurnInit];
+              yield* h.claude.emitAll(later ? [...init, notice] : [notice, ...init]);
+              if (wake !== "empty") yield* h.claude.emitAndWait(wakeAssistant);
+              if (overlap) {
+                yield* h.claude.emitAndWait(
+                  F.taskNotification({ ...second, summary: WAKE_SUMMARY }),
+                );
+              }
+              yield* h.claude.emitAndWait(wake === "empty" ? emptyWakeResult() : wakeResult);
+              assert.lengthOf(h.harness.terminals(), 1);
+              yield* h.claude.emitAll([
+                F.init(),
+                F.result({ result: "Build passed.", userMessageUuid: h.claude.promptUuid(1) }),
+              ]);
+              assert.equal((yield* h.awaitTerminal(2)).status, "completed");
+              if (later || overlap) {
+                yield* assertPluginChangeBlocked(h);
+                if (later) return;
+                yield* h.claude.emitAll([
+                  F.init(),
+                  F.assistantText("Second done."),
+                  F.result({ result: "Second done.", origin: { kind: "task-notification" } }),
+                ]);
+                yield* h.awaitContinuation(1);
+                yield* h.startWakeTurn();
+                assert.equal((yield* h.awaitTerminal(3)).status, "completed");
+              }
+              assert.isTrue(yield* h.runtime.releaseOnNetworkChange!);
+              yield* h.startTurn("Continue.", {
+                plugins: { instructions: ["Use pnpm."], skillFolders: [] },
+              });
+              assert.equal(h.claude.closeCount(), 1);
+              yield* h.finishTurn();
+            }),
+          );
+        }
 
         // Claude does not mark a workflow as background work, but wakes up for it all the same
         yield* Effect.scoped(
@@ -10771,6 +11000,7 @@ describe("ClaudeAdapter background tasks, wakes, ScheduleWakeup, Monitor, Stop &
             ]);
             yield* h.awaitTerminal(1);
             assert.isTrue(yield* h.runtime.preparedCompactionBlocked!(h.lastProviderThread()));
+            yield* assertPluginChangeBlocked(h);
           }),
         );
 
@@ -10800,13 +11030,8 @@ describe("ClaudeAdapter background tasks, wakes, ScheduleWakeup, Monitor, Stop &
             const second = { taskId: "second-together", toolUseId: "toolu_second_together" };
             const endOnEmptyNotice = Effect.fnUntraced(function* (run: number) {
               yield* h.claude.emitAll([
-                F.init(),
-                F.result({
-                  result: "",
-                  numTurns: 0,
-                  origin: { kind: "task-notification" },
-                  terminalReason: null,
-                }),
+                ...(run === 4 && isCommand ? [] : [F.init()]),
+                emptyWakeResult(),
               ]);
               yield* h.awaitContinuation(run - 1);
               yield* h.startWakeTurn("Background task completed.", { providerTurnOrdinal: run });
@@ -10837,7 +11062,11 @@ describe("ClaudeAdapter background tasks, wakes, ScheduleWakeup, Monitor, Stop &
             yield* h.claude.emitAndWait(wakeNotification);
             yield* endOnEmptyNotice(4);
             assert.isTrue(yield* blocked);
-            yield* h.startTurn("Go on.", { providerTurnOrdinal: 5 });
+            yield* h.startTurn("Go on.", {
+              providerTurnOrdinal: 5,
+              plugins: { instructions: ["Use pnpm."], skillFolders: [] },
+            });
+            assert.equal(h.claude.closeCount(), 1);
             yield* h.claude.emitAndWait(F.init());
             yield* h.finishTurn();
             assert.isFalse(yield* blocked);
@@ -10861,14 +11090,14 @@ describe("ClaudeAdapter background tasks, wakes, ScheduleWakeup, Monitor, Stop &
             yield* h.awaitTerminal(1);
             yield* h.claude.emitAll([
               wakeNotification,
-              wakeTurnInit,
-              F.taskNotification({ ...second, summary: WAKE_SUMMARY }),
               wakeAssistant,
-              wakeResult,
+              F.taskNotification({ ...second, summary: WAKE_SUMMARY }),
             ]);
+            yield* h.claude.emitAndWait(wakeResult);
             yield* h.awaitContinuation(1);
             yield* h.startWakeTurn("Background task completed.", { providerTurnOrdinal: 2 });
             yield* h.awaitTerminal(2);
+            yield* assertPluginChangeBlocked(h);
             assert.isTrue(yield* blocked);
             yield* h.claude.emitAll([F.init(), F.assistantText("Second done."), wakeResult]);
             yield* h.awaitContinuation(2);
@@ -11076,69 +11305,190 @@ describe("ClaudeAdapter background tasks, wakes, ScheduleWakeup, Monitor, Stop &
       }).pipe(Effect.provide(layerAdapterTest)),
   );
 
-  it.effect.each([{ status: "stopped" as const }, { ownedBySubagent: true }])(
-    "a command whose end wakes no turn does not hold settlement: %j",
-    (notice) =>
+  it.effect.each([
+    { when: "active", notice: { status: "stopped" as const } },
+    { when: "active", notice: { ownedBySubagent: true } },
+    { when: "idle", notice: { status: "stopped" as const } },
+    { when: "after empty roster", notice: { ownedBySubagent: true } },
+  ])("a command whose end wakes no turn does not hold settlement: %j", ({ when, notice }) =>
+    Effect.gen(function* () {
+      const h = yield* makeClaudeHarness();
+      yield* h.startTurn("Start the server in the background, then stop.");
+      yield* h.claude.emitAndWait(wakeTaskStarted);
+      if (when !== "active") yield* h.finishTurn();
+      if (when === "after empty roster") yield* h.claude.emitAndWait(F.bgTasksChanged([]));
+      yield* h.claude.emitAndWait(
+        F.taskNotification({
+          taskId: WAKE_TASK_ID,
+          toolUseId: WAKE_TOOL_USE_ID,
+          summary: WAKE_SUMMARY,
+          ...notice,
+        }),
+      );
+      if (when === "active") yield* h.finishTurn();
+      assert.isFalse(yield* h.runtime.owesBackgroundWake!(h.lastProviderThread()));
+      yield* h.harness.awaitMatchingEvent(() => h.publishedRoster().length === 0);
+      assert.lengthOf(h.continuationRequests, 0);
+
+      yield* h.startTurn("Continue.", {
+        plugins: { instructions: ["Use pnpm."], skillFolders: [] },
+      });
+      assert.equal(h.claude.processCount(), 2);
+      yield* h.finishTurn();
+    }).pipe(Effect.provide(layerAdapterTest)),
+  );
+
+  it.effect.each(["external stop", "TaskStop"])(
+    "keeps the query until Claude reports a background agent stopped by %s",
+    (stop) =>
       Effect.gen(function* () {
-        const h = yield* makeClaudeHarness();
-        yield* h.startTurn("Start the server in the background, then stop.");
-        yield* h.claude.emitAll([
-          F.taskStarted({
-            taskId: WAKE_TASK_ID,
-            toolUseId: WAKE_TOOL_USE_ID,
-            description: WAKE_TASK_DESCRIPTION,
-            isBackgrounded: true,
-            taskType: "local_bash",
-          }),
-          F.taskNotification({
-            taskId: WAKE_TASK_ID,
-            toolUseId: WAKE_TOOL_USE_ID,
-            summary: WAKE_SUMMARY,
-            ...notice,
-          }),
-          F.assistantText("Started it."),
-          turnOneResult,
-        ]);
-        yield* h.awaitTerminal(1);
-        assert.isFalse(backgroundWorkHoldsCompletion(h.publishedRoster()));
+        const agent = { taskId: "task-stopped-agent", toolUseId: "toolu_stopped_agent" };
+        const notice = F.taskNotification({ ...agent, status: "stopped", summary: "Agent B" });
+        const h = yield* makeClaudeHarness({
+          query: { onStopTask: (_, claude) => claude.emit(notice) },
+        });
+        yield* h.startTurn("Start an agent in the background.");
+        yield* h.claude.emitAndWait(
+          F.taskStarted({ ...agent, taskType: "local_agent", isBackgrounded: true }),
+        );
+        if (stop === "TaskStop") {
+          yield* h.claude.emitAll([
+            F.assistantToolUse({ id: "stop", name: "TaskStop", input: { task_id: agent.taskId } }),
+            notice,
+            F.toolResult({ toolUseId: "stop", content: "Stopped Agent B." }),
+          ]);
+        } else {
+          yield* h.runtime.stopSubagent!({
+            providerThread: h.providerThread,
+            nativeTaskId: agent.taskId,
+          });
+        }
+        yield* h.finishTurn("B_STOPPED");
+        assert.deepEqual(h.publishedRoster(), []);
+        assert.isFalse(yield* h.runtime.releaseOnNetworkChange!);
+        yield* assertPluginChangeBlocked(h);
+        yield* h.claude.emitAndWait(F.init());
+        yield* h.awaitContinuation(1);
+        yield* h.startWakeTurn();
+        yield* h.claude.emitAndWait(
+          F.result({ result: "Agent B was killed.", origin: { kind: "task-notification" } }),
+        );
+        yield* h.awaitTerminal(2);
+        yield* h.startTurn("Continue.", {
+          plugins: { instructions: ["Use pnpm."], skillFolders: [] },
+        });
+        assert.equal(h.claude.closeCount(), 1);
+        yield* h.finishTurn();
       }).pipe(Effect.provide(layerAdapterTest)),
   );
 
-  it.effect("keeps a replayed wake running when only the earlier wake's result is buffered", () =>
+  const agentPair = { first: "local_agent", second: "local_agent" } as const;
+  it.effect.each([
+    { timing: "queued prompt", ...agentPair, echo: "result", empty: false },
+    { timing: "queued prompt without echo", ...agentPair, echo: "none", empty: false },
+    { timing: "empty before early echo", ...agentPair, echo: "early", empty: true },
+    { timing: "empty before result echo", ...agentPair, echo: "result", empty: true },
+    { timing: "empty without echo", ...agentPair, echo: "none", empty: true },
+    { timing: "during wake", first: "local_bash", second: "local_bash" },
+    { timing: "before tool round", first: "local_bash", second: "local_bash" },
+    { timing: "buffered", first: "local_bash", second: "local_bash" },
+    { timing: "buffered", first: "local_agent", second: "local_agent" },
+    { timing: "active", first: "local_agent", second: "local_agent" },
+    { timing: "active", first: "local_bash", second: "local_agent" },
+    { timing: "active", first: "local_bash", second: "local_workflow" },
+    { timing: "active", first: "local_agent", second: "local_bash" },
+    { timing: "idle", first: "local_bash", second: "local_bash" },
+    { timing: "idle", first: "local_agent", second: "local_agent" },
+    { timing: "idle", first: "local_bash", second: "local_agent" },
+    { timing: "idle", first: "local_bash", second: "local_workflow" },
+    { timing: "idle", first: "local_agent", second: "local_bash" },
+  ] as const)("concurrent wakes: $timing ($first, $second)", (scenario) =>
     Effect.gen(function* () {
+      const { timing, first, second } = scenario;
+      const queued = "echo" in scenario ? scenario : undefined;
       const h = yield* makeClaudeHarness();
-      const commands = ["first", "second"].map((name) => ({
+      const tasks = ["first", "second"].map((name, index) => ({
+        taskType: index === 0 ? first : second,
         taskId: `task-${name}`,
         toolUseId: `toolu_${name}`,
         runId: `run-${name}`,
       }));
-      yield* h.startTurn("Run both commands in the background, then reply.");
+      const notices = tasks.map((task) => F.taskNotification({ ...task, summary: WAKE_SUMMARY }));
+      yield* h.startTurn("Run both tasks in the background, then reply.");
       yield* h.claude.emitAll([
-        ...commands.map((command) =>
+        ...tasks.map((task) =>
           F.taskStarted({
-            ...command,
+            ...task,
             description: WAKE_TASK_DESCRIPTION,
-            isBackgrounded: true,
-            taskType: "local_bash",
+            ...(task.taskType === "local_workflow" ? {} : { isBackgrounded: true }),
           }),
         ),
-        ...commands.map((command) => F.taskNotification({ ...command, summary: WAKE_SUMMARY })),
-        turnOneResult,
+        ...(timing === "active" || timing === "buffered" ? notices : []),
+        ...(queued?.echo === "early"
+          ? [F.raw({ ...F.assistantText("Started."), user_message_uuid: h.claude.promptUuid(0) })]
+          : []),
+        queued && queued.echo !== "none"
+          ? F.result({ userMessageUuid: h.claude.promptUuid(0) })
+          : turnOneResult,
       ]);
       yield* h.awaitTerminal(1);
+      if (queued) yield* h.startTurn("Check the build.");
+      if (timing === "idle" || queued) yield* h.claude.emitAll(notices);
+      const duringWake = timing === "during wake" || timing === "before tool round";
+      if (duringWake) yield* h.claude.emitAndWait(notices[0]!);
 
       yield* h.claude.emitAndWait(F.init());
-      yield* h.claude.emitAndWait(F.assistantText("First done."));
+      if (duringWake) yield* h.claude.emitAndWait(notices[1]!);
+      if (timing === "before tool round") {
+        yield* h.claude.emitAll([
+          F.assistantToolUse({ id: "read", name: "Read", input: {} }),
+          F.toolResult({ toolUseId: "read", content: "one" }),
+        ]);
+      }
+      if (!queued?.empty) yield* h.claude.emitAndWait(F.assistantText("First done."));
       yield* h.claude.emitAndWait(
         F.result({
-          result: "First done.",
+          ...(queued?.empty
+            ? { result: "", numTurns: 0, terminalReason: null }
+            : { result: "First done." }),
           origin: { kind: "task-notification", runId: "run-first" },
         }),
       );
+      if (timing !== "buffered") {
+        if (queued && (queued.empty || queued.echo !== "none")) {
+          assert.lengthOf(h.harness.terminals(), 1);
+          yield* h.claude.emitAll([
+            F.init(),
+            F.result({
+              result: "Build passed.",
+              ...(queued.echo === "none" ? {} : { userMessageUuid: h.claude.promptUuid(1) }),
+            }),
+          ]);
+        } else if (!queued) {
+          yield* h.awaitContinuation(1);
+          yield* h.startWakeTurn();
+        }
+        assert.equal((yield* h.awaitTerminal(2)).status, "completed");
+        if (timing === "before tool round") {
+          assert.deepEqual(h.publishedRoster(), []);
+          assert.isFalse(yield* h.hasPendingBackgroundWork);
+          yield* h.startTurn("Continue.", {
+            plugins: { instructions: ["Use pnpm."], skillFolders: [] },
+          });
+          assert.equal(h.claude.closeCount(), 1);
+          yield* h.finishTurn();
+          return;
+        }
+        yield* assertPluginChangeBlocked(h);
+        assert.deepEqual(
+          h.publishedRoster().map((task) => task.taskId),
+          ["task-second"],
+        );
+      }
       yield* h.claude.emitAndWait(F.init());
       yield* h.claude.emitAndWait(F.assistantText("Second is being handled."));
-      yield* h.awaitContinuation(1);
-      const wake = yield* h.startWakeTurn("Background task completed.", { providerTurnOrdinal: 2 });
+      yield* h.awaitContinuation(timing === "buffered" || queued ? 1 : 2);
+      const wake = yield* h.startWakeTurn();
       yield* h.claude.emitAndWait(F.assistantText("Second done."));
       yield* h.claude.emitAndWait(
         F.result({
@@ -11146,7 +11496,7 @@ describe("ClaudeAdapter background tasks, wakes, ScheduleWakeup, Monitor, Stop &
           origin: { kind: "task-notification", runId: "run-second" },
         }),
       );
-      yield* h.awaitTerminal(2);
+      yield* h.awaitTerminal(timing === "buffered" ? 2 : 3);
       assert.deepEqual(
         {
           texts: h.harness
@@ -11156,11 +11506,20 @@ describe("ClaudeAdapter background tasks, wakes, ScheduleWakeup, Monitor, Stop &
           pending: yield* h.hasPendingBackgroundWork,
         },
         {
-          texts: ["First done.", "Second is being handled.", "Second done."],
+          texts: [
+            ...(timing === "buffered" ? ["First done."] : []),
+            "Second is being handled.",
+            "Second done.",
+          ],
           roster: [],
           pending: false,
         },
       );
+      yield* h.startTurn("Continue.", {
+        plugins: { instructions: ["Use pnpm."], skillFolders: [] },
+      });
+      assert.equal(h.claude.closeCount(), 1);
+      yield* h.finishTurn();
     }).pipe(Effect.provide(layerAdapterTest)),
   );
 
@@ -11912,6 +12271,19 @@ describe("ClaudeAdapter background tasks, wakes, ScheduleWakeup, Monitor, Stop &
         );
         assert.equal(yield* h.runtime.releaseOnNetworkChange!, emptyLevel !== "sibling");
 
+        if (emptyLevel === "none" || emptyLevel === "after") {
+          if (emptyLevel === "after") yield* h.startTurn("Summarize.", { providerTurnOrdinal: 3 });
+          yield* h.claude.emitAndWait({ ...wakeNotification });
+          if (emptyLevel === "after") yield* h.finishTurn();
+          assert.lengthOf(h.continuationRequests, 1);
+          yield* h.startTurn("Continue.", {
+            providerTurnOrdinal: emptyLevel === "after" ? 4 : 3,
+            plugins: { instructions: ["Use pnpm."], skillFolders: [] },
+          });
+          assert.equal(h.claude.closeCount(), 1);
+          yield* h.finishTurn();
+        }
+
         if (emptyLevel === "sibling") {
           assert.isTrue(rosters.at(-1)?.pendingWork);
           yield* h.claude.emitAndWait(
@@ -12274,6 +12646,12 @@ describe("ClaudeAdapter background tasks, wakes, ScheduleWakeup, Monitor, Stop &
       assert.equal((yield* h.awaitTerminal(1)).status, "completed");
       assert.isTrue(hasText(recoveryText));
       assert.isFalse(hasText(staleText));
+
+      yield* h.startTurn("Continue.", {
+        plugins: { instructions: ["Use pnpm."], skillFolders: [] },
+      });
+      assert.equal(h.claude.processCount(), 2);
+      yield* h.finishTurn();
     }).pipe(Effect.provide(layerAdapterTest)),
   );
 
@@ -12730,6 +13108,81 @@ describe("ClaudeAdapter subagents, workflows & native goals", () => {
       }).pipe(Effect.provide(layerAdapterTest)),
   );
 
+  it.effect.each([
+    "result",
+    "empty",
+    "retirement",
+    "timeout",
+    "model echo timeout",
+    "agent timeout",
+    "command timeout",
+    "buffered command",
+  ])(
+    "applies changed plugins after a subagent wake settles without a root frame (end: %s)",
+    (end) =>
+      Effect.gen(function* () {
+        const h = yield* makeClaudeHarness();
+        const task = { taskId: "task-no-init", toolUseId: "toolu-no-init", runId: "run-no-init" };
+        yield* h.startTurn("Audit in the background.");
+        yield* h.claude.emitAndWait(subagentStarted(task));
+        const second = { taskId: "task-second", toolUseId: "toolu-second" };
+        if (end === "agent timeout") yield* h.claude.emitAndWait(subagentStarted(second));
+        if (end === "command timeout" || end === "buffered command")
+          yield* h.claude.emitAndWait(wakeTaskStarted);
+        if (end !== "result") yield* h.finishTurn();
+        yield* h.claude.emitAndWait(F.taskNotification({ ...task, summary: "Done." }));
+        if (end === "model echo timeout") {
+          yield* h.claude.emitAndWait(
+            F.raw({
+              type: "user",
+              message: {
+                role: "user",
+                content: "<local-command-stdout>Set model to Haiku</local-command-stdout>",
+              },
+              parent_tool_use_id: null,
+              isReplay: true,
+              uuid: "00000000-0000-4000-8000-000000000650",
+              session_id: NATIVE_SESSION,
+            }),
+          );
+        }
+        if (end === "result") {
+          yield* h.finishTurn();
+          yield* h.claude.emitAndWait(F.result({ result: "The audit finished." }));
+        } else if (end === "empty") {
+          yield* h.claude.emitAndWait(
+            F.result({
+              result: "",
+              numTurns: 0,
+              origin: { kind: "task-notification", runId: task.runId },
+              terminalReason: null,
+            }),
+          );
+        }
+        const wake = yield* h.awaitContinuation(1);
+        if (end === "retirement") {
+          yield* wake.onRunEndedWithoutStarting!();
+        } else {
+          if (end === "buffered command") yield* h.claude.emitAndWait(wakeNotification);
+          yield* h.startWakeTurn("Background task completed.", { providerTurnOrdinal: 2 });
+          if (end === "agent timeout") {
+            yield* h.claude.emitAndWait(F.taskNotification({ ...second, summary: "Done too." }));
+          }
+          if (end === "command timeout") yield* h.claude.emitAndWait(wakeNotification);
+          if (end.endsWith("timeout")) yield* TestClock.adjust("2 minutes");
+          yield* h.awaitTerminal(2);
+          assert.deepEqual(h.publishedRoster(), []);
+        }
+        assert.isFalse(yield* h.runtime.owesBackgroundWake!(h.lastProviderThread()));
+        yield* h.startTurn("Continue.", {
+          providerTurnOrdinal: 3,
+          plugins: { instructions: ["Use pnpm."], skillFolders: [] },
+        });
+        assert.equal(h.claude.closeCount(), 1);
+        yield* h.finishTurn();
+      }).pipe(Effect.provide(layerAdapterTest)),
+  );
+
   it.effect("keeps a nested subagent's launch in order while the root turn is idle", () =>
     Effect.gen(function* () {
       const OUTER_TASK = "task-idle-outer";
@@ -12807,6 +13260,13 @@ describe("ClaudeAdapter subagents, workflows & native goals", () => {
         subagentRouting(h.harness.events(), []).assistantTexts(outer?.childThreadId),
         ["OUTER_WORKING", "OUTER_DONE"],
       );
+
+      yield* h.startTurn("Continue.", {
+        providerTurnOrdinal: 3,
+        plugins: { instructions: ["Use pnpm."], skillFolders: [] },
+      });
+      assert.equal(h.claude.closeCount(), 1);
+      yield* h.finishTurn();
     }).pipe(Effect.provide(layerAdapterTest)),
   );
 
@@ -13387,6 +13847,12 @@ describe("ClaudeAdapter subagents, workflows & native goals", () => {
         );
         assert.include(routing.assistantTexts(routing.childThreadId), reply);
         assert.equal(h.harness.eventsOf("subagent.updated").at(-1)?.subagent.result, reply);
+
+        yield* h.startTurn("Continue.", {
+          plugins: { instructions: ["Use pnpm."], skillFolders: [] },
+        });
+        assert.equal(h.claude.processCount(), 2);
+        yield* h.finishTurn();
       }).pipe(Effect.provide(layerAdapterTest)),
   );
 
@@ -13399,6 +13865,7 @@ describe("ClaudeAdapter subagents, workflows & native goals", () => {
           ["b", false, "completed", false],
           ["c", true, "stopped", false],
           ["d", false, "completed", true],
+          ["e", true, "completed", true],
         ] as const) {
           yield* Effect.scoped(
             Effect.gen(function* () {
@@ -13461,6 +13928,24 @@ describe("ClaudeAdapter subagents, workflows & native goals", () => {
                 subagents().at(-1)?.status,
                 outcome === "stopped" ? "cancelled" : outcome,
               );
+              yield* h.finishTurn();
+              if (background && !notificationFirst) {
+                assert.isTrue(yield* h.runtime.preparedCompactionBlocked!(h.lastProviderThread()));
+                yield* assertPluginChangeBlocked(h);
+                yield* h.claude.emitAndWait(F.init());
+                yield* h.awaitContinuation(1);
+                yield* h.startWakeTurn();
+                yield* h.claude.emitAndWait(
+                  F.result({ result: "No findings.", origin: { kind: "task-notification" } }),
+                );
+                yield* h.awaitTerminal(2);
+              }
+              assert.isFalse(yield* h.runtime.preparedCompactionBlocked!(h.lastProviderThread()));
+              yield* h.startTurn("Continue.", {
+                plugins: { instructions: ["Use pnpm."], skillFolders: [] },
+              });
+              assert.equal(h.claude.closeCount(), 1);
+              yield* h.finishTurn();
             }),
           );
         }
