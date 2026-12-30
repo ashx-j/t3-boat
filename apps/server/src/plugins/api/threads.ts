@@ -31,6 +31,7 @@ import * as Schema from "effect/Schema";
 import { resolveRuntimeMode } from "../../mcp/delegatedTaskModes.ts";
 import type * as EventSink from "../../orchestration-v2/EventSink.ts";
 import type * as ProjectStore from "../../orchestration-v2/ProjectStore.ts";
+import type * as ThreadCommandExecutor from "../../orchestration-v2/ThreadCommandExecutor.ts";
 import type * as ThreadLaunchService from "../../orchestration-v2/ThreadLaunchService.ts";
 import type * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
 import type * as ProjectService from "../../project/ProjectService.ts";
@@ -105,6 +106,7 @@ export const makeThreadsApi = (
   services: {
     readonly eventSink: EventSink.EventSinkV2["Service"];
     readonly ids: IdAllocator.IdAllocatorV2["Service"];
+    readonly threadCommands: ThreadCommandExecutor.ThreadCommandExecutor["Service"];
     readonly threads: ThreadManagementService.ThreadManagementService["Service"];
     readonly launches: ThreadLaunchService.ThreadLaunchService["Service"];
     readonly projectService: ProjectService.ProjectService["Service"];
@@ -132,14 +134,73 @@ export const makeThreadsApi = (
         );
       }),
     );
-  const shellOf = Effect.fn("PluginThreads.shellOf")(function* (threadId: string) {
-    const id = yield* decodeThreadId(threadId);
-    const shell = yield* threads.getThreadShell(id);
+  const liveShell = Effect.fn("PluginThreads.liveShell")(function* (threadId: ThreadId) {
+    const shell = yield* threads.getThreadShell(threadId);
     if (shell === null || shell.deletedAt !== null) {
       return yield* new PluginThreadNotFoundError({ threadId });
     }
     return shell;
   });
+  const shellOf = (threadId: string) => decodeThreadId(threadId).pipe(Effect.flatMap(liveShell));
+  const recordNotification = Effect.fn("PluginThreads.recordNotification")(
+    function* (threadId: ThreadId, notification: OrchestrationV2Notification) {
+      const shell = yield* liveShell(threadId);
+      // A note belongs after the last finished run. Dispatching a message would wake the agent.
+      const { runs } = yield* threads.getProjectThreadRecords(
+        { threadId: shell.id, projectId: shell.projectId },
+        ["runs"],
+        { runStatuses: ["completed", "failed", "cancelled", "interrupted"] },
+      );
+      const run = runs.at(-1);
+      const now = yield* DateTime.now;
+      const noteCommandId = yield* commandId;
+      yield* services.eventSink.write({
+        commandId: noteCommandId,
+        events: [
+          {
+            id: yield* services.ids.allocate.event({
+              threadId: shell.id,
+              commandId: noteCommandId,
+            }),
+            type: "turn-item.updated",
+            threadId: shell.id,
+            ...(run === undefined
+              ? {}
+              : {
+                  runId: run.id,
+                  ...(run.rootNodeId === null ? {} : { nodeId: run.rootNodeId }),
+                  providerInstanceId: run.providerInstanceId,
+                }),
+            occurredAt: now,
+            payload: {
+              id: TurnItemId.make(`turn-item:plugin:${facade.pluginId}:${yield* newId}`),
+              threadId: shell.id,
+              runId: run?.id ?? null,
+              nodeId: run?.rootNodeId ?? null,
+              providerThreadId: run?.providerThreadId ?? null,
+              providerTurnId: null,
+              nativeItemRef: null,
+              parentItemId: null,
+              ordinal: 0,
+              status: "completed",
+              title: null,
+              startedAt: now,
+              completedAt: now,
+              updatedAt: now,
+              type: "notification",
+              ...notification,
+              summary: `${pluginName}: ${notification.summary.slice(0, MAX_NOTE_SUMMARY_CHARS)}`,
+              ...(notification.detail === undefined
+                ? {}
+                : { detail: notification.detail.slice(0, MAX_NOTE_DETAIL_CHARS) }),
+            },
+          },
+        ],
+      });
+    },
+    // Deletion and rollback must not invalidate the selected run before the note commits.
+    (effect, threadId) => services.threadCommands.withLock(threadId, effect),
+  );
   return {
     list: (options) =>
       facade.call(
@@ -194,65 +255,14 @@ export const makeThreadsApi = (
     notify: (input) =>
       facade.call(
         Effect.gen(function* () {
-          const shell = yield* shellOf(input.threadId);
+          const threadId = yield* decodeThreadId(input.threadId);
           const notification = yield* decodeNotification({
             source: { kind: "system" },
             outcome: input.outcome ?? "updated",
             summary: input.summary,
             ...(input.detail === undefined ? {} : { detail: input.detail }),
           });
-          // A note belongs after the last finished run. Dispatching a message would wake the agent.
-          const { runs } = yield* threads.getProjectThreadRecords(
-            { threadId: shell.id, projectId: shell.projectId },
-            ["runs"],
-            { runStatuses: ["completed", "failed", "cancelled", "interrupted"] },
-          );
-          const run = runs.at(-1);
-          const now = yield* DateTime.now;
-          const noteCommandId = yield* commandId;
-          yield* services.eventSink.write({
-            commandId: noteCommandId,
-            events: [
-              {
-                id: yield* services.ids.allocate.event({
-                  threadId: shell.id,
-                  commandId: noteCommandId,
-                }),
-                type: "turn-item.updated",
-                threadId: shell.id,
-                ...(run === undefined
-                  ? {}
-                  : {
-                      runId: run.id,
-                      ...(run.rootNodeId === null ? {} : { nodeId: run.rootNodeId }),
-                      providerInstanceId: run.providerInstanceId,
-                    }),
-                occurredAt: now,
-                payload: {
-                  id: TurnItemId.make(`turn-item:plugin:${facade.pluginId}:${yield* newId}`),
-                  threadId: shell.id,
-                  runId: run?.id ?? null,
-                  nodeId: run?.rootNodeId ?? null,
-                  providerThreadId: run?.providerThreadId ?? null,
-                  providerTurnId: null,
-                  nativeItemRef: null,
-                  parentItemId: null,
-                  ordinal: 0,
-                  status: "completed",
-                  title: null,
-                  startedAt: now,
-                  completedAt: now,
-                  updatedAt: now,
-                  type: "notification",
-                  ...notification,
-                  summary: `${pluginName}: ${notification.summary.slice(0, MAX_NOTE_SUMMARY_CHARS)}`,
-                  ...(notification.detail === undefined
-                    ? {}
-                    : { detail: notification.detail.slice(0, MAX_NOTE_DETAIL_CHARS) }),
-                },
-              },
-            ],
-          });
+          yield* recordNotification(threadId, notification);
         }),
       ),
     interrupt: (threadId) =>

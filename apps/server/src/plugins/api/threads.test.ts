@@ -7,6 +7,7 @@ import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
+import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as PubSub from "effect/PubSub";
 import * as Schema from "effect/Schema";
@@ -25,6 +26,7 @@ import { CodexProviderCapabilities } from "../../orchestration-v2/Adapters/Codex
 import * as ProviderAdapterRegistry from "../../orchestration-v2/ProviderAdapterRegistry.ts";
 import * as EventSink from "../../orchestration-v2/EventSink.ts";
 import * as ProjectStore from "../../orchestration-v2/ProjectStore.ts";
+import * as ThreadCommandExecutor from "../../orchestration-v2/ThreadCommandExecutor.ts";
 import * as ThreadLaunchService from "../../orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
 import * as ProjectService from "../../project/ProjectService.ts";
@@ -48,6 +50,7 @@ const setup = Effect.gen(function* () {
     crypto: yield* SecureRandom.SecureRandom,
     eventSink: yield* EventSink.EventSinkV2,
     ids: yield* IdAllocator.IdAllocatorV2,
+    threadCommands: yield* ThreadCommandExecutor.ThreadCommandExecutor,
     threads: yield* ThreadManagementService.ThreadManagementService,
     launches: yield* ThreadLaunchService.ThreadLaunchService,
     projects: yield* ProjectStore.ProjectStoreV2,
@@ -76,7 +79,7 @@ const layer = McpToolkitSupport.makeMcpTestBaseLayer({
       turns: [],
     }),
   ),
-});
+}).pipe(Layer.merge(ThreadCommandExecutor.layer));
 
 it.effect("refuses missing and deleted threads and invalid launches before dispatch", () =>
   Effect.gen(function* () {
@@ -123,7 +126,7 @@ it.effect("refuses missing and deleted threads and invalid launches before dispa
 
 it.effect("uses project defaults for launches and returns archived shells separately", () =>
   Effect.gen(function* () {
-    const { threads, projects, services } = yield* setup;
+    const { facade, threads, projects, services } = yield* setup;
     const workspaceRoot = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped();
     const project = yield* Effect.promise(() =>
       projects.create({ title: "Workbench", workspaceRoot }),
@@ -161,7 +164,24 @@ it.effect("uses project defaults for launches and returns archived shells separa
       await threads.unarchive(threadId);
       await threads.settle(threadId);
       await threads.unsettle(threadId);
-      await threads.delete(threadId);
+      // A deletion already queued ahead of the notification wins the thread lock.
+      const queued = makeThreadsApi(
+        facade,
+        {
+          ...services,
+          threadCommands: {
+            ...services.threadCommands,
+            withLock: (id, effect) =>
+              Effect.promise(() => threads.delete(id)).pipe(
+                Effect.andThen(services.threadCommands.withLock(id, effect)),
+              ),
+          },
+        },
+        "Workbench",
+      );
+      await expect(queued.notify({ threadId, summary: "Too late" })).rejects.toMatchObject({
+        code: "PluginThreadNotFoundError",
+      });
       await expect(threads.read(threadId)).rejects.toMatchObject({
         code: "PluginThreadNotFoundError",
       });
