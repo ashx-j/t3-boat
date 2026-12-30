@@ -11022,14 +11022,14 @@ describe("ClaudeAdapter background tasks, wakes, ScheduleWakeup, Monitor, Stop &
             yield* h.awaitTerminal(1);
             yield* h.claude.emitAll([
               wakeNotification,
-              wakeTurnInit,
-              F.taskNotification({ ...second, summary: WAKE_SUMMARY }),
               wakeAssistant,
-              wakeResult,
+              F.taskNotification({ ...second, summary: WAKE_SUMMARY }),
             ]);
+            yield* h.claude.emitAndWait(wakeResult);
             yield* h.awaitContinuation(1);
             yield* h.startWakeTurn("Background task completed.", { providerTurnOrdinal: 2 });
             yield* h.awaitTerminal(2);
+            yield* assertPluginChangeBlocked(h);
             assert.isTrue(yield* blocked);
             yield* h.claude.emitAll([F.init(), F.assistantText("Second done."), wakeResult]);
             yield* h.awaitContinuation(2);
@@ -12903,7 +12903,7 @@ describe("ClaudeAdapter subagents, workflows & native goals", () => {
       }).pipe(Effect.provide(layerAdapterTest)),
   );
 
-  it.effect.each(["result", "timeout"] as const)(
+  it.effect.each(["result", "retirement", "timeout", "timeout with another notice"] as const)(
     "applies changed plugins after a subagent wake settles by %s without init",
     (end) =>
       Effect.gen(function* () {
@@ -12911,16 +12911,26 @@ describe("ClaudeAdapter subagents, workflows & native goals", () => {
         const task = { taskId: "task-no-init", toolUseId: "toolu-no-init" };
         yield* h.startTurn("Audit in the background.");
         yield* h.claude.emitAndWait(subagentStarted(task));
-        if (end === "timeout") yield* h.finishTurn();
+        const second = { taskId: "task-second", toolUseId: "toolu-second" };
+        if (end === "timeout with another notice")
+          yield* h.claude.emitAndWait(subagentStarted(second));
+        if (end !== "result") yield* h.finishTurn();
         yield* h.claude.emitAndWait(F.taskNotification({ ...task, summary: "Done." }));
         if (end === "result") {
           yield* h.finishTurn();
           yield* h.claude.emitAndWait(F.result({ result: "The audit finished." }));
         }
-        yield* h.awaitContinuation(1);
-        yield* h.startWakeTurn("Background task completed.", { providerTurnOrdinal: 2 });
-        if (end === "timeout") yield* TestClock.adjust("2 minutes");
-        yield* h.awaitTerminal(2);
+        const wake = yield* h.awaitContinuation(1);
+        if (end === "retirement") {
+          yield* wake.onRunEndedWithoutStarting!();
+        } else {
+          yield* h.startWakeTurn("Background task completed.", { providerTurnOrdinal: 2 });
+          if (end === "timeout with another notice") {
+            yield* h.claude.emitAndWait(F.taskNotification({ ...second, summary: "Done too." }));
+          }
+          if (end !== "result") yield* TestClock.adjust("2 minutes");
+          yield* h.awaitTerminal(2);
+        }
         yield* h.startTurn("Continue.", {
           providerTurnOrdinal: 3,
           plugins: { instructions: ["Use pnpm."], skillFolders: [] },

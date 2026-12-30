@@ -6087,8 +6087,13 @@ function isClaudeConversationNotFoundResult(message: SDKMessage): boolean {
 /** What Claude is doing by its own frames, before T3 holds any back or replays them. */
 interface ClaudeReplyProgress {
   inTurn: boolean;
-  // After an empty result, compaction still waits but the next user message can end the wait.
-  notice: "waiting" | "awaitingResult" | "emptyResult" | undefined;
+  // A wake without an answer still holds compaction, but the next user message can end the wait.
+  notice: "waiting" | "awaitingResult" | "unanswered" | undefined;
+}
+
+function settleUnstartedClaudeWake(live: ClaudeLiveQueryContext) {
+  if (live.replyProgress.notice !== undefined) live.replyProgress.notice = "unanswered";
+  if (live.lastTurn !== null) live.lastTurn.owesSubagentWake = false;
 }
 
 function wakesClaude(message: Extract<SDKMessage, { subtype: "task_notification" }>) {
@@ -6100,6 +6105,9 @@ function trackClaudeReplyProgress(
   message: SDKMessage,
   idle = false,
 ) {
+  // A wake can skip init. Once its first root frame arrives, later notices need another reply.
+  if (progress.notice === "awaitingResult" && isClaudeRootTurnFrame(message))
+    progress.inTurn = true;
   if (isClaudeTurnStartMessage(message)) {
     progress.inTurn = true;
     if (progress.notice !== undefined) progress.notice = "awaitingResult";
@@ -6114,7 +6122,7 @@ function trackClaudeReplyProgress(
         progress.notice === "waiting" &&
         isClaudeTaskNotificationOriginResult(message))
     ) {
-      progress.notice = isClaudeEmptyTaskNotificationSuccess(message) ? "emptyResult" : undefined;
+      progress.notice = isClaudeEmptyTaskNotificationSuccess(message) ? "unanswered" : undefined;
     } else if (progress.notice === "waiting") {
       // A notice received during this turn belongs to the next result, even if its wake omits init.
       progress.notice = "awaitingResult";
@@ -13397,10 +13405,16 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             const sinceLifecycleResult = retired.slice(
               retired.findLastIndex(isClaudeEmptyTaskNotificationSuccess) + 1,
             );
-            yield* setRetiredLatch(
-              nativeThreadId,
-              sinceLifecycleResult.some(isClaudeRootTurnFrame) ? "opened" : "unopened",
-            );
+            const opened = sinceLifecycleResult.some(isClaudeRootTurnFrame);
+            const live = yield* Ref.get(queryContext);
+            if (
+              !opened &&
+              live?.nativeThreadId === nativeThreadId &&
+              (yield* Ref.get(activeTurn)) === null
+            ) {
+              settleUnstartedClaudeWake(live);
+            }
+            yield* setRetiredLatch(nativeThreadId, opened ? "opened" : "unopened");
             return;
           }
           yield* releaseContinuationLatch(nativeThreadId);
@@ -18503,9 +18517,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                               nativeThreadId: context.nativeThreadId,
                             },
                           );
-                          if (querySession.replyProgress.notice === "awaitingResult") {
-                            querySession.replyProgress.notice = "emptyResult";
-                          }
+                          settleUnstartedClaudeWake(querySession);
                           const completedAt = yield* DateTime.now;
                           yield* finalizeActiveTurn({ context, status: "completed", completedAt });
                         }),
