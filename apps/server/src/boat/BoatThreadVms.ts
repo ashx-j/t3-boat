@@ -412,6 +412,7 @@ const make = Effect.gen(function* () {
   type StartedVm = BoatThreadVm & {
     readonly sourceKey: string | undefined;
     readonly sandboxId?: string;
+    readonly canReceive?: boolean;
   };
   const vms = yield* SubscriptionRef.make<ReadonlyMap<EnvironmentId, StartedVm>>(new Map());
   /** Apart for a wake that may repair, which must not get the failure of one that may not. */
@@ -914,6 +915,7 @@ const make = Effect.gen(function* () {
     { environmentId, projectId, sourceKey }: Omit<StartedVm, "state">,
     state: BoatThreadVm["state"],
     sandboxId?: string,
+    canReceive = false,
   ) =>
     Effect.flatMap(isForgotten(environmentId), (isGone) =>
       isGone
@@ -924,6 +926,7 @@ const make = Effect.gen(function* () {
               environmentId,
               projectId,
               sourceKey,
+              canReceive,
               state,
               ...(sandboxId && { sandboxId }),
             }),
@@ -949,6 +952,7 @@ const make = Effect.gen(function* () {
         Effect.gen(function* () {
           const vm = yield* reach({ sandboxId, environmentId, existed, repairs: true });
           if (source.repository !== null) yield* report(input, { phase: "cloning" });
+          else yield* report(input, { phase: "booting" }, sandboxId, true);
           // An agent reads its instructions when it starts, so they have to be there before a thread is.
           yield* Effect.all(
             [
@@ -1179,7 +1183,6 @@ const make = Effect.gen(function* () {
     const { environmentId } = input;
     yield* start(input);
     const sourceKey = input.project && (yield* sourceVariable(input.project));
-    const needsClone = !input.project || input.project.source === "github";
     const wait = (addressOnly: boolean) =>
       SubscriptionRef.changes(vms).pipe(
         Stream.map((all) => all.get(environmentId)),
@@ -1188,7 +1191,9 @@ const make = Effect.gen(function* () {
             !vm ||
             (vm.state.phase !== "starting" &&
               (addressOnly ||
-                (vm.state.phase !== "booting" && (!needsClone || vm.state.phase !== "cloning")))),
+                vm.canReceive ||
+                vm.state.phase === "ready" ||
+                vm.state.phase === "failed")),
         ),
         Stream.runHead,
         Effect.map(Option.getOrUndefined),
@@ -1333,7 +1338,9 @@ const make = Effect.gen(function* () {
   return BoatThreadVms.of({
     changes: SubscriptionRef.changes(vms).pipe(
       Stream.map((current) =>
-        [...current.values()].map(({ sourceKey: _sourceKey, sandboxId: _sandboxId, ...vm }) => vm),
+        [...current.values()].map(
+          ({ sourceKey: _sourceKey, sandboxId: _sandboxId, canReceive: _canReceive, ...vm }) => vm,
+        ),
       ),
     ),
     start,

@@ -768,6 +768,13 @@ export function threadSendFailureText(
       switch (failure.transferProblem) {
         case undefined:
           return failure.message;
+        case "update-vm":
+          return resolve(msg("Update the cloud template to move this thread with its files."));
+        case "home":
+        case "root":
+          return resolve(
+            msg("You can’t send a disk root, your home folder or a folder that contains it."),
+          );
         case "snapshot-lost":
           return resolve(msg("The files for this move did not reach Cloud."));
         case "disconnected":
@@ -797,7 +804,11 @@ export function threadSendFailureText(
         case "unreadable":
           return resolve(msg("Git cannot read a file. Check file permissions."));
         case "invalid-name":
-          return resolve(msg("Git cannot list a file name. Rename it or send only commits."));
+          return resolve(msg("Git cannot transfer a file name. Rename the file and try again."));
+        case "changing":
+          return resolve(
+            msg("Files kept changing during the transfer. Pause writes and try again."),
+          );
         case "missing-object":
         case "partial-clone":
           return resolve(msg("Git needs missing objects. Use a full clone."));

@@ -14,6 +14,7 @@ import {
 } from "@t3tools/contracts/boat/threadMove";
 import { threadMoveMessageId } from "@t3tools/contracts/orchestratorMcp";
 import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
+import { plainFolderAttributes } from "@t3tools/shared/boat/transferScripts";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -32,6 +33,7 @@ import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import { ThreadWorktreeRestore } from "../workspace/restoreMissingWorktree.ts";
 import * as CheckoutWork from "./CheckoutWork.ts";
+import { TRANSFERS_FOLDER } from "./transfer.ts";
 import * as ThreadVm from "./ThreadVm.ts";
 import * as ThreadVmLocalWork from "./ThreadVmLocalWork.ts";
 import { readThreadPresence } from "./ThreadVmThreads.ts";
@@ -52,7 +54,7 @@ export class ThreadVmImport extends Context.Service<
 
 const make = Effect.gen(function* () {
   const request = yield* ThreadVm.ThreadVm;
-  const { stateDir, worktreesDir } = yield* ServerConfig.ServerConfig;
+  const { stateDir, worktreesDir, baseDir } = yield* ServerConfig.ServerConfig;
   const context = yield* Effect.context<FileSystem.FileSystem | Path.Path>();
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -69,21 +71,53 @@ const make = Effect.gen(function* () {
 
   const workspace = Effect.fn("ThreadVmImport.workspace")(
     function* (
-      { projectId, conversation, baseRef, branch }: BoatImportThreadInput,
+      { projectId, conversation, baseRef, branch, folder }: BoatImportThreadInput,
       threadId: ThreadId,
     ) {
+      const marker = path.join(stateDir, `boat-import-${threadId.slice(-32)}`);
+      const unfinished = yield* fs.readFileString(marker).pipe(Effect.orElseSucceed(() => null));
+      const clearMarker = fs.remove(marker, { force: true }).pipe(Effect.ignore({ log: true }));
       if (request?.project.source === "empty") {
-        const worktreePath = yield* folders
-          .folderForThread({ projectId, threadId, text: conversation.title })
-          .pipe(
-            Effect.flatMap(Effect.fromOption),
-            Effect.mapError(() => refused("Could not create the No project folder.")),
+        const resume =
+          folder &&
+          unfinished &&
+          path.dirname(unfinished) === ManagedProjectFolders.scratchFolderRoot(baseDir, path) &&
+          (yield* fs.exists(unfinished)) &&
+          (yield* fs.lstat(unfinished)).type === "Directory" &&
+          (yield* readThreadPresence(threads, threadId)).state === "missing";
+        const worktreePath = resume
+          ? unfinished
+          : yield* folders.folderForThread({ projectId, threadId, text: conversation.title }).pipe(
+              Effect.flatMap(Effect.fromOption),
+              Effect.mapError(() => refused("Could not create the No project folder.")),
+            );
+        const undo = fs
+          .remove(worktreePath, { recursive: true })
+          .pipe(Effect.ignore, Effect.andThen(clearMarker));
+        if (folder) {
+          const repository = path.join(stateDir, TRANSFERS_FOLDER, `${folder.tryId}.git`);
+          const args = [`--git-dir=${repository}`, `--work-tree=${worktreePath}`];
+          // Only this import writes the transfer's index. A VM stop can interrupt read-tree.
+          if (resume) yield* fs.remove(path.join(repository, "index.lock"), { force: true });
+          yield* writeFileStringAtomically({ filePath: marker, contents: worktreePath }).pipe(
+            Effect.provide(context),
+            Effect.andThen(
+              writeFileStringAtomically({
+                filePath: path.join(repository, "info", "attributes"),
+                contents: plainFolderAttributes,
+              }).pipe(Effect.provide(context)),
+            ),
+            Effect.andThen(execute(worktreePath, [...args, "read-tree", folder.head])),
+            Effect.andThen(
+              execute(worktreePath, [...args, "checkout-index", "--all", "--force"], {
+                env: { GIT_LFS_SKIP_SMUDGE: "1" },
+                timeoutMs: 60 * 60_000,
+              }),
+            ),
+            Effect.onError(() => undo),
           );
-        return {
-          worktreePath,
-          branch: null,
-          undo: fs.remove(worktreePath, { recursive: true }).pipe(Effect.ignore),
-        };
+        }
+        return { worktreePath, branch: null, undo, commit: clearMarker };
       }
       const prefix = request?.project.subdirectory ?? "";
       const { workspaceRoot: cwd } = yield* projects.getById(projectId).pipe(
@@ -101,8 +135,6 @@ const make = Effect.gen(function* () {
 
       const checkoutName = `cloud-${threadId.slice(-12)}`;
       const preferred = path.join(worktreesDir, path.basename(cwd), checkoutName);
-      const marker = path.join(stateDir, `boat-import-${threadId.slice(-32)}`);
-      const unfinished = yield* fs.readFileString(marker).pipe(Effect.orElseSucceed(() => null));
       const registered = new Set((yield* readWorktrees(cwd)).map(({ folder }) => folder));
       let checkout = preferred;
       for (let n = 2; registered.has(checkout) || (yield* fs.exists(checkout)); n++) {
@@ -117,7 +149,6 @@ const make = Effect.gen(function* () {
         }
         checkout = `${preferred}-${n}`;
       }
-      const clearMarker = fs.remove(marker, { force: true }).pipe(Effect.ignore({ log: true }));
       const taken = (name: string) =>
         readWorktrees(cwd).pipe(Effect.map((trees) => trees.some((tree) => tree.branch === name)));
       let name = branch;

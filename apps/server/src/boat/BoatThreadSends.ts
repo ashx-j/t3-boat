@@ -166,7 +166,12 @@ export class BoatThreadSends extends Context.Service<
     readonly failTransfer: (input: BoatFailTransferInput) => Effect.Effect<void>;
     readonly readTransfer: (
       threadId: ThreadId,
-      options?: { claim?: boolean; recoverTryId?: string; startedTryId?: string },
+      options?: {
+        claim?: boolean;
+        acceptsFolder?: boolean;
+        recoverTryId?: string;
+        startedTryId?: string;
+      },
     ) => Effect.Effect<BoatReadTransferResult>;
     readonly retry: (input: BoatRetrySendInput) => Effect.Effect<void, BoatThreadSendError>;
     readonly confirmMove: (input: BoatMoveTarget) => Effect.Effect<boolean, BoatThreadVmError>;
@@ -949,7 +954,7 @@ const make = Effect.gen(function* () {
   ) {
     const { environmentId, projectId } = input;
     const strategy = input.launch.workspaceStrategy;
-    if (input.project || strategy.type === "root") {
+    if (input.project || (strategy.type === "root" && !input.conversation)) {
       return yield* new BoatThreadSendError({
         failure: { reason: input.project ? "project-not-found" : "project-not-on-github" },
       });
@@ -957,7 +962,8 @@ const make = Effect.gen(function* () {
     const fiber = yield* localWork
       .pack({
         projectId,
-        baseRef: strategy.baseRef ?? input.localBase ?? null,
+        baseRef: strategy.type === "root" ? null : (strategy.baseRef ?? input.localBase ?? null),
+        ...(strategy.type === "root" && { plain: true }),
         includeUncommitted,
         ...(input.conversation && { original: input.conversation.source }),
       })
@@ -1018,11 +1024,23 @@ const make = Effect.gen(function* () {
     if (scratch !== (input.launch.workspaceStrategy.type === "root")) {
       return yield* failed("invalid-workspace");
     }
-    // Can take a minute, so other threads' sends do not wait for it.
     const from = input.localWork?.transferFrom;
-    if (from && (input.project?.source !== "github" || input.project.environmentId !== from)) {
+    if (
+      scratch &&
+      input.localWork &&
+      (!input.conversation || !input.localWork.includeUncommitted)
+    ) {
       return yield* failed("invalid-workspace");
     }
+    if (
+      from &&
+      (input.project?.environmentId !== from ||
+        (input.project.source !== "github" && !scratch) ||
+        (input.conversation && input.conversation.source.environmentId !== from))
+    ) {
+      return yield* failed("invalid-workspace");
+    }
+    // Can take a minute, so other threads' sends do not wait for it.
     const packed =
       input.localWork === undefined || from ? null : yield* pack(input, input.localWork);
     yield* accepting.withPermit(finishAccept(input, fingerprint, packed));
@@ -1685,6 +1703,7 @@ const make = Effect.gen(function* () {
           const send = all.get(threadId);
           if (
             !send?.record.transfer?.from ||
+            (send.record.source === "empty" && !options?.acceptsFolder) ||
             (recoverTryId !== undefined && recoverTryId !== send.record.transfer.tryId) ||
             send.record.state.phase !== "pending" ||
             send.record.transfer.phase === "arrived"
