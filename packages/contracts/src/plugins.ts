@@ -181,7 +181,8 @@ export type PluginReloadInput = typeof PluginReloadInput.Type;
 export const PluginInstallInput = Schema.Struct({ source: PluginInstallSource });
 export type PluginInstallInput = typeof PluginInstallInput.Type;
 
-const PLUGIN_UPLOAD_MAX_FILES = 1_000;
+export const PLUGIN_UPLOAD_PATH = "/api/plugin-uploads";
+export const PLUGIN_UPLOAD_MAX_FILES = 1_000;
 export const PLUGIN_UPLOAD_MAX_BYTES = 25 * 1024 * 1024;
 
 export const PluginUploadFile = Schema.Struct({
