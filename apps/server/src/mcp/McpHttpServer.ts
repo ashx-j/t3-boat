@@ -51,6 +51,8 @@ import * as MilestoneEvents from "../milestones/MilestoneEvents.ts";
 import * as ThreadCommandExecutor from "../orchestration-v2/ThreadCommandExecutor.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
+import * as PluginMcpTools from "../plugins/PluginMcpTools.ts";
+import { asJsonObject, isJsonObject } from "../plugins/pluginJson.ts";
 import * as PullRequestService from "../pullRequest/PullRequestService.ts";
 import * as PullRequestWatchService from "../pullRequest/PullRequestWatchService.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
@@ -1791,7 +1793,55 @@ export const layerMcpTransport = <RA, RE, RR>(registrations: Layer.Layer<RA, RE,
     registrations,
   }).pipe(Layer.provide(layerMcpAuthMiddleware));
 
-/** Every tool the T3 MCP server advertises. AgentContextBudget.test.ts measures this set. */
+// Plugin tools change at runtime and are outside the built-in tool budget.
+export const layerPluginTools = Layer.effectDiscard(
+  Effect.gen(function* () {
+    const server = yield* McpServer.McpServer;
+    const plugins = yield* PluginMcpTools.PluginMcpTools;
+    const threads = yield* ThreadManagementService.ThreadManagementService;
+    yield* plugins.attach((entry) => {
+      const call = McpToolAccess.pluginTool(entry.access, (input: Schema.JsonObject) =>
+        McpInvocationContext.McpInvocationContext.pipe(
+          Effect.flatMap((scope) => entry.call(input, scope.thread?.threadId ?? null)),
+        ),
+      );
+      return server.addTool({
+        tool: new McpSchema.Tool({
+          name: entry.name,
+          description: entry.description,
+          inputSchema: entry.inputSchema,
+          annotations: { readOnlyHint: entry.access === "read" },
+        }),
+        annotations: Context.make(McpSchema.EnabledWhen, () => plugins.isOffered(entry.name)),
+        handle: (payload) =>
+          Effect.withFiber((fiber) =>
+            call(asJsonObject(payload)).pipe(
+              Effect.provideService(
+                McpInvocationContext.McpInvocationContext,
+                Context.getUnsafe(fiber.context, McpInvocationContext.McpInvocationContext),
+              ),
+              Effect.provideService(ThreadManagementService.ThreadManagementService, threads),
+              Effect.match({
+                onFailure: (error) =>
+                  new McpSchema.CallToolResult({
+                    isError: true,
+                    content: [{ type: "text", text: error.message }],
+                  }),
+                onSuccess: (output) =>
+                  new McpSchema.CallToolResult({
+                    isError: false,
+                    ...(isJsonObject(output) ? { structuredContent: output } : {}),
+                    content: [{ type: "text", text: encodeJsonText(output) }],
+                  }),
+              }),
+            ),
+          ),
+      });
+    });
+  }),
+).pipe(Layer.provide(McpServer.McpServer.layer));
+
+/** Every built-in tool the T3 MCP server advertises. AgentContextBudget.test.ts measures this set. */
 export const layerTools = Layer.mergeAll(
   layerPreviewToolkit,
   layerOrchestratorToolkit,

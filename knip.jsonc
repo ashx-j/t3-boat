@@ -219,9 +219,9 @@
       "ignoreIssues": { "**/*.graphql.ts": ["exports", "types", "namespaceMembers"] },
     },
     "packages/plugin-sdk": {
-      // Plugin authors import the SDK outside the workspace. Vite loads the fixture by path.
+      // Plugin authors import the SDK outside the workspace. Vite and the plugin loader open fixtures by path.
       "includeEntryExports": false,
-      "entry": ["fixtures/*/web.tsx"],
+      "entry": ["fixtures/*/web.tsx", "fixtures/*/server.cjs"],
     },
     "packages/source-control-github": {
       // graphqlgen reads its config; the generated operations export every selection's class.

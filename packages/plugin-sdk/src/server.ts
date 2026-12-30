@@ -34,16 +34,12 @@ export interface PluginStoredEvent {
 }
 
 export interface PluginMcpTool {
-  /** Agents see the tool as `plg_<pluginId>_<name>`. Letters, digits, `_` and `-`. */
+  /** Letters, digits, `_` and `-`. The full name `plg_<pluginId>_<name>` must fit in 64 characters. */
   readonly name: string;
   readonly description: string;
-  /** JSON Schema for the tool's arguments. */
+  /** Object JSON Schema without top-level `anyOf`, `oneOf` or `allOf`. */
   readonly inputSchema: JsonObject;
-  /**
-   * Every agent sees the tool. A `write` tool runs only for an agent in a thread set to Full
-   * access and not in Plan mode, or an outside agent approved with Full access; others get a
-   * refusal that says so. Agents from linked environments can't call it.
-   */
+  /** Writes require Full access outside Plan mode. A caller's link must also have Full access. */
   readonly access: PluginRpcAccess;
 }
 
@@ -569,10 +565,7 @@ export interface PluginApi {
     readonly registerDriver: (driver: PluginSourceControlDriver) => Promise<void>;
   };
   readonly mcp: {
-    /**
-     * Offers a tool to agents in every thread. MCP cannot take a tool back, so after the plugin
-     * deactivates it stays listed and answers that the plugin is disabled until it starts again.
-     */
+    /** Deactivation ends pending calls and hides the tool. Clients with cached lists can no longer invoke it. */
     readonly registerTool: (tool: PluginMcpTool, handler: PluginMcpToolHandler) => void;
   };
   readonly http: {
