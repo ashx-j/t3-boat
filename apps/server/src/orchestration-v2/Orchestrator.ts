@@ -11312,7 +11312,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       sourceProjection === null
         ? []
         : sourceProjection.runs.filter(
-            (candidate) => sourceRun === null || candidate.ordinal > sourceRun.ordinal,
+            (candidate) =>
+              (sourceRun === null || candidate.ordinal > sourceRun.ordinal) &&
+              !isCommandReplyRun(candidate),
           );
     const sourceProviderTurn = sourceProjection?.providerTurns.find(
       (turn) => turn.id === sourceProviderTurnId,
@@ -11727,7 +11729,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     let mergeBackDeltaItems: ReturnType<typeof visibleConversationItems> = [];
     if (mergeBackSourceProjection !== null && mergeBackSourceRun !== null) {
       const sourceRuns = mergeBackSourceProjection.runs.filter(
-        (run) => run.ordinal <= mergeBackSourceRun.ordinal,
+        (run) => run.ordinal <= mergeBackSourceRun.ordinal && !isCommandReplyRun(run),
       );
       const rawItems = yield* readHandoffItems(
         mergeBackSourceProjection.thread.id,

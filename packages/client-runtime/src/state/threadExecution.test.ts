@@ -483,8 +483,11 @@ describe("presentRunStop", () => {
       state: null,
     },
     {
-      name: "a settled run whose background work ignored Stop",
-      runs: [{ ...running, status: "completed" as const, completedAt: now }],
+      name: "a settled run whose background work ignored Stop before a command reply",
+      runs: [
+        { ...running, status: "completed" as const, completedAt: now },
+        { ...run("reply", 2, "completed"), commandReply: true },
+      ],
       turnItems: [{ ...request, unresponsiveAt: now }],
       state: "unresponsive",
     },
