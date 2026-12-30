@@ -451,6 +451,7 @@ const make = Effect.gen(function* () {
                 {
                   messageRoles: ["assistant"],
                   recentMessageLimit: 1,
+                  excludeCommandReplies: true,
                 },
               )
               .pipe(Effect.orElseSucceed(() => undefined))

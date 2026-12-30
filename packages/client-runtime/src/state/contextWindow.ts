@@ -7,6 +7,7 @@ import type {
 import type { ThreadTokenUsageSnapshot } from "@t3tools/contracts/providerRuntime";
 import type { ServerProvider } from "@t3tools/contracts/server";
 import { resolveIdleCompaction, type ServerSettings } from "@t3tools/contracts/settings";
+import { isCommandReplyRun } from "@t3tools/shared/orchestrationV2ThreadError";
 import {
   CLAUDE_RESUME_COMPACTION_NEVER_ANSWER,
   isClaudeResumeCompactionQuestion,
@@ -287,6 +288,28 @@ export function shouldOfferResumeCompaction(input: {
   return availableAt !== null && Number.isFinite(now) && now >= availableAt;
 }
 
+export function hasCompactableMessage(
+  projection: {
+    readonly visibleTurnItems: ReadonlyArray<{ readonly item: ThreadStructureTurnItem }>;
+    readonly runs: ThreadStructure["runs"];
+  } | null,
+) {
+  if (projection === null) return false;
+  const { visibleTurnItems: rows, runs } = projection;
+  const replies = new Set(runs.filter(isCommandReplyRun).map((run) => run.id));
+  // An inherited reply can arrive without its run.
+  for (const { item } of rows) {
+    if (item.type === "assistant_message" && item.commandReply && item.runId !== null)
+      replies.add(item.runId);
+  }
+  return rows.some(
+    ({ item }) =>
+      item.type === "user_message" &&
+      (item.runId === null || !replies.has(item.runId)) &&
+      (item.text.trim().toLowerCase() !== "/compact" || item.attachments.length > 0),
+  );
+}
+
 /**
  * The tokens a plain send into an idle thread compacts first, as web's composer does under
  * "When you return", or null when it sends as is. Web reads the same state for its "Compact and
@@ -327,14 +350,11 @@ export function compactBeforeSendTokens(input: {
     resolvePendingHandoff(projection, input.selection, input.providers) !== null ||
     projection.runtimeRequests.some((request) => request.status === "pending") ||
     projection.runs.some((run) => run.status === "queued" && run.queueHeld === true) ||
-    (!input.visibleTurnItems.some(
-      ({ item }) =>
-        item.type === "user_message" &&
-        (item.text.trim().toLowerCase() !== "/compact" || item.attachments.length > 0),
-    ) &&
+    (!hasCompactableMessage({ visibleTurnItems: input.visibleTurnItems, runs: projection.runs }) &&
       !projection.runs.some(
         (run) =>
           run.status !== "rolled_back" &&
+          !isCommandReplyRun(run) &&
           run.startedAt !== null &&
           !input.visibleTurnItems.some(
             ({ item }) => item.type === "user_message" && item.runId === run.id,

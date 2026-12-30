@@ -2087,6 +2087,7 @@ const make = Effect.gen(function* () {
     const [records, runCount] = yield* Effect.all([
       threadManagement.getProjectThreadRecords(input, ["runs", "runtimeRequests"], {
         latestRunLimit: runLimit,
+        excludeCommandReplies: true,
         runStatuses: ThreadManagementService.ACTIVE_RUN_STATUSES,
         runtimeRequestStatuses: ["pending"],
       }),
@@ -4546,6 +4547,7 @@ const make = Effect.gen(function* () {
         effectiveRunLimit === 0
           ? []
           : target.runs
+              .filter((run) => !isCommandReplyRun(run))
               .toSorted((left, right) => right.ordinal - left.ordinal)
               .slice(0, effectiveRunLimit)
               .map((run) => threadRun(target, run));

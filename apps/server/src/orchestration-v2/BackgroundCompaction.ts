@@ -8,6 +8,7 @@ import type {
   OrchestrationV2ThreadProjection,
 } from "@t3tools/contracts/orchestrationV2";
 import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { isCommandReplyRun } from "@t3tools/shared/orchestrationV2ThreadError";
 import { modelSelectionsEqual } from "@t3tools/shared/model";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 
@@ -79,6 +80,7 @@ export function invalidatesBackgroundCompaction(
       );
     case "run.created":
       return (
+        !isCommandReplyRun(event.payload) &&
         event.threadId === source.appThreadId &&
         (starting ||
           event.payload.providerThreadId !== source.providerThreadId ||

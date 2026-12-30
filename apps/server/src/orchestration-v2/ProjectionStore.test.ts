@@ -1987,6 +1987,25 @@ it.effect("reads a delegated child's recent, unfinished and task runs without it
         },
       });
     }
+    for (const ordinal of [12, 13]) {
+      yield* store.apply(
+        messageUpdatedEvent(
+          `event:report:${ordinal}`,
+          makeMessage(threadId, MessageId.make(`report:${ordinal}`), at(ordinal), {
+            runId: id(ordinal),
+          }),
+        ),
+      );
+    }
+    const report = yield* store.getThreadRecords(threadId, ["messages"], {
+      messageRoles: ["assistant"],
+      recentMessageLimit: 1,
+      excludeCommandReplies: true,
+    });
+    assert.deepEqual(
+      report.messages.map((message) => message.runId),
+      [id(12)],
+    );
     const taskIds = [NodeId.make("node:delegated-child-runs:task:2")];
     const bounded = yield* store.getDelegatedChildControls(threadId, { taskIds, windowSize: 3 });
     assert.equal(bounded.runsFloor?.id, id(11));
@@ -9714,6 +9733,7 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         { includeLatestExecutedRun: true, runStatuses: [] },
         { includeLatestRun: true, runStatuses: [] },
         { latestStartedRunOnly: true },
+        { latestRunLimit: 1, excludeCommandReplies: true },
         { stopRunIds: [] },
       ] as const) {
         const { runs } = yield* store.getThreadRecords(threadId, ["runs"], filter);

@@ -212,7 +212,12 @@ describe("invalidatesBackgroundCompaction", () => {
         expect(invalidatesBackgroundCompaction(source, other)).toBe(false);
       }
     }
+    const reply = event("run.created", run(3, { commandReply: true, providerThreadId: null }));
+    expect(
+      invalidatesBackgroundCompaction({ appThreadId: threadId, providerThreadId }, reply),
+    ).toBe(false);
     const unchanged = [
+      reply,
       event("provider-thread.updated", { ...providerThread, status: "active" }),
       // A queued message on the same session and selection only adds to the tail.
       event("run.created", run(3)),

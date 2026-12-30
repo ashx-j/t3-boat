@@ -442,6 +442,7 @@ import { ComposerSurface } from "./chat/ComposerSurface";
 import { hasAvailableCompactionProvider } from "./chat/compaction.logic";
 import {
   deriveLatestContextWindowSnapshot,
+  hasCompactableMessage,
   hasDismissedResumeCompaction,
   keptProviderTurns,
   latestProviderTurnTokenUsage,
@@ -461,7 +462,6 @@ import {
   resolveSendEnvMode,
   startNewThreadForProject,
   shouldRefocusComposerOnWindowFocus,
-  hasCompactableConversation,
 } from "./ChatView.logic";
 import { useLocalStorage } from "~/hooks/useLocalStorage";
 import { useComposerHandleContext } from "../composerHandleContext";
@@ -3057,11 +3057,9 @@ export default function ChatView(props: ChatViewProps) {
             : {}),
           ...(originLink.open === undefined ? {} : { open: openOriginStable }),
         };
-  const activeThreadHasCompactableConversation = hasCompactableConversation({
-    visibleTurnItems: serverConversationRows,
-    hasMoreHistory: serverThreadHistory.hasMoreHistory,
-    latestUserMessageAt: serverThread?.latestUserMessageAt ?? null,
-  });
+  const activeThreadHasCompactableConversation =
+    useThreadStructureValue(routeThreadDetailRef, hasCompactableMessage) ||
+    (serverThreadHistory.hasMoreHistory && serverThread?.latestUserMessageAt != null);
   const freshSessionAvailable =
     activeMessageCount > 0 && serverConfig?.environment.capabilities.freshContext === true;
   const freshSessionArmed = useFreshSessionArmed(routeThreadKey);

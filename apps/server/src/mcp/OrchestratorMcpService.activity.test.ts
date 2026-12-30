@@ -457,6 +457,10 @@ it.layer(layerBase)("OrchestratorMcpService activity", (it) => {
         let currentRuns: ReadonlyArray<OrchestrationV2Run> = [
           makeRun({ id: activeRunId, ordinal: 1, status: "running" }),
           makeRun({ id: cancelledRunId, ordinal: 2, status: "cancelled" }),
+          {
+            ...makeRun({ id: RunId.make("plugin"), ordinal: 3, status: "completed" }),
+            commandReply: true,
+          },
         ];
         const currentProjection = () => makeProjection(baseParentShell, { runs: currentRuns });
 
