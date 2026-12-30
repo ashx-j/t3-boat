@@ -4021,13 +4021,13 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
       }),
   );
 
-  it.effect(
-    "applies an agent's settle of its own thread after a queued message was cancelled",
-    () =>
+  it.effect.each(["settle", "archive"] as const)(
+    "applies an agent's %s of its own thread after a queued message was cancelled",
+    (action) =>
       Effect.gen(function* () {
         const orchestrator = yield* Orchestrator.OrchestratorV2;
         const threadManagement = yield* ThreadManagementService.ThreadManagementService;
-        const threadId = ThreadId.make("runtime-layer-settle-after-queue-cancel");
+        const threadId = ThreadId.make(`runtime-layer-${action}-after-queue-cancel`);
         const thread = yield* queueTestThread(threadId);
         yield* thread.send("finish", "user", true);
         yield* thread.send("dropped", "user", false);
@@ -4041,7 +4041,7 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
         // closeThread runs this in the background; joining it here ends the test on a dropped request.
         const close = yield* threadManagement
           .closeAfterRun({
-            action: "settle",
+            action,
             projectId,
             threadId,
             runId: (yield* thread.runFor("finish")).id,
@@ -4050,8 +4050,12 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
         yield* thread.end("finish", "completed");
         yield* Fiber.join(close);
 
-        const settled = (yield* orchestrator.getThreadProjection(threadId)).thread;
-        assert.equal(settled.settledOverride, "settled");
+        const closed = (yield* orchestrator.getThreadProjection(threadId)).thread;
+        if (action === "archive") {
+          assert.isNotNull(closed.archivedAt);
+        } else {
+          assert.equal(closed.settledOverride, "settled");
+        }
       }),
   );
 

@@ -21074,7 +21074,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ["runs", "turnItems"],
         {
           runStatuses: ["queued", "preparing", "starting", "running", "waiting"],
-          includeLatestRun: true,
+          latestRunLimit: 1,
           turnItemRunIds: [expectedLatestRunId],
           turnItemTypes: ["user_message", "notification"],
           turnItemStatuses: ["pending"],
