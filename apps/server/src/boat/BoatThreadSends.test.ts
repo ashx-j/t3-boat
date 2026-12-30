@@ -1031,8 +1031,10 @@ it.effect("reports a machine Boat kept after cancellation even to a client that 
     );
     yield* Effect.gen(function* () {
       const sends = yield* BoatThreadSends.BoatThreadSends;
-      yield* sends.send(move);
-      yield* sends.discardMove((yield* awaitSend("failed"))!);
+      const continuationPrompt = "Check the last change. ".repeat(20).trim();
+      yield* sends.send({ ...move, conversation: { ...conversation, continuationPrompt } });
+      const discarded = yield* sends.discardMove((yield* awaitSend("failed"))!);
+      assert.equal(discarded.continuationPrompt, continuationPrompt);
       assert.deepStrictEqual(yield* reported, [kept]);
     }).pipe(
       Effect.provide(

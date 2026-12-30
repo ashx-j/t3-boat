@@ -949,17 +949,25 @@ Decided:
   while this one is closed, its draft returns to the original below any text already there.
   The browser keeps attached files in IndexedDB until it can upload them. If the original
   composer is occupied and the pending message has attachments, it gets a separate draft.
+- The card of `t3_thread_handoff` offers Cloud wherever the move dialog does. An agent can
+  suggest it with `environmentId: "Cloud"`. The fork still offers the tool to a thread when policy
+  disables links, without looking up any linked machine. An official server decides for itself
+  whether to offer the tool. With a Boat key the fork tells the agent how to suggest Cloud.
+  Both mobile apps can decline the request even with links off.
+- A confirmation during the agent's turn waits in the dialog for that turn. A new message or turn
+  cancels the wait, as does moving the thread elsewhere, archiving it or deleting it. Closing the
+  dialog or app while it waits leaves the request open. If the remaining work and the notice about
+  the VM do not fit together, the dialog asks for shorter instructions before answering the card.
+- After reading the conversation, the app declines the request by its id just before sending the
+  move. This is the only answer an official server accepts for an unlinked destination. The server
+  refuses an already answered card and starts no turn. The card reads "Declined". The banner shows
+  the move and links to the cloud thread. If packing fails before the starter saves the move, the
+  dialog keeps the instructions for another try. For “Move again” the starter returns them with
+  the answer to `boat.discardMove` before it forgets the failed send.
 
 Proposed:
 
 - The original is the way back when the VM is gone, so the question before a delete names it.
-- An agent asks for a move with `t3_thread_handoff`. The user can pick Cloud on the card also on an
-  official server. The app waits for the agent's turn to end and takes its text for the remaining work along.
-- Right before it starts the move, the app checks that the request is still open. If the app closes
-  earlier, the card is still there to answer.
-- The app then answers the card with the call that declines it, because an official server knows no other
-  answer for a machine it has no link to. That call starts no turn. The card reads "Declined" there, and the
-  link to the cloud thread tells the rest. The text of the tool stays as upstream has it.
 
 T3's own move over a peer link was rejected. It refuses a plain folder and more than 50 MiB before it asks the
 VM. To get around that, the app would point the user's thread at an empty folder for a moment, and a crash

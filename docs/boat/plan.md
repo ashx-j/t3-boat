@@ -405,7 +405,7 @@ a started thread" and "Results". It comes in 3 parts, and each one is useful wit
   - [x] Fetch over 1 GB after the app asked, and use the copy at home after the VM failed.
   - [ ] Fetch over 1 GB from a real VM. The check in 6.18 can do that.
 
-- [ ] **6.16 Cloud on the card of `t3_thread_handoff`.** Offer it without linked machines or permission to
+- [x] **6.16 Cloud on the card of `t3_thread_handoff`.** Offer it without linked machines or permission to
       use them. Check that the request is still open right before starting the move. Close the app earlier
       and the card still waits for an answer. Check on an official server that closing the card starts no
       turn. If it does, show the maintainer.

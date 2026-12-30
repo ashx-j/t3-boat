@@ -78,7 +78,10 @@ export type BoatSendConversationInput = typeof BoatSendConversationInput.Type;
 export const BoatMoveTarget = Schema.Struct({ environmentId: EnvironmentId, threadId: ThreadId });
 export type BoatMoveTarget = typeof BoatMoveTarget.Type;
 
-export const BoatDiscardMoveResult = Schema.Struct({ mayHaveArrived: Schema.Boolean });
+export const BoatDiscardMoveResult = Schema.Struct({
+  mayHaveArrived: Schema.Boolean,
+  continuationPrompt: BoatConversation.fields.continuationPrompt,
+});
 export type BoatDiscardMoveResult = typeof BoatDiscardMoveResult.Type;
 
 export const BoatImportThreadInput = Schema.Struct({

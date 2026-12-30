@@ -22,6 +22,7 @@ import * as McpSchema from "effect/ai/McpSchema";
 import * as Tool from "effect/ai/Tool";
 import * as Toolkit from "effect/ai/Toolkit";
 
+import { ThreadVm } from "../../../boat/ThreadVm.ts";
 import * as BoatTemplateVm from "../../../boat/BoatTemplateVm.ts";
 import * as BoatThreadSends from "../../../boat/BoatThreadSends.ts";
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
@@ -50,6 +51,26 @@ const whileKeyIsSaved = (): boolean => {
     fiber && Context.getOrUndefined(fiber.context, McpInvocationContext.McpInvocationContext);
   return scope?.boatKey === true;
 };
+
+// MCP registers tools once, but a thread can gain or lose Cloud between list requests.
+export function withCloudHandoffHint(tool: McpSchema.Tool) {
+  if (tool.name !== "t3_thread_handoff") return tool;
+  const { description } = tool;
+  const advertised = new McpSchema.Tool({ ...tool, title: tool.title ?? tool.annotations?.title });
+  return Object.defineProperty(advertised, "description", {
+    get() {
+      const fiber = Fiber.getCurrent();
+      if (!fiber || Context.get(fiber.context, ThreadVm)) return description;
+      const scope = Context.getOrUndefined(
+        fiber.context,
+        McpInvocationContext.McpInvocationContext,
+      );
+      return scope?.boatKey && scope.thread && !scope.thread.subagent
+        ? description + ' Set `environmentId` to "Cloud" to suggest Cloud.'
+        : description;
+    },
+  });
+}
 
 const CloudThreadStartTool = Tool.make("t3_cloud_thread_start", {
   description:
