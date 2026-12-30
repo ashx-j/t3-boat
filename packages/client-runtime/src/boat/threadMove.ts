@@ -80,7 +80,7 @@ type Turn = Pick<OrchestrationV2Run, "id" | "ordinal" | "status">;
  * Where a conversation is: the number of its last turn that nobody rewound. A finished turn can still
  * get items, so their count would change by itself.
  */
-export const lastTurnPosition = (turns: ReadonlyArray<Turn>) =>
+const lastTurnPosition = (turns: ReadonlyArray<Turn>) =>
   turns.reduce(
     (last, { ordinal, status }) => (status === "rolled_back" ? last : Math.max(last, ordinal)),
     0,

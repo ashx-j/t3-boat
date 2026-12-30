@@ -72,7 +72,7 @@ export const threadMoves = createThreadMoveAtoms({
 const readMove = (thread: ScopedThreadRef) =>
   appAtomRegistry.get(threadMoves.moveAtom(scopedThreadKey(thread)));
 
-export const isMovingToCloud = (thread: ScopedThreadRef) => {
+const isMovingToCloud = (thread: ScopedThreadRef) => {
   const move = readMove(thread);
   return move !== null && !isDelivered(move);
 };

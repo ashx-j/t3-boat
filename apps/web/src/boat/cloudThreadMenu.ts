@@ -72,12 +72,10 @@ export function readCloudThreadMenu(
         },
         ...(isOnThreadVm(environmentId) ? [{ ...deleteItem(m), disabled: isTakingBack }] : []),
       ],
-      run: async (action) =>
-        action === "delete"
-          ? deleteThread(threadRef, m, actions)
-          : isMove
-            ? cancelMove(entry)
-            : takeBack(entry),
+      run: async (action) => {
+        if (action === "delete") return deleteThread(threadRef, m, actions);
+        await (isMove ? cancelMove(entry) : takeBack(entry));
+      },
     };
   }
   if (!isThreadGone(threadRef)) return null;
