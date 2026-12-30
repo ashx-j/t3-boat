@@ -116,7 +116,13 @@ const questionResponse = (
       return undefined;
     }
     // The SDK accepts labels. Providers expect exact values, including whitespace.
-    const options = new Map(question.options.map(({ label, value }) => [label, value ?? label]));
+    const labels = typeof answer === "string" ? [answer] : answer;
+    const options = new Map<string, string>();
+    for (const { label, value = label } of question.options) {
+      const previous = options.get(label);
+      if (previous !== undefined && previous !== value && labels.includes(label)) return undefined;
+      options.set(label, value);
+    }
     if (typeof answer === "string" && !options.has(answer)) {
       if (question.allowCustomAnswer === false || answer.trim().length === 0) return undefined;
       if (question.multiSelect && question.required && question.minSelections) return undefined;
@@ -129,7 +135,7 @@ const questionResponse = (
       continue;
     }
     const selected = new Set<string>();
-    for (const label of typeof answer === "string" ? [answer] : answer) {
+    for (const label of labels) {
       const value = options.get(label);
       if (
         value === undefined &&

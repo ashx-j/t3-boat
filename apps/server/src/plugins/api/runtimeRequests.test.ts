@@ -269,6 +269,8 @@ it.layer(NodeCrypto.layer)("runtime request hooks", (it) => {
             options: [
               { label: "Staging", description: "Preview", value: " stage " },
               { label: "Test", description: "Test cluster", value: "test" },
+              { label: "Production", description: "Blue", value: "blue" },
+              { label: "Production", description: "Green", value: "green" },
             ],
             multiSelect: true,
             minSelections: 2,
@@ -279,7 +281,11 @@ it.layer(NodeCrypto.layer)("runtime request hooks", (it) => {
             id: "region",
             header: "Region",
             question: "Which region?",
-            options: [{ label: "West", description: "West coast", value: "us-west" }],
+            options: [
+              { label: "West", description: "West coast", value: "us-west" },
+              { label: "East", description: "Virginia", value: "us-east-1" },
+              { label: "East", description: "Ohio", value: "us-east-2" },
+            ],
           },
           {
             id: "note",
@@ -298,8 +304,12 @@ it.layer(NodeCrypto.layer)("runtime request hooks", (it) => {
       hook("c-partial", async () => ({ answers: { targets: answers.targets } }));
       hook("d-invalid", async () => ({ answers: { ...answers, targets: ["Staging", "Other"] } }));
       hook("e-short", async () => ({ answers: { ...answers, targets: ["Test"] } }));
+      hook("f-ambiguous", async () => ({ answers: { ...answers, region: "East" } }));
+      hook("g-ambiguous", async () => ({
+        answers: { ...answers, targets: ["Test", "Production"] },
+      }));
       const questions: Array<PluginRuntimeRequest> = [];
-      hook("f-answers", async (value) => {
+      hook("h-answers", async (value) => {
         questions.push(value);
         return { answers };
       });
@@ -317,7 +327,9 @@ it.layer(NodeCrypto.layer)("runtime request hooks", (it) => {
         "c-partial",
         "d-invalid",
         "e-short",
-        "f-answers",
+        "f-ambiguous",
+        "g-ambiguous",
+        "h-answers",
       ]);
       assert.deepInclude(questions[0]?.questions[0], { id: "targets", multiSelect: true });
       assert.isTrue(questions[0]?.questions[1]?.allowCustomAnswer);
