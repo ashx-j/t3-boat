@@ -79,7 +79,29 @@ export const transferFixture = {
     "id_ed25519",
     "private.pem",
     "private.key",
+    "sub/.ENVexample",
+    "sub/.ENV.local/secret",
+    "sub/.DOCKER/CONFIG.JSON",
+    "sub/.AWS/file",
+    "sub/.NPMRC",
+    "sub/_NETRC",
+    "sub/Node_Modules/library/code",
+    "sub/nested/id_DSA.pub",
+    "sub/Id_EcDsA",
+    "sub/id_ed448.pub",
+    "sub/id_xmss.key.pub",
+    "sub/private.P12",
+    "sub/private.PfX",
+    "sub/PRIVATE.PEM",
+    "sub/password.KEY",
   ],
+};
+
+export const plainFiles = {
+  "mixed.txt": "a\r\nb\n",
+  "sub/notes.txt": "notes",
+  ".env": "secret",
+  ...Object.fromEntries(transferFixture.folderOnly.map((file) => [file, "private"])),
 };
 
 type Git<E, R> = (cwd: string, ...args: string[]) => Effect.Effect<string, E, R>;

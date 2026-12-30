@@ -43,6 +43,7 @@ import {
 } from "../packages/client-runtime/src/boat/transferTerminal.ts";
 import {
   checkTransferTree,
+  plainFiles,
   prepareTransferFixture,
   transferFixture as fixture,
   writeTransferFiles as write,
@@ -357,20 +358,16 @@ export const checkTransfer = Effect.fn("checkBoat.transfer")(function* ({
       (yield* git(vm, "rev-list", "--count", "refs/t3b/head")) === "1",
     "Wrong snapshot of a repository without a commit",
   );
-  yield* write(folder, {
-    "mixed.txt": "a\r\nb\n",
-    ".env": "secret",
-    ...Object.fromEntries(fixture.folderOnly.map((file) => [file, "private"])),
-  });
-  const count = yield* perform(folder, { mode: "count" });
+  yield* write(folder, plainFiles);
+  const count = yield* perform(root, { mode: "count", folder });
   yield* check(
-    count.status === "count" && count.files === 1 && count.bytes === 5,
+    count.status === "count" && count.files === 2 && count.bytes === 10,
     "Wrong folder count",
   );
   yield* git(vm, "update-ref", "-d", "refs/t3b/answer");
-  yield* perform(folder, { ...send, base: null });
+  yield* perform(root, { ...send, base: null, folder });
   yield* check(
-    (yield* answer()) === "done" && (yield* names()) === "mixed.txt",
+    (yield* answer()) === "done" && (yield* names()) === "mixed.txt\nsub/notes.txt",
     "Wrong folder snapshot",
   );
   yield* git(vm, "update-ref", "refs/t3b/result", "refs/t3b/head");

@@ -157,7 +157,20 @@ nothing() {
 : >"$tmp/stayed"
 branch= start= prefix=
 files=$T3B_FILES
-if git rev-parse --git-dir >/dev/null 2>&1; then
+if [ "$T3B_PLAIN" = 1 ]; then
+  # The terminal starts in the project, even when the thread's own folder is gone.
+  if [ -z "$T3B_FOLDER" ]; then
+    mkdir "$tmp/empty"
+    cd "$tmp/empty"
+  elif [ -L "$T3B_FOLDER" ]; then
+    refuse unreadable
+  elif ! cd "$T3B_FOLDER" 2>/dev/null; then
+    [ ! -e "$T3B_FOLDER" ] && [ -x "$(dirname "$T3B_FOLDER")" ] || refuse unreadable
+    mkdir "$tmp/empty"
+    cd "$tmp/empty"
+  fi
+fi
+if [ "$T3B_PLAIN" != 1 ] && git rev-parse --git-dir >/dev/null 2>&1; then
   kind=repo
   prefix=$GIT_PREFIX
   borrow
@@ -190,7 +203,13 @@ fi
 root=$(pwd -P)
 case "$(pwd -W 2>/dev/null || pwd -P)" in /|[a-zA-Z]:/) refuse root ;; esac
 [ "$(cd .. && pwd -P)" != "$root" ] || refuse root
-[ "$root" != "$(cd "$HOME" && pwd -P)" ] || refuse home
+ancestor=$(cd "$HOME" && pwd -P)
+while :; do
+  [ ! "$ancestor" -ef . ] || refuse home
+  parent=$(cd "$ancestor/.." && pwd -P)
+  [ "$parent" != "$ancestor" ] || break
+  ancestor=$parent
+done
 case "$(cd "$tmp" && pwd -P)/" in "$root/"*) refuse root ;; esac
 head=$start
 if [ "$files" = 1 ]; then
@@ -216,9 +235,15 @@ if [ "$files" = 1 ]; then
     /^! / {print "ignored=" file >>report; next}
     /^S / || /\/$/ {print "nested=" file >>report; next}
     p ~ /(^|\/)\.env(\.[^/]*)?(\/|$)/ ||
-    kind=="folder" && p ~ /(^|\/)(node_modules|\.ssh|\.aws|\.gnupg|\.kube|\.docker\/config\.json|\.npmrc|\.netrc|_netrc|\.git-credentials|[^/]*\.(pem|key|p12|pfx)|id_(rsa|dsa|ecdsa|ed25519|ed448|xmss)[^/]*)(\/|$)/ {print "secret=" file >>report; next}
+    kind=="folder" && p ~ /(^|\/)(\.git|\.env[^/]*|node_modules|\.ssh|\.aws|\.gnupg|\.kube|\.docker\/config\.json|\.npmrc|\.netrc|_netrc|\.git-credentials|[^/]*\.(pem|key|p12|pfx)|id_(rsa|dsa|ecdsa|ed25519|ed448|xmss)[^/]*)(\/|$)/ {print "secret=" file >>report; next}
     {print file}
   ' "$tmp/status" >"$tmp/paths"
+  if [ "$T3B_MODE" = count ]; then
+    if [ ! -s "$tmp/paths" ]; then echo 'T3B:count:0:0!'; exit 0; fi
+    sed 's|^|./|' "$tmp/paths" | tr '\n' '\0' | xargs -0 ls -ldn >"$tmp/stat" || refuse unreadable
+    awk '{n++; bytes+=$5} END {printf "\nT3B:count:%d:%.0f!\n",n,bytes}' "$tmp/stat"
+    exit 0
+  fi
   source_git check-attr --stdin filter <"$tmp/paths" | sed -n 's/^\(.*\): filter: lfs$/lfs=\1/p' >>"$tmp/stayed"
   # Deleted paths cost no space. Git checks readability when adding the files.
   sed 's|^|./|' "$tmp/paths" | tr '\n' '\0' | xargs -0 ls -ldn >"$tmp/stat" 2>/dev/null || :
@@ -275,11 +300,6 @@ if [ "$kind" = repo ]; then
 fi
 bytes=$(GIT_OBJECT_DIRECTORY="$g/objects" git rev-list --disk-usage --objects "$head" --not --remotes="$T3B_REMOTE") || refuse missing-object
 unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY
-if [ "$T3B_MODE" = count ]; then
-  vm ls-tree -rl "$head" >"$tmp/tree"
-  awk '$2=="blob" {n++; bytes+=$4} END {printf "\nT3B:count:%d:%.0f!\n",n,bytes}' "$tmp/tree"
-  exit 0
-fi
 vm update-ref refs/t3b/start "$start"
 vm update-ref refs/t3b/head "$head"
 {
@@ -290,6 +310,13 @@ vm update-ref refs/t3b/head "$head"
 } >"$tmp/report"
 vm update-ref refs/t3b/report "$(vm hash-object -w "$tmp/report")"
 vm update-ref refs/t3b/answer "$(echo done | vm hash-object -w --stdin)"
+if [ "$T3B_MODE" = pack ]; then
+  vm config core.bare true
+  mv "$g" "$T3B_TMP/snapshot.git"
+  echo "bytes=$bytes"
+  head -c 8192 "$tmp/report"
+  exit 0
+fi
 limit() {
   vm ls-remote --exit-code "$T3B_URL/limit" 'refs/t3b-limit/*' >"$tmp/limit"
 }
