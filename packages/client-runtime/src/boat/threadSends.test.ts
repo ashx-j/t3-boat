@@ -32,11 +32,13 @@ import {
 } from "../connection/model.ts";
 import type { EnvironmentCatalogState } from "../state/connections.ts";
 import type { EnvironmentShellState } from "../state/shell.ts";
-import { v2ThreadShell } from "../state/orchestrationV2TestFixtures.ts";
+import { v2Project, v2ThreadShell } from "../state/orchestrationV2TestFixtures.ts";
 import { createCloudArchiveAtoms } from "./archivedThreads.ts";
 import type { CloudThreadCopies } from "./threadCopies.ts";
 import {
   canReuseVmAfterEdit,
+  fileSources,
+  needsGitHubAccess,
   retryCloudSend,
   createSentThreadAtoms,
   createThreadSendAtoms,
@@ -464,6 +466,51 @@ it("lets an older app try again, which names only the VM", () => {
   expect(decodeRetry(request)).toEqual(request);
 });
 
+it("offers the original checkout for a move and only connected copies of a URL for a new thread", () => {
+  const failure = { reason: "project-failed", message: "Denied", githubAccess: true } as const;
+  expect(needsGitHubAccess(failure)).toBe(true);
+  expect(needsGitHubAccess({ reason: "project-failed", message: "Timeout" })).toBe(false);
+  const remote = EnvironmentId.make("remote");
+  const project = {
+    ...v2Project,
+    environmentId: hostId,
+    id: projectId,
+    repositoryIdentity: {
+      rootPath: "/repo",
+      canonicalKey: "github.com/example/app",
+      locator: {
+        source: "git-remote" as const,
+        remoteName: "origin",
+        remoteUrl: "https://github.com/example/app",
+      },
+    },
+  };
+  const entry = {
+    hostId,
+    send: {
+      ...send({ phase: "failed", failure }),
+      projectEnvironmentId: remote,
+      repositoryUrl: "https://github.com/example/app",
+    },
+  };
+  const connected = new Set([hostId]);
+  expect(fileSources(entry, [project], new Set())).toEqual([]);
+  expect(fileSources(entry, [project], connected)).toEqual([project]);
+  expect(
+    fileSources(
+      {
+        ...entry,
+        send: {
+          ...entry.send,
+          original: { environmentId: remote, threadId, handoffId: "move", lastPosition: 1 },
+        },
+      },
+      [project],
+      connected,
+    ),
+  ).toEqual([]);
+});
+
 it("starts the script when a repeated retry finds the same thread already moved", async () => {
   const started: string[] = [];
   const newVm = EnvironmentId.make("next");
@@ -483,7 +530,9 @@ it("starts the script when a repeated retry finds the same thread already moved"
       );
     },
     moved: async (id) => id === newVm,
-    startFiles: () => started.push("files"),
+    startFiles: () => {
+      started.push("files");
+    },
   });
   expect(result).toBeNull();
   expect(started).toEqual(["files"]);

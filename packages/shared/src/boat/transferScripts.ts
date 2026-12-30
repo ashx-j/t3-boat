@@ -187,7 +187,8 @@ if [ "$T3B_PLAIN" != 1 ] && git rev-parse --git-dir >/dev/null 2>&1; then
     git check-ref-format "$ref" || refuse base
     if ! start=$(git rev-parse --verify "$ref"); then
       if on_github; then nothing; fi
-      refuse base
+      [ "$T3B_GITHUB" = 0 ] || refuse base
+      start=$(git rev-parse --verify "refs/remotes/$T3B_REMOTE/$branch^{commit}") || refuse base
     fi
     work=$(git for-each-ref --format='%(refname) %(worktreepath)' "$ref" |
       awk -v ref="$ref" '$1==ref {print substr($0,length(ref)+2)}')

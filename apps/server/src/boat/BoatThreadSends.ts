@@ -1,4 +1,4 @@
-import { CommandId, type EnvironmentId, type ThreadId } from "@t3tools/contracts/baseSchemas";
+import { CommandId, EnvironmentId, type ThreadId } from "@t3tools/contracts/baseSchemas";
 import type {
   BoatConversation,
   BoatDiscardMoveResult,
@@ -116,6 +116,7 @@ const SIGN_IN_MINUTES = 5;
 const UPLOAD_BYTES_PER_MINUTE = 15_000_000;
 
 type SendInput = BoatStartThreadVmInput & {
+  readonly files?: boolean;
   readonly launch: BoatKeptLaunch;
   readonly conversation?: BoatConversation;
   /** For a launch without a model. It can change under a repeated call, which stays the same send. */
@@ -185,8 +186,10 @@ export class BoatThreadSends extends Context.Service<
     readonly deliver: (
       input: SendInput,
     ) => Effect.Effect<BoatThreadSendFailure | null, BoatThreadSendError>;
-    /** What an accepted send took along, or null when it did not ask for that. */
-    readonly localWorkOf: (threadId: ThreadId) => Effect.Effect<BoatLocalWork | null>;
+    /** The current VM and local work, also after a retry on another VM. */
+    readonly detailsOf: (
+      threadId: ThreadId,
+    ) => Effect.Effect<Pick<BoatThreadSend, "environmentId" | "localWork"> | null>;
     /** What the VM of a sent thread was started with, until the user deletes the thread. */
     readonly sourceOf: (
       environmentId: EnvironmentId,
@@ -292,7 +295,7 @@ function listed(
     replacedVms: _replacedVms,
     keptVms: _keptVms,
     leftBranches: _leftBranches,
-    checkout: _checkout,
+    checkout,
     files: _files,
     payload: _payload,
     state,
@@ -304,7 +307,13 @@ function listed(
     case "failed":
       if (send.transfer && canUseGitHub(record))
         send.transfer = { ...send.transfer, canUseGitHub: true };
-      return { ...send, state };
+      return {
+        ...send,
+        state,
+        ...(checkout &&
+          state.failure.reason === "project-failed" &&
+          state.failure.githubAccess && { repositoryUrl: checkout.repositoryUrl }),
+      };
     case "sent":
       return {
         ...send,
@@ -555,6 +564,7 @@ const make = Effect.gen(function* () {
     if (!transfer || !saved || !payload.localWork || transfer.phase === "arrived")
       return { record, payload };
     const vm = yield* vms.transferVm({
+      files: record.source === "files",
       environmentId,
       projectId,
       ...(payload.project && { project: payload.project }),
@@ -681,6 +691,7 @@ const make = Effect.gen(function* () {
     // A VM that may have the message is only woken. A start could fork a second one.
     if (!launched) {
       const request = {
+        files: record.source === "files",
         environmentId,
         projectId,
         ...(payload.project && { project: payload.project }),
@@ -702,7 +713,7 @@ const make = Effect.gen(function* () {
           formerBranches: [],
         });
       }
-      yield* vms.ready(request, record.source === "files");
+      yield* vms.ready(request);
     }
     yield* put(threadId, (send) => ({ ...send, delivering: true }));
     const folder = yield* folderOf(threadId);
@@ -1000,6 +1011,7 @@ const make = Effect.gen(function* () {
         baseRef: strategy.type === "root" ? null : (strategy.baseRef ?? input.localBase ?? null),
         ...(strategy.type === "root" && { plain: true }),
         includeUncommitted,
+        ...(input.files && { files: true }),
         ...(input.conversation && { original: input.conversation.source }),
       })
       .pipe(Effect.interruptible, Effect.forkScoped);
@@ -1043,6 +1055,7 @@ const make = Effect.gen(function* () {
         const parts = [environmentId, projectId, text];
         if (project) parts.push(project);
         if (conversation) parts.push(conversation);
+        if (conversation && input.files) parts.push("files");
         const { localWork } = input;
         if (localWork !== undefined) parts.push(`local-work:${localWork.includeUncommitted}`);
         if (input.localWorkChoice) parts.push(input.localWorkChoice);
@@ -1080,7 +1093,7 @@ const make = Effect.gen(function* () {
       !scratch &&
       !input.project &&
       !input.localWork &&
-      (yield* localWork.needsFiles(projectId))
+      (input.files || (yield* localWork.needsFiles(projectId)))
     ) {
       input = { ...input, localWork: { includeUncommitted: false } };
     }
@@ -1266,6 +1279,74 @@ const make = Effect.gen(function* () {
     );
   });
 
+  const retryWithFiles = Effect.fn("BoatThreadSends.retryWithFiles")(function* (
+    record: ThreadSendRecord,
+    payload: Payload,
+    { projectId, project }: NonNullable<BoatRetrySendInput["filesFrom"]>,
+  ) {
+    const from = project?.environmentId;
+    const strategy = payload.launch.workspaceStrategy;
+    if (
+      strategy.type !== "worktree" ||
+      (project && (project.source !== "files" || !from)) ||
+      (payload.transfer?.local && projectId !== record.projectId) ||
+      (record.original && (projectId !== record.projectId || from !== record.projectEnvironmentId))
+    )
+      return yield* failed("invalid-workspace");
+    const includeUncommitted =
+      payload.localWork?.includeUncommitted ?? payload.localWorkChoice === "all";
+    const next = yield* newTransfer(from);
+    let local = payload.transfer?.local;
+    let work = record.localWork;
+    let branch = payload.localWork?.branch ?? null;
+    if (!from && !local) {
+      const packed = yield* localWork.pack({
+        projectId,
+        includeUncommitted,
+        files: true,
+        baseRef: strategy.baseRef ?? null,
+        ...(payload.conversation && { original: payload.conversation.source }),
+      });
+      if (!packed.push) return yield* failed("invalid-workspace");
+      const folder = yield* folderOf(record.threadId);
+      const target = path.join(folder, ATTACHMENTS, PUSH_FOLDER);
+      yield* fs.remove(target, { recursive: true, force: true }).pipe(
+        Effect.andThen(fs.rename(packed.push.repository, target)),
+        Effect.mapError(() => failed("not-saved")),
+      );
+      local = { head: packed.push.head, bytes: packed.push.bytes };
+      work = packed.sent;
+      branch = packed.branch;
+    }
+    const {
+      checkout: _checkout,
+      projectEnvironmentId: _environment,
+      projectTitle: _title,
+      ...rest
+    } = record;
+    const { project: _project, ...kept } = payload;
+    return {
+      ...rest,
+      version: record.original ? 3 : 2,
+      source: "files",
+      projectId,
+      ...(project && from && { projectEnvironmentId: from, projectTitle: project.title }),
+      localWork: from ? null : work,
+      transfer: next.transfer,
+      payload: {
+        ...kept,
+        ...(project && { project }),
+        localWork: {
+          includeUncommitted,
+          branch: from ? null : branch,
+          start: null,
+          ...(from && { transferFrom: from }),
+        },
+        transfer: { token: next.token, ...(!from && local && { local }) },
+      },
+    } satisfies ThreadSendRecord;
+  }, Effect.scoped);
+
   const tryAgain = Effect.fn("BoatThreadSends.tryAgain")(function* (
     input: BoatRetrySendInput,
     asked: boolean,
@@ -1289,9 +1370,21 @@ const make = Effect.gen(function* () {
           payload.transfer?.previous ||
           payload.transfer?.lastActivity !== undefined ||
           record.transfer?.phase === "arrived";
+        const denied =
+          state.failure.reason === "project-failed" &&
+          state.failure.githubAccess &&
+          !payload.transfer?.previous &&
+          payload.transfer?.lastActivity === undefined &&
+          record.transfer?.phase !== "arrived";
+        if (
+          input.filesFrom &&
+          (!denied || !isMoved || input.githubInsteadOf !== undefined || record.source === "files")
+        )
+          return yield* failed("invalid-workspace");
         if (isMoved) {
           if (payload.launched) return yield* failed("may-be-sent");
-          if (needsSnapshot && issued) return yield* failed("invalid-workspace");
+          // A refused clone never registered the ticket, so there is no snapshot on that VM.
+          if (needsSnapshot && issued && !denied) return yield* failed("invalid-workspace");
           const all = [...(yield* SubscriptionRef.get(sends)).values()];
           const isTaken = all.some(
             (other) =>
@@ -1304,7 +1397,9 @@ const make = Effect.gen(function* () {
         }
         const original = record;
         const currentTry = record.transfer;
-        if (input.githubInsteadOf !== undefined) {
+        if (input.filesFrom) {
+          record = yield* retryWithFiles(record, payload, input.filesFrom);
+        } else if (input.githubInsteadOf !== undefined) {
           if (
             !currentTry ||
             !canUseGitHub(record) ||
@@ -1317,7 +1412,7 @@ const make = Effect.gen(function* () {
           record = withoutTransfer({ ...record, payload }, null);
         }
         const next =
-          input.githubInsteadOf === undefined && currentTry && !payload.launched
+          !input.filesFrom && input.githubInsteadOf === undefined && currentTry && !payload.launched
             ? yield* newTransfer(currentTry.from)
             : undefined;
         yield* put(record.threadId, (send) => ({
@@ -1577,10 +1672,25 @@ const make = Effect.gen(function* () {
   });
 
   const deliver = Effect.fn("BoatThreadSends.deliver")(function* (input: SendInput) {
-    const { environmentId, launch } = input;
+    const { launch } = input;
     yield* send(input);
-    // Does nothing for a send that runs, and one that is sent needs none.
-    yield* tryAgain({ environmentId, threadId: launch.threadId }, false).pipe(Effect.ignore);
+    // A repeat keeps the original request id even after the app changed VMs.
+    const saved = yield* current(launch.threadId);
+    if (saved?.state.phase === "failed") {
+      const { failure } = saved.state;
+      const denied = failure.reason === "project-failed" && failure.githubAccess;
+      yield* tryAgain(
+        {
+          environmentId: saved.environmentId,
+          threadId: launch.threadId,
+          ...(denied && {
+            newEnvironmentId: EnvironmentId.make(`cloud-${yield* random.uuidV4()}`),
+          }),
+          ...(denied && input.files && { filesFrom: { projectId: input.projectId } }),
+        },
+        false,
+      );
+    }
     const ended = yield* SubscriptionRef.changes(sends).pipe(
       Stream.map((all) => all.get(launch.threadId)?.record.state),
       Stream.filter((state) => state?.phase !== "pending"),
@@ -1828,8 +1938,9 @@ const make = Effect.gen(function* () {
     }),
     discardMove,
     deliver,
-    localWorkOf: Effect.fn("BoatThreadSends.localWorkOf")(function* (threadId) {
-      return (yield* current(threadId))?.localWork ?? null;
+    detailsOf: Effect.fn("BoatThreadSends.detailsOf")(function* (threadId) {
+      const record = yield* current(threadId);
+      return record ? { environmentId: record.environmentId, localWork: record.localWork } : null;
     }),
     sourceOf: Effect.fn("BoatThreadSends.sourceOf")(function* (environmentId, threadId) {
       yield* Deferred.await(loaded);

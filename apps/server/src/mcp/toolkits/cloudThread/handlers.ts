@@ -1,4 +1,5 @@
 import { EnvironmentId, MessageId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { BOAT_GITHUB_URL } from "@t3tools/contracts/boat/threadVm";
 import type { BoatThreadSendFailure } from "@t3tools/contracts/boat/threadSend";
 import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import { truncate } from "@t3tools/shared/String";
@@ -110,6 +111,9 @@ const handlers = {
       if (empty && (input.branch || input.localWork)) {
         return yield* invalid("No project starts in an empty folder. Omit branch and localWork.");
       }
+      if (input.source && (project || empty)) {
+        return yield* invalid("To send files, choose a project on this machine.");
+      }
       if (project && input.localWork) {
         return yield* invalid("To send localWork, use a projectId on this machine.");
       }
@@ -152,7 +156,7 @@ const handlers = {
         [clientRequestId, projectId, input.branch ?? ""].join("\n"),
       );
       const id = launch.replace("mcp:launch:", "");
-      const environmentId = EnvironmentId.make(`cloud-${id}`);
+      const initialVm = EnvironmentId.make(`cloud-${id}`);
       const threadId = ThreadId.make(
         id.replace(/^(.{8})(.{4})(.{4})(.{4})(.{12}).*$/, "$1-$2-$3-$4-$5"),
       );
@@ -167,8 +171,9 @@ const handlers = {
         });
       const ended = yield* sends
         .deliver({
-          environmentId,
+          environmentId: initialVm,
           projectId,
+          ...(input.source && { files: true }),
           ...(project && { project }),
           defaultModel: model,
           localBase: ownBranch,
@@ -219,6 +224,14 @@ const handlers = {
         );
       const failure = Option.getOrNull(ended);
       if (failure !== null) {
+        if (failure.reason === "project-failed" && failure.githubAccess) {
+          return yield* failed(
+            `Boat cannot read this GitHub repository. The user can grant access at ${BOAT_GITHUB_URL} and you can repeat the call with clientRequestId "${clientRequestId}".`,
+            repositoryUrl
+              ? "Or the user can send files from a connected machine with this project in the failed thread."
+              : `Or, only if the user agrees, repeat the same call with clientRequestId "${clientRequestId}" and source: "files" to send this machine’s branch. Ignored files and uncommitted .env changes stay here.`,
+          );
+        }
         return yield* failed(
           failureText(failure),
           failure.reason === "agent-unavailable"
@@ -226,7 +239,9 @@ const handlers = {
             : retryHint,
         );
       }
-      const localWork = yield* sends.localWorkOf(threadId);
+      const details = yield* sends.detailsOf(threadId);
+      const environmentId = details?.environmentId ?? initialVm;
+      const localWork = details?.localWork;
       const hint = repositoryUrl
         ? " This starts from GitHub. Local work on other machines was not included."
         : input.localWork === "all" && localWork?.checkout === null && !localWork.folder

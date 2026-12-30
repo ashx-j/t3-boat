@@ -4,6 +4,7 @@ import {
   canContinueElsewhere as canMove,
   offersCloudMove,
   isMovingToCloud,
+  requestsFiles,
   selectMoveHost,
   type CloudHandoff,
   type ThreadMove,
@@ -187,7 +188,13 @@ async function moveToCloud(input: {
         : translatableError(msg("Git could not pack this folder."));
     }
     return input.card
-      ? { error: failure, retry: { continuationPrompt: input.card.continuationPrompt } }
+      ? {
+          error: failure,
+          retry: {
+            continuationPrompt: input.card.continuationPrompt,
+            environmentId: input.card.environmentId,
+          },
+        }
       : failure;
   }
   if (starterId === environmentId) return null;
@@ -294,7 +301,9 @@ export function remindWhenReady(
       hostsFor({ environmentId, projectId }),
       environmentId,
       project?.isScratch,
-      !!project && cloudProjectWithSettings(project).source === "files",
+      !!project &&
+        (requestsFiles(card?.environmentId) ||
+          cloudProjectWithSettings(project).source === "files"),
     );
     if (step !== "ready") return;
     stopWaiting?.();

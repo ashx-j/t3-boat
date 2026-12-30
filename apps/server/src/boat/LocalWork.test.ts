@@ -451,7 +451,19 @@ it.effect("the script leaves a clean start to GitHub, but only if GitHub's branc
     assert.strictEqual(yield* answer(null), nothing);
     assert.strictEqual(yield* answer("main"), nothing);
     assert.match(yield* answer("remote-only"), /^nothing\nbranch=remote-only\n/);
-    // For a move, and for a project that is not on GitHub.
+    const remoteCommit = yield* git(mine, "rev-parse", "origin/remote-only");
+    const packed = yield* LocalWork.LocalWork.use((work) =>
+      work.pack({
+        projectId: PROJECT,
+        files: true,
+        baseRef: "remote-only",
+        includeUncommitted: true,
+      }),
+    );
+    assert.equal(packed.start?.commit, remoteCommit);
+    assert.isDefined(packed.push);
+    assert.strictEqual(yield* answer("remote-only", false), "done");
+    assert.equal(yield* git(vm, "rev-parse", "refs/t3b/start"), remoteCommit);
     assert.strictEqual(yield* answer("main", false), "done");
 
     yield* git(mine, "switch", "--quiet", "--create", "unpublished");

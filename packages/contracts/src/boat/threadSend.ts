@@ -79,6 +79,7 @@ export const BoatThreadSend = Schema.Struct({
   projectEnvironmentId: Schema.optionalKey(EnvironmentId),
   source: Schema.optionalKey(Schema.Literals(["github", "empty", "files"])),
   projectTitle: Schema.optionalKey(Schema.String),
+  repositoryUrl: Schema.optionalKey(Schema.String),
   /** The id that the thread has on the VM. */
   threadId: ThreadId,
   title: Schema.String,
@@ -209,6 +210,12 @@ export const BoatRetrySendInput = Schema.Struct({
   newEnvironmentId: Schema.optionalKey(EnvironmentId),
   /** Only drop the files of the failed attempt the user saw. */
   githubInsteadOf: Schema.optionalKey(Schema.String),
+  filesFrom: Schema.optionalKey(
+    Schema.Struct({
+      projectId: ProjectId,
+      project: BoatStartThreadVmInput.fields.project,
+    }),
+  ),
 });
 export type BoatRetrySendInput = typeof BoatRetrySendInput.Type;
 

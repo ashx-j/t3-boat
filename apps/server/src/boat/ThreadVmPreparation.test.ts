@@ -35,6 +35,22 @@ import {
 import * as ThreadVmPreparation from "./ThreadVmPreparation.ts";
 import type { ThreadVmRequest } from "./ThreadVmRequest.ts";
 
+it("distinguishes GitHub refusing a clone from a broken connection", () => {
+  const { deniedByGitHub } = ThreadVmPreparation;
+  assert.isTrue(deniedByGitHub("authentication_failed", "fatal: could not read Username"));
+  assert.isTrue(
+    deniedByGitHub(
+      "remote_unreachable",
+      "fatal: repository 'https://github.com/example/app/' not found",
+    ),
+  );
+  assert.isTrue(deniedByGitHub(undefined, "remote: Repository not found."));
+  assert.isFalse(
+    deniedByGitHub("remote_unreachable", "fatal: Could not read from remote repository."),
+  );
+  assert.isFalse(deniedByGitHub(undefined, "The requested URL returned error: 503"));
+});
+
 const projectId = ProjectId.make("cloud-project");
 const request = {
   version: 1,

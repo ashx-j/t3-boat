@@ -42,6 +42,8 @@ import {
   squashAtomCommandFailure,
 } from "../state/runtime.ts";
 import { sameData } from "../state/sameData.ts";
+import type { EnvironmentProject } from "../state/models.ts";
+import { isCheckoutOf } from "./cloudDraft.ts";
 import type { EnvironmentShellState } from "../state/shell.ts";
 import { type AwayThread, canQueueTriages } from "../state/threadTriageOutbox.ts";
 import { NO_MODEL, standInShell } from "./standInShell.ts";
@@ -697,9 +699,37 @@ export const threadSendFailureTitle = (
       ? resolve(msg("Thread not moved"))
       : resolve(msg("Message not sent"));
 
+export const needsGitHubAccess = (failure: BoatThreadSendFailure) =>
+  failure.reason === "project-failed" && failure.githubAccess === true;
+
+export function fileSources(
+  { hostId, send }: CloudThreadSend,
+  projects: ReadonlyArray<EnvironmentProject>,
+  connected: ReadonlySet<EnvironmentId>,
+) {
+  const home = send.projectEnvironmentId ?? hostId;
+  const repository = send.repositoryUrl
+    ?.replace(/^https:\/\/github\.com\//, "")
+    .replace(/\.git$/, "");
+  const available = projects.filter(
+    (project) =>
+      !project.threadMachine &&
+      !project.isScratch &&
+      !project.archivedAt &&
+      connected.has(project.environmentId),
+  );
+  const original = available.find(
+    (project) => project.environmentId === home && project.id === send.projectId,
+  );
+  if (original) return [original];
+  if (send.original || !repository) return [];
+  return available.filter((project) => isCheckoutOf(project.repositoryIdentity, repository));
+}
+
 export function canRetryFromGitHub({ original, transfer, state }: BoatThreadSend) {
   if (original || !transfer?.canUseGitHub || state.phase !== "failed") return false;
   const { failure } = state;
+  if (needsGitHubAccess(failure)) return false;
   return (
     (transfer.from !== undefined && transfer.phase !== "arrived") ||
     (failure.reason === "refused" && failure.transferProblem !== undefined)
@@ -768,7 +798,9 @@ export function threadSendFailureText(
     case "unknown":
       return resolve(msg("Update T3 Code to see why."));
     case "project-failed":
-      return failure.message;
+      return failure.githubAccess
+        ? resolve(msg("Boat can’t read this GitHub repository. Give Boat access, then try again."))
+        : failure.message;
     case "refused":
       switch (failure.transferProblem) {
         case undefined:
@@ -838,14 +870,16 @@ const isSendError = Schema.is(BoatThreadSendError);
 export async function retryCloudSend(input: {
   readonly send: BoatThreadSend;
   readonly github: boolean;
+  readonly filesFrom?: BoatRetrySendInput["filesFrom"];
   readonly newVm: EnvironmentId | undefined;
   readonly retry: (args: BoatRetrySendInput) => Promise<AtomCommandResult<unknown, unknown>>;
   readonly moved: (vm: EnvironmentId) => Promise<boolean>;
-  readonly startFiles: () => void;
+  readonly startFiles: () => void | Promise<void>;
 }) {
   const {
     send: { environmentId, threadId, transfer, original },
     github,
+    filesFrom,
     newVm,
   } = input;
   const retry = (newEnvironmentId?: EnvironmentId) =>
@@ -853,6 +887,7 @@ export async function retryCloudSend(input: {
       threadId,
       environmentId,
       ...(newEnvironmentId && { newEnvironmentId }),
+      ...(filesFrom && { filesFrom }),
       ...(transfer && { previousTryId: transfer.tryId }),
       ...(github && transfer && { githubInsteadOf: transfer.tryId }),
     });
@@ -863,13 +898,14 @@ export async function retryCloudSend(input: {
     if (reason === "sent") return null;
     // A move whose files were on their way has to stay on its VM.
     const staysOnVm = reason === "may-be-sent" || (reason === "invalid-workspace" && original);
-    if (staysOnVm && newVm) {
+    if (!filesFrom && staysOnVm && newVm) {
       const again = await retry();
       if (again._tag === "Failure") return again;
     } else if (reason !== "not-found" || !newVm || !(await input.moved(newVm))) {
       return result;
     }
   }
-  if (transfer?.from && !github) input.startFiles();
+  if (!github && (filesFrom ? filesFrom.project?.environmentId : transfer?.from))
+    await input.startFiles();
   return null;
 }

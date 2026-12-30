@@ -965,6 +965,68 @@ const move = {
   conversation,
 };
 
+it.effect.each([false, true])(
+  "switches a refused clone to files on a fresh VM, move=%s",
+  (moving) =>
+    Effect.gen(function* () {
+      yield* saveNotes;
+      const { server } = yield* fakeVms;
+      const denied = Effect.fail(
+        new BoatThreadVmError({
+          failure: { reason: "project-failed", githubAccess: true, message: "No access" },
+        }),
+      );
+      const newEnvironmentId = EnvironmentId.make("replacement");
+      const { project, projectId, launch } = fromAnotherMachine;
+      const vm = server(denied, {
+        transferVm: (input) =>
+          Effect.succeed({
+            address: "https://vm.example",
+            ready: input.project?.source === "files" ? Effect.never : denied,
+            run: () => Effect.never,
+          }),
+      });
+      yield* Effect.gen(function* () {
+        const sends = yield* BoatThreadSends.BoatThreadSends;
+        yield* sends.send(
+          moving
+            ? {
+                ...move,
+                project,
+                projectId,
+                localWork: { transferFrom: source, includeUncommitted: false },
+              }
+            : {
+                project,
+                projectId,
+                environmentId: ENVIRONMENT,
+                localWorkChoice: "all",
+                launch: { ...launch, workspaceStrategy: { type: "worktree", baseRef: "feature" } },
+              },
+        );
+        const first = (yield* awaitSend("failed"))!;
+        const filesFrom = {
+          projectId,
+          project: { source: "files" as const, title: project.title, environmentId: source },
+        };
+        const retry = { threadId: first.threadId, environmentId: ENVIRONMENT, filesFrom };
+        assert.equal(yield* reasonOf(sends.retry(retry)), "invalid-workspace");
+        yield* sends.retry({ ...retry, newEnvironmentId });
+        const ticket = yield* sends.readTransfer(first.threadId);
+        assert.isUndefined(ticket?.canUseGitHub);
+        assert.equal(ticket?.includeUncommitted, !moving);
+        assert.equal(ticket?.baseRef, moving ? undefined : "feature");
+        const next = (yield* awaitSend("waiting"))!;
+        assert.equal(next.environmentId, newEnvironmentId);
+        assert.equal(next.source, "files");
+        assert.deepStrictEqual(next.original, first.original);
+        assert.deepStrictEqual(next.modelSelection, first.modelSelection);
+        assert.deepStrictEqual(next.attachments, first.attachments);
+        assert.equal(next.textStart, first.textStart);
+      }).pipe(Effect.provide(vm));
+    }).pipe(Effect.provide(layerServerDisk)),
+);
+
 it("rejects oversized conversations at the RPC boundary without trimming them", () => {
   const valid = Schema.is(BoatSendConversationInput);
   const message = conversation.messages[0]!;

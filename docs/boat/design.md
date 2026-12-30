@@ -361,7 +361,20 @@ Proposed:
 - The user chooses in Boat which private repositories a VM may read. When it may not read one, the failure
   offers the link that gives Boat access, and to send the code from the machine that has it. T3 never does
   the second by itself, because it goes past the user's choice in Boat. It takes a new VM, because a VM
-  keeps its first way to the code. The agent there cannot push to GitHub, so its work comes back as a branch.
+  keeps its first way to the code. GitHub also answers “repository not found” when a private
+  repository is hidden. T3 offers both choices for that answer and a refusal of access. A connection
+  failure alone gets the ordinary retry.
+- “Give Boat access” opens [Environment](https://boat.dev/dashboard?tab=environment) in Boat.
+  “Try again” starts another GitHub VM. Sending the branch from a machine uses the saved message
+  or conversation and the same base and uncommitted work choice. The machine packs the branch at
+  retry time unless the starter already saved a complete push. A move needs the original machine’s
+  checkout. A new thread can use another connected checkout of the same GitHub repository when the
+  original is unavailable or the agent gave only a URL. Without a checkout the app says why it
+  cannot offer that choice.
+- A GitHub project sent as files has the branch history and a working Git checkout. The agent can
+  edit, test and commit. There is no GitHub remote in that checkout. A link to an existing pull
+  request gives no access to it. Without access the agent cannot push, open a pull request or
+  update one. Use “Create branch” on the machine that supplied the files, then push from there.
 - T3 hosts its port with Boat's `host` command, through a login shell, because the command needs
   `ASCII_API_URL`, which Boat sets in `~/.bashrc` and not for services. Boat's API would take one more
   permission on the user's key. The clone does not wait when hosting fails. T3 keeps trying, and the
@@ -755,8 +768,9 @@ Proposed:
   arrived. A lost reply from Boat leaves the push running. The send fails after 10 minutes without
   progress and keeps the message. Before launch, "Try again" checks for the pinned commit on the VM.
   Before the first transfer ticket is available, a move can try again on the same VM or another.
-  Once the starter issues a ticket, a move stays on that VM. If its files are gone, it reports
-  `snapshot-lost`, and "Move again" cancels it and asks once more what to take along. A new thread can
+  A GitHub access refusal can also take a new VM after a ticket was issued, because the VM
+  cannot register it before the clone succeeds. Otherwise a move with a ticket stays on that VM.
+  If its files are gone, it reports `snapshot-lost`, and "Move again" cancels it and asks once more what to take along. A new thread can
   take a fresh snapshot.
 - A VM that sleeps cannot take a push, and Boat does not wake it for one. So the user's machine wakes it
   before it registers the token.
@@ -894,7 +908,8 @@ Proposed:
 - For a GitHub project, `t3_cloud_thread_start` takes local work only when the agent asks for it.
   For other Git projects it takes the selected branch's commits by default. In both cases the agent
   asks for `localWork: "all"` to include uncommitted files, including a repository's first files.
-  A plain folder always sends its eligible files.
+  A plain folder always sends its eligible files. With the user’s agreement the agent can ask
+  for `source: "files"` for a project on its machine, also on the same request after a refusal.
 
 ### Moving a started thread
 
@@ -986,6 +1001,8 @@ Decided:
 
 Proposed:
 
+- With `environmentId: "Cloud (files)"`, `t3_thread_handoff` suggests sending the branch from
+  this machine. The user sees the choice before confirming the move.
 - The original is the way back when the VM is gone, so the question before a delete names it.
 
 T3's own move over a peer link was rejected. It refuses a plain folder and more than 50 MiB before it asks the

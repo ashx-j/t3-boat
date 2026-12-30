@@ -19,7 +19,11 @@ export const KnownBoatThreadVmFailure = Schema.Union([
     ]),
   }),
   /** The VM could not get the project. `message` is its sentence for the user, in English. */
-  Schema.Struct({ reason: Schema.Literal("project-failed"), message: Schema.String }),
+  Schema.Struct({
+    reason: Schema.Literal("project-failed"),
+    message: Schema.String,
+    githubAccess: Schema.optionalKey(Schema.Literal(true)),
+  }),
 ]);
 export const BoatThreadVmFailure = readUnknownAs(KnownBoatThreadVmFailure, { reason: "vm-failed" });
 export type BoatThreadVmFailure = typeof BoatThreadVmFailure.Type;
@@ -59,6 +63,8 @@ export const BoatCheckoutSubdirectory = Schema.String.check(
     expected: "a relative path inside the checkout, with / between its folders",
   }),
 );
+
+export const BOAT_GITHUB_URL = "https://boat.dev/dashboard?tab=environment";
 
 const ProjectDetails = {
   /** Absent for an address or an empty folder supplied by an agent. */

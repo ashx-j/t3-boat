@@ -42,7 +42,7 @@ import {
 import { threadCanMoveNow, threadCanStartHandoff } from "../state/peerLinks.ts";
 import type { EnvironmentProject, EnvironmentThreadShell } from "../state/models.ts";
 import { sameData } from "../state/sameData.ts";
-import { type CloudHost, cloudSetupStep, selectCloudHost } from "./cloudDraft.ts";
+import { asFiles, type CloudHost, cloudSetupStep, selectCloudHost } from "./cloudDraft.ts";
 import { isThreadMachine } from "./threadMachines.ts";
 
 const MAX_MESSAGES = 2_000;
@@ -202,7 +202,9 @@ export function selectMoveHost<
 }
 
 /** A retry keeps the prompt but no longer needs to answer a card. */
-export type CloudHandoff = Partial<Pick<HandoffRequestItem, "id" | "continuationPrompt">>;
+export type CloudHandoff = Partial<
+  Pick<HandoffRequestItem, "id" | "continuationPrompt" | "environmentId">
+>;
 
 export function cloudMoveWaitStatus(
   confirmed: EnvironmentThreadShell,
@@ -223,8 +225,11 @@ export function cloudMoveWaitStatus(
 export const cloudMovePromptTooLong = (card: CloudHandoff | undefined) =>
   (card?.continuationPrompt?.length ?? 0) > BOAT_MOVE_PROMPT_MAX_CHARS;
 
+export const requestsFiles = (suggestion: EnvironmentId | undefined) =>
+  suggestion?.toLowerCase() === "cloud (files)";
+
 export function prefersCloud(suggestion: EnvironmentId | undefined, hasMachines: boolean) {
-  return suggestion?.toLowerCase() === "cloud" || !hasMachines;
+  return suggestion?.toLowerCase() === "cloud" || requestsFiles(suggestion) || !hasMachines;
 }
 
 export function cloudMoveRequest(input: {
@@ -241,10 +246,13 @@ export function cloudMoveRequest(input: {
   const { thread, handoffId, conversation, modelSelection, includeUncommitted } = input;
   const { environmentId, projectId, source } = thread;
   const isRemote = input.starterId !== environmentId;
+  const files = input.project.source === "github" && requestsFiles(input.card?.environmentId);
   return {
     environmentId: EnvironmentId.make(`cloud-${handoffId}-${projectId}`),
     projectId,
-    ...(isRemote && { project: input.project }),
+    ...(isRemote
+      ? { project: files ? asFiles(input.project) : input.project }
+      : files && { files }),
     localWork: {
       includeUncommitted: input.project.source === "empty" || includeUncommitted,
       ...(isRemote && { transferFrom: environmentId }),

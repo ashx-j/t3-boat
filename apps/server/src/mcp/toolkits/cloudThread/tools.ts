@@ -66,7 +66,8 @@ export function withCloudHandoffHint(tool: McpSchema.Tool) {
         McpInvocationContext.McpInvocationContext,
       );
       return scope?.boatKey && scope.thread && !scope.thread.subagent
-        ? description + ' Set `environmentId` to "Cloud" to suggest Cloud.'
+        ? description +
+            ' Set `environmentId` to "Cloud" to suggest Cloud, or "Cloud (files)" if the user asks to send the branch from here because Boat cannot read GitHub.'
         : description;
     },
   });
@@ -79,6 +80,12 @@ const CloudThreadStartTool = Tool.make("t3_cloud_thread_start", {
     projectId: Schema.optional(ProjectId),
     repositoryUrl: Schema.optional(BoatGitHubRepositoryUrl),
     noProject: Schema.optional(Schema.Boolean),
+    source: Schema.optional(
+      Schema.Literal("files").annotate({
+        description:
+          "Only with user approval, send this machine’s branch history instead of cloning from GitHub. Requires a project here. On an access failure repeat the call with the same clientRequestId and this option.",
+      }),
+    ),
     message: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(120_000)),
     title: Schema.optional(TrimmedNonEmptyString),
     // Agents do not get the description of a trimmed string.

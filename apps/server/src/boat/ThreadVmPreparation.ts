@@ -87,18 +87,32 @@ const isOwnFailure = Schema.is(
 const nameWithOwner = (repositoryUrl: string) =>
   repositoryUrl.replace("https://github.com/", "").replace(/\.git$/, "");
 
-function failureReason(request: ThreadVmRequest, error: unknown): string {
-  if (isOwnFailure(error)) return error.message;
-  if (request.project.source === "empty") return "The VM could not prepare No project.";
+// Git also classifies broken connections as remote_unreachable.
+export function deniedByGitHub(reason: GitCommandError["reason"], detail: string) {
+  return (
+    reason === "authentication_failed" ||
+    /(?:remote: Repository not found\.|fatal: repository '[^']+' not found|The requested URL returned error: (?:401|403|404)\b)/i.test(
+      detail,
+    )
+  );
+}
+
+function preparationFailure(request: ThreadVmRequest, error: unknown) {
+  if (isOwnFailure(error)) return { reason: error.message };
+  if (request.project.source === "empty") return { reason: "The VM could not prepare No project." };
   if (request.project.source === "files")
-    return "The VM could not prepare the project from its files.";
+    return { reason: "The VM could not prepare the project from its files." };
   const repository = nameWithOwner(request.project.repositoryUrl);
-  if (!isSourceControlRepositoryError(error)) return `${repository} could not be set up on the VM.`;
-  if (!isGitCommandError(error.cause)) return `${repository} could not be cloned in time.`;
-  return error.cause.reason === "authentication_failed" ||
-    error.cause.reason === "remote_unreachable"
-    ? `GitHub does not let this VM read ${repository}. Check that the repository exists and that Boat's GitHub connection may use it.`
-    : `${repository} could not be cloned. GitHub may not have answered.`;
+  if (!isSourceControlRepositoryError(error))
+    return { reason: `${repository} could not be set up on the VM.` };
+  if (!isGitCommandError(error.cause))
+    return { reason: `${repository} could not be cloned in time.` };
+  if (deniedByGitHub(error.cause.reason, error.detail))
+    return {
+      githubAccess: true as const,
+      reason: "Boat cannot read this GitHub repository. Check that it exists and give Boat access.",
+    };
+  return { reason: `${repository} could not be cloned. GitHub may not have answered.` };
 }
 
 /** @public */
@@ -294,7 +308,7 @@ export const prepare = Effect.fn("ThreadVmPreparation.prepare")(function* (
   }).pipe(
     Effect.catch((error) =>
       Effect.logError("Could not prepare the cloud thread's project", { cause: error }).pipe(
-        Effect.andThen(save({ phase: "failed", reason: failureReason(request, error) })),
+        Effect.andThen(save({ phase: "failed", ...preparationFailure(request, error) })),
       ),
     ),
   );

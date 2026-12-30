@@ -70,6 +70,7 @@ export type BoatConversation = typeof BoatConversation.Type;
 export const BoatSendConversationInput = Schema.Struct({
   ...BoatStartThreadVmInput.fields,
   baseRef: Schema.optionalKey(GitRefName),
+  files: Schema.optionalKey(Schema.Boolean),
   localWork: Schema.optionalKey(BoatLocalWorkInput),
   conversation: BoatConversation,
 });

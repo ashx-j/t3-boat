@@ -61,6 +61,7 @@ export class LocalWork extends Context.Service<
       input: BoatReadLocalWorkInput & {
         readonly includeUncommitted: boolean;
         readonly plain?: boolean;
+        readonly files?: boolean;
         readonly original?: BoatConversation["source"];
       },
     ) => Effect.Effect<PackedLocalWork, BoatThreadSendError, Scope.Scope>;
@@ -449,8 +450,13 @@ const make = Effect.gen(function* () {
     baseRef,
     original,
     threadId,
-  }: BoatReadLocalWorkInput & { readonly original?: BoatConversation["source"] }) {
-    const { cwd: root, remotes } = yield* readProject(projectId);
+    files,
+  }: BoatReadLocalWorkInput & {
+    readonly original?: BoatConversation["source"];
+    readonly files?: boolean;
+  }) {
+    const { cwd: root, remotes: github } = yield* readProject(projectId);
+    const remotes = files ? [] : github;
     let cwd = root;
     if (original && original.environmentId !== (yield* environment.getEnvironmentId))
       return yield* failed({ reason: "invalid-workspace" });
@@ -479,7 +485,22 @@ const make = Effect.gen(function* () {
         return yield* unreadable("Git could not open this checkout.");
       return { snapshot: cwd, unborn: false, files: true };
     }
-    const base = yield* findBase(cwd, baseRef);
+    let base = yield* findBase(cwd, baseRef);
+    if (files && !base && baseRef) {
+      for (const remote of github) {
+        const branch = baseRef.replace(/^origin\//, "");
+        const commit = yield* find(cwd, [
+          "rev-parse",
+          "--verify",
+          "--quiet",
+          `refs/remotes/${remote}/${branch}^{commit}`,
+        ]);
+        if (commit) {
+          base = { branch, commit, checkout: null };
+          break;
+        }
+      }
+    }
     if (
       !base &&
       (!baseRef || (yield* find(cwd, ["symbolic-ref", "--short", "HEAD"])) === baseRef)
