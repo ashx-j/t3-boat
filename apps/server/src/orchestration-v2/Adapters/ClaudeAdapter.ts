@@ -13680,7 +13680,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               input.nativeThreadId,
               message.task_id,
             );
-            if (turn !== null && notifiedTask !== undefined) {
+            if (turn !== null && notifiedTask !== undefined && wakesClaude(message)) {
               let held = heldTurnNotificationsByNativeThread.get(input.nativeThreadId);
               if (held === undefined) {
                 held = new Map();
@@ -13688,9 +13688,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               }
               held.set(notifiedTask.taskId, {
                 providerTurnId: turn.providerTurnId,
-                // Claude wakes for work that ended by itself, so the thread stays open until then. It
-                // does not wake for a stopped task or one whose notice went to a subagent.
-                task: wakesClaude(message) ? { ...notifiedTask, awaited: true } : notifiedTask,
+                task: { ...notifiedTask, awaited: true },
                 ...(message.run_id === undefined ? {} : { runId: message.run_id }),
               });
             }
@@ -17826,14 +17824,20 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                     } else {
                       foregroundLaunchedSubagentTaskIds.delete(message.task_id);
                     }
-                  } else if (message.type === "system" && message.subtype === "task_notification") {
-                    foregroundLaunchedSubagentTaskIds.delete(message.task_id);
                   }
-                  if (
-                    message.type !== "system" ||
-                    message.subtype !== "task_notification" ||
-                    !(yield* isNestedSubagentTask(message.task_id))
-                  ) {
+                  if (message.type === "system" && message.subtype === "task_notification") {
+                    // A foreground skill returns its answer in the current turn unless moved to the background.
+                    const foreground = foregroundLaunchedSubagentTaskIds.delete(message.task_id);
+                    if (
+                      (!foreground ||
+                        (yield* Ref.get(backgroundedSubagentTaskIds)).has(message.task_id) ||
+                        (yield* Ref.get(sessionSubagentsByTaskId)).get(message.task_id)
+                          ?.nativeTaskType === CLAUDE_WORKFLOW_TASK_TYPE) &&
+                      !(yield* isNestedSubagentTask(message.task_id))
+                    ) {
+                      trackClaudeReplyProgress(context.replyProgress, message);
+                    }
+                  } else {
                     trackClaudeReplyProgress(context.replyProgress, message);
                   }
                   const endsTurn =

@@ -11258,6 +11258,12 @@ describe("ClaudeAdapter background tasks, wakes, ScheduleWakeup, Monitor, Stop &
         ]);
         yield* h.awaitTerminal(1);
         assert.isFalse(backgroundWorkHoldsCompletion(h.publishedRoster()));
+
+        yield* h.startTurn("Continue.", {
+          plugins: { instructions: ["Use pnpm."], skillFolders: [] },
+        });
+        assert.equal(h.claude.processCount(), 2);
+        yield* h.finishTurn();
       }).pipe(Effect.provide(layerAdapterTest)),
   );
 
@@ -13550,6 +13556,12 @@ describe("ClaudeAdapter subagents, workflows & native goals", () => {
         );
         assert.include(routing.assistantTexts(routing.childThreadId), reply);
         assert.equal(h.harness.eventsOf("subagent.updated").at(-1)?.subagent.result, reply);
+
+        yield* h.startTurn("Continue.", {
+          plugins: { instructions: ["Use pnpm."], skillFolders: [] },
+        });
+        assert.equal(h.claude.processCount(), 2);
+        yield* h.finishTurn();
       }).pipe(Effect.provide(layerAdapterTest)),
   );
 
