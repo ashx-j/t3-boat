@@ -164,7 +164,7 @@ export const makeLazyProviderAdapter = Effect.fn("ProviderAdapter.makeLazy")(fun
 
 export interface LazyProviderTextGenerationOptions<E, R> {
   readonly driver: ProviderDriverKind;
-  readonly load: Effect.Effect<ProviderTextGeneration, E, R | Scope.Scope>;
+  readonly load: Effect.Effect<Required<ProviderTextGeneration>, E, R | Scope.Scope>;
 }
 
 /**
@@ -207,6 +207,8 @@ export const makeLazyProviderTextGeneration = Effect.fn("ProviderTextGeneration.
       );
 
     return {
+      generateText: (input) =>
+        Effect.flatMap(resolve("generateText"), (service) => service.generateText(input)),
       generateTranscriptionPostProcessing: (input) =>
         Effect.flatMap(resolve("generateTranscriptionPostProcessing"), (service) =>
           service.generateTranscriptionPostProcessing(input),

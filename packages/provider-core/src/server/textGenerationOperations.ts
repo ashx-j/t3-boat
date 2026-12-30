@@ -22,6 +22,7 @@ import {
   sanitizeThreadTitle,
 } from "./textGenerationUtils.ts";
 
+const GeneratedText = Schema.Struct({ text: Schema.String });
 export const TranscriptionPostProcessingOutput = Schema.Struct({ transcription: Schema.String });
 
 // Only for runners that decode JSON from plain text: with an enforced schema, also asking for
@@ -128,10 +129,25 @@ export function fromRunner(
     /** The runner makes the model reply in `outputSchema`, so prompts need not ask for JSON. */
     readonly enforcesOutputSchema?: boolean;
   },
-): ProviderTextGeneration {
+) {
   const run: Runner = options?.timesResponse
     ? runner
     : (request) => runner(request).pipe(timeoutResponse(request));
+
+  const generateText: NonNullable<ProviderTextGeneration["generateText"]> = Effect.fn(
+    `${name}.generateText`,
+  )(function* (input) {
+    const generated = yield* run({
+      operation: "generateText",
+      cwd: input.cwd,
+      modelSelection: input.modelSelection,
+      prompt: options?.enforcesOutputSchema
+        ? input.prompt
+        : `${input.prompt}\n\nReturn JSON with one key, text, holding your whole answer.`,
+      outputSchema: GeneratedText,
+    });
+    return { text: generated.text.trim() };
+  });
 
   const generateCommitMessage: ProviderTextGeneration["generateCommitMessage"] = Effect.fn(
     `${name}.generateCommitMessage`,
@@ -248,6 +264,7 @@ export function fromRunner(
   });
 
   return {
+    generateText,
     generateCommitMessage,
     generatePrContent,
     generateBranchName,
