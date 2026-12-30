@@ -32,6 +32,9 @@ const ASKED_LONG_AGO_MS = 15 * 60_000;
 
 const askedMs = (askedAt: string | null) => (askedAt === null ? 0 : Date.parse(askedAt));
 
+const newestOf = (entries: ReadonlyArray<CloudThreadCopy>) =>
+  [...entries].sort((a, b) => Date.parse(b.copy.savedAt) - Date.parse(a.copy.savedAt))[0];
+
 /** The finished threads that the user's machines keep, by the id of their VMs. */
 export function createThreadCopyAtoms<E>(input: {
   readonly catalogValueAtom: Atom.Atom<EnvironmentCatalogState>;
@@ -64,19 +67,25 @@ export function createThreadCopyAtoms<E>(input: {
 
   const copiesAtom = Atom.make((get): CloudThreadCopies => {
     const previous = Option.getOrNull(get.self<CloudThreadCopies>()) ?? NO_COPIES;
-    const kept = Map.groupBy(
-      get(keepersAtom).flatMap(({ hostId, copies }) => copies.map((copy) => ({ hostId, copy }))),
-      ({ copy }) => copy.environmentId,
-    );
+    const kept = new Map<EnvironmentId, Array<CloudThreadCopy>>();
+    for (const { hostId, copies } of get(keepersAtom)) {
+      for (const copy of copies) {
+        const entries = kept.get(copy.environmentId);
+        if (entries) entries.push({ hostId, copy });
+        else kept.set(copy.environmentId, [{ hostId, copy }]);
+      }
+    }
     const next = new Map<EnvironmentId, CloudThreadCopy>();
     for (const [environmentId, entries] of kept) {
-      const newest = entries.reduce((best, entry) =>
-        Date.parse(entry.copy.savedAt) > Date.parse(best.copy.savedAt) ? entry : best,
-      );
+      const newest = newestOf(entries)!;
       const same = entries.filter(({ copy }) => copy.copyId === newest.copy.copyId);
       const hostIds = same.map(({ hostId }) => hostId);
-      // Of those with the conversation, the machine that asked Boat last knows if the VM went on.
-      const { copy } = same[0]!;
+      // The first one asked Boat last, so it knows best whether the VM went on.
+      const { disk, freshness, unknownBecause } = same[0]!.copy;
+      const hasWork = ({ copy }: CloudThreadCopy) => copy.work.savedAt !== null;
+      // Once the VM is gone, only what came home counts.
+      const saved = disk === "kept" ? newest : (newestOf(same.filter(hasWork)) ?? newest);
+      const copy = { ...saved.copy, disk, freshness, unknownBecause };
       const before = previous.get(environmentId);
       const connected = hostIds.filter((hostId) => get(isConnectedAtom(hostId)));
       const usable = connected.length > 0 ? connected : hostIds;

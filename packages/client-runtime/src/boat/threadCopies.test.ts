@@ -37,6 +37,8 @@ const keptAt = (askedAt: string, change: Partial<BoatThreadCopy> = {}): BoatThre
       copyId: "copy-1",
       savedAt: "2026-01-01T01:00:00.000Z",
       freshness: "current",
+      disk: "kept",
+      work: { state: "none", savedAt: null },
       ...change,
     } as BoatThreadCopy,
   ],
@@ -78,7 +80,7 @@ it("reads a copy from one machine while that is connected, and believes the one 
 
   const savedAt = "2026-01-01T01:30:00.000Z";
   registry.set(kept(laptop), keptAt("2026-01-01T02:00:00.000Z", { savedAt }));
-  expect(entry()?.copy.freshness).toBe("older");
+  expect(entry()?.copy).toMatchObject({ savedAt, freshness: "older" });
   expect(registry.get(keptByAtom(vmId))).toMatchObject([
     { hostId: desktop, copy: { freshness: "older" } },
     { hostId: laptop, copy: { savedAt, freshness: "older" } },
@@ -87,6 +89,10 @@ it("reads a copy from one machine while that is connected, and believes the one 
   const other = { copyId: "copy-2", savedAt: "2026-01-01T01:15:00.000Z" };
   registry.set(kept(server), keptAt("2026-01-01T02:02:00.000Z", other));
   expect(entry()?.copy).toMatchObject({ copyId: "copy-1", freshness: "older" });
+
+  const work = { state: "saved", savedAt: "2026-01-01T01:00:00.000Z" } as BoatThreadCopy["work"];
+  registry.set(kept(desktop), keptAt("2026-01-01T02:04:00.000Z", { disk: "not-found", work }));
+  expect(entry()?.copy).toMatchObject({ disk: "not-found", work });
 
   registry.set(connection(laptop), AsyncResult.success(AVAILABLE_CONNECTION_STATE));
   expect(entry()?.hostId).toBe(desktop);
