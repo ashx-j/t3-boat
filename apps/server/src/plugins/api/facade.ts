@@ -75,7 +75,7 @@ const forPlugin = <A>(promise: Promise<A>) => {
 
 export const refused = (error: Error) => forPlugin(Promise.reject(error));
 
-const abortEffect = (signal: AbortSignal) =>
+export const abortEffect = (signal: AbortSignal) =>
   Effect.callback<void>((resume) => {
     const onAbort = () => resume(Effect.void);
     if (signal.aborted) return onAbort();

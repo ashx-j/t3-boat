@@ -1,0 +1,189 @@
+import { assert, expect, it } from "@effect/vitest";
+import { NodeId, RunId, ThreadId, type TurnItemId } from "@t3tools/contracts/baseSchemas";
+import { PluginId } from "@t3tools/contracts/plugins";
+import * as SecureRandom from "effect/crypto/SecureRandom";
+import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
+import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
+import * as PubSub from "effect/PubSub";
+import * as TestClock from "effect/testing/TestClock";
+
+import * as McpToolkitSupport from "../../../testkit/McpToolkitSupport.ts";
+import {
+  makeRun,
+  makeThread,
+  runEvent,
+  threadCreatedEvent,
+} from "../../../testkit/PersistenceFixtures.ts";
+import * as EventSink from "../../orchestration-v2/EventSink.ts";
+import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
+import * as SecretRequests from "../../secrets/SecretRequests.ts";
+import { makePluginActivation, type PluginPublication } from "../PluginApi.ts";
+import { makeFacadeContext } from "./facade.ts";
+import { makeSecretsApi } from "./secrets.ts";
+
+const layer = McpToolkitSupport.makeMcpTestBaseLayer({ name: "plugin-secrets" });
+const threadId = ThreadId.make("thread:deploy");
+const input = {
+  threadId,
+  label: "Deploy token",
+  reason: "Deploy to staging.",
+  placeholder: "Token",
+};
+
+const setup = Effect.gen(function* () {
+  const activation = makePluginActivation(yield* PubSub.sliding<PluginPublication>(1));
+  const facade = makeFacadeContext({
+    pluginId: PluginId.make("deploy"),
+    activation,
+    context: yield* Effect.context<never>(),
+  });
+  const sink = yield* EventSink.EventSinkV2;
+  const threads = yield* ThreadManagementService.ThreadManagementService;
+  const secretRequests = yield* SecretRequests.SecretRequests;
+  const now = yield* DateTime.now;
+  const run = makeRun(threadId, RunId.make("run:deploy"), now, {
+    status: "running",
+    rootNodeId: NodeId.make("node:deploy"),
+  });
+  yield* sink.write({
+    events: [
+      threadCreatedEvent("event:thread", makeThread(threadId, now)),
+      runEvent("event:run", "run.created", run),
+    ],
+  });
+  const asked = yield* Deferred.make<TurnItemId>();
+  const api = makeSecretsApi(facade, {
+    crypto: yield* SecureRandom.SecureRandom,
+    secretRequests,
+    threads: {
+      ...threads,
+      dispatch: (command) =>
+        threads
+          .dispatch(command)
+          .pipe(
+            Effect.tap(() =>
+              command.type === "secret_request.record" && command.secretStatus === "pending"
+                ? Deferred.succeed(asked, command.turnItemId)
+                : Effect.void,
+            ),
+          ),
+    },
+  });
+  const records = threads.getThreadRecords(threadId, ["messages", "turnItems"]);
+  return { api, activation, asked, secretRequests, records, sink, run };
+});
+
+it.effect("only hands the plugin the user's saved value once and keeps it out of the thread", () =>
+  Effect.gen(function* () {
+    const { api, asked, secretRequests, records, run } = yield* setup;
+    const untrusted = { ...input, projectId: "other", value: "ignored", delivery: "file" };
+    const request = api.request(untrusted);
+    const turnItemId = yield* Deferred.await(asked);
+    const { turnItems } = yield* records;
+    expect(turnItems[0]).not.toHaveProperty("delivery");
+    expect(turnItems).toMatchObject([
+      {
+        type: "secret_request",
+        id: turnItemId,
+        runId: run.id,
+        nodeId: run.rootNodeId,
+        label: input.label,
+        reason: `The deploy plugin will receive this secret.\n${input.reason}`,
+        placeholder: input.placeholder,
+        secretStatus: "pending",
+      },
+    ]);
+    const secret = "synthetic-staging-value";
+    yield* secretRequests.answer({ threadId, turnItemId, answer: { type: "save", secret } });
+    yield* TestClock.adjust("1 second");
+    assert.deepStrictEqual(yield* Effect.promise(() => request), {
+      status: "saved",
+      value: secret,
+    });
+    assert.isTrue(Option.isNone(yield* secretRequests.savedRef({ threadId, turnItemId })));
+    assert.notInclude(JSON.stringify(yield* records), secret);
+  }).pipe(Effect.provide(layer)),
+);
+
+it.effect("honors a decline and refuses to open another card after the run ends", () =>
+  Effect.gen(function* () {
+    const { api, asked, secretRequests, records, run, sink } = yield* setup;
+    const request = api.request(input);
+    const turnItemId = yield* Deferred.await(asked);
+    yield* secretRequests.answer({ threadId, turnItemId, answer: { type: "decline" } });
+    yield* TestClock.adjust("1 second");
+    assert.deepStrictEqual(yield* Effect.promise(() => request), { status: "declined" });
+    yield* sink.write({
+      events: [
+        runEvent("event:done", "run.updated", {
+          ...run,
+          status: "completed",
+          completedAt: yield* DateTime.now,
+        }),
+      ],
+    });
+    yield* Effect.promise(() =>
+      expect(api.request(input)).rejects.toMatchObject({
+        code: "PluginSecretRequestNoRunError",
+      }),
+    );
+    assert.lengthOf((yield* records).turnItems, 1);
+  }).pipe(Effect.provide(layer)),
+);
+
+it.effect.each(["timeout", "stop", "signal", "restart"] as const)(
+  "closes the pending card on %s and refuses a late answer",
+  (reason) => {
+    const controller = new AbortController();
+    return Effect.gen(function* () {
+      const { api, activation, asked, secretRequests, run, sink, records } = yield* setup;
+      const request = api.request({ ...input, signal: controller.signal, timeoutMs: 1000 });
+      const turnItemId = yield* Deferred.await(asked);
+      if (reason === "stop") activation.controller.abort();
+      if (reason === "signal") controller.abort();
+      if (reason === "restart") {
+        yield* sink.write({
+          events: [
+            runEvent("event:restart", "run.updated", {
+              ...run,
+              rootNodeId: NodeId.make("node:restart"),
+            }),
+          ],
+        });
+      }
+      if (reason === "timeout" || reason === "restart") yield* TestClock.adjust("2 seconds");
+      assert.deepStrictEqual(yield* Effect.promise(() => request), {
+        status: reason === "timeout" ? "timed_out" : "cancelled",
+      });
+      expect((yield* records).turnItems).toMatchObject([
+        { id: turnItemId, secretStatus: "cancelled" },
+      ]);
+      const error = yield* Effect.flip(
+        secretRequests.answer({
+          threadId,
+          turnItemId,
+          answer: { type: "save", secret: "synthetic-late-value" },
+        }),
+      );
+      assert.strictEqual(error.reason, "already_answered");
+    }).pipe(Effect.provide(layer));
+  },
+);
+
+it.effect("discards a saved answer if the activation ends before delivery", () =>
+  Effect.gen(function* () {
+    const { api, activation, asked, secretRequests } = yield* setup;
+    const request = api.request(input);
+    const turnItemId = yield* Deferred.await(asked);
+    yield* secretRequests.answer({
+      threadId,
+      turnItemId,
+      answer: { type: "save", secret: "synthetic" },
+    });
+    activation.controller.abort();
+    assert.deepStrictEqual(yield* Effect.promise(() => request), { status: "cancelled" });
+    assert.isTrue(Option.isNone(yield* secretRequests.savedRef({ threadId, turnItemId })));
+  }).pipe(Effect.provide(layer)),
+);
