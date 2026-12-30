@@ -3218,15 +3218,19 @@ describe("PiAdapter", () => {
       yield* fake.takeRequest("prompt");
       for (const [id, title, requestKind] of [
         ["ui-edit", "Allow edit?", "file-change"],
+        ["ui-write", "Allow write?", "file-change"],
         ["ui-bash", "Allow bash?", "command"],
         ["ui-ext", "Deploy to staging?", "command"],
       ] as const) {
         const fresh = afterEvents(harness);
         yield* fake.emit(pi.confirm(id, title));
-        assert.equal(
-          (yield* awaitItem(harness, "approval_request", undefined, fresh)).requestKind,
-          requestKind,
+        const item = yield* awaitItem(harness, "approval_request", undefined, fresh);
+        assert.equal(item.requestKind, requestKind);
+        const request = yield* harness.awaitEventOf(
+          "runtime_request.updated",
+          (event) => event.runtimeRequest.id === item.requestId,
         );
+        assert.equal(request.runtimeRequest.kind, requestKind);
       }
     }),
   );

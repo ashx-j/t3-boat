@@ -686,6 +686,41 @@ describe("MuseAdapter", () => {
     }).pipe(Effect.scoped, Effect.provide(MUSE_TEST_LAYER)),
   );
 
+  it.effect("rejects stale approvals when Muse replaces the command under the same native id", () =>
+    Effect.gen(function* () {
+      const fake = yield* makeMuse();
+      const { harness, thread } = yield* openMuse(fake);
+      const { turn, nativeId } = yield* startTurn(thread, fake);
+      yield* fake.emit("approval/requested", approval(nativeId));
+      const first = yield* turn.awaitRequest();
+      const seen = new Set(harness.eventsOf("runtime_request.updated"));
+      yield* fake.emit("approval/updated", {
+        ...approval(nativeId),
+        currentRequirementId: { approvalId: "approval-1", sourceIndex: 1 },
+        subject: { kind: "shell", command: "touch other.txt" },
+      });
+      const next = yield* awaitNext(
+        harness,
+        "runtime_request.updated",
+        seen,
+        (event) => event.runtimeRequest.status === "pending",
+      );
+      assert.notStrictEqual(next.runtimeRequest.id, first.id);
+      assert.isTrue(
+        harness
+          .eventsOf("runtime_request.updated")
+          .some(
+            ({ runtimeRequest }) =>
+              runtimeRequest.id === first.id && runtimeRequest.status === "cancelled",
+          ),
+      );
+      yield* assertFails(turn.respond({ requestId: first.id, decision: "accept" }));
+      yield* turn.respond({ requestId: next.runtimeRequest.id, decision: "decline" });
+      const decision = yield* fake.takeCall("approval/decide");
+      assert.strictEqual(decision.params.choiceId, "deny");
+    }).pipe(Effect.scoped, Effect.provide(MUSE_TEST_LAYER)),
+  );
+
   it.effect("lets a user turn take a held Muse report turn, approvals included", () =>
     Effect.gen(function* () {
       const fake = yield* makeMuse();

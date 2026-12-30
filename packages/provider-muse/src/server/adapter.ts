@@ -28,6 +28,7 @@ import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Equal from "effect/Equal";
 import * as FileSystem from "effect/FileSystem";
 import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
@@ -1144,11 +1145,28 @@ export const makeMuseAdapter = Effect.fn("makeMuseAdapter")(function* (
         const nativeId =
           native.type === "approval" ? native.value.approvalId : native.value.userInputId;
         if (turn?.settledRequests.has(`${native.type}:${nativeId}`)) return;
-        const previous = [...pending.values()].find(
+        let previous = [...pending.values()].find(
           (entry) =>
             entry.native.type === native.type &&
             entry.request.nativeRequestRef?.nativeId === nativeId,
         );
+        // A decision for an old prompt must never apply to a replacement under the same native ID.
+        if (
+          previous !== undefined &&
+          !Equal.equals(
+            previous.native.value,
+            previous.native.type === "approval" && native.type === "approval"
+              ? {
+                  ...native.value,
+                  currentRequirementId: previous.native.value.currentRequirementId,
+                }
+              : native.value,
+          )
+        ) {
+          if (previous.shown) yield* resolvePending(previous, "cancelled");
+          else pending.delete(previous.request.id);
+          previous = undefined;
+        }
         const providerTurnId = turn?.providerTurn.id ?? null;
         const threadId = turn?.input.threadId ?? thread.appThreadId ?? input.threadId;
         const requestId =
