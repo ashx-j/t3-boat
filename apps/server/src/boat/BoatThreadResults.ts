@@ -17,9 +17,11 @@ import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 
+import * as ServerConfig from "../config.ts";
 import * as ProcessRunner from "../processRunner.ts";
 import * as ProjectEnrichmentService from "../project/ProjectEnrichmentService.ts";
 import * as ProjectService from "../project/ProjectService.ts";
@@ -64,31 +66,38 @@ export class BoatThreadResults extends Context.Service<
 >()("t3/boat/BoatThreadResults") {}
 
 /** Runs the script that other machines run in a terminal, so its limits hold here as well. */
-export const takeBranch = Effect.fn("BoatThreadResults.takeBranch")(function* (
-  runner: ProcessRunner.ProcessRunner["Service"],
-  cwd: string,
-  ticket: BoatThreadWorkTicket,
-) {
-  const env = transferEnvironment({ ...ticket, mode: "branch" }, false);
-  if (!env) return yield* failed("not-accepted");
-  const { stdout } = yield* runner
-    .run({
-      command: "git",
-      args: ["t3b"],
-      cwd,
-      env,
-      timeout: Duration.sum(
-        Duration.minutes(30),
-        Duration.seconds(ticket.bytes / SLOWEST_BYTES_PER_SECOND),
-      ),
-    })
-    .pipe(
-      Effect.tapError((cause) => Effect.logWarning("Could not fetch a cloud branch", { cause })),
-      Effect.mapError(() => failed("unknown")),
-    );
-  const result = branchResult(terminalResult(stdout, "branch"));
-  if (isBranchError(result)) return yield* result;
-  return result;
+export const makeTakeBranch = Effect.gen(function* () {
+  const { stateDir } = yield* ServerConfig.ServerConfig;
+  const fs = yield* FileSystem.FileSystem;
+  const runner = yield* ProcessRunner.ProcessRunner;
+  return Effect.fn("BoatThreadResults.takeBranch")(function* (
+    cwd: string,
+    ticket: BoatThreadWorkTicket,
+  ) {
+    const env = transferEnvironment({ ...ticket, mode: "branch" }, false);
+    if (!env) return yield* failed("not-accepted");
+    const folder = yield* fs
+      .makeTempDirectoryScoped({ directory: stateDir, prefix: "t3b-" })
+      .pipe(Effect.mapError(() => failed("no-space")));
+    const { stdout } = yield* runner
+      .run({
+        command: "git",
+        args: ["t3b"],
+        cwd,
+        env: { ...env, T3B_TMP: folder },
+        timeout: Duration.sum(
+          Duration.minutes(30),
+          Duration.seconds(ticket.bytes / SLOWEST_BYTES_PER_SECOND),
+        ),
+      })
+      .pipe(
+        Effect.tapError((cause) => Effect.logWarning("Could not fetch a cloud branch", { cause })),
+        Effect.mapError(() => failed("unknown")),
+      );
+    const result = branchResult(terminalResult(stdout, "branch"));
+    if (isBranchError(result)) return yield* result;
+    return result;
+  }, Effect.scoped);
 });
 
 const make = Effect.gen(function* () {
@@ -99,7 +108,7 @@ const make = Effect.gen(function* () {
   const vms = yield* BoatThreadVms;
   const projects = yield* ProjectService.ProjectService;
   const enrichment = yield* ProjectEnrichmentService.ProjectEnrichmentService;
-  const runner = yield* ProcessRunner.ProcessRunner;
+  const takeBranch = yield* makeTakeBranch;
 
   /** By try. The VM drops one after as long. */
   const tickets = new Map<
@@ -209,7 +218,7 @@ const make = Effect.gen(function* () {
     const prepared = tickets.get(tryId);
     if (!prepared) return yield* failed("network");
     tickets.delete(tryId);
-    return yield* takeBranch(runner, prepared.cwd, prepared.ticket);
+    return yield* takeBranch(prepared.cwd, prepared.ticket);
   });
   return BoatThreadResults.of({ get, take, serve });
 });

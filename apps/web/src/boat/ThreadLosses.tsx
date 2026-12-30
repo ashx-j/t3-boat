@@ -13,7 +13,6 @@ import {
   hasAllWork,
   ignoredFilesText,
   threadWorkAction,
-  withoutLargeFiles,
 } from "@t3tools/client-runtime/boat/thread-work";
 import { parseScopedThreadKey, scopedThreadKey } from "@t3tools/client-runtime/environment";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
@@ -103,6 +102,12 @@ const lossesAtom = Atom.family((threadKey: string) => {
 
 /** Looks for what goes with a thread. `current` changes while the look goes on, until its `release`. */
 export function lookForLosses(threadRef: ScopedThreadRef) {
+  const { environmentId, threadId } = threadRef;
+  if (appAtomRegistry.get(isConnectedAtom(environmentId))) {
+    // The line under the thread can still be showing the answer from the last turn.
+    const query = boatEnvironment.threadLosses({ environmentId, input: { threadId } });
+    if (!appAtomRegistry.get(query).waiting) appAtomRegistry.refresh(query);
+  }
   const threadKey = scopedThreadKey(threadRef);
   const atom = lossesAtom(threadKey);
   const hasGivenUp = gaveUpAtom(threadKey);
@@ -152,12 +157,9 @@ export function ThreadLosses({ threadRef }: { readonly threadRef: ScopedThreadRe
     amount !== null && shown !== null && threadWorkAction(shown, isOnVm) === "branch"
       ? shown
       : null;
-  const savedIn = offered && branch && hasAllWork(branch, offered, isOnVm) ? branch.branch : null;
-  // The VM hands over large files as well, so the branch has them.
-  const others = otherLossTexts(
-    savedIn && isOnVm && work ? { ...losses, work: withoutLargeFiles(work) } : losses,
-    m,
-  );
+  const savedIn =
+    !isUncertain && offered && branch && hasAllWork(branch, offered) ? branch.branch : null;
+  const others = otherLossTexts(losses, m);
   if (amount === null && others.length === 0 && !isUncertain && ignored === null) return null;
   const heading = (
     <h3 className="font-medium text-muted-foreground text-xs">

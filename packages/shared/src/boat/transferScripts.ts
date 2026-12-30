@@ -5,7 +5,6 @@ unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY
 export GIT_TERMINAL_PROMPT=0 GIT_ASKPASS= SSH_ASKPASS= GCM_INTERACTIVE=never GIT_LFS_SKIP_SMUDGE=1 GIT_LFS_SKIP_PUSH=1
 export GIT_NO_LAZY_FETCH=1 GIT_OPTIONAL_LOCKS=0 GIT_ASK_YESNO=false LC_ALL=C.UTF-8
 export GIT_AUTHOR_NAME='T3 Code' GIT_AUTHOR_EMAIL=t3code@localhost GIT_COMMITTER_NAME='T3 Code' GIT_COMMITTER_EMAIL=t3code@localhost
-export GIT_AUTHOR_DATE='1000000000 +0000' GIT_COMMITTER_DATE='1000000000 +0000'
 
 if command -v cygpath >/dev/null 2>&1; then
   export MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*'
@@ -46,20 +45,25 @@ cleanup() {
   printf '\nT3B:end:%s!\n' "$code"
 }
 trap cleanup EXIT
-trap 'exit 130' HUP INT TERM
+trap 'trap "" HUP INT TERM; exit 130' HUP INT TERM
 space() { df -Pk "$1" | awk 'END {printf "%.0f\n",$4 * 1024}'; }
-best=0
-for disk in "$HOME" /var/tmp; do
-  [ -d "$disk" ] && [ -w "$disk" ] || continue
-  if [ "$disk" != "$HOME" ] && command -v cygpath >/dev/null 2>&1; then continue; fi
-  if [ -f /proc/mounts ]; then
-    case "$(stat -f -c %T "$disk" 2>/dev/null || :)" in tmpfs|ramfs) continue ;; esac
-  fi
-  available=$(space "$disk")
-  if [ "$available" -gt "$best" ]; then best=$available; target=$disk; fi
-done
-[ "$best" -gt 1048576 ] || { echo 'T3B:refused:no-space!'; exit 1; }
-tmp=$(mktemp -d "$target/t3b-XXXXXX")
+if [ -n "$T3B_TMP" ]; then
+  best=$(space "$T3B_TMP")
+  tmp=$T3B_TMP/work
+else
+  best=0
+  for disk in "$HOME" /var/tmp; do
+    [ -d "$disk" ] && [ -w "$disk" ] || continue
+    if [ "$disk" != "$HOME" ] && command -v cygpath >/dev/null 2>&1; then continue; fi
+    if [ -f /proc/mounts ]; then
+      case "$(stat -f -c %T "$disk" 2>/dev/null || :)" in tmpfs|ramfs) continue ;; esac
+    fi
+    available=$(space "$disk")
+    if [ "$available" -gt "$best" ]; then best=$available; target=$disk; fi
+  done
+  [ "$best" -gt 1048576 ] || { echo 'T3B:refused:no-space!'; exit 1; }
+  tmp=$(mktemp -d "$target/t3b-XXXXXX")
+fi
 if command -v cygpath >/dev/null 2>&1; then native=$(cygpath -m "$tmp"); tmp=$native; fi
 g=$tmp/g
 git init -q --bare --object-format=sha1 --template= "$g"
@@ -248,11 +252,14 @@ if [ "$files" = 1 ]; then
     source_git reset -q "$base" --pathspec-from-file="$tmp/restore"
   fi
   tree=$(source_git write-tree)
+  commit() {
+    GIT_AUTHOR_DATE='1000000000 +0000' GIT_COMMITTER_DATE='1000000000 +0000' source_git commit-tree "$@"
+  }
   if [ -z "$start" ]; then
-    start=$(source_git commit-tree "$tree" -m 'Project files')
+    start=$(commit "$tree" -m 'Project files')
     head=$start
   elif [ "$tree" != "$(git rev-parse "$start^{tree}")" ]; then
-    head=$(source_git commit-tree "$tree" -p "$start" -m 'Uncommitted changes')
+    head=$(commit "$tree" -p "$start" -m 'Uncommitted changes')
   fi
 fi
 `;
@@ -325,8 +332,12 @@ download() {
     exec git --git-dir="$g" fetch -q --no-tags --no-recurse-submodules --no-auto-gc "$T3B_URL" +refs/t3b/result:refs/t3b/result
   ) &
   child=$!
+  tick=0
   while kill -0 "$child" 2>/dev/null; do
     fits
+    # A quiet download can outlast the terminal's limit on silence.
+    tick=$(((tick + 1) % 60))
+    if [ "$tick" = 0 ]; then printf '.'; fi
     sleep 1
   done
   code=0

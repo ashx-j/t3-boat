@@ -68,6 +68,8 @@ export const BoatThreadWorkTicket = Schema.Struct({
 export type BoatThreadWorkTicket = typeof BoatThreadWorkTicket.Type;
 
 export const BoatCreateThreadBranchInput = Schema.Struct({
+  /** Omitted when the user chose an earlier copy. */
+  expectedFingerprint: BoatThreadWork.fields.fingerprint,
   environmentId: EnvironmentId,
   threadId: ThreadId,
   /** A project on this server whose folder is a checkout of the thread's repository. */
@@ -76,6 +78,7 @@ export const BoatCreateThreadBranchInput = Schema.Struct({
 export type BoatCreateThreadBranchInput = typeof BoatCreateThreadBranchInput.Type;
 
 export const BoatCreateThreadBranchResult = Schema.Struct({
+  fingerprint: BoatThreadWork.fields.fingerprint,
   branch: Schema.String,
   /** False when an earlier call made it. It then still has the work, and what the user added. */
   created: Schema.Boolean,

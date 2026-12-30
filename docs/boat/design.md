@@ -1407,14 +1407,17 @@ Proposed:
   branch and not in the count, unless the agent changed them.
 - The button makes the branch in the project that the thread was sent from, or in another checkout of the
   same repository on a connected machine. It gets the work from the VM, see [Results](#results), or from the
-  copy at home if that has everything. The panel names the project, its machine and the repository, because the VM
-  names that one, and says that nobody checked the work.
-- After that the line names the branch, on the client that made it, until newer work arrives. T3 does not
+  saved copy on the chosen machine if it matches the work and leaves no large files behind. If the
+  machine refuses the bundle, the next try fetches from the VM. The panel names the project, its
+  machine and the repository, because the VM names that one, and says that nobody checked the work.
+- After that the line and the delete question name the branch while the commits and file tree match.
+  When the VM skips large files, the app cannot tell and keeps the warning. T3 does not
   look whether the user pushed or deleted it, so the panel can always make it again. The panel also
   offers work of an earlier branch that is at home when the VM's own branch has nothing new.
 - When only the VM has the work, making the branch wakes it, and the panel says so first. For a failed
   VM, which can lose work on a wake, the notice above the message box offers the restart instead.
-- After any failure on the VM's side the panel gives the reason and offers the copy at home with its time.
+- After a failure on the VM's side the panel gives the reason. If the chosen machine has a copy,
+  the panel offers it with the time of the work that arrived there.
   A failure of the project's machine, such as a full disk, offers nothing, because the copy has the same
   problem.
 - Where 2 checkouts have the same name on the same machine, the panel adds the end of their paths. It says

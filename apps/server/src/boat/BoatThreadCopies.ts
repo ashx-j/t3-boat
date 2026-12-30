@@ -178,6 +178,7 @@ export interface HeldThreadWork {
   readonly title: string;
   readonly repository: string;
   readonly savedAt: string;
+  readonly fingerprint?: string;
 }
 
 /**
@@ -1369,6 +1370,10 @@ const make = Effect.gen(function* () {
         title: copy.title,
         repository: copy.repository,
         savedAt: work.held.savedAt,
+        ...(work.wanted?.sha256 === work.held.sha256 &&
+          work.summary.state === "saved" &&
+          !work.summary.leftOut.some(({ reason }) => reason === "too-large") &&
+          work.summary.fingerprint && { fingerprint: work.summary.fingerprint }),
       };
     }).pipe(
       // A newer bundle took the place in between.

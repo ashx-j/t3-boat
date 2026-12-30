@@ -28,6 +28,7 @@ export function transferEnvironment(action: TransferAction, windows: boolean) {
     T3CODE_TERMINAL_SHELL: windows ? "cmd.exe" : "/bin/sh",
     HISTFILE: "",
     ENV: "",
+    T3B_TMP: "",
     T3B_COMMON: commonScript,
     T3B_ACTION: isSend ? sendScript : takeScript,
     T3B_REST: isSend ? sendRestScript : "",

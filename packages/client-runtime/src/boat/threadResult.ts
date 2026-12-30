@@ -33,7 +33,6 @@ import {
   type ThreadWorkSource,
   type ThreadWorkTarget,
   threadWorkTargets,
-  workKey,
 } from "./threadWork.ts";
 import { terminalProblem } from "./transferTerminal.ts";
 
@@ -64,7 +63,12 @@ export type BranchAttempt =
       readonly target: BranchTarget;
       readonly prepared: PreparedWork;
     }
-  | { readonly state: "failed"; readonly shown: ShownThreadWork; readonly error: unknown };
+  | {
+      readonly state: "failed";
+      readonly shown: ShownThreadWork;
+      readonly error: unknown;
+      readonly fromCopy: boolean;
+    };
 
 export interface BranchTarget extends ThreadWorkTarget {
   readonly key: string;
@@ -72,8 +76,8 @@ export interface BranchTarget extends ThreadWorkTarget {
   readonly machine: string | null;
   /** The project and its machine, as the user knows them. With the folder where two are the same. */
   readonly place: string;
-  /** Whether that machine makes the branch from its copy, without the VM. */
-  readonly usesCopy: boolean;
+  /** The copy on this machine, or null for a direct fetch. */
+  readonly copy: BoatThreadCopy | null;
 }
 
 /** The shortest ends of the paths that tell them apart. */
@@ -92,13 +96,12 @@ export function isWholeBranch(
   branch: ThreadBranch | null,
   shown: ShownThreadWork,
   attempt: BranchAttempt,
-  canFetch: boolean,
 ): boolean {
   if (branch === null) return false;
   // Nothing is known of a sleeping machine's work, so a branch counts right after the fetch.
   return shown.work === null
     ? attempt.state === "done" && attempt.shown.work === null
-    : hasAllWork(branch, shown, canFetch);
+    : hasAllWork(branch, shown);
 }
 
 /**
@@ -124,15 +127,23 @@ export function branchPlan(input: {
 }) {
   const { attempt, branch, kept, machines, newestCopy, projects, shown, source } = input;
   const isConnected = (id: EnvironmentId) => machines.get(id)?.isConnected === true;
-  const copy =
+  const latest =
     "copyId" in shown ? shown : newestCopy?.threadId === shown.threadId ? newestCopy : null;
-  const copies = copy ? threadWorkTargets(kept, projects, copy) : [];
-  const isFallback = attempt.state === "failed" && isVmFailure(attempt.error) && copies.length > 0;
+  const copies = latest ? threadWorkTargets(kept, projects, latest) : [];
+  const isFallback =
+    attempt.state === "failed" &&
+    !attempt.fromCopy &&
+    isVmFailure(attempt.error) &&
+    copies.length > 0;
+  const refusedCopy =
+    attempt.state === "failed" &&
+    attempt.fromCopy &&
+    isBranchError(attempt.error) &&
+    (attempt.error.failure.reason === "not-accepted" ||
+      attempt.error.failure.reason === "not-here-yet");
   const fetches = source !== null && !isFallback;
-  const isOlder = copy !== null && olderWorkText(copy, "") !== null;
-  const hasAll = copy !== null && "copyId" in shown && !isOlder && !hasLargeWork(copy.work);
   const keyOf = ({ hostId, project }: ThreadWorkTarget) => `${hostId}:${project.id}`;
-  const withCopy = new Set(!fetches || hasAll ? copies.map(keyOf) : []);
+  const withCopy = new Map(copies.map((target) => [keyOf(target), target.copy]));
   const found = fetches
     ? resultTargets(source, projects, new Set([...machines.keys()].filter(isConnected)))
     : copies;
@@ -140,7 +151,21 @@ export function branchPlan(input: {
     const machine = machines.get(target.hostId)?.label ?? null;
     const place = machine === null ? target.project.title : `${target.project.title} · ${machine}`;
     const key = keyOf(target);
-    return { ...target, key, machine, place, usesCopy: withCopy.has(key) };
+    const held = withCopy.get(key);
+    const complete =
+      !refusedCopy &&
+      "copyId" in shown &&
+      shown.freshness === "current" &&
+      held?.copyId === shown.copyId &&
+      held.freshness === "current" &&
+      held.savedAt === shown.savedAt &&
+      !hasLargeWork(shown.work) &&
+      held.work.state === "saved" &&
+      !hasLargeWork(held.work) &&
+      !!held.work.fingerprint &&
+      held.work.fingerprint === shown.work.fingerprint;
+    const copy = !fetches || complete ? (held ?? null) : null;
+    return { ...target, key, machine, place, copy };
   });
   const targets = placed.map((target) => {
     const same = placed.filter(({ place }) => place === target.place);
@@ -148,24 +173,27 @@ export function branchPlan(input: {
     const end = pathEnds(same.map(({ project }) => project.workspaceRoot))[same.indexOf(target)];
     return { ...target, place: `${target.place} · ${end}` };
   });
-  const isComplete = isWholeBranch(branch, shown, attempt, source !== null);
+  const isComplete = isWholeBranch(branch, shown, attempt);
   const target =
     (attempt.state === "asking" ? attempt.target : undefined) ??
     targets.find(({ key }) => key === input.picked) ??
     (isComplete ? targets.find(({ place }) => place === branch?.place) : undefined) ??
     targets[0];
+  const copy = target?.copy ?? null;
   const home = source && (source.projectEnvironmentId ?? source.starterId);
   const isAtHome = (candidate: ThreadWorkTarget) =>
     candidate.hostId === home && candidate.project.id === source?.projectId;
   const homeMachine = home && machines.get(home);
   return {
     copy,
-    /** Whether only an older copy is left, because the VM did not hand over the work. */
-    isFallback,
+    /** Whether the selected copy can predate the work shown. */
+    isFallback:
+      isFallback ||
+      (copy !== null && (copy.copyId !== latest?.copyId || copy.savedAt !== latest.savedAt)),
     /** Whether the copy can lack work, and no other way is left. */
-    isOlder: isOlder && !fetches,
+    isOlder: copy !== null && olderWorkText(copy, "") !== null,
     /** Whether `target` gets the work from the VM. */
-    fetches: fetches && target?.usesCopy === false,
+    fetches: fetches && target?.copy === null,
     isComplete,
     targets,
     target,
@@ -183,14 +211,13 @@ export function branchPlan(input: {
 export const makeThreadBranch = Effect.fn("Boat.makeThreadBranch")(function* (input: {
   readonly shown: ShownThreadWork;
   readonly source: ThreadWorkSource | null;
-  readonly copy: BoatThreadCopy | null;
   readonly target: BranchTarget;
   readonly environment: ExecutionEnvironmentDescriptor | undefined;
   readonly session: AuthSessionState | null;
   readonly agreed?: PreparedWork;
   readonly setAttempt: (attempt: BranchAttempt) => void;
 }) {
-  const { agreed, copy, setAttempt, shown, source, target } = input;
+  const { agreed, setAttempt, shown, source, target } = input;
   const { environmentId, threadId } = shown;
   const { hostId, place, project } = target;
   const fail = (reason: "network" | "terminal-denied" | "path-too-long" | "terminal-unavailable") =>
@@ -215,7 +242,7 @@ export const makeThreadBranch = Effect.fn("Boat.makeThreadBranch")(function* (in
         mode: "branch",
         ...(isStarter && { destinationProjectId: project.id }),
       }));
-    const { endedAt, savedAt, ticket, work } = prepared;
+    const { savedAt, ticket, work } = prepared;
     if (ticket === null) {
       setAttempt({ state: "nothing", shown: { ...shown, work } });
       return null;
@@ -240,26 +267,25 @@ export const makeThreadBranch = Effect.fn("Boat.makeThreadBranch")(function* (in
             }),
           );
     if (isBranchError(branch)) return yield* branch;
-    return { ...branch, savedAt, workKey: workKey(endedAt, work) };
+    return { ...branch, savedAt, ...(work.fingerprint && { fingerprint: work.fingerprint }) };
   });
 
   const useCopy = runEnvironmentRpcCommand(hostId, BOAT_WS_METHODS.createThreadBranch, {
     environmentId,
     threadId,
     projectId: project.id,
-  }).pipe(
-    Effect.map((branch) =>
-      copy?.work.savedAt === branch.savedAt && !hasLargeWork(copy.work)
-        ? { ...branch, workKey: workKey(copy.endedAt, copy.work) }
-        : branch,
-    ),
-  );
+    ...(source &&
+      target.copy?.work.fingerprint && { expectedFingerprint: target.copy.work.fingerprint }),
+  });
 
   setAttempt({ state: "preparing", shown });
+  const fromCopy = source === null || target.copy !== null;
   const made = yield* Effect.gen(function* () {
-    return source === null || target.usesCopy ? yield* useCopy : yield* fetch(source);
+    return fromCopy ? yield* useCopy : yield* fetch(source);
   }).pipe(
-    Effect.tapError((error) => Effect.sync(() => setAttempt({ state: "failed", shown, error }))),
+    Effect.tapError((error) =>
+      Effect.sync(() => setAttempt({ state: "failed", shown, error, fromCopy })),
+    ),
     Effect.onInterrupt(() => Effect.sync(() => setAttempt({ state: "idle" }))),
   );
   if (made === null) return null;

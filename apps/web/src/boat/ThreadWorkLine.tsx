@@ -164,7 +164,7 @@ function ThreadWorkLine({ shown }: { readonly shown: ShownThreadWork }) {
   const branch = useBranch(shown);
   const canFetch = useSource(shown) !== null;
   const attempt = useAtomValue(threadWork.attemptAtom(shown.threadId));
-  const isComplete = isWholeBranch(branch, shown, attempt, canFetch);
+  const isComplete = isWholeBranch(branch, shown, attempt);
   const sleep = useAtomValue(
     environmentPresentations.connectionAtom(environmentId),
     (connection) => connection?.sleep,
@@ -306,7 +306,6 @@ export function BranchButton(props: {
       {
         shown,
         source: plan.isFallback ? null : source,
-        copy,
         target: chosen,
         environment: appAtomRegistry.get(serverEnvironment.configValueAtom(chosen.hostId))
           ?.environment,
