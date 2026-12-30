@@ -395,15 +395,22 @@ export const checkTransfer = Effect.fn("checkBoat.transfer")(function* ({
   );
   yield* git(root, "init", "-q", folder);
   yield* write(folder, { ...plainFiles, ...plainRepoFiles });
+  yield* git(folder, "init", "-q", "app's files");
+  yield* write(path.join(folder, "app's files"), {
+    ...plainRepoFiles,
+    "nëw.txt": "new",
+    ".env": "secret",
+  });
   const count = yield* perform(root, { mode: "count", folder });
   yield* check(
-    count.status === "count" && count.files === 3 && count.bytes === 30,
+    count.status === "count" && count.files === 4 && count.bytes === 33,
     "Wrong folder count",
   );
   yield* git(vm, "update-ref", "-d", "refs/t3b/answer");
   yield* perform(root, { ...send, base: null, folder });
   yield* check(
-    (yield* answer()) === "done" && (yield* names()) === ".gitattributes\nmixed.txt\nsub/notes.txt",
+    (yield* answer()) === "done" &&
+      (yield* names()) === ".gitattributes\napp's files/nëw.txt\nmixed.txt\nsub/notes.txt",
     "Wrong folder snapshot",
   );
   // Construct names on the VM that the runner itself might not be able to create.

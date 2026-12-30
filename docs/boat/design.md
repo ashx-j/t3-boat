@@ -498,6 +498,13 @@ Proposed:
 - The starter and the official server run the same Git script for a plain folder. The starter saves
   the temporary repository with the send. The official server pushes it directly to the VM.
   Both ignore Git attributes to preserve file bytes and retry once if files change during packing.
+- In a plain folder or a "No project" thread, a repository at any depth contributes the current
+  files, even before its first commit. In both directions a file stays behind if the plain folder
+  rules exclude it or Git ignores it in the repository or any enclosing repository or folder.
+  Git stops listing files at a repository boundary, so each parent checks the paths found below
+  that boundary too. Each repository uses its own ignore file and case settings with an empty index.
+  The count and the send name the folders whose Git history stays home. A broken repository stays
+  home with its files and the app names it separately.
 - Before the send the composer says what stays, and for a plain folder also what goes, with the number of
   files and their size when the starter has the folder and can count them. An official server has
   no call to count these files. The app waits for Send before it opens a terminal, so the draft gives
@@ -517,9 +524,9 @@ Proposed:
   downloads. The send stops if the clone lacks objects needed to push the selected history.
 - A disk root, the home folder and any folder containing it cannot be sent. On Windows the project path may have at most
   240 characters. At 259, opening the terminal stopped the official server in tests.
-- A file name that Git must quote even with `core.quotePath=false`, such as one with a newline, stops the
-  snapshot. The script reads one name per line and must be able to check every one.
-- Of several repositories in one project only the outer one travels. The contents of Git LFS files and
+- A control character in a file name stops the snapshot. A Git project also refuses names that
+  Git must quote even with `core.quotePath=false`. A plain folder can send names with quotes.
+- In a Git project only the outer repository travels. The contents of Git LFS files and
   submodules stay too, because a VM has no `git lfs` and a submodule is a repository of its own. The app
   names all of them.
 
@@ -881,7 +888,7 @@ Proposed:
   network. If a branch was deleted on GitHub since, the VM asks GitHub for the single commit. Only the
   remote that is the project's repository on GitHub counts, whatever its name is.
 - Ignored files, the contents of changed Git LFS files, changed submodules and repositories inside the
-  project stay behind, and the send names them. So does an `.env.local` that Git does not ignore. The send
+  Git project stay behind, and the send names them. So does an `.env.local` that Git does not ignore. The send
   also names the first untracked files, because one of them can still hold a secret. A VM has no
   `git lfs`, so such a file is a pointer there.
 - The VM's branches outlive a message that was taken back. The next message to that VM first sets the

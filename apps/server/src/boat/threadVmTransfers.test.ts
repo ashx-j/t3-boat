@@ -488,16 +488,27 @@ it.live("brings readable files from nested repositories without their history or
   Effect.gen(function* () {
     const { fs, origin } = yield* openRoute;
     const { home, vm, git, write, commit } = yield* makeCheckouts;
-    yield* write(vm, { "locked/note": "private", secret: "private", note: "mine" });
+    yield* write(vm, {
+      "locked/note": "private",
+      secret: "private",
+      note: "mine",
+      ".gitignore": "app/dev.local\n",
+    });
     yield* git(vm, "init", "-q", "app");
     const app = vm + "/app";
     yield* commit(app, { "src/a": "one", ".gitignore": "cache/\n", ".env": "private" });
     yield* git(app, "init", "-q", "demo");
     yield* write(app, {
       "demo/example": "two",
+      "demo/LOCAL": "ignored",
+      "dev.local": "ignored",
+      ".git/user-ignore": "demo/local\ncustom\n",
+      CUSTOM: "ignored",
       "cache/file": "ignored",
       ".gitattributes": "* filter=test",
     });
+    yield* git(app, "config", "core.excludesFile", ".git/user-ignore");
+    yield* git(app, "config", "core.ignorecase", "true");
     yield* git(app, "config", "filter.test.clean", "touch ran; cat");
     yield* git(app, "config", "core.fsmonitor", "touch ran");
     yield* fs.chmod(vm + "/locked", 0);
@@ -512,10 +523,10 @@ it.live("brings readable files from nested repositories without their history or
     );
     assert(served);
     assert.deepEqual(prepared.work.folderRepositories, ["app/", "app/demo/"]);
-    assert.deepEqual(prepared.work.leftOut.find(({ reason }) => reason === "ignored")?.paths, [
-      "app/.env",
-      "app/cache/",
-    ]);
+    assert.deepEqual(
+      prepared.work.leftOut.find(({ reason }) => reason === "ignored")?.paths.toSorted(),
+      ["app/.env", "app/CUSTOM", "app/cache/", "app/demo/LOCAL", "app/dev.local"],
+    );
     assert.deepEqual(
       prepared.work.leftOut.find(({ reason }) => reason === "unreadable")?.paths.toSorted(),
       ["locked/", "secret"],
@@ -529,7 +540,17 @@ it.live("brings readable files from nested repositories without their history or
     assert.equal(yield* fs.readFileString(home + "/result/app/src/a"), "one");
     assert.equal(yield* fs.readFileString(home + "/result/app/demo/example"), "two");
     assert.equal(yield* fs.readFileString(home + "/result/note"), "mine");
-    for (const name of ["app/.git", "app/demo/.git", "app/.env", "app/cache", "locked", "secret"]) {
+    for (const name of [
+      "app/.git",
+      "app/demo/.git",
+      "app/.env",
+      "app/cache",
+      "app/dev.local",
+      "app/CUSTOM",
+      "app/demo/LOCAL",
+      "locked",
+      "secret",
+    ]) {
       assert.isFalse(yield* fs.exists(made.folder + "/" + name));
     }
     assert.isFalse(yield* fs.exists(app + "/ran"));
