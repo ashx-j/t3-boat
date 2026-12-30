@@ -6116,7 +6116,8 @@ function trackClaudeReplyProgress(
   // A wake can skip init. Once its first root frame arrives, later notices need another reply.
   if (
     (progress.notice === "beforeTurn" || progress.notice === "awaitingResult") &&
-    isClaudeRootTurnFrame(message)
+    isClaudeRootTurnFrame(message) &&
+    !isClaudeLocalCommandEcho(message)
   ) {
     progress.inTurn = true;
   }

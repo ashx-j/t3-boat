@@ -13113,6 +13113,7 @@ describe("ClaudeAdapter subagents, workflows & native goals", () => {
     "empty",
     "retirement",
     "timeout",
+    "model echo timeout",
     "agent timeout",
     "command timeout",
     "buffered command",
@@ -13130,6 +13131,21 @@ describe("ClaudeAdapter subagents, workflows & native goals", () => {
           yield* h.claude.emitAndWait(wakeTaskStarted);
         if (end !== "result") yield* h.finishTurn();
         yield* h.claude.emitAndWait(F.taskNotification({ ...task, summary: "Done." }));
+        if (end === "model echo timeout") {
+          yield* h.claude.emitAndWait(
+            F.raw({
+              type: "user",
+              message: {
+                role: "user",
+                content: "<local-command-stdout>Set model to Haiku</local-command-stdout>",
+              },
+              parent_tool_use_id: null,
+              isReplay: true,
+              uuid: "00000000-0000-4000-8000-000000000650",
+              session_id: NATIVE_SESSION,
+            }),
+          );
+        }
         if (end === "result") {
           yield* h.finishTurn();
           yield* h.claude.emitAndWait(F.result({ result: "The audit finished." }));
