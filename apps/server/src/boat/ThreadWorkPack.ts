@@ -327,7 +327,9 @@ const makeWith = Effect.fnUntraced(function* (
       uncommitted !== null && (yield* treeOf(uncommitted)) !== (yield* treeOf(before));
 
     const detached = (yield* git.readWorktrees(checkout)).flatMap((worktree) =>
-      worktree.branch === null && !/^0*$/.test(worktree.head ?? "") ? [worktree.head!] : [],
+      worktree.branch === null && worktree.head !== sentChanges && !/^0*$/.test(worktree.head ?? "")
+        ? [worktree.head!]
+        : [],
     );
     const branches = Number(
       yield* find(checkout, [

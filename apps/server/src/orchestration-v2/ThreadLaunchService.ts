@@ -1068,8 +1068,12 @@ const make = Effect.gen(function* () {
         branch = worktree.refName;
         createdWorktreePath = worktreePath;
         createdBranch = branch;
-        yield* threadVmLocalWork
-          .restore({ threadId, worktreePath })
+        worktreePath = yield* threadVmLocalWork
+          .restore({
+            threadId,
+            worktreePath,
+            ...(taskPlan === null && { projectRoot: project.workspaceRoot }),
+          })
           .pipe(Effect.mapError(mapError(input, "provision-worktree", threadId)));
         yield* setupTracker.update(threadId, (snapshot) => ({
           ...snapshot,

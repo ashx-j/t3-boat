@@ -126,10 +126,10 @@ export function takeLocalWork(input: {
   /** Branches that an earlier message of the thread brought. They go back to GitHub's state. */
   readonly formerBranches: ReadonlyArray<string>;
   readonly plain?: boolean;
+  readonly unborn?: boolean;
   readonly projectFiles?: {
     readonly environmentId: string;
     readonly plain: boolean;
-    readonly unbornFolder?: string;
     readonly subdirectory?: string;
   };
   /** What the thread starts from. T3 Code would take the default branch if it is gone. */
@@ -180,6 +180,8 @@ export function takeLocalWork(input: {
     ...(input.plain || start?.hasUncommitted ? [] : [`again git update-ref -d ${ref}`]),
     ...(start === null ? [`again git update-ref -d ${startRef(threadId)}`] : []),
   ];
+  if (input.unborn) lines.push("again git config t3boat.unborn true");
+  else if (formerBranches.length) lines.push("again git config t3boat.unborn false");
   if (start === null) {
     lines.push(
       `git rev-parse --verify --quiet ${quote(`${base}^{commit}`)} >/dev/null || exit ${BASE_MISSING}`,
@@ -209,7 +211,7 @@ objects=$(git --git-dir="$repository" rev-list --disk-usage --objects ${head} --
 start=$(checkout_size ${start.commit})
 head=${head === start.commit ? "$start" : `$(checkout_size ${head})`}
 needed=$((objects + (start > head ? start : head)))
-${input.projectFiles ? 'if test -n "${staging:-}"; then needed=$((needed + start)); fi' : ""}
+${input.projectFiles ? 'if test -n "${staging:-}"; then needed=$((needed + head)); fi' : ""}
 ${
   branch === null
     ? ""
@@ -229,7 +231,7 @@ T3_CHECK_SPACE`,
     lines.push(
       'git fetch --quiet --no-tags --update-shallow "$repository" refs/t3b/head',
       `test "$(git rev-parse FETCH_HEAD)" = "${head}"`,
-      `git rev-list ${head} >/dev/null`,
+      `if test -s "$repository/shallow"; then git rev-list ${head} >/dev/null; fi`,
       ...(start.hasUncommitted ? [`again git update-ref ${ref} ${head}`] : []),
     );
   } else if (bundleFile !== null) {
@@ -242,7 +244,7 @@ T3_CHECK_SPACE`,
   if (input.projectFiles)
     lines.push(
       'if test -n "${staging:-}"; then',
-      `  GIT_LFS_SKIP_SMUDGE=1 git checkout --quiet --detach ${start.commit}`,
+      `  GIT_LFS_SKIP_SMUDGE=1 git checkout --quiet --detach ${start.transfer?.head ?? start.commit}`,
       "fi",
     );
   if (branch !== null) lines.push(`move ${quote(branch)} ${start.commit}`);
@@ -250,7 +252,6 @@ T3_CHECK_SPACE`,
   if (input.projectFiles)
     lines.push(
       'if test -n "${staging:-}"; then',
-      ...(input.projectFiles.unbornFolder ? ["  git config t3boat.unborn true"] : []),
       '  echo "$published" >.git/boat-project',
       '  mv -Tn "$staging" "$root"',
       '  test ! -d "$staging"',

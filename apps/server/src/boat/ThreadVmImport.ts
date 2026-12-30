@@ -123,9 +123,7 @@ const make = Effect.gen(function* () {
         Effect.flatMap(Effect.fromOption),
         Effect.mapError(() => refused("The cloud project was not found.")),
       );
-      const prefix =
-        request?.project.subdirectory ??
-        (yield* read(cwd, ["rev-parse", "--show-prefix"])).replace(/\r?\n$/, "");
+      const subdirectory = request?.project.subdirectory ?? null;
       const start = ThreadVmLocalWork.startRef(threadId);
       const tip = (yield* read(cwd, [
         "rev-parse",
@@ -220,14 +218,12 @@ const make = Effect.gen(function* () {
         if (head !== tip)
           return yield* refused("The branch changed while the checkout was being prepared.");
         yield* git.updateWorktreeSubmodules({ cwd, worktreePath: checkout });
-        yield* restore({ threadId, worktreePath: checkout });
-        const worktreePath = path.resolve(checkout, prefix);
-        if (
-          prefix &&
-          (yield* fs.realPath(worktreePath)) !== path.resolve(yield* fs.realPath(checkout), prefix)
-        ) {
-          return yield* refused("The project folder is missing from this checkout.");
-        }
+        const worktreePath = yield* restore({
+          threadId,
+          worktreePath: checkout,
+          projectRoot: cwd,
+          subdirectory,
+        });
         const actual = yield* find(checkout, ["symbolic-ref", "--quiet", "--short", "HEAD"]);
         yield* setup.markSetupPending(worktreePath);
         return { worktreePath, branch: actual, undo, commit: clearMarker };

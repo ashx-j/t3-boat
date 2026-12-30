@@ -693,6 +693,7 @@ const make = Effect.gen(function* () {
         yield* vm.ready;
         yield* ThreadDelivery.takeOnVm(vm, {
           projectFiles: { ...record.files, environmentId },
+          unborn: !!record.localWork?.unborn,
           threadId,
           start,
           branch: record.original ? null : (branch ?? null),
@@ -741,6 +742,7 @@ const make = Effect.gen(function* () {
       })),
       localWork: {
         prepared: record.source === "files",
+        unborn: !!record.localWork?.unborn,
         branch: payload.localWork?.branch ?? null,
         start: payload.localWork?.start ?? null,
         bundle: bundle && {

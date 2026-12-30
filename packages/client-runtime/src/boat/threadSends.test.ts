@@ -35,7 +35,12 @@ import type { EnvironmentShellState } from "../state/shell.ts";
 import { v2ThreadShell } from "../state/orchestrationV2TestFixtures.ts";
 import { createCloudArchiveAtoms } from "./archivedThreads.ts";
 import type { CloudThreadCopies } from "./threadCopies.ts";
-import { retryCloudSend, createSentThreadAtoms, createThreadSendAtoms } from "./threadSends.ts";
+import {
+  canReuseVmAfterEdit,
+  retryCloudSend,
+  createSentThreadAtoms,
+  createThreadSendAtoms,
+} from "./threadSends.ts";
 import { isThreadMachine } from "./threadMachines.ts";
 
 const hostId = EnvironmentId.make("laptop");
@@ -444,6 +449,12 @@ describe("a finished thread with a copy", () => {
     set(atoms.listAtom, listOf(row, { ...row, id: ThreadId.make("fork") }));
     expect(threads()).toMatchObject([{ id: "fork" }]);
   });
+});
+
+it("edits a failed file delivery on a fresh VM because its checkout belongs to the first thread", () => {
+  const failed = send({ phase: "failed", failure: { reason: "no-answer" } });
+  expect(canReuseVmAfterEdit({ ...failed, source: "files" })).toBe(false);
+  expect(canReuseVmAfterEdit({ ...failed, source: "github" })).toBe(true);
 });
 
 const decodeRetry = Schema.decodeSync(BoatRetrySendInput);

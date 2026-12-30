@@ -18,6 +18,7 @@ import * as HttpServer from "effect/http/HttpServer";
 import { ThreadId } from "@t3tools/contracts/baseSchemas";
 import { makeMcpTestBaseLayer } from "../../testkit/McpToolkitSupport.ts";
 import { makeCheckouts } from "./checkouts.testkit.ts";
+import { takeLocalWork } from "./LocalWork.ts";
 import { makeTakeBranch } from "./BoatThreadResults.ts";
 import { startRef, uncommittedRef } from "./ThreadVmLocalWork.ts";
 import * as ThreadWorkPack from "./ThreadWorkPack.ts";
@@ -203,6 +204,8 @@ it.live(
         yield* git("-C", id, "add", "local");
         yield* commit(id);
         yield* git("-C", id, "push", remote, "HEAD:refs/t3b/start");
+        // The next push waits for the previous request to finish writing its byte count.
+        yield* git("-C", id, "push", remote, "HEAD:refs/t3b/head");
         assert.isBelow(Number(yield* fs.readFileString(folder + "/" + id + ".bytes")), 4096);
         assert.isBelow(
           Number(
@@ -226,6 +229,7 @@ it.live(
       }
       yield* fs.remove(folder + "/clone/.git/objects", { recursive: true });
       yield* git("-C", "full", "push", origin + "/one", "HEAD:refs/t3b/start");
+      yield* git("-C", "full", "push", origin + "/one", "HEAD:refs/t3b/head");
       assert.isAbove(Number(yield* fs.readFileString(folder + "/one.bytes")), 1024 * 1024);
       yield* fs.remove(folder + "/clone", { recursive: true });
       for (const id of ["full", "shallow"]) {
@@ -233,6 +237,39 @@ it.live(
         yield* git("--git-dir=" + id + ".git", "cat-file", "-e", "refs/t3b/start:history");
       }
     }).pipe(Effect.scoped, Effect.provide(testServer)),
+);
+
+it.live("returns a branch to a shallow checkout without fetching its missing history", () =>
+  Effect.gen(function* () {
+    const { origin } = yield* openRoute;
+    const { git, home, gitHub, vm, commit, write } = yield* makeCheckouts;
+    yield* commit(gitHub, { base: "second" });
+    const shallow = home + "/shallow";
+    yield* git(home, "clone", "--no-local", "--depth=1", gitHub, shallow);
+    yield* git(home, "clone", "--no-local", shallow, vm);
+    const threadId = ThreadId.make("cloud");
+    const baseCommit = yield* git(shallow, "rev-parse", "HEAD");
+    yield* git(vm, "update-ref", startRef(threadId), baseCommit);
+    yield* write(vm, { note: "result" });
+    const pack = yield* ThreadWorkPack.make;
+    const register = yield* Transfers.registerResult;
+    const { served } = yield* register((folder, result) =>
+      pack({ cwd: vm, threadId, folder, previous: null, result }),
+    );
+    assert(served);
+    const takeBranch = yield* makeTakeBranch;
+    const { branch } = yield* takeBranch(shallow, {
+      ...served,
+      baseCommit,
+      name: "t3code/cloud/result",
+      url: origin + "/" + served.tryId,
+    });
+    assert.equal(yield* git(shallow, "show", branch + ":note"), "result");
+    assert.equal(yield* git(shallow, "rev-list", "--count", branch), "2");
+  }).pipe(
+    Effect.scoped,
+    Effect.provide(ProcessRunner.layer.pipe(Layer.provideMerge(makeMcpTestBaseLayer()))),
+  ),
 );
 
 it.live(
@@ -352,19 +389,46 @@ it.live("brings work of any size, and holds the VM to the size that it told", ()
   ),
 );
 
-it.live("requires the sent commit, or the original empty repository for a first commit", () =>
+it.live("requires the sent commit or, for a first commit, the original project folder", () =>
   Effect.gen(function* () {
     const { fs, origin } = yield* openRoute;
-    const { git, home, mine, vm, commit, write } = yield* makeCheckouts;
+    const { git, home, mine, gitHub, vm, commit, write } = yield* makeCheckouts;
     const threadId = ThreadId.make("cloud");
     const empty = home + "/empty";
+    const snapshot = home + "/snapshot";
     yield* git(home, "init", "--quiet", empty);
-    yield* git(home, "init", "--quiet", vm);
+    yield* git(home, "init", "--quiet", snapshot);
     const size = 70 * 1024 * 1024;
-    yield* fs.writeFile(vm + "/large", new Uint8Array(size));
-    yield* commit(vm, { note: "first" });
-    const baseCommit = yield* git(vm, "rev-parse", "HEAD");
-    yield* git(vm, "update-ref", startRef(threadId), baseCommit);
+    yield* fs.writeFile(snapshot + "/large", new Uint8Array(size));
+    yield* commit(snapshot, { note: "first" });
+    const baseCommit = yield* git(snapshot, "rev-parse", "HEAD");
+    const transfer = home + "/.t3/userdata/boat-transfers/first.git";
+    yield* git(home, "init", "--quiet", "--bare", transfer);
+    yield* git(snapshot, "push", "--quiet", transfer, "HEAD:refs/t3b/head");
+    yield* git(home, "clone", "--quiet", gitHub, vm);
+    const command = takeLocalWork({
+      threadId,
+      branch: "main",
+      base: "main",
+      start: {
+        commit: baseCommit,
+        parents: [],
+        hasBundle: false,
+        hasUncommitted: false,
+        transfer: { tryId: "first", head: baseCommit },
+      },
+      unborn: true,
+      bundleFile: null,
+      formerBranches: [],
+    });
+    const runner = yield* ProcessRunner.ProcessRunner;
+    const result = yield* runner.run({
+      command: "bash",
+      args: ["-c", command],
+      cwd: vm,
+      env: { HOME: home },
+    });
+    assert.equal(result.code, 0, result.stderr);
     yield* write(vm, { note: "changed" });
     const pack = yield* ThreadWorkPack.make;
     const register = yield* Transfers.registerResult;
@@ -384,9 +448,11 @@ it.live("requires the sent commit, or the original empty repository for a first 
       });
     });
     assert.equal((yield* Effect.flip(fetch(mine))).failure.reason, "other-repository");
-    yield* git(vm, "config", "t3boat.unborn", "true");
     assert.equal((yield* Effect.flip(fetch(empty, mine))).failure.reason, "other-repository");
-    assert.equal((yield* Effect.flip(fetch(mine, mine))).failure.reason, "other-repository");
+    const localHead = yield* git(mine, "rev-parse", "HEAD");
+    const returned = yield* fetch(mine, mine);
+    assert.equal(yield* git(mine, "show", returned.branch + ":note"), "changed");
+    assert.equal(yield* git(mine, "rev-parse", "HEAD"), localHead);
     const made = yield* fetch(empty, empty);
     assert.equal(yield* git(empty, "show", made.branch + ":note"), "changed");
     assert.isFalse((yield* fetch(empty)).created);

@@ -100,6 +100,8 @@ borrow() {
     git --no-lazy-fetch version >/dev/null 2>&1 || refuse partial-clone
   fi
   git rev-parse --path-format=absolute --git-path objects >"$g/objects/info/alternates"
+  shallow=$(git rev-parse --path-format=absolute --git-path shallow)
+  [ ! -f "$shallow" ] || cp "$shallow" "$g/shallow"
 }
 missing='^fatal: (unable to read [0-9a-f]{40}|bad (tree |blob |commit )?object|missing (blob|tree|commit)|did not receive expected object)'
 deadline=0
@@ -178,8 +180,6 @@ if [ "$T3B_PLAIN" != 1 ] && git rev-parse --git-dir >/dev/null 2>&1; then
   case "$prefix" in *'
 '*) refuse invalid-name ;; esac
   borrow
-  shallow=$(git rev-parse --path-format=absolute --git-path shallow)
-  [ ! -f "$shallow" ] || cp "$shallow" "$g/shallow"
   branch=$(git symbolic-ref -q HEAD | sed 's|^refs/heads/||')
   if [ -n "$T3B_BASE" ] && [ "$T3B_BASE" != "$branch" ]; then
     branch=$T3B_BASE
@@ -324,7 +324,7 @@ if [ "$kind" = repo ]; then
 fi
 bytes=$(GIT_OBJECT_DIRECTORY="$g/objects" git rev-list --disk-usage --objects "$head" --not --remotes="$T3B_REMOTE") || refuse missing-object
 unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY
-if [ "$kind" = repo ] && ! git for-each-ref --count=1 --format='%(refname)' "refs/remotes/$T3B_REMOTE" | grep -q .; then
+if [ "$kind" = repo ] && { [ "$T3B_GITHUB" != 1 ] || ! git for-each-ref --count=1 --format='%(refname)' "refs/remotes/$T3B_REMOTE" | grep -q .; }; then
   vm -c core.quotePath=false diff --name-only --no-ext-diff --no-textconv -G'^oid sha256:[0-9a-f]{64}$' 4b825dc642cb6eb9a060e54bf8d69288fbee4904 "$head" |
     sed 's/^/lfs=/' >>"$tmp/stayed"
 fi
@@ -376,10 +376,8 @@ if [ "$T3B_MODE" = branch ]; then
   borrow
   if [ -n "$T3B_UNBORN" ]; then
     [ "$T3B_UNBORN" -ef "./$GIT_PREFIX" ] || refuse other-repository
-  fi
-  if [ -n "$T3B_BASE" ] && ! git cat-file -e "$T3B_BASE^{commit}" 2>/dev/null; then
-    [ -n "$T3B_UNBORN" ] && ! git rev-parse --verify -q HEAD >/dev/null || refuse other-repository
-    [ -z "$(git for-each-ref --count=1 refs/heads)" ] || refuse other-repository
+  elif [ -n "$T3B_BASE" ]; then
+    git cat-file -e "$T3B_BASE^{commit}" 2>/dev/null || refuse other-repository
   fi
   ref="refs/heads/$T3B_NAME"
   git check-ref-format "$ref" || refuse invalid-name

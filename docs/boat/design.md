@@ -370,11 +370,13 @@ Proposed:
   project is ready, because it would otherwise work on the wrong files.
 - For a project outside GitHub the VM accepts the transfer as soon as its server answers. The
   starter records the commit and whether the source was a plain folder before it asks the VM to
-  check out the commit. Git takes the shallow boundary with the history and walks that history
-  before publishing the checkout. A rename puts it at `projects/project` with a marker in `.git`
-  for this delivery. An existing folder without that marker cannot become the project. When an
-  official server lacks a repository identity, the script's Git prefix tells the VM which
-  subdirectory to use for the project and its setup.
+  check out the snapshot. Only a shallow transfer needs a history walk to check the boundary.
+  The published checkout includes uncommitted files so the project can live in a new subdirectory.
+  The thread starts at the original commit and restores those files as uncommitted changes.
+  A rename puts the checkout at `projects/project` with a marker in `.git` for this delivery.
+  An existing folder without that marker cannot become the project. When an official server
+  lacks a repository identity, the script's Git prefix tells the VM which subdirectory to use
+  for the project and its setup.
 - The agent sees a Git repository even for a plain folder. The first commit holds exactly the files
   sent. This lets T3 use its normal worktrees and setup scripts. The original folder stays outside Git.
 - For "No project", the VM prepares the project independently and checks out the files in the
@@ -766,7 +768,9 @@ Proposed:
   the sign-ins in Boat. A ChatGPT sign-in that Boat can no longer renew shows as Codex with an error and
   without models. The machine first makes the VM look again for 20 seconds, because Boat writes the
   sign-ins a moment after T3 starts. "Try again" takes a new VM, because Boat promises a new sign-in only
-  at the start of a VM. "Edit message" keeps the VM, because it can have another agent that works.
+  at the start of a VM. "Edit message" keeps the VM because it can have another agent that works,
+  except for a project sent as files. Its checkout belongs to the old thread id, so the edited
+  message gets a new VM.
 - The link to a pull request goes to the VM after the launch, as a command with an id of its own. A
   repeated delivery sends it again and the VM takes it once. A VM that refuses it does not fail the send.
 - A send without local work needs a base branch on GitHub if the project is there. One that was pushed
@@ -1505,10 +1509,12 @@ Proposed:
   until the user confirms the result, and never go to the VM.
 - For Git without GitHub, Create branch targets only the original project on the machine that sent it.
   The project machine checks that it already has the sent commit and that the result descends
-  from it. When the send made a first commit, the original project folder can also receive the branch
-  while it has no branches. The VM counts the whole checkout for that download, because the project
-  lacks the first commit. A plain folder has no branch to receive. Until fetching
-  a folder is available the thread and delete question warn that its work is only on the VM.
+  from it. A shallow checkout lends the download its history boundary along with its objects.
+  When the send made a first commit, only the original project folder can receive the branch.
+  If the user made a first local commit meanwhile, the two branches have no common history.
+  The VM counts the whole checkout for a repository sent without a commit, even with a GitHub
+  remote, because the project lacks the first commit. A plain folder has no branch to receive.
+  Until fetching a folder is available the thread and delete question warn that its work is only on the VM.
 - After a stop, only the VM has work on code that is not on GitHub. The copy at home has the conversation
   and not the work. The thread's row and the question before a delete say so, with the date until which Boat promises to keep the
   disk. Fetching the work wakes the VM.

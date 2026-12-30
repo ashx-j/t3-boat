@@ -231,6 +231,7 @@ const upload = Effect.fn("ThreadDelivery.upload")(
 /** The local work of a message, as `takeLocalWork` needs it. */
 interface DeliveryLocalWork {
   readonly prepared?: boolean;
+  readonly unborn?: boolean;
   readonly branch: string | null;
   readonly start: LocalWorkStart | null;
   readonly bundle: DeliveryFile | null;

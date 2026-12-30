@@ -248,7 +248,7 @@ it.effect("starts a project from a folder, its first files, then its committed h
       `${mine}/.git/shallow`,
       (yield* git(mine, "rev-parse", "HEAD")) + "\n",
     );
-    yield* write(mine, { note: "third", ".env": "private", extra: "new" });
+    yield* write(mine, { note: "third", ".env": "private", "new/extra": "new" });
     const packed = yield* pack("main");
     assert.isTrue(packed.files);
     assert.deepEqual(packed.sent.leftBehind.lfsPaths, ["asset"]);
@@ -279,12 +279,18 @@ it.effect("starts a project from a folder, its first files, then its committed h
     const result = yield* run;
     assert.equal(result.code, 0, result.stderr);
     assert.equal((yield* run).code, 0);
-    assert.equal(yield* git(checkout, "rev-list", "--count", "HEAD"), "1");
+    assert.equal(yield* git(checkout, "rev-list", "--count", "main"), "1");
+    const worktreePath = home + "/thread";
+    yield* git(checkout, "worktree", "add", "--quiet", worktreePath, "main");
+    const { restore } = yield* ThreadVmLocalWork.ThreadVmLocalWork;
+    const cwd = yield* restore({ threadId: THREAD, worktreePath, projectRoot: checkout + "/new" });
+    assert.equal(cwd, worktreePath + "/new");
+    assert.equal(yield* fs.readFileString(cwd + "/extra"), "new");
     yield* git(checkout, "fsck", "--connectivity-only");
     assert.equal(yield* git(checkout, "rev-parse", "main"), yield* git(mine, "rev-parse", "HEAD"));
     assert.equal(yield* git(checkout, "show", `${transfer.head}:.env`), "committed");
     assert.equal(yield* git(checkout, "show", `${transfer.head}:note`), "third");
-    assert.equal(yield* git(checkout, "show", `${transfer.head}:extra`), "new");
+    assert.equal(yield* git(checkout, "show", `${transfer.head}:new/extra`), "new");
   }).pipe(Effect.provide(layerTest)),
 );
 
@@ -432,7 +438,7 @@ it.effect("the script leaves a clean start to GitHub, but only if GitHub's branc
       yield* git(vm, "rev-parse", "refs/t3b/start"),
       yield* git(mine, "rev-parse", "HEAD"),
     );
-    yield* git(mine, "remote", "remove", "origin");
+    yield* git(mine, "remote", "set-url", "origin", "https://git.example/app.git");
     yield* commit(mine, { asset: `oid sha256:${"a".repeat(64)}\n` });
     assert.equal(yield* answer(null, false, mine + "/in"), "done");
     const report = yield* git(vm, "cat-file", "-p", "refs/t3b/report");
