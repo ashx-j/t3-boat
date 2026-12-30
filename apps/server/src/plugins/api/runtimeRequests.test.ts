@@ -380,6 +380,31 @@ it.layer(NodeCrypto.layer)("runtime request hooks", (it) => {
       }),
   );
 
+  it.effect(
+    "waits for the matching approval item when a provider changes the request kind first",
+    () =>
+      Effect.gen(function* () {
+        const { events, responded, hook, asked, firstRead } = yield* harness();
+        hook("review", async (current) => ({
+          decision: current.kind === "file-change" ? "decline" : "accept",
+        }));
+        yield* Queue.offer(events, { ...pending, payload: { ...request, kind: "file-change" } });
+        yield* firstRead;
+        yield* TestClock.adjust("1 second");
+        assert.isEmpty(asked);
+        yield* Queue.offer(
+          events,
+          turnItemUpdatedEvent("event:replacement", {
+            ...item,
+            requestKind: "file-change",
+            prompt: "Edit config",
+          }),
+        );
+        assert.deepInclude(yield* Queue.take(responded), { ...response, decision: "decline" });
+        assert.deepStrictEqual(asked, ["review"]);
+      }),
+  );
+
   it.effect.each(["user answer", "last hook removal"] as const)(
     "aborts a pending hook on %s and ignores its late answer",
     (reason) =>

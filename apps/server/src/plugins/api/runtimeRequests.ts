@@ -272,9 +272,11 @@ export const makeRuntimeRequestHooks = (input: {
     if (
       request?.status !== "pending" ||
       request.responseCapability.type === "not_resumable" ||
-      item === undefined
-    )
+      item === undefined ||
+      request.kind !== (item.type === "approval_request" ? item.requestKind : "user_input")
+    ) {
       return undefined;
+    }
     return { request, item };
   });
 
