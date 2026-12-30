@@ -426,6 +426,7 @@ a started thread" and "Results". It comes in 3 parts, and each one is useful wit
       branch with no history in common with GitHub's go as files too.
 
 - [x] **6.20 Plain folders.** New threads and moves. The composer says what goes and what stays before the send.
+      Nested repositories in plain folders and "No project" send their files without Git history.
       Cloud is now there for every project.
 
 - [x] **6.21 A repository that Boat may not read.** The failure offers the link to Boat and to send the code from

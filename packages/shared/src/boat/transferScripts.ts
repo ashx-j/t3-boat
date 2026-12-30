@@ -1,6 +1,12 @@
 export const plainFolderExcluded =
   // oxlint-disable-next-line no-useless-escape -- macOS awk needs escaped slashes inside character classes.
   /(^|\/)(\.git[. ]*|git~[0-9]+[. ]*|\.env[^\/]*|node_modules|\.ssh|\.aws|\.gnupg|\.kube|\.docker\/config\.json|\.npmrc|\.netrc|_netrc|\.git-credentials|[^\/]*\.(pem|key|p12|pfx)|id_(rsa|dsa|ecdsa|ed25519|ed448|xmss)[^\/]*)(\/|$)/i;
+export const plainFolderList = [
+  "ls-files",
+  "-z",
+  "--exclude-standard",
+  ...["node_modules/", ".ssh/", ".aws/", ".gnupg/", ".kube/"].map((name) => `--exclude=${name}`),
+];
 export const plainFolderAttributes = "* -text -eol -filter -ident -working-tree-encoding";
 
 export const commonScript = String.raw`
@@ -156,7 +162,11 @@ refuse() {
   exit 1
 }
 on_github() { [ "$T3B_GITHUB" = 1 ] && git show-ref --verify -q "refs/remotes/$T3B_REMOTE/$branch"; }
-stayed() { echo "stayed=$(wc -l <"$tmp/stayed")"; cat "$tmp/stayed"; }
+stayed() {
+  echo "stayed=$(wc -l <"$tmp/stayed")"
+  if [ -f "$tmp/history" ]; then head -n 5 "$tmp/history"; fi
+  cat "$tmp/stayed"
+}
 nothing() {
   { printf 'nothing\nbranch=%s\n' "$branch"; stayed; } | answer
   exit 0
@@ -204,15 +214,9 @@ else
   kind=folder
   [ -z "$T3B_BASE" ] || refuse base
   files=1
-  if [ -e .git ]; then
-    exclude=$(git rev-parse --git-path info/exclude) || refuse unreadable
-    if [ -f "$exclude" ]; then cat "$exclude" >"$g/info/exclude" || refuse unreadable; fi
-  fi
   echo '${plainFolderAttributes}' >"$g/info/attributes"
   export GIT_DIR="$g" GIT_WORK_TREE="$(pwd -W 2>/dev/null || pwd)"
   git config core.bare false
-  echo >>"$g/info/exclude"
-  printf '%s/\n' node_modules .ssh .aws .gnupg .kube >>"$g/info/exclude"
 fi
 root=$(pwd -P)
 case "$(pwd -W 2>/dev/null || pwd -P)" in /|[a-zA-Z]:/) refuse root ;; esac
@@ -225,6 +229,50 @@ while :; do
   ancestor=$parent
 done
 case "$(cd "$tmp" && pwd -P)/" in "$root/"*) refuse root ;; esac
+folder_paths() {
+  : >"$tmp/paths"
+  : >"$tmp/excluded"
+  printf '\n' >"$tmp/queue"
+  while IFS= read -r dir; do
+    set -- --work-tree="./$dir" ${plainFolderList.join(" ")}
+    if [ -n "$dir" ] || [ -e .git ]; then
+      if ! exclude=$(source_git --git-dir="./$dir.git" --work-tree="./$dir" rev-parse --path-format=absolute --git-path info/exclude 2>/dev/null); then
+        [ -n "$dir" ] || refuse unreadable
+        printf 'nested=%s\n' "$dir" >>"$tmp/stayed"
+        continue
+      fi
+      if [ -f "$exclude" ]; then set -- "$@" --exclude-from="$exclude"; fi
+    fi
+    inspect "$@" -o >"$tmp/files"
+    inspect "$@" -oi --directory >"$tmp/ignored"
+    LC_ALL=C tr '\012\000' '\001\012' <"$tmp/files" >"$tmp/list"
+    LC_ALL=C tr '\012\000' '\001\012' <"$tmp/ignored" >"$tmp/skip"
+    # Git walks through broken repositories as ordinary directories. Check each parent once.
+    LC_ALL=C awk '
+      /[[:cntrl:]]/ {exit 1}
+      {p=$0; while(sub(/[^\/]+\/?$/, "", p) && p!="" && !seen[p]++) print p}
+    ' "$tmp/list" "$tmp/skip" >"$tmp/parents" || refuse invalid-name
+    while IFS= read -r parent; do
+      marker=./$dir$parent.git
+      if [ -e "$marker" ] || [ -L "$marker" ]; then printf '%s\n' "$parent"; fi
+    done <"$tmp/parents" >"$tmp/broken"
+    if [ -n "$dir" ]; then printf 'history=%s\n' "$dir" >>"$tmp/history"; fi
+    LC_ALL=C prefix="$dir" awk -v tmp="$tmp" '
+      BEGIN {prefix=ENVIRON["prefix"]}
+      FILENAME==ARGV[1] {broken=bad[$0]=1; print "nested=" prefix $0 >> (tmp "/stayed"); next}
+      broken {
+        p=$0
+        while(sub(/[^\/]+\/?$/, "", p) && p!="") if(p in bad) next
+      }
+      {file=prefix $0}
+      FILENAME==ARGV[2] {print "ignored=" file >> (tmp "/excluded"); next}
+      tolower(file) ~ /${plainFolderExcluded.source}/ {print "secret=" file >> (tmp "/excluded"); next}
+      /\/$/ {print file >> (tmp "/queue"); next}
+      {print file >> (tmp "/paths")}
+    ' "$tmp/broken" "$tmp/skip" "$tmp/list"
+  done <"$tmp/queue"
+  cat "$tmp/excluded" >>"$tmp/stayed"
+}
 `;
 
 /** Goes on where `sendScript` ends, because a terminal takes no variable above 8,192 characters. */
@@ -242,23 +290,26 @@ if [ "$files" = 1 ]; then
     }
     if grep -q '^warning: could not open directory' "$tmp/err"; then refuse unreadable; fi
   }
-  [ ! -f "$(git rev-parse --git-path MERGE_HEAD)" ] && [ -z "$(source_git ls-files -u)" ] || refuse conflicts
-  inspect status --porcelain=v2 --no-renames -uall --ignored=matching --ignore-submodules=none >"$tmp/changes"
-  sed -E 's/^1 [^ ]+ S[^ ]+ ([^ ]+ ){5}/S /; s/^1 ([^ ]+ ){7}/1 /' "$tmp/changes" >"$tmp/status"
-  if grep -q '^.."' "$tmp/status"; then refuse invalid-name; fi
-  if [ "$(git config --type=bool core.ignorecase || :)" = true ]; then
-    source_git ls-files >"$tmp/index-files"
-    awk '{k=tolower($0); n[k]++; p[k]=p[k] "case=" $0 "\n"}
-      END {for(k in n) if(n[k]>1) printf "%s",p[k]}' "$tmp/index-files" >"$tmp/stayed"
+  if [ "$kind" = folder ]; then
+    folder_paths
+  else
+    [ ! -f "$(git rev-parse --git-path MERGE_HEAD)" ] && [ -z "$(source_git ls-files -u)" ] || refuse conflicts
+    inspect status --porcelain=v2 --no-renames -uall --ignored=matching --ignore-submodules=none >"$tmp/changes"
+    sed -E 's/^1 [^ ]+ S[^ ]+ ([^ ]+ ){5}/S /; s/^1 ([^ ]+ ){7}/1 /' "$tmp/changes" >"$tmp/status"
+    if grep -q '^.."' "$tmp/status"; then refuse invalid-name; fi
+    if [ "$(git config --type=bool core.ignorecase || :)" = true ]; then
+      source_git ls-files >"$tmp/index-files"
+      awk '{k=tolower($0); n[k]++; p[k]=p[k] "case=" $0 "\n"}
+        END {for(k in n) if(n[k]>1) printf "%s",p[k]}' "$tmp/index-files" >"$tmp/stayed"
+    fi
+    awk -v report="$tmp/stayed" '
+      {file=substr($0,3); p=tolower(file)}
+      /^! / {print "ignored=" file >>report; next}
+      /^S / || /\/$/ {print "nested=" file >>report; next}
+      p ~ /(^|\/)\.env(\.[^\/]*)?(\/|$)/ {print "secret=" file >>report; next}
+      {print file}
+    ' "$tmp/status" >"$tmp/paths"
   fi
-  awk -v kind="$kind" -v report="$tmp/stayed" '
-    {file=substr($0,3); p=tolower(file)}
-    /^! / {print "ignored=" file >>report; next}
-    /^S / || /\/$/ {print "nested=" file >>report; next}
-    p ~ /(^|\/)\.env(\.[^\/]*)?(\/|$)/ ||
-    kind=="folder" && p ~ /${plainFolderExcluded.source}/ {print "secret=" file >>report; next}
-    {print file}
-  ' "$tmp/status" >"$tmp/paths"
   if [ "$T3B_MODE" = count ]; then
     if [ -n "$T3B_TMP" ]; then
       stayed >"$tmp/report"
@@ -269,7 +320,9 @@ if [ "$files" = 1 ]; then
     awk '{n++; bytes+=$5} END {printf "\nT3B:count:%d:%.0f!\n",n,bytes}' "$tmp/stat"
     exit 0
   fi
-  source_git check-attr --stdin filter <"$tmp/paths" | sed -n 's/^\(.*\): filter: lfs$/lfs=\1/p' >>"$tmp/stayed"
+  if [ "$kind" = repo ]; then
+    source_git check-attr --stdin filter <"$tmp/paths" | sed -n 's/^\(.*\): filter: lfs$/lfs=\1/p' >>"$tmp/stayed"
+  fi
   # Deleted paths cost no space. Git checks readability when adding the files.
   sed 's|^|./|' "$tmp/paths" | tr '\n' '\0' | xargs -0 ls -ldn >"$tmp/stat" 2>/dev/null || :
   need=$(awk '{n+=$5+4096} END {printf "%.0f",n}' "$tmp/stat")
@@ -283,8 +336,9 @@ if [ "$files" = 1 ]; then
       touch -t "$(date -r "$own" -v-1S +%Y%m%d%H%M.%S)" "$tmp/index"
   fi
   if [ "$kind" = folder ]; then
+    tr '\n' '\0' <"$tmp/paths" >"$tmp/index-paths"
     for attempt in 1 2; do
-      inspect update-index --add --stdin <"$tmp/paths"
+      inspect update-index --add -z --stdin <"$tmp/index-paths"
       source_git diff-files --quiet && break
       [ "$?" = 1 ] || refuse unreadable
       [ "$attempt" = 1 ] || refuse changing

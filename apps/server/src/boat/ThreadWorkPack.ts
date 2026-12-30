@@ -5,7 +5,11 @@ import * as NodeFSP from "node:fs/promises";
 
 import type { ThreadId } from "@t3tools/contracts/baseSchemas";
 import { PROVIDER_SEND_TURN_MAX_FILE_BYTES } from "@t3tools/contracts/chatAttachment";
-import { plainFolderAttributes, plainFolderExcluded } from "@t3tools/shared/boat/transferScripts";
+import {
+  plainFolderAttributes,
+  plainFolderExcluded,
+  plainFolderList,
+} from "@t3tools/shared/boat/transferScripts";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
@@ -575,10 +579,8 @@ const makeWith = Effect.fnUntraced(function* (
       const local =
         (yield* fs.exists(path.join(root, ".git"))) &&
         (yield* find(root, ["rev-parse", "--path-format=absolute", "--git-path", "info/exclude"]));
-      const excludes = ["node_modules/", ".ssh/", ".aws/", ".gnupg/", ".kube/"].map(
-        (name) => `--exclude=${name}`,
-      );
-      if (local && (yield* fs.exists(local))) excludes.push(`--exclude-from=${local}`);
+      const args = [...plainFolderList];
+      if (local && (yield* fs.exists(local))) args.push(`--exclude-from=${local}`);
       const list = (flags: string[]) =>
         git.execute(
           root,
@@ -588,10 +590,7 @@ const makeWith = Effect.fnUntraced(function* (
             ...git.readsFiles(scratch),
             "-c",
             "core.hooksPath=/dev/null",
-            "ls-files",
-            "-z",
-            "--exclude-standard",
-            ...excludes,
+            ...args,
             ...flags,
           ],
           { env: { LC_ALL: "C" } },
