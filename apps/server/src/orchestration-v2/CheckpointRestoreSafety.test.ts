@@ -561,6 +561,11 @@ it.effect.each([
               providerThreadId,
             }),
           ),
+          runEvent(
+            "seed:kept:reply",
+            "run.created",
+            makeRun(threadId, RunId.make("kept-reply"), NOW, { ordinal: 2, commandReply: true }),
+          ),
           providerThreadUpdatedEvent(
             "seed:kept:provider-thread-working",
             makeProviderThread(threadId, providerThreadId, NOW, {
@@ -581,6 +586,14 @@ it.effect.each([
       yield* fs.writeFileString(readme, "dirty\n");
 
       const service = yield* CheckpointRollbackService.CheckpointRollbackServiceV2;
+      yield* service.execute({
+        threadId,
+        providerThreadId,
+        checkpointId,
+        scopeId,
+        restoreFiles: false,
+      });
+      assert.equal(providerRollbackCalls, 0);
       yield* service.execute({
         threadId,
         providerThreadId,

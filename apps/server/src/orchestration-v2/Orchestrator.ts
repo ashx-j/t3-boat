@@ -4486,7 +4486,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     threadId: ThreadId,
     run: OrchestrationV2Run,
   ) {
-    if (run.status !== "completed" || run.ordinal !== 1) return;
+    if (run.status !== "completed" || isCommandReplyRun(run)) return;
+    if (run.ordinal !== 1 && !(yield* projectionStore.followsOnlyCommandReplies(threadId, run.id)))
+      return;
     const commandId = CommandId.make(`command:voice-thread-title:${run.id}`);
     const effect = pendingThreadTitleGenerationEffect(commandId, threadId, { type: "regenerate" });
     if (Option.isSome(yield* effectOutbox.get(effect.id))) return;
@@ -6086,13 +6088,15 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         });
       }
       const queuedRuns = projection.runs.filter((run) => run.status === "queued");
-      // The newest run is loaded above. Queued runs can sit on top of the one that ran last.
+      // A command advances the concurrency guard above without starting provider work.
+      const latestRun = projection.runs.at(-1);
       const latestStartedRun =
-        projection.runs.at(-1)?.status === "queued"
+        latestRun !== undefined && (latestRun.status === "queued" || isCommandReplyRun(latestRun))
           ? (yield* loadProjectionForCommand(command, ["runs"], {
               latestRunLimit: queuedRuns.length + 1,
+              excludeCommandReplies: true,
             })).runs.findLast((run) => run.status !== "queued")
-          : projection.runs.at(-1);
+          : latestRun;
       const queuedMessages = yield* projectionStore
         .getMessagesById(
           command.threadId,

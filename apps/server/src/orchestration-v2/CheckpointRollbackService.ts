@@ -12,6 +12,7 @@ import {
   type OrchestrationV2DomainEvent,
 } from "@t3tools/contracts/orchestrationV2";
 import { VcsProcessExitError } from "@t3tools/contracts/vcs";
+import { isPullRequestWatchTask } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import { isCommandReplyRun } from "@t3tools/shared/orchestrationV2ThreadError";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -527,12 +528,25 @@ export const layer: Layer.Layer<
         };
       };
       const nothingToDiscard = runsToRollback.every(isCommandReplyRun);
-      // Work an earlier rewind to this point left running could overwrite the restored files.
+      // The shell already excludes stale rosters from an earlier native rollback.
+      const replyLeavesWork =
+        nothingToDiscard &&
+        runsToRollback.length > 0 &&
+        (yield* projections.getThreadShell(input.threadId))?.pendingBackgroundTasks?.some(
+          (task) => !isPullRequestWatchTask(task),
+        ) === true;
+      // Work left running at this point could overwrite the restored files.
       const endsKeptWork =
-        nothingToDiscard && restoreFiles && providerThread.rollbackKeptBackgroundWork === true;
+        nothingToDiscard &&
+        restoreFiles &&
+        (replyLeavesWork || providerThread.rollbackKeptBackgroundWork === true);
       const snapshot =
         (nothingToDiscard && !endsKeptWork) || providerNeverStarted
-          ? { providerThread }
+          ? {
+              providerThread: replyLeavesWork
+                ? { ...providerThread, rollbackKeptBackgroundWork: true as const }
+                : providerThread,
+            }
           : session === undefined
             ? clearedNonTruncatingThread()
             : yield* session.rollbackThread({

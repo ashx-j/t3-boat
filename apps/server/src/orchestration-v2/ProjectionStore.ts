@@ -938,6 +938,10 @@ export interface ProjectionStoreV2Shape {
     threadId: ThreadId,
     options: ProjectionTimelinePageOptions,
   ) => Effect.Effect<ProjectionTimelinePage, ProjectionStoreV2Error>;
+  readonly followsOnlyCommandReplies: (
+    threadId: ThreadId,
+    runId: RunId,
+  ) => Effect.Effect<boolean, ProjectionStoreV2Error>;
   readonly getMessageCount: (threadId: ThreadId) => Effect.Effect<number, ProjectionStoreV2Error>;
   /** Bytes of tool output a transcript export is sure to hold, or 0 when it can fit in `limit`. */
   readonly getTranscriptByteFloor: (
@@ -3354,6 +3358,17 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         AND json_type(${run}.payload_json, '$.commandReply') IS 'true'
       )`;
     };
+
+    // A gap in prior ordinals cannot prove this is the first provider prompt.
+    const afterOnlyReplies = sql`CASE WHEN NOT EXISTS (
+      SELECT 1 FROM orchestration_v2_projection_runs AS earlier
+      WHERE earlier.thread_id = run.thread_id AND earlier.ordinal < run.ordinal
+        AND CASE WHEN json_valid(earlier.payload_json)
+          THEN NOT ${isCommandReplyRunRow("earlier")} ELSE 1 END
+    ) THEN (
+      SELECT COUNT(*) FROM orchestration_v2_projection_runs AS prior
+      WHERE prior.thread_id = run.thread_id AND prior.ordinal BETWEEN 1 AND run.ordinal - 1
+    ) = run.ordinal - 1 ELSE 0 END`;
 
     const messageIsCommandReply = sql`EXISTS (
       SELECT 1 FROM orchestration_v2_projection_runs reply
@@ -9066,16 +9081,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             `,
             runs: sql<PayloadRow>`
               SELECT payload_json,
-                -- Recovery omits ended runs, so verify all preceding ordinals before resending.
-                CASE WHEN run.status = 'starting' AND run.ordinal > 1 AND NOT EXISTS (
-                  SELECT 1 FROM orchestration_v2_projection_runs AS earlier
-                  WHERE earlier.thread_id = run.thread_id AND earlier.ordinal < run.ordinal
-                    AND CASE WHEN json_valid(earlier.payload_json)
-                      THEN NOT ${isCommandReplyRunRow("earlier")} ELSE 1 END
-                ) THEN (
-                  SELECT COUNT(*) FROM orchestration_v2_projection_runs AS prior
-                  WHERE prior.thread_id = run.thread_id AND prior.ordinal BETWEEN 1 AND run.ordinal - 1
-                ) = run.ordinal - 1 ELSE 0 END AS after_only_replies
+                CASE WHEN run.status = 'starting' AND run.ordinal > 1
+                  THEN ${afterOnlyReplies} ELSE 0 END AS after_only_replies
               FROM orchestration_v2_projection_runs AS run
               WHERE run.rowid IN (
                 SELECT rowid FROM orchestration_v2_projection_runs
@@ -10373,6 +10380,18 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         ORDER BY ordinal ASC
       `.pipe(
         Effect.flatMap(decodeRows(decodeRunPayload, threadId)),
+        Effect.mapError(controlReadError(threadId)),
+      );
+
+    const followsOnlyCommandReplies: ProjectionStoreV2Shape["followsOnlyCommandReplies"] = (
+      threadId,
+      runId,
+    ) =>
+      sql<{ readonly matches: number }>`
+        SELECT ${afterOnlyReplies} AS matches FROM orchestration_v2_projection_runs AS run
+        WHERE run.thread_id = ${threadId} AND run.run_id = ${runId} AND run.ordinal > 1
+      `.pipe(
+        Effect.map((rows) => rows[0]?.matches === 1),
         Effect.mapError(controlReadError(threadId)),
       );
 
@@ -15534,6 +15553,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       getRunProviderRecords: readOnReader(getRunProviderRecords),
       getRunCardRecords: readOnReader(getRunCardRecords),
       isNodeStored: readOnReader(isNodeStored),
+      followsOnlyCommandReplies: readOnReader(followsOnlyCommandReplies),
       getMessageCount: readOnReader(getMessageCount),
       getTranscriptByteFloor: readOnReader(getTranscriptByteFloor),
       getSubagentCount: readOnReader(getSubagentCount),

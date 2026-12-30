@@ -100,9 +100,12 @@ import * as EventSink from "./EventSink.ts";
 import * as ProviderRuntimeRecoveryService from "./ProviderRuntimeRecoveryService.ts";
 import * as EventStore from "./EventStore.ts";
 import {
+  makeMessage,
   makeRun,
   makeThread,
   makeTurnItem,
+  messageUpdatedEvent,
+  providerThreadUpdatedEvent,
   runEvent,
   threadCreatedEvent,
   turnItemUpdatedEvent,
@@ -1467,7 +1470,7 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
           );
           const checkpoint = captured.checkpoints.find((candidate) => candidate.runId === run.id)!;
           assert.equal(checkpoint.status, "missing");
-          return { run, checkpoint };
+          return { run, checkpoint, providerThread };
         });
 
       const first = yield* completeMessage("non-git-first");
@@ -1476,7 +1479,15 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
         ordinal: second.run.ordinal + 1,
         commandReply: true,
       });
-      yield* eventSink.write({ events: [runEvent("non-git-reply", "run.created", reply)] });
+      yield* eventSink.write({
+        events: [
+          providerThreadUpdatedEvent("non-git-working", {
+            ...second.providerThread,
+            pendingBackgroundTasks: [{ taskId: "review", kind: "subagent" }],
+          }),
+          runEvent("non-git-reply", "run.created", reply),
+        ],
+      });
       yield* orchestrator.dispatch({
         type: "checkpoint.rollback",
         commandId: CommandId.make("non-git-rewind-reply"),
@@ -1489,6 +1500,11 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
       assert.equal(rollbackThread.mock.calls.length, 0);
       const before = yield* orchestrator.getThreadProjection(threadId);
       assert.equal(before.runs.find((run) => run.id === reply.id)?.status, "rolled_back");
+      const shell = yield* (yield* ProjectionStore.ProjectionStoreV2).getThreadShell(threadId);
+      assert.deepEqual(
+        shell?.pendingBackgroundTasks?.map((task) => task.taskId),
+        ["review"],
+      );
       assert.equal(
         before.checkpoints.find((checkpoint) => checkpoint.id === first.checkpoint.id)?.runId,
         first.run.id,
@@ -4254,6 +4270,7 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
   it.effect.each([
     { name: "blank", text: "blank", settled: false },
     { name: "chip", text: "chip", settled: false },
+    { name: "after-command", text: "blank", settled: false },
     { name: "settled", text: "blank", settled: true },
   ] as const)(
     "titles a voice-only thread again once its first turn completes ($name)",
@@ -4290,6 +4307,23 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
           branch: null,
           worktreePath: "/tmp/runtime-layer-voice-title",
         });
+        if (name === "after-command") {
+          const now = yield* DateTime.now;
+          const reply = makeRun(threadId, RunId.make("voice-command"), now, { commandReply: true });
+          yield* eventSink.write({
+            events: [
+              runEvent("voice-command", "run.created", reply),
+              messageUpdatedEvent(
+                "voice-command-message",
+                makeMessage(threadId, reply.userMessageId, now, {
+                  role: "user",
+                  runId: reply.id,
+                  text: "/plugin",
+                }),
+              ),
+            ],
+          });
+        }
         yield* orchestrator.dispatch({
           type: "message.dispatch",
           createdBy: "user",
@@ -4320,7 +4354,7 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
           modelSelection,
           dispatchMode: { type: "start_immediately" },
         });
-        const run = (yield* orchestrator.getThreadProjection(threadId)).runs[0];
+        const run = (yield* orchestrator.getThreadProjection(threadId)).runs.at(-1);
         if (run === undefined) return yield* Effect.die(new Error("Run missing."));
         const requestId = `command:voice-thread-title:${run.id}`;
         if (settled) {
