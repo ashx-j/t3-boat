@@ -1177,15 +1177,15 @@ export interface ProjectionStoreV2Shape {
     runIds?: ReadonlyArray<RunId>,
   ) => Effect.Effect<ReadonlyArray<OrchestrationV2TurnItem>, ProjectionStoreV2Error>;
   /**
-   * A thread's visible items as the full projection shows them, with payloads only for handoff
-   * history rows (compacted as for a turn start). Builds a pull request's thread digest.
+   * Visible runs (including ancestors) and their items for a pull request's thread digest.
+   * Command exchanges are excluded from items before budgeting handoff history rows.
    * `unreadItems` counts the tool rows left out of `history` because they are too old to fit.
    */
   readonly getPullRequestThreadContext: (threadId: ThreadId) => Effect.Effect<
     {
       readonly thread: OrchestrationV2ThreadProjection["thread"];
       readonly runs: OrchestrationV2ThreadProjection["runs"];
-      readonly visibleItems: ReadonlyArray<Pick<OrchestrationV2TurnItem, "threadId" | "runId">>;
+      readonly hasCommandReplies: boolean;
       readonly history: ReadonlyArray<OrchestrationV2TurnItem>;
       readonly unreadItems: number;
     },
@@ -11365,10 +11365,41 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       Effect.fn("ProjectionStore.getPullRequestThreadContext")(
         function* (threadId) {
           const index = yield* readTimelineIndex(threadId, new Set());
-          const { thread, runs } = yield* getThreadRecords(threadId, ["runs"]);
+          const runIds = new Map<ThreadId, Set<RunId>>([[threadId, new Set()]]);
+          for (const { item } of index.visible) {
+            if (item.runId === null) continue;
+            const ids = runIds.get(item.threadId);
+            if (ids === undefined) runIds.set(item.threadId, new Set([item.runId]));
+            else ids.add(item.runId);
+          }
+          const replies = new Set<RunId>();
+          const runGroups: OrchestrationV2Run[][] = [];
+          for (const [id, ids] of runIds) {
+            if (ids.size === 0) continue;
+            // An ancestor's model metadata is best-effort, but its command markers survive rollback.
+            const records = yield* sql<PayloadRow & { readonly reply: RunId | null }>`
+              SELECT payload_json, CASE WHEN json_type(payload_json, '$.commandReply') IS 'true'
+                THEN run_id END AS reply
+              FROM orchestration_v2_projection_runs
+              WHERE +thread_id = ${id} ${runIdsMatch(id, [...ids])}
+              ORDER BY ordinal ASC`;
+            for (const record of records) {
+              if (record.reply !== null) replies.add(record.reply);
+            }
+            const read = decodeRows(
+              decodeRunPayload,
+              id,
+            )(records.filter((row) => row.reply === null));
+            runGroups.push(
+              yield* id === threadId ? read : read.pipe(Effect.orElseSucceed(() => [])),
+            );
+          }
           const eligible = new Set<string>(HANDOFF_HISTORY_ITEM_TYPES);
           const rows = index.visible.flatMap(({ item, synthetic }) =>
-            synthetic === undefined && item.rowid !== undefined && eligible.has(item.type)
+            synthetic === undefined &&
+            item.rowid !== undefined &&
+            eligible.has(item.type) &&
+            (item.runId === null || !replies.has(item.runId))
               ? [{ rowid: item.rowid, type: item.type }]
               : [],
           );
@@ -11393,12 +11424,9 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
               ),
           );
           return {
-            thread,
-            runs,
-            visibleItems: index.visible.map(({ item }) => ({
-              threadId: item.threadId,
-              runId: item.runId,
-            })),
+            thread: index.records.thread,
+            runs: runGroups.flat(),
+            hasCommandReplies: replies.size > 0,
             history,
             unreadItems: past.size,
           };

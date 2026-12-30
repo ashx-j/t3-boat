@@ -11226,12 +11226,29 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         digest(prContext.history),
         digestible.filter((message) => !unread.has(message)),
       );
+      assert.sameMembers(
+        prContext.runs.map((run) => run.id),
+        [sourceRun1Id, sourceRun2Id, targetRunId],
+      );
+      // A fork can still display a command exchange after its source was rewound.
+      yield* sql`
+        UPDATE orchestration_v2_projection_runs
+        SET payload_json = json_set(payload_json, '$.commandReply', json('true'))
+        WHERE run_id = ${sourceRun2Id}
+      `;
+      const filtered = yield* projectionStore.getPullRequestThreadContext(nestedThreadId);
+      assert.equal(filtered.unreadItems, 0);
       assert.deepEqual(
-        prContext.visibleItems,
-        fullNested.visibleTurnItems.map(({ item }) => ({
-          threadId: item.threadId,
-          runId: item.runId,
-        })),
+        digest(filtered.history),
+        digest(
+          fullNested.visibleTurnItems.flatMap(({ item }) =>
+            item.runId === sourceRun2Id ? [] : [item],
+          ),
+        ),
+      );
+      assert.sameMembers(
+        filtered.runs.map((run) => run.id),
+        [sourceRun1Id, targetRunId],
       );
       const messagePage = yield* projectionStore.getTimelinePage(nestedThreadId, {
         view: "messages",
