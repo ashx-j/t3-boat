@@ -40,6 +40,7 @@ import {
 import { type UsageLimitSourceSnapshot, UsageLimitSourceSnapshots } from "./providerUsageLimits.ts";
 import { UsageLimitSourceId } from "./usageLimitSourceId.ts";
 
+const encodeServerProvider = Schema.encodeSync(Schema.toCodecJson(ServerProvider));
 const decodeServerProvider = Schema.decodeUnknownSync(ServerProvider);
 const decodeServerProviders = Schema.decodeUnknownSync(ServerProviders);
 const decodeUsageLimitSourceSnapshots = Schema.decodeSync(UsageLimitSourceSnapshots);
@@ -335,6 +336,30 @@ describe("provider status deltas", () => {
 });
 
 describe("server config forward compatibility", () => {
+  it("adds a plugin form to provider snapshots and deltas without requiring it on stock clients", () => {
+    const stockProvider = ServerProvider.mapFields(({ settingsSchema: _, ...fields }) => fields);
+    const previous = decodeServerProvider({
+      ...baseProviderSnapshot,
+      driver: "plugin",
+      instanceId: "plugin",
+      iconUrl: "https://example.test/icon.png",
+    });
+    expect(previous).not.toHaveProperty("settingsSchema");
+    const next = {
+      ...previous,
+      settingsSchema: { type: "object", properties: { model: { type: "string" } } },
+    };
+    const wire = encodeServerProvider(next);
+    expect(decodeServerProviders([wire])).toEqual([next]);
+    expect(Schema.decodeUnknownSync(stockProvider)(wire)).toEqual(previous);
+
+    const codec = Schema.toCodecJson(ServerConfigProviderStatusDeltasPayload);
+    const delta = Schema.encodeSync(codec)({ providers: serverProviderDeltas([previous], [next]) });
+    expect(
+      applyServerProviderDeltas([previous], Schema.decodeSync(codec)(delta).providers),
+    ).toEqual([next]);
+  });
+
   it("drops providers this build cannot decode instead of failing the whole array", () => {
     const decodedBase = decodeServerProvider(baseProviderSnapshot);
 

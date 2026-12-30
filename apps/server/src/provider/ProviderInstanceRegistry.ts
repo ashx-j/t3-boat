@@ -34,10 +34,15 @@ import * as Stream from "effect/Stream";
 
 import * as SecretResolver from "@t3tools/secret-provider-core/server/SecretResolver";
 
+import { checkProviderClient, withProviderClient } from "../plugins/providerClient.ts";
 import { buildUnavailableProviderSnapshot } from "./unavailableProviderSnapshot.ts";
 import * as ProviderDriverRegistration from "./ProviderDriverRegistration.ts";
 import * as ProviderInstanceRegistryMutator from "./ProviderInstanceRegistryMutator.ts";
-import type { AnyProviderDriver, ProviderInstance } from "@t3tools/provider-core/server/driver";
+import type {
+  AnyProviderDriver,
+  ProviderDriverMetadata,
+  ProviderInstance,
+} from "@t3tools/provider-core/server/driver";
 import { ProviderAdapterOpenSessionError } from "@t3tools/provider-core/server/ProviderAdapter";
 
 export class ProviderInstanceRegistry extends Context.Service<
@@ -123,12 +128,15 @@ function catalogOnly(a: ProviderInstanceConfig, b: ProviderInstanceConfig): bool
 const withLivePresentation = (
   instance: ProviderInstance,
   created: ProviderInstanceConfig,
-  defaultSnapshotDisplayName: string | undefined,
+  metadata: ProviderDriverMetadata,
 ) => {
+  const defaultSnapshotDisplayName = metadata.snapshotOmitsDisplayName
+    ? undefined
+    : metadata.displayName;
   let current = created;
   const restamp = <S extends ServerProvider>(snapshot: S): S => {
     const next: { -readonly [K in keyof S]: S[K] } = {
-      ...snapshot,
+      ...withProviderClient(snapshot, metadata.client),
       investigatesCheckout: instance.investigatesCheckout === true,
     };
     for (const key of ["displayName", "accentColor"] as const) {
@@ -332,37 +340,32 @@ const buildEntry = Effect.fn("ProviderInstanceRegistry.buildEntry")(function* <R
     resolved,
     carriedSecrets,
   } = input;
+  const driver = driversById.get(entry.driver);
+  const unavailable = (reason: string, displayName = entry.displayName) =>
+    buildUnavailableProviderSnapshot({
+      driverKind: entry.driver,
+      instanceId,
+      displayName,
+      accentColor: entry.accentColor,
+      reason,
+    }).pipe(Effect.map((snapshot) => withProviderClient(snapshot, driver?.metadata.client)));
+
   const blocked = input.blockedReason(entry.driver);
   if (blocked !== undefined) {
-    return {
-      kind: "unavailable" as const,
-      snapshot: yield* buildUnavailableProviderSnapshot({
-        driverKind: entry.driver,
-        instanceId,
-        displayName: entry.displayName,
-        accentColor: entry.accentColor,
-        reason: blocked,
-      }),
-    };
+    return { kind: "unavailable", snapshot: yield* unavailable(blocked) };
   }
-  const driver = driversById.get(entry.driver);
   if (!driver) {
     return {
-      kind: "unavailable" as const,
-      snapshot: yield* buildUnavailableProviderSnapshot({
-        driverKind: entry.driver,
-        instanceId,
-        displayName:
-          entry.displayName ??
+      kind: "unavailable",
+      snapshot: yield* unavailable(
+        entry.driver === "grok"
+          ? "The legacy Grok Build ACP integration was retired. You can read existing threads and start new work with Grok Build."
+          : `Driver '${entry.driver}' is not registered in this build.`,
+        entry.displayName ??
           (Object.hasOwn(PROVIDER_DISPLAY_NAMES, entry.driver)
             ? PROVIDER_DISPLAY_NAMES[entry.driver]
             : undefined),
-        accentColor: entry.accentColor,
-        reason:
-          entry.driver === "grok"
-            ? "The legacy Grok Build ACP integration was retired. You can read existing threads and start new work with Grok Build."
-            : `Driver '${entry.driver}' is not registered in this build.`,
-      }),
+      ),
     };
   }
 
@@ -376,13 +379,7 @@ const buildEntry = Effect.fn("ProviderInstanceRegistry.buildEntry")(function* <R
     });
     return {
       kind: "unavailable" as const,
-      snapshot: yield* buildUnavailableProviderSnapshot({
-        driverKind: entry.driver,
-        instanceId,
-        displayName: entry.displayName,
-        accentColor: entry.accentColor,
-        reason: `Invalid config for instance '${rawInstanceId}': ${detail}`,
-      }),
+      snapshot: yield* unavailable(`Invalid config for instance '${rawInstanceId}': ${detail}`),
     };
   }
 
@@ -392,13 +389,7 @@ const buildEntry = Effect.fn("ProviderInstanceRegistry.buildEntry")(function* <R
     return {
       kind: "unavailable" as const,
       parked: { entry, pending },
-      snapshot: yield* buildUnavailableProviderSnapshot({
-        driverKind: entry.driver,
-        instanceId,
-        displayName: entry.displayName,
-        accentColor: entry.accentColor,
-        reason: "Reading secrets…",
-      }),
+      snapshot: yield* unavailable("Reading secrets…"),
     };
   }
   const { secrets, unreadable } = carriedSecrets
@@ -415,13 +406,9 @@ const buildEntry = Effect.fn("ProviderInstanceRegistry.buildEntry")(function* <R
     return {
       kind: "unavailable" as const,
       parked: { entry },
-      snapshot: yield* buildUnavailableProviderSnapshot({
-        driverKind: entry.driver,
-        instanceId,
-        displayName: entry.displayName,
-        accentColor: entry.accentColor,
-        reason: `Could not read ${unreadable.join(", ")} from its secret provider. Unlock it, then refresh.`,
-      }),
+      snapshot: yield* unavailable(
+        `Could not read ${unreadable.join(", ")} from its secret provider. Unlock it, then refresh.`,
+      ),
     };
   }
 
@@ -452,13 +439,9 @@ const buildEntry = Effect.fn("ProviderInstanceRegistry.buildEntry")(function* <R
     return {
       kind: "unavailable" as const,
       secrets,
-      snapshot: yield* buildUnavailableProviderSnapshot({
-        driverKind: entry.driver,
-        instanceId,
-        displayName: entry.displayName,
-        accentColor: entry.accentColor,
-        reason: `Driver '${entry.driver}' failed to create instance: ${createResult.failure.detail}`,
-      }),
+      snapshot: yield* unavailable(
+        `Driver '${entry.driver}' failed to create instance: ${createResult.failure.detail}`,
+      ),
     };
   }
 
@@ -507,7 +490,7 @@ const buildEntry = Effect.fn("ProviderInstanceRegistry.buildEntry")(function* <R
       },
     },
     entry,
-    driver.metadata.snapshotOmitsDisplayName ? undefined : driver.metadata.displayName,
+    driver.metadata,
   );
   const setLiveEntry = (next: ProviderInstanceConfig) => {
     setPresentation(next);
@@ -1089,6 +1072,7 @@ export const makeProviderInstanceRegistry = Effect.fn(
           builtIn: !driverScopes.has(kind),
         });
       }
+      const client = yield* checkProviderClient(driver.metadata.client);
       const scope = yield* Scope.fork(parentScope);
       const remove = Effect.gen(function* () {
         if (driverScopes.get(kind) !== scope) return;
@@ -1105,7 +1089,7 @@ export const makeProviderInstanceRegistry = Effect.fn(
           rebuild,
         }).pipe(Effect.ensuring(Scope.close(scope, Exit.void)));
       }).pipe(Effect.provideContext(driverContext));
-      driversById.set(kind, driver);
+      driversById.set(kind, { ...driver, metadata: { ...driver.metadata, client } });
       driverScopes.set(kind, scope);
       yield* reconcileWithR({
         deferSecrets: true,
