@@ -394,6 +394,7 @@ export const checkTransfer = Effect.fn("checkBoat.transfer")(function* ({
     "The first commit did not return to its original repository",
   );
   yield* git(root, "init", "-q", folder);
+  yield* git(folder, "commit", "--allow-empty", "-qm", "thread history");
   yield* write(folder, { ...plainFiles, ...plainRepoFiles });
   yield* git(folder, "init", "-q", "app's files");
   yield* write(path.join(folder, "app's files"), {
@@ -408,6 +409,11 @@ export const checkTransfer = Effect.fn("checkBoat.transfer")(function* ({
   );
   yield* git(vm, "update-ref", "-d", "refs/t3b/answer");
   yield* perform(root, { ...send, base: null, folder });
+  const folderReport = (yield* git(vm, "cat-file", "-p", "refs/t3b/report")).split("\n");
+  yield* check(
+    folderReport.includes("history=.") && folderReport.includes("history=app's files/"),
+    "Missing thread or nested repository history warning",
+  );
   yield* check(
     (yield* answer()) === "done" &&
       (yield* names()) === ".gitattributes\napp's files/nëw.txt\nmixed.txt\nsub/notes.txt",

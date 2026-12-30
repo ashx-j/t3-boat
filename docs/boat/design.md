@@ -72,7 +72,8 @@ Proposed:
   VM. Often they are the same. Where the sections below say "the user's machine" for a VM or a send, they
   mean the starter.
 - The draft stays with its project. Title, scripts, branches and Git status come from there. The starter
-  supplies the template, models and settings. The user names the source of the
+  supplies the template, models and settings. A Cloud draft asks neither machine which permission
+  modes its folder allows, because the agent runs on the VM. The user names the source of the
   [agent files](#agent-files-and-tools) separately. The composer says once that the instructions and
   skills can differ from those on the machine with the project.
 - Any connected machine can start a VM if it announces the new capability for these requests, also one
@@ -503,7 +504,8 @@ Proposed:
   rules exclude it or Git ignores it in the repository or any enclosing repository or folder.
   Git stops listing files at a repository boundary, so each parent checks the paths found below
   that boundary too. Each repository uses its own ignore file and case settings with an empty index.
-  The count and the send name the folders whose Git history stays home. A broken repository stays
+  The count and the send name the folders whose Git history stays home, including the thread's
+  own folder once it has a commit. A broken repository stays
   home with its files and the app names it separately.
 - Before the send the composer says what stays, and for a plain folder also what goes, with the number of
   files and their size when the starter has the folder and can count them. An official server has
@@ -1540,7 +1542,9 @@ Proposed:
 - A folder download takes the current files by the plain folder rules above, even if the agent
   started a repository there. Inside a plain folder or a "No project" thread, repositories contribute
   their files even before the first commit. The panel and delete question name the folders whose Git
-  history stays on the VM. In a Git project a nested repository still stays behind.
+  history stays on the VM. This includes the thread's own folder once it has a commit of its own.
+  The snapshot that T3 made for a plain folder does not count. In a Git project a nested repository
+  still stays behind.
 - The VM names files and folders it cannot read and sends the rest. The row still warns about those
   paths. The delete question uses its own fresh count, even during a turn. It also asks when a plain
   folder has only ignored files or Git history. After each download the panel says to keep the original
