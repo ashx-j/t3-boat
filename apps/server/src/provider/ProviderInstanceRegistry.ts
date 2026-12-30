@@ -32,6 +32,7 @@ import * as Stream from "effect/Stream";
 import * as SecretResolver from "@t3tools/secret-provider-core/server/SecretResolver";
 
 import { buildUnavailableProviderSnapshot } from "./unavailableProviderSnapshot.ts";
+import * as ProviderDriverRegistration from "./ProviderDriverRegistration.ts";
 import * as ProviderInstanceRegistryMutator from "./ProviderInstanceRegistryMutator.ts";
 import type { AnyProviderDriver, ProviderInstance } from "@t3tools/provider-core/server/driver";
 import { ProviderAdapterOpenSessionError } from "@t3tools/provider-core/server/ProviderAdapter";
@@ -270,6 +271,18 @@ const resolveEntryEnabled = (entry: ProviderInstanceConfig, typedConfig: unknown
 
 type BlockedReason = (driver: ProviderDriverKind) => string | undefined;
 
+// A defective driver config must not stop reconciliation of the other providers.
+const decodeEntryConfig = <R>(driver: AnyProviderDriver<R>, entry: ProviderInstanceConfig) =>
+  Effect.suspend(() => {
+    const decode = Schema.decodeUnknownEffect(driver.configSchema);
+    return decode(entry.config ?? driver.defaultConfig());
+  }).pipe(
+    Effect.mapError((issue) => issue.message),
+    Effect.catchDefect((defect) =>
+      Effect.fail(defect instanceof Error ? defect.message : "Driver config decoding failed."),
+    ),
+  );
+
 // The enabled state `buildEntry` decodes, so a disabled instance never reads its secrets.
 const isEntryEnabled = Effect.fn("ProviderInstanceRegistry.isEntryEnabled")(function* <R>(
   driversById: ReadonlyMap<ProviderDriverKind, AnyProviderDriver<R>>,
@@ -277,8 +290,7 @@ const isEntryEnabled = Effect.fn("ProviderInstanceRegistry.isEntryEnabled")(func
 ) {
   const driver = driversById.get(entry.driver);
   if (!driver) return false;
-  const decoder = Schema.decodeUnknownEffect(driver.configSchema);
-  const decoded = yield* decoder(entry.config ?? driver.defaultConfig()).pipe(Effect.option);
+  const decoded = yield* decodeEntryConfig(driver, entry).pipe(Effect.option);
   return Option.isSome(decoded) && resolveEntryEnabled(entry, decoded.value);
 });
 
@@ -341,11 +353,9 @@ const buildEntry = Effect.fn("ProviderInstanceRegistry.buildEntry")(function* <R
     };
   }
 
-  const decoder = Schema.decodeUnknownEffect(driver.configSchema);
-  const decodeResult = yield* decoder(entry.config ?? driver.defaultConfig()).pipe(Effect.result);
+  const decodeResult = yield* decodeEntryConfig(driver, entry).pipe(Effect.result);
   if (decodeResult._tag === "Failure") {
-    const issue = decodeResult.failure;
-    const detail = issue.message ?? String(issue);
+    const detail = decodeResult.failure;
     yield* Effect.logError("Failed to decode provider instance config", {
       instanceId: rawInstanceId,
       driver: entry.driver,
@@ -506,21 +516,35 @@ const buildEntry = Effect.fn("ProviderInstanceRegistry.buildEntry")(function* <R
   };
 });
 
+interface ReconcileOptions {
+  readonly rebuild?: ReadonlySet<ProviderInstanceId>;
+  readonly deferSecrets?: boolean;
+  readonly carried?: ReadonlyMap<ProviderInstanceId, InstanceSecrets>;
+  readonly onlyKinds?: ReadonlySet<ProviderDriverKind>;
+}
+
 const makeReconcile = <R>(input: {
+  readonly driverScopes: ReadonlyMap<ProviderDriverKind, Scope.Closeable>;
   readonly state: RegistryState;
   readonly driversById: ReadonlyMap<ProviderDriverKind, AnyProviderDriver<R>>;
   readonly blockedReason: BlockedReason;
   readonly parentScope: Scope.Scope;
 }): ((
   configMap: ProviderInstanceConfigMap,
-  rebuild?: ReadonlySet<ProviderInstanceId>,
-  deferSecrets?: boolean,
-  carried?: ReadonlyMap<ProviderInstanceId, InstanceSecrets>,
-) => Effect.Effect<void, never, R | SecretResolver.SecretResolver>) => {
-  const { state, driversById, blockedReason, parentScope } = input;
+  options?: ReconcileOptions,
+) => Effect.Effect<ReadonlyArray<SecretReference>, never, R | SecretResolver.SecretResolver>) => {
+  const { state, driversById, blockedReason, parentScope, driverScopes } = input;
   const draining = new Set<LiveEntry>();
-  return (configMap, rebuild = new Set(), deferSecrets = false, carried = new Map()) =>
+  return (
+    saved,
+    { rebuild = new Set(), deferSecrets = false, carried = new Map(), onlyKinds } = {},
+  ) =>
     Effect.gen(function* () {
+      const configMap = ProviderDriverRegistration.withAddedDriverDefaults(
+        saved,
+        driversById,
+        driverScopes.keys(),
+      );
       const previousEntries = yield* Ref.get(state.entries);
       const previousUnavailable = yield* Ref.get(state.unavailable);
       const previousSecretsUnreadable = yield* Ref.get(state.secretsUnreadable);
@@ -573,6 +597,8 @@ const makeReconcile = <R>(input: {
       }
 
       const parkedSnapshot = (instanceId: ProviderInstanceId, entry: ProviderInstanceConfig) => {
+        // An unrelated driver may still be waiting for its vault outside the registry lock.
+        if (onlyKinds && !onlyKinds.has(entry.driver)) return previousUnavailable.get(instanceId);
         const parked = previousSecretsUnreadable.get(instanceId);
         return !rebuild.has(instanceId) && parked !== undefined && entryEqual(parked, entry)
           ? previousUnavailable.get(instanceId)
@@ -587,6 +613,7 @@ const makeReconcile = <R>(input: {
           return kept ||
             carried.has(instanceId) ||
             parkedSnapshot(instanceId, entry) !== undefined ||
+            blockedReason(entry.driver) !== undefined ||
             !(yield* isEntryEnabled(driversById, entry))
             ? []
             : secretReferencesOf(driversById, entry);
@@ -631,14 +658,15 @@ const makeReconcile = <R>(input: {
         const parked = parkedSnapshot(instanceId, entry);
         if (parked !== undefined) {
           builtUnavailable.set(instanceId, parked);
-          builtSecretsUnreadable.set(instanceId, entry);
+          if (previousSecretsUnreadable.has(instanceId))
+            builtSecretsUnreadable.set(instanceId, entry);
           continue;
         }
 
         const result = yield* buildEntry({
           driversById,
           blockedReason,
-          parentScope,
+          parentScope: driverScopes.get(entry.driver) ?? parentScope,
           instanceId,
           rawInstanceId,
           entry,
@@ -703,6 +731,7 @@ const makeReconcile = <R>(input: {
       if (entriesChanged || unavailableChanged) {
         yield* PubSub.publish(state.changes, undefined);
       }
+      return references;
     });
 };
 
@@ -716,11 +745,14 @@ export const makeProviderInstanceRegistry = Effect.fn(
 }): Effect.fn.Return<
   {
     readonly registry: ProviderInstanceRegistry["Service"];
+    readonly addDriver: ProviderDriverRegistration.AddDriver<R>;
     readonly mutator: ProviderInstanceRegistryMutator.ProviderInstanceRegistryMutatorShape;
   },
   never,
   R | SecretResolver.SecretResolver | Scope.Scope
 > {
+  // The registry semaphore serializes all access to the driver maps.
+  const driverScopes = new Map<ProviderDriverKind, Scope.Closeable>();
   const driversById = new Map<ProviderDriverKind, AnyProviderDriver<R>>(
     input.drivers.map((driver) => [driver.driverKind, driver]),
   );
@@ -744,6 +776,7 @@ export const makeProviderInstanceRegistry = Effect.fn(
   const state: RegistryState = { entries, unavailable, secretsUnreadable, changes };
   const reconcileWithR = makeReconcile({
     state,
+    driverScopes,
     driversById,
     blockedReason: input.blockedReason ?? (() => undefined),
     parentScope,
@@ -755,6 +788,7 @@ export const makeProviderInstanceRegistry = Effect.fn(
       semaphore.withPermits(1)(
         Ref.set(configMapRef, configMap).pipe(
           Effect.andThen(reconcileWithR(configMap)),
+          Effect.asVoid,
           Effect.provideContext(driverContext),
         ),
       );
@@ -769,7 +803,9 @@ export const makeProviderInstanceRegistry = Effect.fn(
     ) {
       const configMap = yield* Ref.get(configMapRef);
       const targets = yield* Effect.filter(Object.entries(configMap), ([rawInstanceId, entry]) =>
-        select(rawInstanceId, entry) && secretReferencesOf(driversById, entry).length > 0
+        select(rawInstanceId, entry) &&
+        input.blockedReason?.(entry.driver) === undefined &&
+        secretReferencesOf(driversById, entry).length > 0
           ? isEntryEnabled(driversById, entry)
           : Effect.succeed(false),
       );
@@ -820,7 +856,7 @@ export const makeProviderInstanceRegistry = Effect.fn(
           rebuild.add(current.instance.instanceId);
         }
       }
-      yield* reconcileWithR(configMap, rebuild, false, carried);
+      yield* reconcileWithR(configMap, { rebuild, carried });
       return targets.map(([rawInstanceId]) => ProviderInstanceId.make(rawInstanceId));
     },
     (effect) => semaphore.withPermits(1)(effect),
@@ -837,7 +873,8 @@ export const makeProviderInstanceRegistry = Effect.fn(
   ) =>
     semaphore.withPermits(1)(
       Ref.get(configMapRef).pipe(
-        Effect.flatMap((configMap) => reconcileWithR(configMap, new Set(instanceIds))),
+        Effect.flatMap((configMap) => reconcileWithR(configMap, { rebuild: new Set(instanceIds) })),
+        Effect.asVoid,
         Effect.provideContext(driverContext),
       ),
     );
@@ -850,33 +887,62 @@ export const makeProviderInstanceRegistry = Effect.fn(
           ),
         { reference, value },
       );
-  // Reading secrets can wait on a vault unlock, so the server does not wait for it to start.
-  yield* semaphore.withPermits(1)(
-    Ref.set(configMapRef, input.configMap).pipe(
-      Effect.andThen(reconcileWithR(input.configMap, new Set(), true)),
-      Effect.provideContext(driverContext),
-    ),
-  );
-  const startupReferences = yield* Effect.filter(Object.entries(input.configMap), ([, entry]) =>
-    secretReferencesOf(driversById, entry).length > 0
-      ? isEntryEnabled(driversById, entry)
-      : Effect.succeed(false),
-  ).pipe(
-    Effect.map((targets) => targets.flatMap(([, entry]) => secretReferencesOf(driversById, entry))),
-  );
-  if (startupReferences.length > 0) {
-    // The read waits outside the lock so other mutations are not held for a vault prompt; a
-    // configuration saved meanwhile has already reconciled itself.
+
+  const startInstances = Effect.fn("ProviderInstanceRegistry.startInstances")(function* (
+    scope: Scope.Scope,
+    onlyKinds: ReadonlySet<ProviderDriverKind>,
+  ) {
+    const configMap = yield* Ref.get(configMapRef);
+    const references = yield* reconcileWithR(configMap, { onlyKinds, deferSecrets: true });
+    if (references.length === 0) return;
+
+    // Vault prompts run outside the lock. A settings save meanwhile already reconciled itself.
     yield* Effect.gen(function* () {
-      yield* (yield* SecretResolver.SecretResolver).read(startupReferences);
+      yield* (yield* SecretResolver.SecretResolver).read(references);
       yield* semaphore.withPermits(1)(
         Effect.gen(function* () {
-          const current = yield* Ref.get(configMapRef);
-          if (current === input.configMap) yield* reconcileWithR(current);
+          if ((yield* Ref.get(configMapRef)) === configMap) {
+            yield* reconcileWithR(configMap, { onlyKinds });
+          }
         }),
       );
-    }).pipe(Effect.provideContext(driverContext), Effect.forkScoped);
-  }
+    }).pipe(Effect.forkIn(scope));
+  }, Effect.provideContext(driverContext));
+
+  yield* startInstances(parentScope, new Set(driversById.keys()));
+
+  const addDriver = Effect.fn("ProviderInstanceRegistry.addDriver")(
+    function* (driver: AnyProviderDriver<R>) {
+      const kind = driver.driverKind;
+      if (driversById.has(kind)) {
+        return yield* new ProviderDriverRegistration.ProviderDriverKindTakenError({
+          driverKind: kind,
+          builtIn: !driverScopes.has(kind),
+        });
+      }
+      const scope = yield* Scope.fork(parentScope);
+      const onlyKinds = new Set([kind]);
+      const remove = Effect.gen(function* () {
+        if (driverScopes.get(kind) !== scope) return;
+        driverScopes.delete(kind);
+        driversById.delete(kind);
+        const configMap = yield* Ref.get(configMapRef);
+        const rebuild = new Set(
+          Object.entries(configMap).flatMap(([id, entry]) =>
+            entry.driver === kind ? [ProviderInstanceId.make(id)] : [],
+          ),
+        );
+        yield* reconcileWithR(configMap, { onlyKinds, rebuild }).pipe(
+          Effect.ensuring(Scope.close(scope, Exit.void)),
+        );
+      }).pipe(Effect.provideContext(driverContext));
+      driversById.set(kind, driver);
+      driverScopes.set(kind, scope);
+      yield* startInstances(scope, onlyKinds).pipe(Effect.onError(() => remove));
+      return semaphore.withPermits(1)(remove).pipe(Effect.uninterruptible);
+    },
+    (effect) => semaphore.withPermits(1)(effect),
+  );
 
   const registry: ProviderInstanceRegistry["Service"] = {
     getInstance: (id) => Ref.get(entries).pipe(Effect.map((map) => map.get(id)?.instance)),
@@ -904,7 +970,7 @@ export const makeProviderInstanceRegistry = Effect.fn(
     applySecret,
   };
 
-  return { registry, mutator };
+  return { registry, mutator, addDriver };
 });
 
 export const layerEmpty: Layer.Layer<ProviderInstanceRegistry> = Layer.effect(
@@ -919,26 +985,3 @@ export const layerEmpty: Layer.Layer<ProviderInstanceRegistry> = Layer.effect(
     }),
   ),
 );
-
-export const layer = <R>(input: {
-  readonly drivers: ReadonlyArray<AnyProviderDriver<R>>;
-  readonly configMap: ProviderInstanceConfigMap;
-  readonly blockedReason?: BlockedReason | undefined;
-}): Layer.Layer<
-  ProviderInstanceRegistry | ProviderInstanceRegistryMutator.ProviderInstanceRegistryMutator,
-  never,
-  R | SecretResolver.SecretResolver
-> =>
-  Layer.effectContext(
-    makeProviderInstanceRegistry(input).pipe(
-      Effect.map(({ registry, mutator }) =>
-        Context.make(ProviderInstanceRegistry, registry).pipe(
-          Context.add(ProviderInstanceRegistryMutator.ProviderInstanceRegistryMutator, mutator),
-        ),
-      ),
-    ),
-  ) as Layer.Layer<
-    ProviderInstanceRegistry | ProviderInstanceRegistryMutator.ProviderInstanceRegistryMutator,
-    never,
-    R | SecretResolver.SecretResolver
-  >;

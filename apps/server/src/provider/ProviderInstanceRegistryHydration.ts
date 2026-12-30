@@ -13,6 +13,7 @@ import {
 import * as NodeUtil from "node:util";
 
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as Context from "effect/Context";
 import type * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -25,6 +26,7 @@ import * as ManagedProviders from "../policy/managedProviders.ts";
 import * as Settings from "../serverSettings.ts";
 import * as SecretResolver from "../secrets/SecretResolver.ts";
 import { BUILT_IN_DRIVERS, type BuiltInDriversEnv } from "./builtInDrivers.ts";
+import * as ProviderDriverRegistration from "./ProviderDriverRegistration.ts";
 import * as ProviderInstanceRegistry from "./ProviderInstanceRegistry.ts";
 import * as ProviderInstanceRegistryMutator from "./ProviderInstanceRegistryMutator.ts";
 import * as ProviderOrchestrationAdapterInfrastructure from "./ProviderOrchestrationAdapterInfrastructure.ts";
@@ -175,7 +177,8 @@ export const layerSettingsWatcher = (
 
 export const layer: Layer.Layer<
   | ProviderInstanceRegistry.ProviderInstanceRegistry
-  | ProviderInstanceRegistryMutator.ProviderInstanceRegistryMutator,
+  | ProviderInstanceRegistryMutator.ProviderInstanceRegistryMutator
+  | ProviderDriverRegistration.ProviderDriverRegistration,
   never,
   ProviderInstanceRegistryHydrationEnv
 > = Layer.unwrap(
@@ -201,12 +204,21 @@ export const layer: Layer.Layer<
     );
     // Instances of drivers the policy leaves out stay listed, as unavailable, so their threads
     // explain why instead of losing their provider.
-    const layerMutable = ProviderInstanceRegistry.layer({
-      drivers: BUILT_IN_DRIVERS,
-      configMap: initialConfigMap,
-      blockedReason: (driver) =>
-        ManagedProviders.disallowedDriverReason(serverSettings.managedPolicy, driver),
-    }).pipe(
+    const layerMutable = Layer.effectContext(
+      ProviderInstanceRegistry.makeProviderInstanceRegistry({
+        drivers: BUILT_IN_DRIVERS,
+        configMap: initialConfigMap,
+        blockedReason: (driver) =>
+          ManagedProviders.disallowedDriverReason(serverSettings.managedPolicy, driver),
+      }).pipe(
+        Effect.map(({ registry, mutator, addDriver }) =>
+          Context.make(ProviderInstanceRegistry.ProviderInstanceRegistry, registry).pipe(
+            Context.add(ProviderInstanceRegistryMutator.ProviderInstanceRegistryMutator, mutator),
+            Context.add(ProviderDriverRegistration.ProviderDriverRegistration, { add: addDriver }),
+          ),
+        ),
+      ),
+    ).pipe(
       Layer.provide(ProviderOrchestrationAdapterInfrastructure.layer),
       Layer.provide(AcpRegistrySupport.layerFromHost),
       Layer.provide(providerHostLayer),
@@ -218,9 +230,4 @@ export const layer: Layer.Layer<
       Layer.provideMerge(layerMutable),
     );
   }),
-) as Layer.Layer<
-  | ProviderInstanceRegistry.ProviderInstanceRegistry
-  | ProviderInstanceRegistryMutator.ProviderInstanceRegistryMutator,
-  never,
-  ProviderInstanceRegistryHydrationEnv
->;
+);

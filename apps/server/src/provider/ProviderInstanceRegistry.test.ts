@@ -7,6 +7,7 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { EnvironmentId, ProviderSessionId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
+  defaultInstanceIdForDriver,
   ProviderDriverKind,
   ProviderInstanceId,
   type ProviderInstanceConfig,
@@ -979,14 +980,20 @@ describe("ProviderInstanceRegistry secret environment", () => {
         Effect.sync(() => {
           created.push(input.environment);
           configs.push(input.config);
-          return { instanceId: input.instanceId, enabled: input.enabled } as ProviderInstance;
+          return {
+            instanceId: input.instanceId,
+            driverKind,
+            enabled: input.enabled,
+          } as ProviderInstance;
         }),
     };
     const gate = Deferred.makeUnsafe<void>();
+    const reading = Deferred.makeUnsafe<void>();
     const resolver = Layer.succeed(SecretResolver.SecretResolver, {
       label: (provider) => Effect.succeed(provider),
       read: (references) =>
-        Deferred.await(gate).pipe(
+        Deferred.succeed(reading, undefined).pipe(
+          Effect.andThen(Deferred.await(gate)),
           Effect.andThen(
             Effect.sync(() => {
               reads.push(references.map((reference) => reference.reference));
@@ -1020,8 +1027,172 @@ describe("ProviderInstanceRegistry secret environment", () => {
       yield* PubSub.take(changes);
       return built;
     });
-    return { vault, reads, invalidated, created, configs, configMap, make, makeGated, gate };
+    return {
+      vault,
+      reads,
+      invalidated,
+      created,
+      configs,
+      configMap,
+      make,
+      makeGated,
+      gate,
+      reading,
+      driver,
+      resolver,
+    };
   }
+
+  it.effect("restores saved instances and owns its disabled default until removal", () => {
+    const { driver, resolver } = setup({});
+    const builtIn = { ...driver, driverKind: ProviderDriverKind.make("builtIn") };
+    const defaultId = defaultInstanceIdForDriver(driverKind);
+    const configMap = { [instanceId]: { driver: driverKind } };
+    return Effect.gen(function* () {
+      const { registry, mutator, addDriver } = yield* makeProviderInstanceRegistry({
+        drivers: [builtIn],
+        configMap,
+      });
+      expect(yield* registry.listUnavailable).toMatchObject([{ instanceId }]);
+      const remove = yield* addDriver(driver);
+      expect(yield* registry.listUnavailable).toEqual([]);
+      expect((yield* registry.getInstance(instanceId))?.enabled).toBe(true);
+      expect((yield* registry.getInstance(defaultId))?.enabled).toBe(false);
+      expect(yield* Effect.result(addDriver(builtIn))).toMatchObject({
+        failure: { driverKind: builtIn.driverKind, builtIn: true },
+      });
+      expect(yield* Effect.result(addDriver(driver))).toMatchObject({
+        failure: { driverKind, builtIn: false },
+      });
+
+      yield* mutator.reconcile({
+        ...configMap,
+        [defaultId]: { driver: driverKind, enabled: true },
+      });
+      expect((yield* registry.getInstance(defaultId))?.enabled).toBe(true);
+      yield* mutator.reconcile(configMap);
+      expect((yield* registry.getInstance(defaultId))?.enabled).toBe(false);
+
+      yield* remove;
+      expect(yield* registry.listInstances).toEqual([]);
+      expect(yield* registry.listUnavailable).toMatchObject([{ instanceId }]);
+      const removeAgain = yield* addDriver(driver);
+      yield* remove;
+      expect(yield* registry.getInstance(instanceId)).toBeDefined();
+      yield* removeAgain;
+    }).pipe(Effect.provide(resolver));
+  });
+
+  it.effect("rolls back partially created instances and frees the kind after a defect", () => {
+    const { driver, resolver } = setup({});
+    return Effect.gen(function* () {
+      const { registry, addDriver } = yield* makeProviderInstanceRegistry<never>({
+        drivers: [],
+        configMap: { [instanceId]: { driver: driverKind } },
+      });
+      const closed = new Set<ProviderInstanceId>();
+      const failed = yield* Effect.exit(
+        addDriver({
+          ...driver,
+          create: (input) =>
+            Effect.gen(function* () {
+              yield* Effect.addFinalizer(() => Effect.sync(() => closed.add(input.instanceId)));
+              if (input.instanceId !== instanceId) return yield* Effect.die("broken default");
+              return yield* driver.create(input);
+            }),
+        }),
+      );
+      expect(Exit.isFailure(failed)).toBe(true);
+      expect(closed).toEqual(new Set([instanceId, defaultInstanceIdForDriver(driverKind)]));
+      expect(yield* registry.listInstances).toEqual([]);
+      expect(yield* registry.listUnavailable).toMatchObject([{ instanceId }]);
+
+      const remove = yield* addDriver({
+        ...driver,
+        metadata: { ...driver.metadata, hasDefaultInstance: false },
+      });
+      expect(yield* registry.listInstances).toMatchObject([{ instanceId }]);
+      yield* remove;
+    }).pipe(Effect.provide(resolver));
+  });
+
+  it.effect("isolates a throwing default config while other instances still reconcile", () => {
+    const { driver, resolver } = setup({});
+    return Effect.gen(function* () {
+      const { registry, addDriver, mutator } = yield* makeProviderInstanceRegistry<never>({
+        drivers: [],
+        configMap: {},
+      });
+      const remove = yield* addDriver({
+        ...driver,
+        defaultConfig: () => {
+          throw new Error("no default config");
+        },
+      });
+      yield* mutator.reconcile({ [instanceId]: { driver: driverKind, config: {} } });
+      expect(yield* registry.listInstances).toMatchObject([{ instanceId }]);
+      expect(yield* registry.listUnavailable).toMatchObject([
+        {
+          instanceId: defaultInstanceIdForDriver(driverKind),
+          unavailableReason: expect.stringContaining("no default config"),
+        },
+      ]);
+      yield* remove;
+    }).pipe(Effect.provide(resolver));
+  });
+
+  it.effect("does not start or read secrets for an added driver blocked by policy", () => {
+    const fixture = setup({});
+    return Effect.gen(function* () {
+      const { registry, addDriver, mutator } = yield* makeProviderInstanceRegistry<never>({
+        drivers: [],
+        configMap: fixture.configMap,
+        blockedReason: () => "Blocked by policy",
+      });
+      const remove = yield* addDriver(fixture.driver);
+      yield* mutator.reloadSecrets();
+      expect(yield* Deferred.isDone(fixture.reading)).toBe(false);
+      expect(yield* registry.listInstances).toEqual([]);
+      expect(yield* registry.listUnavailable).toMatchObject([
+        { instanceId, unavailableReason: "Blocked by policy" },
+        {
+          instanceId: defaultInstanceIdForDriver(driverKind),
+          unavailableReason: "Blocked by policy",
+        },
+      ]);
+      yield* remove;
+    }).pipe(Effect.provide(fixture.resolver));
+  });
+
+  it.effect("keeps an added driver's vault wait outside the lock and reloads its secrets", () => {
+    const fixture = setup({ [secret.reference]: "first" });
+    return Effect.gen(function* () {
+      const { registry, mutator, addDriver } = yield* makeProviderInstanceRegistry<never>({
+        drivers: [],
+        configMap: fixture.configMap,
+      });
+      const remove = yield* addDriver(fixture.driver);
+      yield* Deferred.await(fixture.reading);
+      const waiting = yield* registry.listUnavailable;
+      expect(waiting).toMatchObject([{ instanceId, unavailableReason: "Reading secrets…" }]);
+      const removeOther = yield* addDriver({
+        ...fixture.driver,
+        driverKind: ProviderDriverKind.make("other"),
+      });
+      yield* removeOther;
+      expect((yield* registry.listUnavailable)[0]).toBe(waiting[0]);
+
+      const changes = yield* registry.subscribeChanges;
+      yield* Deferred.succeed(fixture.gate, undefined);
+      yield* PubSub.take(changes);
+      expect(yield* registry.getInstance(instanceId)).toBeDefined();
+      expect(fixture.invalidated).toEqual([]);
+      fixture.vault.set(secret.reference, "second");
+      yield* mutator.reloadSecrets(instanceId);
+      expect(fixture.created.at(-1)?.[0]?.value).toBe("second");
+      yield* remove;
+    }).pipe(Effect.provide(fixture.resolver));
+  });
 
   it.effect("starts an instance with the secret its environment points at", () => {
     const fixture = setup({ [secret.reference]: "sk-live" });
