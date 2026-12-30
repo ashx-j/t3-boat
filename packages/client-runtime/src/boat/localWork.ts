@@ -40,6 +40,7 @@ export function projectLocalWork(
   cwd: string,
   refs: VcsListRefsResult | null,
   remote: string,
+  files = false,
 ): ProjectWork | null {
   if (!status?.isRepo) return null;
   const branch = projectBase(base, remote) ?? status.refName;
@@ -68,12 +69,17 @@ export function projectLocalWork(
     .sort((a, b) => Number(isLikelySecret(b)) - Number(isLikelySecret(a)))
     .slice(0, BOAT_LOCAL_WORK_MAX_PATHS);
   return {
+    ...(files && !status.headSha && refs?.refs.length === 0 && { unborn: true }),
     ...(branch === null && status.headSha && { detachedHead: status.headSha }),
     ...(onlyCommits && { onlyCommits }),
     ...(notOnGitHub && { notOnGitHub }),
     checkout: elsewhere ? null : (workingTree.rootPath ?? cwd),
-    commits: tracksGitHub ? status.aheadCount : 0,
-    githubBranch: remoteOnly || tracksGitHub || (onlyCommits && listsGitHub) ? branch : null,
+    commits: !files && tracksGitHub ? status.aheadCount : 0,
+    githubBranch: files
+      ? null
+      : remoteOnly || tracksGitHub || (onlyCommits && listsGitHub)
+        ? branch
+        : null,
     changedFiles: Math.max(0, count - excluded.length),
     changedPaths,
     untrackedFiles: 0,

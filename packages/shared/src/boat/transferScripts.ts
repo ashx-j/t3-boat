@@ -332,6 +332,10 @@ vm update-ref refs/t3b/head "$head"
 vm update-ref refs/t3b/report "$(vm hash-object -w "$tmp/report")"
 vm update-ref refs/t3b/answer "$(echo done | vm hash-object -w --stdin)"
 if [ "$T3B_MODE" = pack ]; then
+  if [ -f "$g/objects/info/alternates" ]; then
+    vm repack -adq
+    rm "$g/objects/info/alternates"
+  fi
   vm config core.bare true
   mv "$g" "$T3B_TMP/snapshot.git"
   echo "bytes=$bytes"
@@ -410,6 +414,10 @@ if [ "$T3B_MODE" = branch ]; then
   sed -n 's/^-//p' "$tmp/commits" | head -n 100 >"$tmp/bases"
   if [ -s "$tmp/bases" ]; then base=$(xargs git --git-dir="$g" merge-base --independent <"$tmp/bases" | head -n 1); fi
   if [ ! -s "$tmp/commits" ]; then base=refs/t3b/result; fi
+  if [ -n "$T3B_BASE" ]; then
+    vm merge-base --is-ancestor "$T3B_BASE" refs/t3b/result || refuse invalid-result
+    if git cat-file -e "$T3B_BASE^{commit}" 2>/dev/null; then base=$T3B_BASE; fi
+  fi
 fi
 before=0
 if [ -n "$base" ]; then before=$(weigh "$base" 9007199254740991); fi

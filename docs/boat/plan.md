@@ -419,13 +419,13 @@ a started thread" and "Results". It comes in 3 parts, and each one is useful wit
 
 ### Part 3: code that is not on GitHub
 
-- [ ] **6.19 Git without GitHub.** For the source `files`, the VM accepts the transfer before
+- [x] **6.19 Git without GitHub.** For the source `files`, the VM accepts the transfer before
       `BoatThreadSends` waits for the finished project. The VM makes the project from the commit that
       arrived. This works for new threads and moves from both kinds of server, and for
       `t3_cloud_thread_start` with any repository on its machine. A repository without a commit and a
       branch with no history in common with GitHub's go as files too.
 
-- [ ] **6.20 Plain folders.** New threads and moves. The composer says what goes and what stays before the send.
+- [x] **6.20 Plain folders.** New threads and moves. The composer says what goes and what stays before the send.
       Cloud is now there for every project.
 
 - [ ] **6.21 A repository that Boat may not read.** The failure offers the link to Boat and to send the code from

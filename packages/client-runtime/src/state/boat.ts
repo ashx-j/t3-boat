@@ -288,9 +288,8 @@ function threadSendErrorText({ failure }: BoatThreadSendError): Marked {
     case "project-not-found":
       return msg("This project is no longer on your machine. Add it again, then send again.");
     case "project-not-on-github":
-      return msg("This project has no GitHub repository. Publish it, then send again.");
     case "no-commit-on-github":
-      return msg("This branch shares no commit with GitHub. Push it, then send again.");
+      return msg("Cloud needs an update.");
     case "local-work-conflicts":
       return msg(
         "Your checkout has unresolved conflicts or an unfinished merge. Finish that, then send again.",
@@ -301,9 +300,7 @@ function threadSendErrorText({ failure }: BoatThreadSendError): Marked {
       if (failure.hasUncommitted) {
         return msg`Local work is ${{ size }} MB. The limit is ${{ limit }} MB.`;
       }
-      return failure.githubBranch === null
-        ? msg`Unpushed commits are ${{ size }} MB. The limit is ${{ limit }} MB. Push the branch, then send again.`
-        : msg`Unpushed commits are ${{ size }} MB. The limit is ${{ limit }} MB.`;
+      return msg`Unpushed commits are ${{ size }} MB. The limit is ${{ limit }} MB.`;
     }
     case "local-work-unreadable":
       return msg`Git could not read your local work. ${{ reason: failure.message }}`;

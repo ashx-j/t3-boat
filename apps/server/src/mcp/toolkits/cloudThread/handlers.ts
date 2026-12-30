@@ -45,7 +45,7 @@ function failureText(failure: BoatThreadSendFailure): string {
     case "project-not-found":
       return "The project was not found.";
     case "project-not-on-github":
-      return "The project's `origin` remote is not on GitHub, so a cloud VM cannot clone it.";
+      return "Update T3 Code on the starter and update Cloud in Settings.";
     case "template-missing":
       return "Cloud threads are not set up. The user sets them up in Settings > Cloud.";
     case "template-outdated":
@@ -171,9 +171,9 @@ const handlers = {
           projectId,
           ...(project && { project }),
           defaultModel: model,
+          localBase: ownBranch,
           ...(input.localWork && {
             localWork: { includeUncommitted: input.localWork === "all" },
-            localBase: ownBranch,
           }),
           launch: {
             commandId: launch,
@@ -229,7 +229,7 @@ const handlers = {
       const localWork = yield* sends.localWorkOf(threadId);
       const hint = repositoryUrl
         ? " This starts from GitHub. Local work on other machines was not included."
-        : input.localWork === "all" && localWork?.checkout === null
+        : input.localWork === "all" && localWork?.checkout === null && !localWork.folder
           ? " No uncommitted files went along, because no checkout here has that branch open."
           : "";
       return {

@@ -32,6 +32,13 @@ export const ThreadSendRecord = Schema.Struct({
   // Older starters cannot deliver a transfer or a move as a plain first message.
   version: Schema.Literals([1, 2, 3]),
   ...ListedFields,
+  /** Survives removal of the payload. A folder merge must use this exact snapshot. */
+  files: Schema.optionalKey(
+    Schema.Struct({
+      commit: Schema.String.check(Schema.isPattern(/^[a-f0-9]{40}$/)),
+      plain: Schema.Boolean,
+    }),
+  ),
   /** The repository on GitHub, also once `payload` is gone. */
   checkout: Schema.optionalKey(GitHubCheckout),
   /** A hash of the first call, which tells a repeated one from another message. */

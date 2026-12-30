@@ -97,7 +97,7 @@ function useThreadWork(thread: EnvironmentThreadShell | null, project: Environme
           environmentId: thread.environmentId,
           input: { projectId: thread.projectId, threadId: thread.id, baseRef: null },
         })
-      : folder && branch && project && capabilities?.boat
+      : folder && project && capabilities?.boat && (branch || capabilities.boatFileProjects)
         ? boatEnvironment.localWork({
             environmentId: folder.environmentId,
             input: { projectId: project.id, baseRef: branch },
@@ -105,12 +105,20 @@ function useThreadWork(thread: EnvironmentThreadShell | null, project: Environme
         : null,
   );
   const remote = githubRemote(project?.repositoryIdentity);
-  const listed = projectLocalWork(status.data, null, cwd ?? "", refs.data, remote);
+  const listed = projectLocalWork(
+    status.data,
+    null,
+    cwd ?? "",
+    refs.data,
+    remote,
+    !!project && describeCloudProject(project).source === "files",
+  );
   const work = counted.data ?? listed;
   return {
     work,
     /** Null when only the starter or the script finds out. */
     commits: counted.data?.commits ?? null,
+    isRepo: status.data?.isRepo,
   };
 }
 
@@ -121,8 +129,14 @@ export function useCloudMove(threadRef: ScopedThreadRef, close: () => void) {
   const thread = useThreadShell(threadRef);
   const { environmentId } = threadRef;
   const project = useProject(thread && { environmentId, projectId: thread.projectId });
+  const source = project && describeCloudProject(project).source;
   const { host, step } = useAtomValue(cloudHostsAtom, (hostsFor) =>
-    selectMoveHost(thread ? hostsFor(thread) : [], environmentId, project?.isScratch),
+    selectMoveHost(
+      thread ? hostsFor(thread) : [],
+      environmentId,
+      project?.isScratch,
+      source === "files",
+    ),
   );
   const navigate = useNavigate();
   const remind = () => {
@@ -138,7 +152,7 @@ export function useCloudMove(threadRef: ScopedThreadRef, close: () => void) {
     remind();
     close();
   });
-  const { commits, work } = useThreadWork(thread, project);
+  const { commits, work, isRepo } = useThreadWork(thread, project);
   const agent = useAtomValue(environmentPresentations.providersByEnvironmentAtom, (providers) =>
     providers
       .get(environmentId)
@@ -149,17 +163,17 @@ export function useCloudMove(threadRef: ScopedThreadRef, close: () => void) {
   const hasOtherMove = useAtomValue(threadMoves.uncertainAtom(scopedThreadKey(threadRef)));
   if (thread === null || project === null || !offersCloud(thread)) return null;
 
-  const { source } = describeCloudProject(project);
   const scratch = source === "empty";
   const count = work?.folder?.files;
-  const supported = source !== "files";
+  const folder =
+    scratch || (source === "files" && (work?.folder || work?.unborn || (!work && !isRepo)));
   const isIdle = threadCanMoveNow(thread);
   const own = host && cloudMoveModel(host.agents, thread.modelSelection, agent?.driver ?? null);
   const { model } = thread.modelSelection;
   const modelName = agent?.models.find(({ slug }) => slug === model)?.name ?? model;
   const selection = own ?? picked ?? host?.model ?? null;
   const staysHere = work !== null && keepsChangesHere(work);
-  const includeUncommitted = takesChanges && !staysHere;
+  const includeUncommitted = !!folder || (takesChanges && !staysHere);
 
   const move = async () => {
     if (!host || !selection) return;
@@ -180,11 +194,7 @@ export function useCloudMove(threadRef: ScopedThreadRef, close: () => void) {
     );
   };
 
-  const panel = !supported ? (
-    <p className="text-muted-foreground text-sm">
-      {gt`Sending this project’s files to Cloud needs a later version.`}
-    </p>
-  ) : setup ? (
+  const panel = setup ? (
     <ComposerBannerStack items={[setup.item]} detached />
   ) : (
     <div className="flex flex-col gap-4 text-sm">
@@ -217,19 +227,21 @@ export function useCloudMove(threadRef: ScopedThreadRef, close: () => void) {
       ) : null}
       <Section title={gt`Goes to Cloud`}>
         <p>{gt`The conversation`}</p>
-        {scratch ? (
+        {folder ? (
           <p>
             {gt`Files in this thread’s folder`}
             {count !== undefined && work?.folder
               ? ` · ${m(msg`${plural({ count }, { one: part`${{ count }} file`, other: part`${{ count }} files` })}`)} · ${formatBytes(work.folder.bytes)}`
               : null}
           </p>
+        ) : source === "files" ? (
+          <p>{gt`All commits on this branch`}</p>
         ) : commits === null || work === null ? (
           <p>{gt`Unpushed commits`}</p>
         ) : commits > 0 ? (
           <CommitsTitle work={work} />
         ) : null}
-        {!scratch && (work === null || uncommittedFiles(work) > 0) ? (
+        {!folder && (work === null || uncommittedFiles(work) > 0) ? (
           <div className="flex flex-col gap-1">
             <label className="flex items-center justify-between gap-3">
               {work === null ? gt`Uncommitted changes` : <ChangesTitle work={work} />}
@@ -255,7 +267,9 @@ export function useCloudMove(threadRef: ScopedThreadRef, close: () => void) {
         <p>
           {scratch
             ? gt`Git history including unpushed commits, ignored files, node_modules, known credential files and .env files`
-            : gt`Ignored files and uncommitted changes to .env files`}
+            : folder && !work?.unborn
+              ? gt`Ignored files, node_modules, known credential files and .env files`
+              : gt`Ignored files and uncommitted changes to .env files`}
         </p>
       </LeftBehind>
     </div>
@@ -266,7 +280,7 @@ export function useCloudMove(threadRef: ScopedThreadRef, close: () => void) {
     moveLabel: gt`Move to Cloud`,
     panel,
     /** Null while something is missing. */
-    move: supported && setup === null && isIdle && selection !== null ? move : null,
+    move: setup === null && isIdle && selection !== null ? move : null,
     onClose: () => {
       if (step === "building") remind();
     },

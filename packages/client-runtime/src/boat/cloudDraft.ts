@@ -70,11 +70,18 @@ export function describeCloudProject(project: EnvironmentProject): BoatThreadPro
     (!root || root === workspace || workspace.startsWith(`${root}/`)) &&
     isThreadProject(github)
     ? github
-    : { ...details, source: "files" };
+    : {
+        ...details,
+        source: "files",
+        ...(github.subdirectory &&
+          root &&
+          workspace.startsWith(`${root}/`) && { subdirectory: github.subdirectory }),
+      };
 }
 
 export const takesLocalWork = (cloud: CloudDraft) =>
   cloud.project?.source === "github" ||
+  cloud.project?.source === "files" ||
   (!cloud.project && cloud.source.environmentId === cloud.starterId);
 
 export function cloudVmRequest(cloud: CloudDraft): BoatStartThreadVmInput {
@@ -118,6 +125,8 @@ export type LocalWorkChoice = "all" | NonNullable<CloudDraft["localWork"]>;
  */
 export function localWorkChoice(cloud: CloudDraft, work: BoatLocalWork | null): LocalWorkChoice {
   if (!takesLocalWork(cloud)) return "none";
+  if (work?.folder || work?.unborn) return "all";
+  if (cloud.project?.source === "files" && cloud.localWork === "none") return "commits";
   const { localWork } = cloud;
   return localWork === "none" && work?.githubBranch === null ? "commits" : (localWork ?? "all");
 }
@@ -175,6 +184,7 @@ export interface CloudHost {
   readonly isPrimary: boolean;
   readonly supportsProjects: boolean;
   readonly supportsTransfers?: boolean;
+  readonly supportsFileProjects?: boolean;
   readonly hasAgent: boolean;
   readonly loadFailed: boolean;
   readonly canSend: boolean;
@@ -183,9 +193,20 @@ export interface CloudHost {
   readonly template: BoatTemplate | null;
 }
 
-export function cloudSetupStep(host: CloudHost | null) {
+export function cloudSetupStep(
+  host: CloudHost | null,
+  draft?: Pick<CloudDraft, "source" | "project">,
+) {
   if (!host) return "connect";
   if (!host.supportsProjects) return "update-server";
+  if (draft?.project?.source === "files" && !host.supportsFileProjects) return "update-server";
+  if (
+    draft?.project &&
+    draft.project.source !== "empty" &&
+    host.environmentId !== draft.source.environmentId &&
+    host.supportsTransfers === false
+  )
+    return "update-server";
   if (!host.canSend) return "permission";
   if (host.loadFailed) return "unavailable";
   const { template } = host;
@@ -255,7 +276,14 @@ export function selectCloudHost<Host extends CloudHost>(
           ? 1
           : 2
         : 3);
-  return capable.sort((left, right) => rank(left) - rank(right))[0] ?? null;
+  const compatible =
+    cloud?.project?.source === "files"
+      ? capable.filter((host) => host.supportsFileProjects)
+      : capable;
+  return (
+    (compatible.length ? compatible : capable).sort((left, right) => rank(left) - rank(right))[0] ??
+    null
+  );
 }
 
 interface DraftBase {
@@ -290,15 +318,18 @@ export function cloudThreadSend(input: {
   const { cloud, draft, turn, work } = input;
   const choice = localWorkChoice(cloud, work);
   const remote = cloud.starterId !== cloud.source.environmentId;
-  const needsSnapshot = !remote || !work?.githubBranch || goesAlong(work, choice);
+  const files = cloud.project?.source === "files";
+  const needsSnapshot = files || !remote || !work?.githubBranch || goesAlong(work, choice);
   // With `origin/` the machine finds no local work, and without it the local branch of that name.
-  const baseRef = remote
-    ? work?.detachedHead
-      ? null
-      : (projectBase(draft.branch, input.remoteName ?? "origin") ?? work?.githubBranch ?? null)
-    : choice === "none"
-      ? cloudRef(draft)
-      : draft.branch;
+  const baseRef =
+    remote || files
+      ? work?.detachedHead
+        ? null
+        : (projectBase(draft.branch, input.remoteName ?? "origin") ??
+          (files ? null : (work?.githubBranch ?? null)))
+      : choice === "none"
+        ? cloudRef(draft)
+        : draft.branch;
   const isHeldBack = choice === "all" && work !== null && keepsChangesHere(work);
   const pullRequest =
     input.pullRequestUrl === null

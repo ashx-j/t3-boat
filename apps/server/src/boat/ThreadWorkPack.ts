@@ -279,7 +279,7 @@ const makeWith = Effect.fnUntraced(function* (
       [git.readCommits(checkout, head, REMOTES), git.readStatus(checkout, config)],
       { concurrency: 2 },
     );
-    if (count > 0 && parents.length === 0) return unreadableWork("no-common-commit");
+    if (count > 0 && parents.length === 0 && !start) return unreadableWork("no-common-commit");
 
     const chosen = yield* choose(checkout, status);
     const store = yield* makeStore(checkout, scratch);
@@ -439,9 +439,11 @@ const makeWith = Effect.fnUntraced(function* (
     };
     if (input.result) {
       const packed = yield* packResult(store, checkout, last);
-      const [onGitHub = head] =
-        (yield* find(checkout, ["merge-base", "--independent", ...parents]))?.split("\n") ?? [];
-      const bytes = packed + (yield* weigh(store, onGitHub, last));
+      const base =
+        parents.length === 0
+          ? start
+          : (yield* find(checkout, ["merge-base", "--independent", ...parents]))?.split("\n")[0];
+      const bytes = packed + (yield* weigh(store, base ?? head, last));
       yield* fs.rename(store, input.result);
       return { work: { ...found, state: "saved" as const }, file: null, bytes };
     }

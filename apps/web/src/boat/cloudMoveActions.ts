@@ -147,11 +147,7 @@ async function moveToCloud(input: {
   });
   if (result._tag === "Failure") {
     const error = squashAtomCommandFailure(result);
-    if (
-      project.isScratch &&
-      isSendError(error) &&
-      error.failure.reason === "local-work-unreadable"
-    ) {
+    if (isSendError(error) && error.failure.reason === "local-work-unreadable") {
       const { message, transferProblem } = error.failure;
       if (!transferProblem) return translatableError(msg("Git could not pack this folder."));
       return new Error(
@@ -267,10 +263,12 @@ export function remindWhenReady(
   stopWaiting?.();
   const { environmentId, projectId } = thread;
   stopWaiting = appAtomRegistry.subscribe(cloudHostsAtom, (hostsFor) => {
+    const project = readProject({ environmentId, projectId });
     const { step } = selectMoveHost(
       hostsFor({ environmentId, projectId }),
       environmentId,
-      readProject({ environmentId, projectId })?.isScratch,
+      project?.isScratch,
+      !!project && cloudProjectWithSettings(project).source === "files",
     );
     if (step !== "ready") return;
     stopWaiting?.();

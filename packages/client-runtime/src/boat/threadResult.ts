@@ -251,7 +251,7 @@ export const makeThreadBranch = Effect.fn("Boat.makeThreadBranch")(function* (in
       return null;
     }
     setAttempt({ state: "downloading", shown });
-    const { bytes, name, token, tryId, url } = ticket;
+    const { tryId } = ticket;
     const branch =
       isStarter || typeof machine === "string"
         ? yield* runEnvironmentRpcCommand(starterId, BOAT_WS_METHODS.takeThreadWork, { tryId })
@@ -262,7 +262,7 @@ export const makeThreadBranch = Effect.fn("Boat.makeThreadBranch")(function* (in
               cwd: machine.cwd,
               os: machine.os,
               serverVersion: machine.serverVersion,
-              action: { mode: "branch", bytes, name, token, url },
+              action: { mode: "branch", ...ticket },
             }),
           );
     if (isBranchError(branch)) return yield* branch;
@@ -327,6 +327,7 @@ export function createThreadWorkAtoms(input: {
           ({ environmentId, threadId }) =>
             environmentId === ref.environmentId && threadId === ref.threadId,
         );
+        if (source?.source === "files") return { ...source, repository: "", starterId };
         if (source?.source === "github" && source.repository) {
           return { ...source, repository: source.repository, starterId };
         }

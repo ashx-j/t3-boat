@@ -154,7 +154,9 @@ export function ThreadLosses({ threadRef }: { readonly threadRef: ScopedThreadRe
   const ignored = work && ignoredFilesText(work, m);
   const shown = isOnVm ? live : copy;
   const offered =
-    amount !== null && shown !== null && threadWorkAction(shown, isOnVm) === "branch"
+    amount !== null &&
+    shown !== null &&
+    threadWorkAction(shown, isOnVm && (shown.source !== "files" || !!live?.baseCommit)) === "branch"
       ? shown
       : null;
   const savedIn =
@@ -163,7 +165,7 @@ export function ThreadLosses({ threadRef }: { readonly threadRef: ScopedThreadRe
   if (amount === null && others.length === 0 && !isUncertain && ignored === null) return null;
   const heading = (
     <h3 className="font-medium text-muted-foreground text-xs">
-      {paths !== null || copy?.source === "empty" ? (
+      {paths !== null || copy?.source === "empty" || shown?.source === "files" ? (
         gt`Only on the cloud machine`
       ) : isGone && amount !== null ? (
         <T>Not on GitHub</T>

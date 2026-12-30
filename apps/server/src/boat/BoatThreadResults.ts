@@ -135,9 +135,12 @@ const make = Effect.gen(function* () {
       return {
         served,
         title: thread.title,
-        repository: request.project.repositoryUrl
-          .slice("https://github.com/".length)
-          .replace(/\.git$/, ""),
+        repository:
+          request.project.source === "files"
+            ? ""
+            : request.project.repositoryUrl
+                .slice("https://github.com/".length)
+                .replace(/\.git$/, ""),
         savedAt: DateTime.formatIso(yield* DateTime.now),
         endedAt: thread.latestRunCompletedAt
           ? DateTime.formatIso(thread.latestRunCompletedAt)
@@ -155,9 +158,23 @@ const make = Effect.gen(function* () {
   );
 
   const prepare = Effect.fn("BoatThreadResults.prepare")(
-    function* ({ environmentId, threadId, mode, repository }: BoatGetThreadWorkInput) {
+    function* ({
+      environmentId,
+      threadId,
+      mode,
+      repository,
+      destinationProjectId,
+    }: BoatGetThreadWorkInput) {
       const source = yield* sends.sourceOf(environmentId, threadId);
       if (!source) return yield* failed("project-not-found");
+      if (
+        (!source.baseCommit && !repository) ||
+        (source.baseCommit &&
+          (repository !== "" ||
+            (destinationProjectId &&
+              (source.project || source.projectId !== destinationProjectId))))
+      )
+        return yield* failed("other-repository");
       const session = yield* vms.signIn({
         ...source,
         branch: null,
@@ -179,6 +196,7 @@ const make = Effect.gen(function* () {
         work,
         ticket: served.served && {
           ...served.served,
+          ...(source.baseCommit && { baseCommit: source.baseCommit }),
           url: `${session.address}${TRANSFER_PATH}/${served.served.tryId}`,
           name: BRANCH_PREFIX + (branchNameFromTitle(title) || "thread"),
         },
@@ -201,9 +219,11 @@ const make = Effect.gen(function* () {
       Effect.flatMap(Effect.fromOption),
       Effect.mapError(() => failed("project-not-found")),
     );
-    const repository = gitHubRepository(yield* enrichment.readRepositoryIdentity(workspaceRoot));
-    if (repository?.toLowerCase() !== input.repository.toLowerCase())
-      return yield* failed("other-repository");
+    if (input.repository) {
+      const repository = gitHubRepository(yield* enrichment.readRepositoryIdentity(workspaceRoot));
+      if (repository?.toLowerCase() !== input.repository.toLowerCase())
+        return yield* failed("other-repository");
+    }
     const prepared = yield* prepare(input);
     const now = yield* Clock.currentTimeMillis;
     for (const [tryId, { until }] of tickets) if (until < now) tickets.delete(tryId);

@@ -91,6 +91,7 @@ const layerLocalWork = (beforePack: Effect.Effect<void>) =>
   Layer.effect(
     LocalWork.LocalWork,
     Effect.map(FileSystem.FileSystem, (fs) => ({
+      needsFiles: () => Effect.succeed(false),
       read: () => Effect.never,
       pack: () =>
         Effect.gen(function* () {

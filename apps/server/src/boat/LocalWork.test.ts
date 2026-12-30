@@ -1,5 +1,5 @@
 import { assert, it } from "@effect/vitest";
-import { ThreadId } from "@t3tools/contracts/baseSchemas";
+import { CommandId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
@@ -20,6 +20,7 @@ import { threadCreatedEvent } from "../../testkit/PersistenceFixtures.ts";
 import { ServerEnvironment } from "../environment/ServerEnvironment.ts";
 import { idleThreadProjection, liveThreadShell } from "../mcp/McpToolAccess.testkit.ts";
 import { EventSinkV2 } from "../orchestration-v2/EventSink.ts";
+import { ProjectService } from "../project/ProjectService.ts";
 import { ManagedProjectFolders } from "../project/ManagedProjectFolders.ts";
 import * as ProcessRunner from "../processRunner.ts";
 import { makeCheckouts, PROJECT } from "./checkouts.testkit.ts";
@@ -159,52 +160,115 @@ it.effect(
     }).pipe(Effect.provide(layerTest)),
 );
 
-it.effect("starts from a branch that GitHub lacks or has deleted, and needs a common commit", () =>
+it.effect(
+  "starts from a branch that GitHub lacks or has deleted, and pushes a complete unrelated history",
+  () =>
+    Effect.gen(function* () {
+      const { arrive, commit, git, gitHub, mine, pack, vm } = yield* makeTravel;
+      assert.isNull((yield* pack("main")).start);
+      yield* git(mine, "switch", "--quiet", "merged");
+      yield* commit(gitHub, { more: "1\n" });
+      yield* git(gitHub, "switch", "--quiet", "merged");
+      yield* commit(gitHub, { "only on merged": "1\n" });
+      yield* git(mine, "fetch", "--quiet", gitHub, "+refs/heads/*:refs/remotes/origin/*");
+      yield* git(mine, "reset", "--quiet", "--hard", "origin/merged");
+      yield* git(mine, "branch", "--quiet", "--force", "main", "origin/merged");
+      const forwarded = yield* pack("main");
+      assert.deepInclude(forwarded.start, { hasBundle: false, hasUncommitted: false });
+      yield* git(gitHub, "switch", "--quiet", "main");
+      yield* git(gitHub, "branch", "--quiet", "-D", "merged");
+      yield* git(gitHub, "clone", "--quiet", "--no-local", gitHub, vm);
+
+      yield* git(mine, "switch", "--quiet", "--create", "it's-new");
+      const onlyBranch = yield* pack("it's-new");
+      assert.isFalse(onlyBranch.start?.hasBundle);
+      const worktree = yield* arrive(onlyBranch, "first");
+      assert.strictEqual(
+        yield* git(worktree, "rev-parse", "HEAD"),
+        yield* git(mine, "rev-parse", "HEAD"),
+      );
+
+      yield* git(mine, "switch", "--quiet", "--orphan", "unrelated");
+      yield* commit(mine, { unrelated: "1\n" });
+      const unrelated = yield* pack(null);
+      assert.equal(unrelated.push?.head, yield* git(mine, "rev-parse", "HEAD"));
+      assert.deepEqual(unrelated.start?.parents, []);
+      // A bare clone fetches no branches, so nothing here says what GitHub has.
+      for (const ref of (yield* git(
+        mine,
+        "for-each-ref",
+        "--format=%(refname)",
+        "refs/remotes",
+      )).split("\n")) {
+        yield* git(mine, "update-ref", "--no-deref", "-d", ref);
+      }
+      assert.equal((yield* pack("main")).push?.head, yield* git(mine, "rev-parse", "main"));
+    }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("starts a project from a folder, its first files, then its committed history", () =>
   Effect.gen(function* () {
-    const { arrive, commit, git, gitHub, mine, pack, vm } = yield* makeTravel;
-    assert.isNull((yield* pack("main")).start);
-    yield* git(mine, "switch", "--quiet", "merged");
-    yield* commit(gitHub, { more: "1\n" });
-    yield* git(gitHub, "switch", "--quiet", "merged");
-    yield* commit(gitHub, { "only on merged": "1\n" });
-    yield* git(mine, "fetch", "--quiet", gitHub, "+refs/heads/*:refs/remotes/origin/*");
-    yield* git(mine, "reset", "--quiet", "--hard", "origin/merged");
-    yield* git(mine, "branch", "--quiet", "--force", "main", "origin/merged");
-    const forwarded = yield* pack("main");
-    assert.deepInclude(forwarded.start, { hasBundle: false, hasUncommitted: false });
-    yield* git(gitHub, "switch", "--quiet", "main");
-    yield* git(gitHub, "branch", "--quiet", "-D", "merged");
-    yield* git(gitHub, "clone", "--quiet", "--no-local", gitHub, vm);
-
-    yield* git(mine, "switch", "--quiet", "--create", "it's-new");
-    const onlyBranch = yield* pack("it's-new");
-    assert.isFalse(onlyBranch.start?.hasBundle);
-    const worktree = yield* arrive(onlyBranch, "first");
-    assert.strictEqual(
-      yield* git(worktree, "rev-parse", "HEAD"),
-      yield* git(mine, "rev-parse", "HEAD"),
+    const { git, home, write, commit } = yield* makeTravel;
+    const mine = `${home}/files`;
+    const fs = yield* FileSystem.FileSystem;
+    const runner = yield* ProcessRunner.ProcessRunner;
+    const projectId = ProjectId.make("files");
+    yield* write(mine, { note: "first", ".env": "secret", ".npmrc": "private" });
+    const service = yield* LocalWork.LocalWork;
+    yield* (yield* ProjectService).create({
+      commandId: CommandId.make("create-files"),
+      projectId,
+      title: "Files",
+      workspaceRoot: mine,
+    });
+    const pack = (baseRef: string | null) =>
+      service.pack({ projectId, baseRef, includeUncommitted: true });
+    assert.deepEqual((yield* service.read({ projectId, baseRef: null })).folder, {
+      files: 1,
+      bytes: 5,
+    });
+    const folder = yield* pack(null);
+    assert.equal(
+      yield* git(folder.push!.repository, "ls-tree", "--name-only", "refs/t3b/head"),
+      "note",
     );
-
-    yield* git(mine, "switch", "--quiet", "--orphan", "unrelated");
-    yield* commit(mine, { unrelated: "1\n" });
-    const refused = yield* Effect.flip(pack(null));
-    assert.propertyVal(
-      refused,
-      "message",
-      "This branch shares no commit with GitHub. Push it, then try again.",
+    yield* git(mine, "init", "--initial-branch=main");
+    yield* fs.remove(`${mine}/.npmrc`);
+    const unborn = yield* pack("main");
+    assert.equal(
+      yield* git(unborn.push!.repository, "ls-tree", "--name-only", "refs/t3b/head"),
+      "note",
     );
-    assert.propertyVal(refused.failure, "githubBranch", null);
-    // A bare clone fetches no branches, so nothing here says what GitHub has.
-    for (const ref of (yield* git(
-      mine,
-      "for-each-ref",
-      "--format=%(refname)",
-      "refs/remotes",
-    )).split("\n")) {
-      yield* git(mine, "update-ref", "--no-deref", "-d", ref);
-    }
-    const { failure } = yield* Effect.flip(pack("main"));
-    assert.deepStrictEqual(failure, { reason: "no-commit-on-github", githubBranch: "main" });
+    yield* commit(mine, { note: "second", ".env": "committed" });
+    yield* write(mine, { note: "third", ".env": "private", extra: "new" });
+    const packed = yield* pack("main");
+    assert.isTrue(packed.files);
+    const start = packed.start!;
+    const transfer = { tryId: "test", head: packed.push!.head };
+    const transfers = `${home}/.t3/userdata/boat-transfers`;
+    yield* fs.makeDirectory(transfers);
+    yield* fs.rename(packed.push!.repository, `${transfers}/test.git`);
+    const command = LocalWork.takeLocalWork({
+      projectFiles: { plain: false },
+      threadId: THREAD,
+      branch: "main",
+      base: "main",
+      start: { ...start, transfer },
+      bundleFile: null,
+      formerBranches: [],
+    });
+    const result = yield* runner.run({
+      command: "bash",
+      args: ["-c", command],
+      cwd: home,
+      env: { HOME: home },
+    });
+    assert.equal(result.code, 0, result.stderr);
+    const checkout = `${home}/.t3/projects/project`;
+    assert.equal(yield* git(checkout, "rev-parse", "main"), yield* git(mine, "rev-parse", "HEAD"));
+    assert.equal(yield* git(checkout, "show", `${transfer.head}:.env`), "committed");
+    assert.equal(yield* git(checkout, "show", `${transfer.head}:note`), "third");
+    assert.equal(yield* git(checkout, "show", `${transfer.head}:extra`), "new");
   }).pipe(Effect.provide(layerTest)),
 );
 

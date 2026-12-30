@@ -53,7 +53,7 @@ const whileKeyIsSaved = (): boolean => {
 
 const CloudThreadStartTool = Tool.make("t3_cloud_thread_start", {
   description:
-    "Top-level thread on a new cloud VM, only when the user asks for a cloud thread. Task in `message`. Default: your project. Choose one of `projectId` here, `repositoryUrl` (https://github.com/owner/repo), or `noProject: true` for an empty folder. Only a project here can send `localWork`. Ignored files stay here.",
+    "Top-level thread on a new cloud VM, only when the user asks for a cloud thread. Task in `message`. Default: your project. Choose one of `projectId` here, `repositoryUrl` (https://github.com/owner/repo), or `noProject: true` for an empty folder. A project here can be any Git repository or a plain folder. Plain folders send their files except ignored and known credential files. Only a project here takes `localWork`.",
   parameters: Schema.Struct({
     projectId: Schema.optional(ProjectId),
     repositoryUrl: Schema.optional(BoatGitHubRepositoryUrl),
@@ -64,13 +64,13 @@ const CloudThreadStartTool = Tool.make("t3_cloud_thread_start", {
     branch: Schema.optional(
       Schema.String.annotate({
         description:
-          "On GitHub, without `origin/`; with `localWork` a local one. Default: GitHub's default branch, with `localWork` yours.",
+          "Without GitHub or with `localWork`, a local branch, default yours. Otherwise a GitHub branch without `origin/`, default the repository default.",
       }).check(Schema.makeFilter(isBranchName, { expected: "a Git branch name" })),
     ),
     localWork: Schema.optional(
       Schema.Literals(["commits", "all"]).annotate({
         description:
-          "Take the branch's unpushed commits, with `all` also its uncommitted and untracked files.",
+          "Take unpushed commits. Without GitHub all branch commits go automatically. Use `all` for uncommitted and new files, required for a repository without commits. Ignored files and uncommitted .env changes stay here.",
       }),
     ),
     modelSelection: Schema.optional(OrchestratorMcpModelSelection),

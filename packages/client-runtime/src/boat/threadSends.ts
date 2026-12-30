@@ -741,7 +741,7 @@ export function threadSendFailureText(
     case "project-not-found":
       return resolve(msg("This project is no longer on the machine that starts it."));
     case "project-not-on-github":
-      return resolve(msg("This project has no GitHub repository."));
+      return resolve(msg("Cloud needs an update."));
     case "template-missing":
       return resolve(msg("Cloud is not set up."));
     case "template-outdated":

@@ -62,6 +62,7 @@ export const cloudHostsAtom = Atom.make((get) => {
           isPrimary: environmentId === primary,
           supportsTransfers: config.environment.capabilities.boatMachineTransfers === true,
           supportsProjects: config.environment.capabilities.boatThreadProjects === true,
+          supportsFileProjects: config.environment.capabilities.boatFileProjects === true,
           supportsFolderMoves: config.environment.capabilities.boatFolderMoves === true,
           supportsMoves: config.environment.capabilities.boatThreadMoves === true,
           settings: config.settings,
@@ -141,13 +142,19 @@ export function putDraftInCloud(
   if (!draft || draft.environmentId !== project.environmentId || draft.projectId !== project.id)
     return;
   const source = { environmentId: project.environmentId, projectId: project.id };
-  const host = selectCloudHost(appAtomRegistry.get(cloudHostsAtom)(source), source.environmentId);
-  const cloud: CloudDraft = {
+  const placement = {
     environmentId: startableVmId(cloudDraftEnvironmentId(draft.threadId, source.projectId)),
     source,
     project: cloudProjectWithSettings(project),
+  };
+  const host = selectCloudHost(appAtomRegistry.get(cloudHostsAtom)(source), source.environmentId, {
+    ...placement,
+    starterId: null,
+  });
+  const cloud: CloudDraft = {
+    ...placement,
     starterId: host?.environmentId ?? null,
-    ...(cloudSetupStep(host) !== "ready" && { waitingForSetup: true }),
+    ...(cloudSetupStep(host, placement) !== "ready" && { waitingForSetup: true }),
     ...choice,
   };
   store.setDraftThreadContext(draftId, {
@@ -184,14 +191,7 @@ export function followCloudSetup() {
     const store = useComposerDraftStore.getState();
     for (const [key, draft] of Object.entries(store.draftThreadsByThreadKey)) {
       const cloud = draft.cloud;
-      if (
-        !cloud ||
-        draft.promotedTo ||
-        cloud.isStarted ||
-        cloud.handedOver ||
-        cloud.project?.source === "files"
-      )
-        continue;
+      if (!cloud || draft.promotedTo || cloud.isStarted || cloud.handedOver) continue;
       const draftId = DraftId.make(key);
       const saved = store.getComposerDraft(draftId);
       const host = selectCloudHost(
@@ -201,7 +201,7 @@ export function followCloudSetup() {
         saved?.files,
       );
       if (!host) continue;
-      const ready = cloudSetupStep(host) === "ready";
+      const ready = cloudSetupStep(host, cloud) === "ready";
       const changed = host.environmentId !== cloud.starterId;
       if (!changed && !cloud.waitingForSetup) continue;
       const next = changed

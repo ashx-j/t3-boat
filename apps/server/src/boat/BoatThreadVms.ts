@@ -138,6 +138,7 @@ export interface TransferVm {
   /** Null after a wake. The caller registers again before continuing. */
   readonly run: (
     command: string,
+    timeoutSeconds?: number,
   ) => Effect.Effect<BoatApi.BoatCommandResult | null, BoatThreadVmError>;
 }
 
@@ -168,7 +169,10 @@ export class BoatThreadVms extends Context.Service<
       input: BoatPairThreadVmInput,
     ) => Effect.Effect<BoatPairThreadVmResult, BoatThreadVmError>;
     /** Like `start`, but waits until the VM has the project. */
-    readonly ready: (input: BoatStartThreadVmInput) => Effect.Effect<void, BoatThreadVmError>;
+    readonly ready: (
+      input: BoatStartThreadVmInput,
+      files?: boolean,
+    ) => Effect.Effect<void, BoatThreadVmError>;
     readonly transferVm: (
       input: BoatStartThreadVmInput,
     ) => Effect.Effect<TransferVm, BoatThreadVmError>;
@@ -334,7 +338,12 @@ const assertStartedFor = (labels: Readonly<Record<string, string>>, repository: 
 
 const decodeDescriptor = Schema.decodeUnknownEffect(
   Schema.fromJsonString(
-    Schema.Struct({ environmentId: ExecutionEnvironmentDescriptor.fields.environmentId }),
+    Schema.Struct({
+      environmentId: ExecutionEnvironmentDescriptor.fields.environmentId,
+      capabilities: Schema.optionalKey(
+        Schema.Struct({ boatFileProjects: Schema.optionalKey(Schema.Boolean) }),
+      ),
+    }),
   ),
 );
 /** What a T3 says about itself is a few KB, and a VM could send without end. */
@@ -412,7 +421,7 @@ const make = Effect.gen(function* () {
   type StartedVm = BoatThreadVm & {
     readonly sourceKey: string | undefined;
     readonly sandboxId?: string;
-    readonly canReceive?: boolean;
+    readonly canReceive?: "files" | "empty" | undefined;
   };
   const vms = yield* SubscriptionRef.make<ReadonlyMap<EnvironmentId, StartedVm>>(new Map());
   /** Apart for a wake that may repair, which must not get the failure of one that may not. */
@@ -585,22 +594,21 @@ const make = Effect.gen(function* () {
           "This project id already belongs to a project on this machine.",
         );
       }
-      if (description.source === "files") {
-        return yield* projectFailed("This server cannot take a project as files.");
-      }
       return {
         project: {
           id: projectId,
           title: description.title,
           environmentId: description.environmentId,
           scripts: description.scripts ?? [],
-          subdirectory: description.source === "github" ? (description.subdirectory ?? null) : null,
+          subdirectory: description.source === "empty" ? null : (description.subdirectory ?? null),
         },
         rootPath: undefined,
         repository:
           description.source === "empty"
             ? null
-            : description.repositoryUrl.slice("https://github.com/".length).replace(/\.git$/, ""),
+            : description.source === "files"
+              ? "files"
+              : description.repositoryUrl.slice("https://github.com/".length).replace(/\.git$/, ""),
       };
     }
     if (Option.isNone(found)) return yield* failed("project-not-found");
@@ -608,7 +616,19 @@ const make = Effect.gen(function* () {
     const identity = yield* enrichment.readRepositoryIdentity(project.workspaceRoot);
     const repository = gitHubRepository(identity);
     if (repository === null && !(yield* folders.isScratchProject(projectId))) {
-      return yield* failed("project-not-on-github");
+      const rootPath =
+        identity?.rootPath ??
+        (yield* git
+          .execute({
+            operation: "BoatThreadVms.projectRoot",
+            cwd: project.workspaceRoot,
+            args: ["rev-parse", "--show-toplevel"],
+          })
+          .pipe(
+            Effect.map(({ stdout }) => stdout.trimEnd()),
+            Effect.orElseSucceed(() => undefined),
+          ));
+      return { project, repository: "files", rootPath };
     }
     return { project, repository, rootPath: identity?.rootPath };
   });
@@ -656,8 +676,12 @@ const make = Effect.gen(function* () {
           ? { ...details, source: "empty" }
           : {
               ...details,
-              source: "github",
-              repositoryUrl: `https://github.com/${repository}`,
+              ...(repository === "files"
+                ? { source: "files" as const }
+                : {
+                    source: "github" as const,
+                    repositoryUrl: `https://github.com/${repository}`,
+                  }),
               subdirectory: local
                 ? yield* subdirectoryOf(project.workspaceRoot, rootPath)
                 : project.subdirectory,
@@ -746,6 +770,7 @@ const make = Effect.gen(function* () {
     readonly existed: boolean;
     /** Whether to resume it from Boat's `error` state. */
     readonly repairs: boolean;
+    readonly files?: boolean;
   }
 
   /**
@@ -793,7 +818,7 @@ const make = Effect.gen(function* () {
     return Option.some(record?.environmentId === environmentId ? record : undefined);
   });
 
-  const answersAs = (address: string, environmentId: EnvironmentId) =>
+  const answersAs = (address: string, { environmentId, files }: VmToReach) =>
     http.get(`${address}/.well-known/t3/environment`, { acceptJson: true }).pipe(
       Effect.flatMap((response) => {
         let bytes = 0;
@@ -804,9 +829,13 @@ const make = Effect.gen(function* () {
         );
       }),
       Effect.flatMap(decodeDescriptor),
-      Effect.map((descriptor) => descriptor.environmentId === environmentId),
       Effect.timeout(PROBE_TIMEOUT),
-      Effect.orElseSucceed(() => false),
+      Effect.orElseSucceed(() => null),
+      Effect.flatMap((descriptor) =>
+        files && descriptor && !descriptor.capabilities?.boatFileProjects
+          ? Effect.fail(failed("template-outdated"))
+          : Effect.succeed(descriptor?.environmentId === environmentId),
+      ),
       Effect.provideService(FetchHttpClient.RequestInit, { redirect: "error" }),
     );
 
@@ -837,7 +866,7 @@ const make = Effect.gen(function* () {
       const since = yield* Clock.currentTimeMillis;
       let hosted = false;
       let started = false;
-      while (!(yield* answersAs(address, environmentId))) {
+      while (!(yield* answersAs(address, vm))) {
         if (yield* hasStopped(sandboxId)) return undefined;
         const silentFor = (yield* Clock.currentTimeMillis) - since;
         if (!hosted && silentFor >= HOST_GRACE_MS) {
@@ -915,7 +944,7 @@ const make = Effect.gen(function* () {
     { environmentId, projectId, sourceKey }: Omit<StartedVm, "state">,
     state: BoatThreadVm["state"],
     sandboxId?: string,
-    canReceive = false,
+    canReceive?: "files" | "empty",
   ) =>
     Effect.flatMap(isForgotten(environmentId), (isGone) =>
       isGone
@@ -950,20 +979,21 @@ const make = Effect.gen(function* () {
       yield* unlessForgotten(
         environmentId,
         Effect.gen(function* () {
-          const vm = yield* reach({ sandboxId, environmentId, existed, repairs: true });
-          if (source.repository !== null) yield* report(input, { phase: "cloning" });
-          else yield* report(input, { phase: "booting" }, sandboxId, true);
+          const files = source.repository === "files";
+          const vm = yield* reach({ sandboxId, environmentId, existed, repairs: true, files });
+          if (source.repository !== null && !files) yield* report(input, { phase: "cloning" });
+          else yield* report(input, { phase: "booting" }, sandboxId, files ? "files" : "empty");
           // An agent reads its instructions when it starts, so they have to be there before a thread is.
           yield* Effect.all(
             [
-              awaitProject(vm, input.projectId),
+              files ? Effect.void : awaitProject(vm, input.projectId),
               agentFiles.handOver({ sandboxId, environmentId, isNew: !existed }),
             ],
             { concurrency: "unbounded" },
           );
         }),
       );
-      yield* report(input, { phase: "ready" });
+      if (source.repository !== "files") yield* report(input, { phase: "ready" });
     },
     (effect, input) =>
       effect.pipe(
@@ -1029,7 +1059,7 @@ const make = Effect.gen(function* () {
       sandboxId,
       [
         enterProject,
-        earlier.source === "empty" ? "echo" : findBranch(branch),
+        earlier.source === "empty" || earlier.source === "files" ? "echo" : findBranch(branch),
         `${T3} auth session issue --scope orchestration:read --scope orchestration:operate${changesSettings ? CHANGE_SETTINGS : ""} --ttl ${ttlMinutes}m --label 'T3 Code send' --json`,
       ].join(" && "),
     ).pipe(Effect.mapError(fromBoat));
@@ -1161,10 +1191,34 @@ const make = Effect.gen(function* () {
     return yield* Fiber.join(fiber);
   });
 
-  const ready = Effect.fn("BoatThreadVms.ready")(function* (input: BoatStartThreadVmInput) {
+  const ready = Effect.fn("BoatThreadVms.ready")(function* (
+    input: BoatStartThreadVmInput,
+    files = false,
+  ) {
     yield* start(input);
+    if (files) {
+      const sourceKey = input.project && (yield* sourceVariable(input.project));
+      yield* withVm(
+        input.environmentId,
+        (vm, sandbox) =>
+          Effect.gen(function* () {
+            const state = (yield* SubscriptionRef.get(vms)).get(input.environmentId)?.state;
+            if (state?.phase === "failed")
+              return yield* new BoatThreadVmError({ failure: state.failure });
+            yield* confirmProject(sandbox, input);
+            if (vm.earlier?.source !== "files") return yield* failed("template-outdated");
+            yield* awaitProject(vm, input.projectId);
+          }),
+        false,
+      );
+      yield* report({ ...input, sourceKey }, { phase: "ready" });
+      return;
+    }
     const ended = yield* SubscriptionRef.changes(vms).pipe(
-      Stream.map((current) => current.get(input.environmentId)?.state),
+      Stream.map((current) => {
+        const vm = current.get(input.environmentId);
+        return vm?.canReceive === "files" ? undefined : vm?.state;
+      }),
       // `start` has put it there, so without one the thread is deleted.
       Stream.filter(
         (state) => state === undefined || state.phase === "ready" || state.phase === "failed",
@@ -1191,7 +1245,7 @@ const make = Effect.gen(function* () {
             !vm ||
             (vm.state.phase !== "starting" &&
               (addressOnly ||
-                vm.canReceive ||
+                vm.canReceive !== undefined ||
                 vm.state.phase === "ready" ||
                 vm.state.phase === "failed")),
         ),
@@ -1227,8 +1281,8 @@ const make = Effect.gen(function* () {
     return {
       address,
       ready: Effect.asVoid(wait(false)),
-      run: (command: string) =>
-        run(sandboxId, command).pipe(
+      run: (command: string, timeoutSeconds?: number) =>
+        run(sandboxId, command, timeoutSeconds).pipe(
           Effect.catchTags({ BoatConflictError: () => Effect.as(wake, null) }),
           Effect.mapError((error) =>
             error._tag === "BoatThreadVmError" ? error : fromBoat(error),

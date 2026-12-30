@@ -440,14 +440,14 @@ function LocalWorkControl({
   const headSha = status.data === null ? null : status.data.headSha;
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- counting unpushed commits can wait for a fetch on the project's machine, which has to be over before the send
   useEffect(() => {
-    if (!cwd || headSha === null) return;
+    if (!cwd || headSha === null || cloud.project?.source === "files") return;
     void runAtomCommand(
       appAtomRegistry,
       boatEnvironment.prepareProjectWork,
       { source: hostId, cwd, base: baseRef, remote: remoteName },
       { reportFailure: false, reportDefect: false },
     );
-  }, [cwd, hostId, baseRef, remoteName, headSha]);
+  }, [cwd, hostId, baseRef, remoteName, headSha, cloud.project?.source]);
 
   const failure = !isConnected
     ? remote
@@ -457,6 +457,8 @@ function LocalWorkControl({
       ? m(msg`This connection lacks permission to see files on ${{ machine }}.`)
       : error;
   const found = failure === null ? work : null;
+  if (cloud.project?.source === "files" && (found === null || found.folder || found.unborn))
+    return null;
   if (!remote && (!isServed || (found === null && failure === null && !isConnected))) return null;
   if (!remote && found !== null && !hasLocalWork(found) && elsewhere === null) return null;
   const choice = localWorkChoice(cloud, found);

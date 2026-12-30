@@ -76,6 +76,11 @@ export const ThreadVmRequest = Schema.Struct({
       subdirectory: Schema.NullOr(BoatCheckoutSubdirectory),
     }),
     Schema.Struct({ ...projectFields, source: Schema.Literal("empty") }),
+    Schema.Struct({
+      ...projectFields,
+      source: Schema.Literal("files"),
+      subdirectory: Schema.NullOr(BoatCheckoutSubdirectory),
+    }),
   ]),
   /** The user's Git name and address for this project, for commits on a VM that has none. */
   author: Schema.optionalKey(

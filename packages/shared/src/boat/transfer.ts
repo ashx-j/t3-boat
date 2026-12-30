@@ -18,6 +18,7 @@ export type TransferAction =
     })
   | (TransferRemote & {
       readonly mode: "branch" | "folder";
+      readonly baseCommit?: string;
       readonly name: string;
       /** The VM's own number, which the script holds it to. */
       readonly bytes: number;
@@ -39,7 +40,12 @@ export function transferEnvironment(action: TransferAction, windows: boolean) {
     T3B_FILES: action.mode === "send" && !action.includeUncommitted ? "0" : "1",
     T3B_GITHUB: action.mode === "send" && action.canUseGitHub ? "1" : "0",
     T3B_REMOTE: action.mode === "send" ? (action.remoteName ?? "origin") : "origin",
-    T3B_BASE: action.mode === "send" ? (action.base ?? "") : "",
+    T3B_BASE:
+      action.mode === "send"
+        ? (action.base ?? "")
+        : "baseCommit" in action
+          ? (action.baseCommit ?? "")
+          : "",
     T3B_NAME: "name" in action ? action.name : "",
     T3B_BYTES: "bytes" in action ? String(action.bytes) : "0",
     GIT_CONFIG_COUNT: "1",

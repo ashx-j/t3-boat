@@ -80,6 +80,8 @@ const nameWithOwner = (repositoryUrl: string) =>
 function failureReason(request: ThreadVmRequest, error: unknown): string {
   if (isOwnFailure(error)) return error.message;
   if (request.project.source === "empty") return "The VM could not prepare No project.";
+  if (request.project.source === "files")
+    return "The VM could not prepare the project from its files.";
   const repository = nameWithOwner(request.project.repositoryUrl);
   if (!isSourceControlRepositoryError(error)) return `${repository} could not be set up on the VM.`;
   if (!isGitCommandError(error.cause)) return `${repository} could not be cloned in time.`;
@@ -119,7 +121,7 @@ export const prepare = Effect.fn("ThreadVmPreparation.prepare")(function* (
     reason: null,
     projectId: project.id,
     ...(project.source && { source: project.source }),
-    ...(project.source !== "empty" && {
+    ...("repositoryUrl" in project && {
       checkout: { repositoryUrl: project.repositoryUrl, subdirectory: project.subdirectory },
     }),
     workspacePath: null,
@@ -223,15 +225,21 @@ export const prepare = Effect.fn("ThreadVmPreparation.prepare")(function* (
     const workspaceRoot = path.join(
       config.baseDir,
       "projects",
-      path.basename(project.repositoryUrl).replace(/\.git$/, ""),
+      project.source === "files"
+        ? "project"
+        : path.basename(project.repositoryUrl).replace(/\.git$/, ""),
     );
     yield* fileSystem.makeDirectory(path.dirname(workspaceRoot), { recursive: true });
     yield* fileSystem
       .remove(clonesPath, { recursive: true, force: true })
       .pipe(Effect.ignore({ log: true }));
     yield* fileSystem.makeDirectory(clonesPath, { recursive: true });
-    // Only the rename at the end of a clone creates this folder, so a checkout in it is finished.
-    if (!(yield* fileSystem.exists(workspaceRoot))) {
+    // Delivery publishes a complete checkout with one rename, possibly after a long upload.
+    if (project.source === "files") {
+      yield* fileSystem
+        .exists(workspaceRoot)
+        .pipe(Effect.repeat({ while: (exists) => !exists, schedule: Schedule.spaced("1 second") }));
+    } else if (!(yield* fileSystem.exists(workspaceRoot))) {
       yield* cloneInto(workspaceRoot, project.repositoryUrl).pipe(
         Effect.retry({
           ...CLONE_RETRY,
@@ -254,7 +262,10 @@ export const prepare = Effect.fn("ThreadVmPreparation.prepare")(function* (
       subdirectory: project.subdirectory,
     });
     // The app groups projects by repository, and `finishClone` leaves the lookup running.
-    if ((yield* enrichment.readRepositoryIdentity(created.workspaceRoot)) === null) {
+    if (
+      project.source !== "files" &&
+      (yield* enrichment.readRepositoryIdentity(created.workspaceRoot)) === null
+    ) {
       return yield* new ThreadVmRepositoryUnknownError({ workspaceRoot: created.workspaceRoot });
     }
     yield* setAuthor;

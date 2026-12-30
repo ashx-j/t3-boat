@@ -94,6 +94,7 @@ export async function settleLocalWork(
   if (!takesLocalWork(cloud)) return null;
   const source = cloud.source.environmentId;
   if (source !== cloud.starterId) {
+    if (cloud.project?.source === "files") return null;
     const project = readProject(cloud.source);
     const cwd = project?.workspaceRoot;
     if (!cwd || readEnvironment(source)?.connection.phase !== "connected") return null;

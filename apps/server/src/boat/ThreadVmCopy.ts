@@ -182,7 +182,7 @@ export const make = Effect.fn("ThreadVmCopy.make")(function* (request: ThreadVmR
     ...(request.project.environmentId && { projectEnvironmentId: request.project.environmentId }),
     ...(request.project.source && { source: request.project.source }),
     repository:
-      request.project.source === "empty"
+      request.project.source === "empty" || request.project.source === "files"
         ? ""
         : request.project.repositoryUrl.replace(/^https:\/\/github\.com\//, ""),
   };

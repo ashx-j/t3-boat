@@ -102,9 +102,9 @@ Proposed:
   starts its VM by itself, and the app says that Cloud is ready. A queue for the message was rejected. Only
   the app would have that message, although the user takes it for sent.
   If setup finishes on another page, the app still starts the VM and reports that Cloud is ready.
-- For now, GitHub projects on another machine start from the branch on GitHub. Local work stays on
-  the project machine. For other folders the draft offers to move to "No project" in Cloud until
-  sending files is available.
+- Cloud keeps the selected project, including a plain folder, on either kind of server. The draft
+  names the machine sending the files and what stays there. A project outside GitHub needs a
+  starter and a VM with `boatFileProjects`. An older starter or template needs an update.
 - The check of the tools opens a "No project" draft. For triage the VM prepares its own playbook
   before the first turn and replaces the link to the file on the original machine.
 - `t3_cloud_thread_start` takes a project of the machine it runs on, a GitHub address or no project. An
@@ -342,8 +342,10 @@ Proposed:
 
 - A project on GitHub is cloned from there, and only what GitHub does not have travels separately. Such a
   thread waits for no other machine unless that one has local work for it.
-- A branch that shares no history with the one on GitHub goes as files. So does a repository without a
-  commit.
+- A branch that shares no history with GitHub sends its full history. A repository without a commit
+  sends its first files as a commit. For a GitHub project the clone can already be in progress when
+  Git finds this out, so the same push supplies the history to that checkout. This requires no extra
+  check before starting a clone.
 - The clone starts as soon as the VM boots, before the user sends. It is a full clone. Fetching
   file contents on demand saved 0.7 seconds on a large monorepo, which does not pay for a change
   to T3's clone code. A repository with 41,700 files and 1.3 GB of history took 86 seconds.
@@ -366,9 +368,15 @@ Proposed:
   record says whether it did, so the user's machine can do it through exec instead.
 - The send returns the VM's address as soon as Boat answers the fork. The thread starts only once the
   project is ready, because it would otherwise work on the wrong files.
-- When the code comes as files, the VM accepts the transfer before the starter waits for the project.
-  A project made from files needs the commit that arrives. For "No project", the VM prepares the
-  project independently and checks out the files in the thread's own folder during import.
+- For a project outside GitHub the VM accepts the transfer as soon as its server answers. The
+  starter records the commit and whether the source was a plain folder before it asks the VM to
+  check out the commit. A rename puts the complete checkout at `projects/project`. Only then can
+  T3 register the project with its title, scripts and subdirectory and start the thread.
+- The agent sees a Git repository even for a plain folder. The first commit holds exactly the files
+  sent. This lets T3 use its normal worktrees and setup scripts and gives a later merge a base that
+  the starter knows independently of the VM. The original folder stays outside Git.
+- For "No project", the VM prepares the project independently and checks out the files in the
+  thread's own folder during import.
 - A cloud thread with a project uses T3's normal worktree. That names the branch, runs the project's setup
   script and feeds the pull request flow without new code. The setup therefore starts with the send.
   Measure that delay before running setup earlier.
@@ -466,8 +474,9 @@ Proposed:
   the temporary repository with the send. The official server pushes it directly to the VM.
   Both ignore Git attributes to preserve file bytes and retry once if files change during packing.
 - Before the send the composer says what stays, and for a plain folder also what goes, with the number of
-  files and their size. An official server has no call that lists ignored files, so for those the composer
-  has only a general sentence. Afterwards the thread names what stayed.
+  files and their size when the starter has the folder and can count them. An official server has
+  no call to count these files. The app waits for Send before it opens a terminal, so the draft gives
+  the general rule there. Afterwards the thread names what stayed.
 - Upstream can close the way through the terminal at any time. The app then says that this machine cannot
   send its files. A scheduled workflow tries the transfer against upstream's current nightly on Linux,
   Windows and macOS, so that a maintainer sees it first. It reports a missing runner separately from a
@@ -874,9 +883,10 @@ Proposed:
   because nothing tells the app that a merge is resolved.
 - Until the first read answers, after a failed one and for a client that may not see files, everything
   goes along that was not switched off, and the composer says so.
-- An agent's `t3_cloud_thread_start` takes local work only when it asks for it. An agent often runs in
-  a checkout with half-finished work, and it can say which part it means. By default it takes the
-  branch of its own thread.
+- For a GitHub project, `t3_cloud_thread_start` takes local work only when the agent asks for it.
+  For other Git projects it takes the selected branch's commits by default. In both cases the agent
+  asks for `localWork: "all"` to include uncommitted files, including a repository's first files.
+  A plain folder always sends its eligible files.
 
 ### Moving a started thread
 
@@ -910,7 +920,7 @@ Decided:
 - The app keeps the newest 2,000 messages within 4 MiB, cutting each at 200,000 characters. The
   starter checks these limits. A notice in the cloud thread says that attachments, tool outputs and
   subagent reports stayed behind. The continuation tells the agent that it is now on a cloud VM.
-- The dialog that moves a thread to another machine offers Cloud for "No project" and GitHub projects,
+- The dialog that moves a thread to another machine offers Cloud for every project and "No project",
   also with no linked machine and without permission to use them. A missing key, template or agent is
   set up before the move. After provider setup the reminder opens the same thread with Cloud selected.
   Ignored files and uncommitted changes to .env files stay behind. An unpushed commit travels
@@ -1481,6 +1491,10 @@ Proposed:
   it writes nothing and the user still has the new folder.
 - A write that fails halfway is rolled back. The old versions of the changed files stay on the user's machine
   until the user confirms the result, and never go to the VM.
+- For Git without GitHub, Create branch targets only the original project on the machine that sent it.
+  The starter puts the sent commit on the ticket. The project machine checks that the result descends
+  from that commit before creating a branch. A plain folder has no branch to receive. Until fetching
+  a folder is available the thread and delete question warn that its work is only on the VM.
 - After a stop, only the VM has work on code that is not on GitHub. The copy at home has the conversation
   and not the work. The thread's row and the question before a delete say so, with the date until which Boat promises to keep the
   disk. Fetching the work wakes the VM.

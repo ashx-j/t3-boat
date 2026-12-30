@@ -53,6 +53,7 @@ export interface ThreadWorkSource extends BoatThreadSource {
 
 /** What to tell of a thread's work while no copy tells it. */
 export interface LiveThreadWork extends ScopedThreadRef {
+  readonly baseCommit?: string;
   readonly repository: string;
   readonly source: BoatThreadSource["source"];
   readonly disk: "kept";
@@ -71,11 +72,16 @@ export type ShownThreadWork = BoatThreadCopy | LiveThreadWork;
 export type ThreadWorkAction = "branch" | "wake" | "lost";
 
 export function threadWorkAction(
-  { disk, work }: Pick<ShownThreadWork, "disk" | "work">,
+  {
+    disk,
+    work,
+    source,
+  }: Pick<ShownThreadWork, "disk" | "work"> & { readonly source?: BoatThreadSource["source"] },
   canFetch = false,
 ): ThreadWorkAction | null {
   if (work === null) return canFetch ? "branch" : null;
   if (work.state === "none" && namedLeftOut(work).length === 0) return null;
+  if (source === "files") return disk !== "kept" ? "lost" : canFetch ? "branch" : "wake";
   if (work.savedAt !== null) return "branch";
   if (disk !== "kept") return "lost";
   if (canFetch && hasLargeWork(work)) return "branch";
@@ -112,6 +118,7 @@ export function liveThreadWork(input: {
     repository,
     source,
     disk: "kept",
+    ...(input.source.baseCommit && { baseCommit: input.source.baseCommit }),
     savedAt: null,
   } as const;
   if (isConnected) {
@@ -275,7 +282,11 @@ export function resultTargets(
         project.environmentId !== source.environmentId &&
         project.archivedAt == null &&
         connected.has(project.environmentId) &&
-        isCheckoutOf(project.repositoryIdentity, source.repository),
+        (source.source === "files"
+          ? !!source.baseCommit &&
+            project.id === source.projectId &&
+            project.environmentId === (source.projectEnvironmentId ?? source.starterId)
+          : isCheckoutOf(project.repositoryIdentity, source.repository)),
     )
     .map((project) => ({ hostId: project.environmentId, project }))
     .sort((a, b) => rank(a) - rank(b));

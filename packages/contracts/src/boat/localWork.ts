@@ -22,6 +22,7 @@ export type BoatReadLocalWorkInput = typeof BoatReadLocalWorkInput.Type;
  * Nothing for a base that is not a local branch, such as `origin/main`.
  */
 export const BoatLocalWork = Schema.Struct({
+  unborn: Schema.optionalKey(Schema.Boolean),
   folder: Schema.optionalKey(Schema.Struct({ files: NonNegativeInt, bytes: NonNegativeInt })),
   commits: NonNegativeInt,
   /**

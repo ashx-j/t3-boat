@@ -189,6 +189,8 @@ export const makeWith = Effect.fnUntraced(function* (limits: typeof LIMITS) {
     commit: string,
     remotes: ReadonlyArray<string>,
   ) {
+    if (remotes.length === 0)
+      return { count: Number(yield* read(cwd, ["rev-list", "--count", commit])), parents: [] };
     const lines = (yield* read(cwd, [
       "rev-list",
       "--boundary",

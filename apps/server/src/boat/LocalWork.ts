@@ -6,7 +6,9 @@ import type { BoatConversation } from "@t3tools/contracts/boat/threadMove";
 import { BoatThreadSendError } from "@t3tools/contracts/boat/threadSend";
 import { PROVIDER_SEND_TURN_MAX_FILE_BYTES } from "@t3tools/contracts/chatAttachment";
 import type { RepositoryIdentity } from "@t3tools/contracts/environment";
+import { plainFolderAttributes } from "@t3tools/shared/boat/transferScripts";
 import { terminalResult, transferEnvironment } from "@t3tools/shared/boat/transfer";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -33,6 +35,7 @@ const MAX_BUNDLE_BYTES = PROVIDER_SEND_TURN_MAX_FILE_BYTES;
 const isEnv = (file: string) => /(^|\/)\.env(?:\.[^/]*)?(\/|$)/i.test(file);
 
 interface PackedLocalWork {
+  readonly files?: boolean;
   readonly sent: BoatLocalWork;
   /** The base as GitHub names it, or would. Null for a detached checkout. */
   readonly branch: string | null;
@@ -50,6 +53,7 @@ interface PackedLocalWork {
 export class LocalWork extends Context.Service<
   LocalWork,
   {
+    readonly needsFiles: (projectId: ProjectId) => Effect.Effect<boolean, BoatThreadSendError>;
     readonly read: (
       input: BoatReadLocalWorkInput,
     ) => Effect.Effect<BoatLocalWork, BoatThreadSendError>;
@@ -122,6 +126,7 @@ export function takeLocalWork(input: {
   /** Branches that an earlier message of the thread brought. They go back to GitHub's state. */
   readonly formerBranches: ReadonlyArray<string>;
   readonly plain?: boolean;
+  readonly projectFiles?: { readonly plain: boolean };
   /** What the thread starts from. T3 Code would take the default branch if it is gone. */
   readonly base: string;
 }): string {
@@ -131,6 +136,22 @@ export function takeLocalWork(input: {
     "set -e",
     "export GIT_TERMINAL_PROMPT=0",
     SHELL_FUNCTIONS,
+    ...(input.projectFiles
+      ? [
+          'root="$HOME/.t3/projects/project"',
+          'if test -d "$root/.git"; then cd "$root"; else',
+          '  mkdir -p "$HOME/.t3/projects"',
+          "  export staging",
+          '  staging=$(mktemp -d "$HOME/.t3/projects/.incoming-XXXXXX")',
+          "  trap 'rm -rf \"$staging\"' EXIT",
+          '  cd "$staging"',
+          "  git init --quiet --initial-branch=t3-incoming",
+          ...(input.projectFiles.plain
+            ? [`  echo '${plainFolderAttributes}' >.git/info/attributes`]
+            : []),
+          "fi",
+        ]
+      : []),
     ...(bundleFile === null
       ? []
       : [
@@ -173,6 +194,7 @@ objects=$(git --git-dir="$repository" rev-list --disk-usage --objects ${head} --
 start=$(checkout_size ${start.commit})
 head=${head === start.commit ? "$start" : `$(checkout_size ${head})`}
 needed=$((objects + (start > head ? start : head)))
+${input.projectFiles ? 'if test -n "${staging:-}"; then needed=$((needed + start)); fi' : ""}
 ${
   branch === null
     ? ""
@@ -200,8 +222,16 @@ T3_CHECK_SPACE`,
   }
   // Without it, a checkout fails on a file whose contents were never pushed.
   lines.push("again git config lfs.skipdownloaderrors true");
+  if (input.projectFiles)
+    lines.push(
+      'if test -n "${staging:-}"; then',
+      `  GIT_LFS_SKIP_SMUDGE=1 git checkout --quiet --detach ${start.commit}`,
+      "fi",
+    );
   if (branch !== null) lines.push(`move ${quote(branch)} ${start.commit}`);
   lines.push(`again git update-ref ${startRef(threadId)} ${start.commit}`);
+  if (input.projectFiles)
+    lines.push('if test -n "${staging:-}"; then mv -T "$staging" "$root"; trap - EXIT; fi');
   return lines.join("\n");
 }
 
@@ -219,6 +249,7 @@ export const cloneRemotes = ({ locator, origin }: RepositoryIdentity) => [
 
 const make = Effect.gen(function* () {
   const { execute, find, makeStore, read, ...work } = yield* CheckoutWork.make;
+  const home = yield* HostProcess.HomeDirectory;
   const projects = yield* ProjectService.ProjectService;
   const runner = yield* ProcessRunner.ProcessRunner;
   const folders = yield* ManagedProjectFolders.ManagedProjectFolders;
@@ -246,10 +277,8 @@ const make = Effect.gen(function* () {
     );
     const { workspaceRoot } = project;
     const identity = yield* enrichment.readRepositoryIdentity(workspaceRoot);
-    if (identity === null || gitHubRepository(identity) === null) {
-      return yield* failed({ reason: "project-not-on-github" });
-    }
-    return { cwd: workspaceRoot, remotes: cloneRemotes(identity) };
+    const remotes = identity && gitHubRepository(identity) ? cloneRemotes(identity) : [];
+    return { cwd: workspaceRoot, remotes };
   });
 
   const findBase = Effect.fn("BoatLocalWork.findBase")(function* (
@@ -262,9 +291,7 @@ const make = Effect.gen(function* () {
         find(cwd, ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]),
         find(cwd, ["rev-parse", "--show-toplevel"]),
       ]);
-      if (commit === null) {
-        return yield* failed({ reason: "no-commit-on-github", githubBranch: null });
-      }
+      if (commit === null) return null;
       return { branch, commit, checkout };
     }
     const ref = `refs/heads/${baseRef}`;
@@ -290,7 +317,7 @@ const make = Effect.gen(function* () {
     remotes: ReadonlyArray<string>,
     branch: string | null,
   ) {
-    if (branch === null) return null;
+    if (branch === null || remotes.length === 0) return null;
     const refs = remotes.map((remote) => `refs/remotes/${remote}/${branch}`);
     const found = yield* find(cwd, ["for-each-ref", "--format=%(refname)", ...refs]);
     // The pattern also matches `<ref>/...`.
@@ -333,8 +360,16 @@ const make = Effect.gen(function* () {
     );
     if (folder !== null && path.dirname(folder) !== root)
       return yield* failed({ reason: "invalid-workspace" });
+    return yield* snapshotFolder(folder, mode);
+  });
+
+  const snapshotFolder = Effect.fn("BoatLocalWork.snapshotFolder")(function* (
+    folder: string | null,
+    mode: "count" | "pack",
+    project: "folder" | "unborn" | null = null,
+  ) {
     const cwd = yield* makeFolder;
-    const env = transferEnvironment({ mode: "count", folder }, false);
+    const env = transferEnvironment({ mode: "count", ...(!project && { folder }) }, false);
     if (!env) return yield* failed({ reason: "invalid-workspace" });
     const folderError = (problem?: string) =>
       unreadable("Git could not read the thread folder.", problem);
@@ -342,7 +377,7 @@ const make = Effect.gen(function* () {
       .run({
         command: "git",
         args: ["t3b"],
-        cwd,
+        cwd: project && folder ? folder : cwd,
         env: { ...env, T3B_TMP: cwd, T3B_MODE: mode },
         timeout: mode === "count" ? "10 seconds" : "60 minutes",
       })
@@ -359,19 +394,24 @@ const make = Effect.gen(function* () {
       if (stderr.includes("No space left on device")) return yield* folderError("no-space");
       return yield* folderError(result.status === "git-missing" ? "git-missing" : undefined);
     }
-    const { work, head, needed } = ThreadTransfer.parse(stdout);
+    const { work, head, needed, branch } = ThreadTransfer.parse(stdout);
     const bundlePath = path.join(cwd, "bundle");
     if (mode === "count") {
       if (result.status !== "count") return yield* unreadable("Could not count the files.");
       const { files, bytes } = result;
-      return { sent: { ...work, folder: { files, bytes } }, branch: null, start: null, bundlePath };
+      return {
+        sent: { ...work, folder: { files, bytes }, ...(project === "unborn" && { unborn: true }) },
+        branch: null,
+        start: null,
+        bundlePath,
+      };
     }
     if (!head || !/^[a-f0-9]{40}$/.test(head) || needed === undefined) {
       return yield* unreadable("Could not pack the thread folder.");
     }
     return {
-      sent: work,
-      branch: null,
+      sent: { ...work, checkout: folder },
+      branch,
       bundlePath,
       start: { commit: head, parents: [], hasBundle: false, hasUncommitted: false },
       push: { repository: path.join(cwd, "snapshot.git"), head, bytes: needed },
@@ -393,7 +433,34 @@ const make = Effect.gen(function* () {
       baseRef = null;
     }
     const folder = yield* makeFolder;
+    const top = remotes.length ? null : yield* find(cwd, ["rev-parse", "--show-toplevel"]);
+    if (top) {
+      if (path.dirname(top) === top)
+        return yield* unreadable("Choose a project below the disk root.", "root");
+      const relative = path.relative(top, home);
+      if (
+        !relative ||
+        (!path.isAbsolute(relative) && relative !== ".." && !relative.startsWith(".." + path.sep))
+      )
+        return yield* unreadable("Choose a project below the home folder or outside it.", "home");
+    }
+    if (!remotes.length && !top) {
+      if (
+        baseRef ||
+        (yield* fs.exists(path.join(cwd, ".git")).pipe(Effect.orElseSucceed(() => true)))
+      )
+        return yield* unreadable("Git could not open this checkout.");
+      return { snapshot: cwd, unborn: false, files: true };
+    }
     const base = yield* findBase(cwd, baseRef);
+    if (
+      !base &&
+      (!baseRef || (yield* find(cwd, ["symbolic-ref", "--short", "HEAD"])) === baseRef)
+    ) {
+      return { snapshot: cwd, unborn: true, files: remotes.length === 0 };
+    }
+    if (base === null && remotes.length === 0)
+      return yield* unreadable("This branch has no local checkout or commits.", "base");
     if (base === null) {
       const remote = remotes.find((name) => baseRef?.startsWith(`${name}/`));
       const branch = remote === undefined ? baseRef : baseRef!.slice(remote.length + 1);
@@ -419,9 +486,6 @@ const make = Effect.gen(function* () {
       ],
       { concurrency: 3 },
     ).pipe(asSendError, namesGitHubBranch(githubBranch));
-    if (commits.count > 0 && commits.parents.length === 0) {
-      return yield* failed({ reason: "no-commit-on-github", githubBranch });
-    }
     return {
       base,
       branch: base.branch,
@@ -446,8 +510,9 @@ const make = Effect.gen(function* () {
     };
   });
 
+  type Checkout = Exclude<Effect.Success<ReturnType<typeof inspect>>, { snapshot: string }>;
   const describe = (
-    found: Effect.Success<ReturnType<typeof inspect>>,
+    found: Checkout,
     sent?: { readonly hasUncommitted: boolean; readonly lfsPaths: ReadonlyArray<string> },
   ): BoatLocalWork => {
     const { changed, conflicts, ignoredFiles, nestedRepositories, submodules, untracked } =
@@ -499,6 +564,7 @@ const make = Effect.gen(function* () {
     );
     const maxBytes = yield* availableBytes(store);
     if (bytes > maxBytes) return yield* tooLarge(bytes, maxBytes, hasUncommitted);
+    return bytes;
   });
 
   /** Fails before Git copies files that cannot fit. Of a file in Git LFS only the pointer goes along. */
@@ -526,7 +592,7 @@ const make = Effect.gen(function* () {
   });
 
   const packFound = Effect.fn("BoatLocalWork.packFound")(function* (
-    found: Effect.Success<ReturnType<typeof inspect>>,
+    found: Checkout,
     includeUncommitted: boolean,
     pinStart = false,
   ) {
@@ -563,12 +629,19 @@ const make = Effect.gen(function* () {
     let lfsPaths: ReadonlyArray<string> = [];
     if (hasObjects) {
       const head = uncommitted ?? base.commit;
-      if (commits.count > 0)
-        yield* requireObjects(store, head, uncommitted !== null, commits.parents);
-      const bytes = yield* work.writeBundle({ store, cwd, head, remotes, file: bundlePath });
-      if (bytes > MAX_BUNDLE_BYTES) {
-        yield* fs.remove(bundlePath).pipe(Effect.mapError(({ message }) => unreadable(message)));
-        yield* requireObjects(store, head, uncommitted !== null);
+      const full = commits.parents.length === 0;
+      const size =
+        commits.count > 0
+          ? yield* requireObjects(store, head, uncommitted !== null, commits.parents)
+          : 0;
+      const bytes = full
+        ? size
+        : yield* work.writeBundle({ store, cwd, head, remotes, file: bundlePath });
+      if (full || bytes > MAX_BUNDLE_BYTES) {
+        if (!full) {
+          yield* fs.remove(bundlePath).pipe(Effect.mapError(({ message }) => unreadable(message)));
+          yield* requireObjects(store, head, uncommitted !== null);
+        }
         yield* work.preparePush(store, branch, base.commit, head);
         push = { repository: store, head, bytes };
       }
@@ -585,6 +658,7 @@ const make = Effect.gen(function* () {
     }
     const hasUncommitted = uncommitted !== null;
     return {
+      files: remotes.length === 0,
       sent: describe(found, { hasUncommitted, lfsPaths }),
       branch,
       start:
@@ -608,6 +682,19 @@ const make = Effect.gen(function* () {
       return yield* plainFolder(input.projectId, input.original.threadId, "pack");
     }
     const found = yield* inspect(input).pipe(asSendError);
+    if (found.snapshot !== undefined) {
+      if (found.unborn && !input.includeUncommitted)
+        return yield* unreadable(
+          "This repository has no commits. Include uncommitted files.",
+          "no-commit",
+        );
+      const packed = yield* snapshotFolder(
+        found.snapshot,
+        "pack",
+        found.unborn ? "unborn" : "folder",
+      );
+      return { ...packed, files: found.files };
+    }
     return yield* packFound(found, input.includeUncommitted, !!input.original).pipe(
       asSendError,
       namesGitHubBranch(found.githubBranch),
@@ -615,6 +702,9 @@ const make = Effect.gen(function* () {
   });
 
   return LocalWork.of({
+    needsFiles: Effect.fn("BoatLocalWork.needsFiles")((projectId) =>
+      readProject(projectId).pipe(Effect.map(({ remotes }) => !remotes.length)),
+    ),
     read: Effect.fn("BoatLocalWork.read")((input: BoatReadLocalWorkInput) =>
       input.threadId
         ? plainFolder(input.projectId, input.threadId, "count").pipe(
@@ -622,7 +712,13 @@ const make = Effect.gen(function* () {
             Effect.scoped,
           )
         : inspect(input).pipe(
-            Effect.map((found) => describe(found)),
+            Effect.flatMap((found) =>
+              found.snapshot === undefined
+                ? Effect.succeed(describe(found))
+                : snapshotFolder(found.snapshot, "count", found.unborn ? "unborn" : "folder").pipe(
+                    Effect.map(({ sent }) => sent),
+                  ),
+            ),
             asSendError,
             Effect.scoped,
           ),

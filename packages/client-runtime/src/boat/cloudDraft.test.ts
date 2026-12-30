@@ -172,6 +172,19 @@ describe("the local work of a cloud draft", () => {
     };
   };
 
+  it("always transfers a branch tracked on another host, even with no local changes", () => {
+    const project = { source: "files" as const, title: "App", environmentId: host.environmentId };
+    const plan = send({
+      cloud: { ...cloud, starterId: EnvironmentId.make("starter"), project },
+      work: { ...work, commits: 0, changedFiles: 0 },
+    });
+    expect(plan).toMatchObject({
+      project,
+      baseRef: "main",
+      localWork: { transferFrom: host.environmentId, includeUncommitted: true },
+    });
+  });
+
   it("excludes env changes from the current checkout and leaves other branches unknown", () => {
     const status = {
       isRepo: true,

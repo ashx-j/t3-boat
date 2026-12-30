@@ -84,7 +84,14 @@ export const makeThreadVmThreads = Effect.fn("ThreadVmThreads.make")(function* (
       const cwd =
         worktreePath ?? Option.getOrUndefined(yield* projects.getById(projectId))?.workspaceRoot;
       if (cwd === undefined) return ThreadWorkPack.unreadableWork("no-checkout");
-      return yield* pack({ cwd, plain, threadId: id, folder, previous, ...(result && { result }) });
+      return yield* pack({
+        cwd,
+        plain,
+        threadId: id,
+        folder: request.project.source === "files" && !result ? null : folder,
+        previous,
+        ...(result && { result }),
+      });
     }),
   };
 });

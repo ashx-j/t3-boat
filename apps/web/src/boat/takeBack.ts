@@ -48,6 +48,7 @@ import type { AppRouter } from "../router";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { assetEnvironment } from "../state/assets";
 import { boatEnvironment } from "../state/boat";
+import { cloudProjectWithSettings } from "./pickCloud";
 import { readProject } from "../state/entities";
 import { environmentPresentations } from "../state/presentation";
 import { buildThreadRouteParams, isThreadRoutePathname } from "../threadRoutes";
@@ -201,8 +202,10 @@ async function putInDraft(
   const isResumed = store.getDraftSession(draftId) !== null;
   if (!isResumed) {
     const source = { environmentId: project?.environmentId ?? hostId, projectId };
+    const original = readProject(source);
     const description =
       project ??
+      (original && cloudProjectWithSettings(original)) ??
       (launch.workspaceStrategy.type === "root"
         ? {
             source: "empty" as const,
