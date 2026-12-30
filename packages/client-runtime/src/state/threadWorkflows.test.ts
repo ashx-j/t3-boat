@@ -102,6 +102,13 @@ describe("thread workflows", () => {
       }),
     ).toBe(true);
     expect(threadSupportsProviderHandoff({ ...projection, providerThreads: [] })).toBe(false);
+    expect(
+      threadSupportsProviderHandoff({
+        ...projection,
+        runs: [{ ...projection.runs[0]!, commandReply: true }],
+        providerThreads: [],
+      }),
+    ).toBe(true);
   });
 
   it("keeps provider switching after the next-turn selection moved to another provider", () => {

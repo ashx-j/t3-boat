@@ -707,7 +707,7 @@ export interface ProjectionRecordFilter {
   readonly scheduledRunMessageId?: MessageId;
   /** Reads through a status index and sorts the matches, so keep it to statuses few runs hold. */
   readonly runStatuses?: ReadonlyArray<OrchestrationV2Run["status"]>;
-  /** Keeps the thread's highest-ordinal run even when `runStatuses` excludes it. */
+  /** Keeps the highest ordinal except command replies and unstarted cancellations, as in latestIdleCompactionRun. */
   readonly includeLatestRun?: true;
   /** The thread's N highest-ordinal runs, plus any run `runStatuses` matches. Ignores `includeLatestRun`. */
   readonly latestRunLimit?: number;
@@ -2669,7 +2669,10 @@ export function threadShellFromProjection(
       pendingRuntimeRequest = waitingCard;
     }
   }
-  const latestUserMessage = userMessages[0] ?? null;
+  const replyRunIds = new Set(projection.runs.filter(isCommandReplyRun).map((run) => run.id));
+  const latestUserMessage = userMessages.find(
+    (message) => message.runId === null || !replyRunIds.has(message.runId),
+  );
   const pendingBackgroundTasks = derivePendingBackgroundWork({
     latestRun,
     providerThreads: projection.providerThreads,
@@ -6419,6 +6422,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                         SELECT run_id FROM orchestration_v2_projection_runs
                         WHERE thread_id = ${threadId}
                           AND (status <> 'cancelled' OR json_extract(payload_json, '$.startedAt') IS NOT NULL)
+                          AND NOT ${isCommandReplyRunRow()}
                         ORDER BY ordinal DESC
                         LIMIT 1
                       )
@@ -13469,7 +13473,10 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             ? sql`AND json_valid(message.payload_json)
                   AND json_extract(message.payload_json, '$.createdBy') = 'user'
                   AND json_extract(message.payload_json, '$.scheduledTaskId') IS NULL`
-            : sql``
+            : sql`AND NOT EXISTS (
+                SELECT 1 FROM orchestration_v2_projection_runs reply
+                WHERE reply.run_id = message.run_id AND ${isCommandReplyRunRow("reply")}
+              )`
         }
         AND NOT ${isIdleCompactionMessage("message")}
       ORDER BY message.updated_at DESC, message.message_id DESC
@@ -13990,14 +13997,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                   )
                 )
               ) AS unseen_permission_denial,
-              (
-                SELECT message.updated_at
-                FROM orchestration_v2_projection_messages message
-                WHERE message.thread_id = t.thread_id AND message.role = 'user'
-                  AND NOT ${isIdleCompactionMessage("message")}
-                ORDER BY message.updated_at DESC, message.message_id DESC
-                LIMIT 1
-              ) AS latest_user_message_at,
+              ${latestUserMessageAt} AS latest_user_message_at,
               (
                 SELECT message.updated_at
                 FROM orchestration_v2_projection_messages message

@@ -1472,7 +1472,23 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
 
       const first = yield* completeMessage("non-git-first");
       const second = yield* completeMessage("non-git-second");
+      const reply = makeRun(threadId, RunId.make("non-git-reply"), yield* DateTime.now, {
+        ordinal: second.run.ordinal + 1,
+        commandReply: true,
+      });
+      yield* eventSink.write({ events: [runEvent("non-git-reply", "run.created", reply)] });
+      yield* orchestrator.dispatch({
+        type: "checkpoint.rollback",
+        commandId: CommandId.make("non-git-rewind-reply"),
+        threadId,
+        checkpointId: second.checkpoint.id,
+        scopeId: second.checkpoint.scopeId,
+        restoreFiles: false,
+      });
+      yield* worker.drain();
+      assert.equal(rollbackThread.mock.calls.length, 0);
       const before = yield* orchestrator.getThreadProjection(threadId);
+      assert.equal(before.runs.find((run) => run.id === reply.id)?.status, "rolled_back");
       assert.equal(
         before.checkpoints.find((checkpoint) => checkpoint.id === first.checkpoint.id)?.runId,
         first.run.id,

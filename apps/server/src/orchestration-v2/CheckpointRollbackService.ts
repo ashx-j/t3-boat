@@ -12,6 +12,7 @@ import {
   type OrchestrationV2DomainEvent,
 } from "@t3tools/contracts/orchestrationV2";
 import { VcsProcessExitError } from "@t3tools/contracts/vcs";
+import { isCommandReplyRun } from "@t3tools/shared/orchestrationV2ThreadError";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -525,7 +526,7 @@ export const layer: Layer.Layer<
           },
         };
       };
-      const nothingToDiscard = runsToRollback.length === 0;
+      const nothingToDiscard = runsToRollback.every(isCommandReplyRun);
       // Work an earlier rewind to this point left running could overwrite the restored files.
       const endsKeptWork =
         nothingToDiscard && restoreFiles && providerThread.rollbackKeptBackgroundWork === true;

@@ -27,6 +27,7 @@ import * as Layer from "effect/Layer";
 import * as Tracer from "effect/Tracer";
 import * as SqlClient from "effect/sql/SqlClient";
 
+import { makeMessage, messageUpdatedEvent } from "../../testkit/PersistenceFixtures.ts";
 import { makeMcpTestBaseLayer } from "../../testkit/McpToolkitSupport.ts";
 import {
   gitManagerTestLayer,
@@ -372,6 +373,44 @@ it.effect(
         "ProjectionStoreThreadNotFoundError",
       );
     }).pipe(Effect.provide(layerSql)),
+);
+
+it.effect("counts a plugin command as user activity without leaving a turn queued", () =>
+  Effect.gen(function* () {
+    const store = yield* ProjectionStore.ProjectionStoreV2;
+    const threadId = yield* createThread("command-reply");
+    for (const [ordinal, at] of [
+      [1, old],
+      [2, now],
+    ] as const) {
+      const runId = yield* createRun(threadId, "completed", ordinal, {
+        requestedAt: at,
+        startedAt: at,
+        completedAt: at,
+        commandReply: ordinal === 2,
+      });
+      yield* store.apply(
+        messageUpdatedEvent(
+          `message:${ordinal}`,
+          makeMessage(threadId, MessageId.make(`message:${runId}`), at, { runId, role: "user" }),
+        ),
+      );
+    }
+    const memory = ProjectionStore.threadShellFromProjection(
+      yield* store.getThreadProjection(threadId),
+    );
+    const shell = yield* store.getThreadShell(threadId);
+    const [candidate] = yield* store.getSettlementCandidates();
+    for (const row of [memory, shell!, candidate!]) {
+      assert.deepEqual(row.latestUserMessageAt, old);
+      assert.isFalse(
+        ThreadSettlementService.threadHasQueuedTurnStart(row, DateTime.toEpochMillis(now)),
+      );
+    }
+    assert.deepEqual(memory.latestUserAuthoredMessageAt, now);
+    assert.deepEqual(shell?.latestUserAuthoredMessageAt, now);
+    assert.deepEqual(candidate?.latestResumingMessageAt, now);
+  }).pipe(Effect.provide(layerSql)),
 );
 
 // regression: #18386
@@ -871,6 +910,7 @@ it.effect("sql: settlement candidate sweep walks active shell index without temp
       .map((row) => row.detail)
       .join("\n");
     assert.include(sweepPlan, "orchestration_v2_projection_threads_active_shell_idx");
+    assert.match(sweepPlan, /SEARCH reply USING INDEX \w+ \(run_id=\?\)/);
     assert.notInclude(sweepPlan, "TEMP B-TREE");
 
     const singlePlan = (yield* sql.unsafe<{ readonly detail: string }>(

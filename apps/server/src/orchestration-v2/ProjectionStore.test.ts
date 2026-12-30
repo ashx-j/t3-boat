@@ -9712,6 +9712,7 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
       yield* assertSummary("Plan limit reached.", "usage_limit");
       for (const filter of [
         { includeLatestExecutedRun: true, runStatuses: [] },
+        { includeLatestRun: true, runStatuses: [] },
         { latestStartedRunOnly: true },
         { stopRunIds: [] },
       ] as const) {
