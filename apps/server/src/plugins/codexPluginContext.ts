@@ -16,11 +16,11 @@ export const makeCodexPluginSkillRoots = Effect.fn("makeCodexPluginSkillRoots")(
   client: CodexClient.CodexAppServerClient["Service"],
 ) {
   // All threads on this app server share the same roots, including concurrent turn starts.
-  const requested = yield* SynchronizedRef.make<ReadonlyArray<string>>([]);
+  const requested = yield* SynchronizedRef.make<ReadonlyArray<string> | undefined>([]);
   return (folders: ReadonlyArray<{ readonly skills: string }>) =>
     SynchronizedRef.updateEffect(requested, (previous) => {
       if (
-        previous.length === folders.length &&
+        previous?.length === folders.length &&
         previous.every((root, i) => root === folders[i]?.skills)
       ) {
         return Effect.succeed(previous);
@@ -28,9 +28,19 @@ export const makeCodexPluginSkillRoots = Effect.fn("makeCodexPluginSkillRoots")(
       const extraRoots = folders.map((folder) => folder.skills);
       return client.request("skills/extraRoots/set", { extraRoots }).pipe(
         Effect.timeout("5 seconds"),
-        // Remember refusals too so older app servers aren't asked again every turn.
-        Effect.catch(() => Effect.logWarning("Codex did not accept plugin skill folders.")),
         Effect.as(extraRoots),
+        // Only a missing method is permanent. A timed-out update may or may not have applied.
+        Effect.catch((error) =>
+          Effect.as(
+            Effect.logWarning("Codex did not accept plugin skill folders."),
+            error._tag === "CodexAppServerRequestError" &&
+              (error.code === -32601 ||
+                (error.code === -32600 &&
+                  error.errorMessage.startsWith("Invalid request: unknown variant")))
+              ? extraRoots
+              : undefined,
+          ),
+        ),
       );
     });
 });

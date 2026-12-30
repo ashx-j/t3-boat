@@ -1037,6 +1037,32 @@ describe("CodexAdapter model, approvals, MCP & steering", () => {
       }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
   );
 
+  it.effect("retries clearing plugin skills after Codex was overloaded", () =>
+    Effect.gen(function* () {
+      let updates = 0;
+      const { thread, controller } = yield* openCodexHarness({
+        client: {
+          onRequest: (method, _params, _ctrl, fallback) =>
+            method === "skills/extraRoots/set" && ++updates === 2
+              ? Effect.fail(codexRpcError(method, -32001, "Server overloaded"))
+              : fallback(),
+        },
+      });
+      const folder = { plugin: "/plugins/notes", skills: "/plugins/notes/skills" };
+      yield* thread.turn("Take notes.", { plugins: { instructions: [], skillFolders: [folder] } });
+      yield* thread.turn("After disable.");
+      yield* thread.turn("Retry.");
+      yield* thread.turn("Continue.");
+      assert.deepEqual(
+        controller
+          .requests()
+          .filter(({ method }) => method === "skills/extraRoots/set")
+          .map(({ params }) => params),
+        [{ extraRoots: [folder.skills] }, { extraRoots: [] }, { extraRoots: [] }],
+      );
+    }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
+  );
+
   it.effect("continues after Codex refuses plugin skill roots without asking again each turn", () =>
     Effect.gen(function* () {
       const { thread, controller } = yield* openCodexHarness({
