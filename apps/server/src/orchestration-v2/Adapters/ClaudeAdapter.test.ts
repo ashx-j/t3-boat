@@ -10855,6 +10855,14 @@ describe("ClaudeAdapter background tasks, wakes, ScheduleWakeup, Monitor, Stop &
       }).pipe(Effect.provide(layerAdapterTest)),
   );
 
+  const assertPluginChangeBlocked = Effect.fnUntraced(function* (h: ClaudeHarness) {
+    const blocked = yield* h
+      .startTurn("Continue", { plugins: { instructions: ["Use pnpm."], skillFolders: [] } })
+      .pipe(Effect.flip);
+    assert.instanceOf(blocked.cause, ClaudeAdapter.ClaudeBackgroundWorkBlocksQueryReplacementError);
+    assert.equal(h.claude.closeCount(), 0);
+  });
+
   it.effect.each(["local_bash", "local_agent"] as const)(
     "owes a wake turn when a %s task finishes during the last model request, not before the next tool round",
     (taskType) =>
@@ -10868,16 +10876,6 @@ describe("ClaudeAdapter background tasks, wakes, ScheduleWakeup, Monitor, Stop &
             isBackgrounded: true,
             taskType,
           });
-        const assertPluginChangeBlocked = Effect.fnUntraced(function* (h: ClaudeHarness) {
-          const blocked = yield* h
-            .startTurn("Continue", { plugins: { instructions: ["Use pnpm."], skillFolders: [] } })
-            .pipe(Effect.flip);
-          assert.instanceOf(
-            blocked.cause,
-            ClaudeAdapter.ClaudeBackgroundWorkBlocksQueryReplacementError,
-          );
-          assert.equal(h.claude.closeCount(), 0);
-        });
         const firstStarted = taskStarted(WAKE_TASK_ID, WAKE_TOOL_USE_ID);
         // Finishes during last model request -> wake owed
         yield* Effect.scoped(
@@ -11270,7 +11268,7 @@ describe("ClaudeAdapter background tasks, wakes, ScheduleWakeup, Monitor, Stop &
     }).pipe(Effect.provide(layerAdapterTest)),
   );
 
-  it.effect("keeps a replayed wake running when only the earlier wake's result is buffered", () =>
+  it.effect.each(["active", "idle"])("keeps both command wakes when %s", (timing) =>
     Effect.gen(function* () {
       const h = yield* makeClaudeHarness();
       const commands = ["first", "second"].map((name) => ({
@@ -11278,6 +11276,9 @@ describe("ClaudeAdapter background tasks, wakes, ScheduleWakeup, Monitor, Stop &
         toolUseId: `toolu_${name}`,
         runId: `run-${name}`,
       }));
+      const notices = commands.map((command) =>
+        F.taskNotification({ ...command, summary: WAKE_SUMMARY }),
+      );
       yield* h.startTurn("Run both commands in the background, then reply.");
       yield* h.claude.emitAll([
         ...commands.map((command) =>
@@ -11288,10 +11289,11 @@ describe("ClaudeAdapter background tasks, wakes, ScheduleWakeup, Monitor, Stop &
             taskType: "local_bash",
           }),
         ),
-        ...commands.map((command) => F.taskNotification({ ...command, summary: WAKE_SUMMARY })),
+        ...(timing === "active" ? notices : []),
         turnOneResult,
       ]);
       yield* h.awaitTerminal(1);
+      if (timing === "idle") yield* h.claude.emitAll(notices);
 
       yield* h.claude.emitAndWait(F.init());
       yield* h.claude.emitAndWait(F.assistantText("First done."));
@@ -11301,10 +11303,20 @@ describe("ClaudeAdapter background tasks, wakes, ScheduleWakeup, Monitor, Stop &
           origin: { kind: "task-notification", runId: "run-first" },
         }),
       );
+      if (timing === "idle") {
+        yield* h.awaitContinuation(1);
+        yield* h.startWakeTurn();
+        yield* h.awaitTerminal(2);
+        assert.deepEqual(
+          h.publishedRoster().map((task) => task.taskId),
+          ["task-second"],
+        );
+        yield* assertPluginChangeBlocked(h);
+      }
       yield* h.claude.emitAndWait(F.init());
       yield* h.claude.emitAndWait(F.assistantText("Second is being handled."));
-      yield* h.awaitContinuation(1);
-      const wake = yield* h.startWakeTurn("Background task completed.", { providerTurnOrdinal: 2 });
+      yield* h.awaitContinuation(timing === "idle" ? 2 : 1);
+      const wake = yield* h.startWakeTurn();
       yield* h.claude.emitAndWait(F.assistantText("Second done."));
       yield* h.claude.emitAndWait(
         F.result({
@@ -11312,7 +11324,7 @@ describe("ClaudeAdapter background tasks, wakes, ScheduleWakeup, Monitor, Stop &
           origin: { kind: "task-notification", runId: "run-second" },
         }),
       );
-      yield* h.awaitTerminal(2);
+      yield* h.awaitTerminal(timing === "idle" ? 3 : 2);
       assert.deepEqual(
         {
           texts: h.harness
@@ -11322,11 +11334,20 @@ describe("ClaudeAdapter background tasks, wakes, ScheduleWakeup, Monitor, Stop &
           pending: yield* h.hasPendingBackgroundWork,
         },
         {
-          texts: ["First done.", "Second is being handled.", "Second done."],
+          texts: [
+            ...(timing === "idle" ? [] : ["First done."]),
+            "Second is being handled.",
+            "Second done.",
+          ],
           roster: [],
           pending: false,
         },
       );
+      yield* h.startTurn("Continue.", {
+        plugins: { instructions: ["Use pnpm."], skillFolders: [] },
+      });
+      assert.equal(h.claude.closeCount(), 1);
+      yield* h.finishTurn();
     }).pipe(Effect.provide(layerAdapterTest)),
   );
 

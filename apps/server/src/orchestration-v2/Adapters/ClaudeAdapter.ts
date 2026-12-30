@@ -7959,7 +7959,8 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
           Map<
             string,
             {
-              readonly providerTurnId: OrchestrationV2ProviderTurn["id"];
+              // An idle notice can be answered by the turn replaying it.
+              readonly providerTurnId: OrchestrationV2ProviderTurn["id"] | null;
               readonly task: OrchestrationV2PendingBackgroundTask;
               // The notice's run id, which the wake turn answering it names as its origin.runId.
               readonly runId?: string;
@@ -9005,15 +9006,14 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             nativeThreadId,
           );
           const tasks: OrchestrationV2PendingBackgroundTask[] = [];
-          const held = Array.from(
-            heldTurnNotificationsByNativeThread.get(nativeThreadId)?.values() ?? [],
-            (entry) => entry.task,
-          );
+          const notices = heldTurnNotificationsByNativeThread.get(nativeThreadId);
+          const held = Array.from(notices?.values() ?? [], (entry) => entry.task);
           for (const task of [...held, ...(previous?.pendingBackgroundTasks ?? [])]) {
             if (
               !tasks.some((owed) => owed.taskId === task.taskId) &&
               !roster.has(task.taskId) &&
-              (yield* isKnownOpaqueBackgroundTaskOnNativeThread(nativeThreadId, task.taskId))
+              (notices?.get(task.taskId)?.providerTurnId === null ||
+                (yield* isKnownOpaqueBackgroundTaskOnNativeThread(nativeThreadId, task.taskId)))
             ) {
               // The work ended, so only its wake is owed; nobody has to act any more.
               const { needsUserAction: _ended, ...owed } = task;
@@ -13697,8 +13697,16 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               input.nativeThreadId,
               message.task_id,
             );
+            const replayed =
+              turn !== null &&
+              message.run_id !== undefined &&
+              bufferedWakeSources.has(message) &&
+              (yield* hasOpaqueBackgroundTaskReplayTombstoneOnNativeThread(
+                input.nativeThreadId,
+                message.task_id,
+              ));
             const notifiedTask =
-              eligible &&
+              (eligible || replayed) &&
               wakesClaude(message) &&
               turn !== null &&
               turn === (yield* Ref.get(activeTurn))
@@ -13726,7 +13734,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                 heldTurnNotificationsByNativeThread.set(input.nativeThreadId, held);
               }
               held.set(notifiedTask.taskId, {
-                providerTurnId: turn.providerTurnId,
+                providerTurnId: replayed ? null : turn.providerTurnId,
                 task: { ...notifiedTask, awaited: true },
                 ...(message.run_id === undefined ? {} : { runId: message.run_id }),
               });
