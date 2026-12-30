@@ -17,6 +17,7 @@ import {
   threadCreatedEvent,
 } from "../../../testkit/PersistenceFixtures.ts";
 import * as EventSink from "../../orchestration-v2/EventSink.ts";
+import { OrchestratorDispatchError } from "../../orchestration-v2/Orchestrator.ts";
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
 import * as SecretRequests from "../../secrets/SecretRequests.ts";
 import { makePluginActivation, type PluginPublication } from "../PluginApi.ts";
@@ -63,6 +64,8 @@ const setup = Effect.gen(function* () {
   });
   const asked = yield* Deferred.make<TurnItemId>();
   let failRead = false;
+  let rejectedClosures = 0;
+  const rejected = new Set<string>();
   const api = makeSecretsApi(facade, {
     crypto: yield* SecureRandom.SecureRandom,
     secretRequests,
@@ -79,8 +82,21 @@ const setup = Effect.gen(function* () {
               )
             : threads.getProjectThreadRecords(target, fields, filter),
         ),
-      dispatch: (command) =>
-        threads
+      dispatch: (command) => {
+        if (
+          command.type === "secret_request.record" &&
+          command.secretStatus === "cancelled" &&
+          (rejected.size < rejectedClosures || rejected.has(command.commandId))
+        ) {
+          rejected.add(command.commandId);
+          return Effect.fail(
+            new OrchestratorDispatchError({
+              commandId: command.commandId,
+              commandType: command.type,
+            }),
+          );
+        }
+        return threads
           .dispatch(command)
           .pipe(
             Effect.tap(() =>
@@ -88,7 +104,8 @@ const setup = Effect.gen(function* () {
                 ? Deferred.succeed(asked, command.turnItemId)
                 : Effect.void,
             ),
-          ),
+          );
+      },
     },
   });
   const records = threads.getThreadRecords(threadId, ["messages", "turnItems"]);
@@ -100,6 +117,9 @@ const setup = Effect.gen(function* () {
     records,
     sink,
     run,
+    rejectClosures: (count: number) => {
+      rejectedClosures = count;
+    },
     failNextRead: () => {
       failRead = true;
     },
@@ -202,6 +222,28 @@ it.effect.each(["timeout", "stop", "signal", "restart", "deletion"] as const)(
       assert.strictEqual(error.reason, "already_answered");
     }).pipe(Effect.provide(layer));
   },
+);
+
+it.effect.each([1, 3])(
+  "closes a timed out card or reports failure after %i rejections",
+  (failures) =>
+    Effect.gen(function* () {
+      const { api, asked, rejectClosures, records } = yield* setup;
+      rejectClosures(failures);
+      const request = api.request({ ...input, timeoutMs: 1000 });
+      const turnItemId = yield* Deferred.await(asked);
+      yield* TestClock.adjust("2 seconds");
+      if (failures === 3) {
+        yield* Effect.promise(() =>
+          expect(request).rejects.toMatchObject({ code: "OrchestratorDispatchError" }),
+        );
+        return;
+      }
+      assert.deepStrictEqual(yield* Effect.promise(() => request), { status: "timed_out" });
+      expect((yield* records).turnItems).toMatchObject([
+        { id: turnItemId, secretStatus: "cancelled" },
+      ]);
+    }).pipe(Effect.provide(layer)),
 );
 
 it.effect.each(["completed", "deleted"] as const)(

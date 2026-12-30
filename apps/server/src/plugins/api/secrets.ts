@@ -1,17 +1,16 @@
-import { CommandId, ThreadId, TurnItemId } from "@t3tools/contracts/baseSchemas";
+import { ThreadId, TurnItemId } from "@t3tools/contracts/baseSchemas";
 import { OrchestratorMcpRequestSecretInput } from "@t3tools/contracts/orchestratorMcp";
 import { SecretRequestError } from "@t3tools/contracts/secretRequest";
 import type { PluginApi } from "@t3tools/plugin-sdk/server";
 import type * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
-import * as Exit from "effect/Exit";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
 import * as ThreadManagementService from "../../orchestration-v2/ThreadManagementService.ts";
 import type * as SecretRequests from "../../secrets/SecretRequests.ts";
-import { abortEffect, type FacadeContext } from "./facade.ts";
+import { abortEffect, type FacadeContext, newCommandId } from "./facade.ts";
 
 const decodeRequest = Schema.decodeUnknownEffect(
   Schema.Struct({
@@ -63,18 +62,24 @@ export const makeSecretsApi = (
         const id = `plugin:${facade.pluginId}:${yield* crypto.uuidV4().pipe(Effect.orDie)}`;
         const turnItemId = TurnItemId.make(`turn-item:secret-request:${id}`);
         const record = (secretStatus: "pending" | "cancelled") =>
-          threads.dispatch({
-            type: "secret_request.record",
-            commandId: CommandId.make(`command:${id}:secret-${secretStatus}`),
-            threadId,
-            runId,
-            nodeId,
-            turnItemId,
-            label: `Plugin ${facade.pluginId} · ${label}`,
-            reason: `The ${facade.pluginId} plugin will receive this secret.\n${reason}`,
-            ...(placeholder === undefined ? {} : { placeholder }),
-            secretStatus,
-          });
+          newCommandId(facade.pluginId, crypto).pipe(
+            Effect.flatMap((commandId) =>
+              threads.dispatch({
+                type: "secret_request.record",
+                commandId,
+                threadId,
+                runId,
+                nodeId,
+                turnItemId,
+                label: `Plugin ${facade.pluginId} · ${label}`,
+                reason: `The ${facade.pluginId} plugin will receive this secret.\n${reason}`,
+                ...(placeholder === undefined ? {} : { placeholder }),
+                secretStatus,
+              }),
+            ),
+          );
+        // A rejected command ID replays its rejection, so each retry gets a new ID.
+        const close = record("cancelled").pipe(Effect.retry({ times: 2 }));
 
         const read = threads
           .getProjectThreadRecords({ threadId, projectId }, ["runs", "turnItems"], {
@@ -112,41 +117,31 @@ export const makeSecretsApi = (
           if (Option.isNone(ref)) return undefined;
           return yield* secretRequests.consume({ ref: ref.value, projectId });
         });
-        const status = yield* Effect.acquireUseRelease(
-          record("pending"),
-          () =>
-            wait.pipe(
-              Effect.timeoutOrElse({
-                duration:
-                  timeoutMs === undefined ? Duration.minutes(10) : Duration.millis(timeoutMs),
-                orElse: () => Effect.succeed("timed_out" as const),
-              }),
-              Effect.raceFirst(abortEffect(cancel).pipe(Effect.as("stopped" as const))),
-            ),
-          (_, exit) =>
-            Exit.isSuccess(exit) &&
-            exit.value !== "stopped" &&
-            exit.value !== "timed_out" &&
-            exit.value !== "unavailable"
-              ? Effect.void
-              : record("cancelled").pipe(
-                  Effect.catch(() =>
-                    Effect.logWarning("Could not close a plugin secret request card"),
-                  ),
-                ),
-        ).pipe(
-          Effect.filterOrElse(
-            (outcome) => outcome !== "timed_out" && outcome !== "stopped",
-            // An answer can commit between the last read and closing the card.
-            (outcome) =>
-              read.pipe(
-                Effect.map((closed) =>
-                  closed === "saved" || closed === "declined" || closed === "unavailable"
-                    ? closed
-                    : outcome,
-                ),
+        const status = yield* Effect.uninterruptibleMask((restore) =>
+          Effect.gen(function* () {
+            yield* record("pending");
+            const outcome = yield* restore(
+              wait.pipe(
+                Effect.timeoutOrElse({
+                  duration:
+                    timeoutMs === undefined ? Duration.minutes(10) : Duration.millis(timeoutMs),
+                  orElse: () => Effect.succeed("timed_out" as const),
+                }),
+                Effect.raceFirst(abortEffect(cancel).pipe(Effect.as("stopped" as const))),
               ),
-          ),
+            ).pipe(Effect.onError(() => close.pipe(Effect.ignore)));
+            if (outcome !== "stopped" && outcome !== "timed_out" && outcome !== "unavailable") {
+              return outcome;
+            }
+            yield* close;
+            if (outcome === "unavailable") return outcome;
+            // An answer can commit between the last read and closing the card.
+            const closed = yield* read;
+            return closed === "saved" || closed === "declined" || closed === "unavailable"
+              ? closed
+              : outcome;
+          }),
+        ).pipe(
           // Cancellation preserves committed saves, even when the last card read failed.
           Effect.onError(() => takeSaved.pipe(Effect.ignore)),
         );
