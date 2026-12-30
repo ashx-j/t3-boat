@@ -19,7 +19,7 @@ import { cloneRemotes } from "./LocalWork.ts";
 import { readBundleHeader, type ThreadBundle } from "./threadBundle.ts";
 import { BUNDLE_REF } from "./ThreadVmLocalWork.ts";
 
-const BRANCH_PREFIX = "t3code/cloud/";
+export const BRANCH_PREFIX = "t3code/cloud/";
 const MAX_BRANCHES_OF_A_NAME = 100;
 /** A small file can unpack into any size, or into a folder that contains itself many times. */
 const MAX_OBJECTS = 200_000;

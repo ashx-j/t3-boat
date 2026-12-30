@@ -17,15 +17,24 @@ import { startRef, uncommittedRef } from "./ThreadVmLocalWork.ts";
 
 /** The user's machine takes no larger one, see `BoatThreadCopies.ts`. */
 export const MAX_WORK_BYTES = PROVIDER_SEND_TURN_MAX_FILE_BYTES;
-/** One such file, like a core dump, must not keep the rest from coming home. */
-const MAX_FILE_BYTES = MAX_WORK_BYTES / 2;
-/** Git would need too long to pack more than this while the VM stops. */
-const MAX_FILES_BYTES = 4 * MAX_WORK_BYTES;
-const MAX_FILES = 20_000;
+const AT_STOP = {
+  /** One such file, like a core dump, must not keep the rest from coming home. */
+  fileBytes: MAX_WORK_BYTES / 2,
+  /** Git would need too long to pack more than this while the VM stops. */
+  bytes: 4 * MAX_WORK_BYTES,
+  files: 20_000,
+};
+/** For a user who asked for all of it, and learns its size before the download. */
+const ON_REQUEST = { fileBytes: Infinity, bytes: Infinity, files: Infinity };
+const ON_REQUEST_GIT = { timeoutMs: 60 * 60_000, maxOutputBytes: 256 * 1024 * 1024 };
+/** What `takeScript` counts for a file or folder on top of its content. */
+const ENTRY_BYTES = 4096;
 /** The thread's own work must not wait for a look at the others. */
 const OTHER_WORKTREES_LIMIT = "3 seconds";
 /** The one that a VM clones from, see `ThreadVmPreparation.ts`. */
 const REMOTES = ["origin"];
+/** Of a folder that is only there while Git packs. */
+export const PACKING_PREFIX = "packing-";
 /** A list of threads shows these, so they stay few and short. */
 export const NAMED_PATHS = 5;
 export const MAX_PATH_CHARS = 200;
@@ -35,6 +44,8 @@ type LeftOut = ThreadCopyWork["leftOut"][number];
 export interface PackedWork {
   readonly work: ThreadCopyWork;
   readonly file: ThreadCopyFile | null;
+  /** The size of what is at `refs/t3b/result`, as `BoatThreadWorkTicket` has it. */
+  readonly bytes?: number;
 }
 
 const NOTHING = {
@@ -63,11 +74,14 @@ interface PackInput {
   readonly folder: string | null;
   /** What the last call returned. Its file stays when nothing changed. */
   readonly previous: PackedWork | null;
+  /** Where to put a bare repository with the work at `refs/t3b/result`, in place of a bundle. */
+  readonly result?: string;
 }
 
-/** Packs what a thread's checkout on the VM has and GitHub lacks. The checkout is only read. */
-export const make = Effect.gen(function* () {
-  const { find, makeStore, read, ...git } = yield* CheckoutWork.make;
+const makeWith = Effect.fnUntraced(function* (
+  limits: typeof AT_STOP,
+  { find, makeStore, read, ...git }: Effect.Success<typeof CheckoutWork.make>,
+) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
 
@@ -107,7 +121,7 @@ export const make = Effect.gen(function* () {
   ) {
     const conflicts = new Set(status.conflicts);
     const files = [...status.changed, ...status.untracked].filter((file) => !conflicts.has(file));
-    if (files.length > MAX_FILES) return null;
+    if (files.length > limits.files) return null;
     const filters = files.length === 0 ? new Map() : yield* git.readFilters(checkout, files);
     const sizes = yield* Effect.forEach(
       files,
@@ -128,10 +142,10 @@ export const make = Effect.gen(function* () {
     for (const { file, size } of sizes) {
       const filter = filters.get(file) ?? null;
       if (filter !== null) paths[filter === "lfs" ? "lfs" : "filter"].push(file);
-      else if (size > MAX_FILE_BYTES) paths["too-large"].push(file);
+      else if (size > limits.fileBytes) paths["too-large"].push(file);
       else bytes += size;
     }
-    return bytes > MAX_FILES_BYTES ? null : paths;
+    return bytes > limits.bytes ? null : paths;
   });
 
   /** Files and lines between two commits. */
@@ -152,7 +166,63 @@ export const make = Effect.gen(function* () {
     const sum = (field: number) =>
       // A binary file has `-` in place of a number.
       entries.reduce((total, entry) => total + (Number(entry.split("\t")[field]) || 0), 0);
-    return { files: entries.length, additions: sum(0), deletions: sum(1) };
+    return {
+      paths: entries.map((entry) => entry.split("\t").slice(2).join("\t")),
+      additions: sum(0),
+      deletions: sum(1),
+    };
+  });
+
+  /** How much more room the files of `to` take than those of `from`. `takeScript` weighs them again. */
+  const weigh = Effect.fnUntraced(function* (store: string, from: string, to: string) {
+    const raw = ["diff-tree", "-r", "-t", "--raw", "--no-renames", from, to];
+    const added = new Map<string, number>();
+    let entries = 0;
+    for (const line of (yield* read(store, [`--git-dir=${store}`, ...raw])).split("\n")) {
+      const [oldMode, mode, before, after] = line.slice(1).split(" ");
+      for (const [kind, oid, by] of [
+        [oldMode, before, -1],
+        [mode, after, 1],
+      ] as const) {
+        if (!kind || !oid || kind === "000000") continue;
+        entries += by;
+        if (kind !== "040000" && kind !== "160000") added.set(oid, (added.get(oid) ?? 0) + by);
+      }
+    }
+    const sizes = yield* read(
+      store,
+      [`--git-dir=${store}`, "cat-file", "--batch-check=%(objectname) %(objectsize)"],
+      { stdin: [...added.keys()].join("\n") },
+    );
+    let bytes = entries * ENTRY_BYTES;
+    for (const line of sizes.split("\n")) {
+      const [oid = "", size] = line.split(" ");
+      bytes += (Number(size) || 0) * (added.get(oid) ?? 0);
+    }
+    return Math.max(0, bytes);
+  });
+
+  /** Makes one pack of what GitHub lacks, so that its size is known. Returns that. */
+  const packResult = Effect.fn("ThreadWorkPack.packResult")(function* (
+    store: string,
+    checkout: string,
+    commit: string,
+  ) {
+    const inStore = `--git-dir=${store}`;
+    yield* git.execute(store, [inStore, "update-ref", "refs/t3b/result", commit]);
+    const folder = path.join(store, "objects", "pack");
+    const options = [...CheckoutWork.BIG_FILES, "-c", "pack.compression=1"];
+    const onGitHub = yield* git.readGitHubBranches(checkout, REMOTES);
+    const name = (yield* read(
+      store,
+      [inStore, ...options, "pack-objects", "--revs", "--quiet", path.join(folder, "pack")],
+      { stdin: `refs/t3b/result\n${onGitHub}` },
+    )).trim();
+    for (const file of yield* fs.readDirectory(folder)) {
+      if (!file.includes(name)) yield* fs.remove(path.join(folder, file));
+    }
+    yield* git.execute(store, [inStore, "prune-packed", "--quiet"]);
+    return Number((yield* fs.stat(path.join(folder, `pack-${name}.pack`))).size);
   });
 
   /** The other checkouts of the repository on this VM that have changes, or may have some. */
@@ -195,12 +265,13 @@ export const make = Effect.gen(function* () {
     Scope.Scope
   > {
     const { cwd, folder, previous, threadId } = input;
-    const [checkout, head, branch, start, sentChanges] = yield* Effect.all([
+    const [checkout, head, branch, start, sentChanges, merged] = yield* Effect.all([
       find(cwd, ["rev-parse", "--show-toplevel"]),
       find(cwd, ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]),
       find(cwd, ["symbolic-ref", "--quiet", "--short", "HEAD"]),
       find(cwd, ["rev-parse", "--verify", "--quiet", `${startRef(threadId)}^{commit}`]),
       find(cwd, ["rev-parse", "--verify", "--quiet", `${uncommittedRef(threadId)}^{commit}`]),
+      find(cwd, ["rev-parse", "--verify", "--quiet", "MERGE_HEAD"]),
     ]);
     if (checkout === null || head === null) return unreadableWork("no-checkout");
     const config = [...git.readsFiles(scratch), ...(yield* filtersOff(checkout))];
@@ -227,6 +298,7 @@ export const make = Effect.gen(function* () {
             base: head,
             config,
             identity: hasIdentity ? {} : CheckoutWork.T3_IDENTITY,
+            stableDate: true,
             leaveOut: status.nestedRepositories,
             unchanged,
           });
@@ -304,6 +376,7 @@ export const make = Effect.gen(function* () {
       fingerprint: null,
       leftOut: [
         ...leftOut,
+        ...(merged === null ? [] : [{ reason: "merge" as const, count: 1, paths: [] }]),
         ...(branches > 0
           ? [{ reason: "other-branches" as const, count: branches, paths: [] }]
           : []),
@@ -343,26 +416,38 @@ export const make = Effect.gen(function* () {
         isAfterStart && base === start && sentChanges !== null ? sentChanges : base,
         last,
       ),
-      hasChanges ? measure(store, before, last) : Effect.succeed({ files: 0 }),
+      hasChanges ? measure(store, before, last) : Effect.succeed({ paths: [] }),
     ]);
     const fingerprint = NodeCrypto.hash(
       "sha256",
       [head, hasChanges ? yield* treeOf(last) : "", String(count)].join("\n"),
       "hex",
     );
+    // Until the agent commits them, the changes that came along are uncommitted here as well.
+    const changed = new Set(all.paths);
     const found = {
       ...summary,
       commits,
-      uncommittedFiles: own.files,
-      changedFiles: all.files,
+      uncommittedFiles:
+        isAfterStart && sentChanges !== null
+          ? own.paths.filter((file) => changed.has(file)).length
+          : own.paths.length,
+      changedFiles: all.paths.length,
       additions: all.additions,
       deletions: all.deletions,
       fingerprint,
     };
+    if (input.result) {
+      const packed = yield* packResult(store, checkout, last);
+      const [onGitHub = head] =
+        (yield* find(checkout, ["merge-base", "--independent", ...parents]))?.split("\n") ?? [];
+      const bytes = packed + (yield* weigh(store, onGitHub, last));
+      yield* fs.rename(store, input.result);
+      return { work: { ...found, state: "saved" as const }, file: null, bytes };
+    }
     if (folder === null) return { work: { ...found, state: "saved" as const }, file: null };
     if (previous?.work.fingerprint === fingerprint) {
       const { file, work } = previous;
-      // Git gives another commit each time, so the user would get a second branch of the same work.
       if (work.state === "too-large") return { work: { ...found, state: work.state }, file: null };
       const size =
         file &&
@@ -437,7 +522,7 @@ export const make = Effect.gen(function* () {
       ? countFiles(input.cwd)
       : fs
           .makeTempDirectoryScoped({
-            prefix: "packing-",
+            prefix: PACKING_PREFIX,
             ...(input.folder !== null && { directory: input.folder }),
           })
           .pipe(
@@ -445,4 +530,11 @@ export const make = Effect.gen(function* () {
             Effect.scoped,
           ),
   );
+});
+
+/** Packs what a thread's checkout on the VM has and GitHub lacks. The checkout is only read. */
+export const make = Effect.gen(function* () {
+  const atStop = yield* makeWith(AT_STOP, yield* CheckoutWork.make);
+  const onRequest = yield* makeWith(ON_REQUEST, yield* CheckoutWork.makeWith(ON_REQUEST_GIT));
+  return (input: PackInput) => (input.result ? onRequest : atStop)(input);
 });

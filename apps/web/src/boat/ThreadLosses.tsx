@@ -13,6 +13,7 @@ import {
   hasAllWork,
   ignoredFilesText,
   threadWorkAction,
+  withoutLargeFiles,
 } from "@t3tools/client-runtime/boat/thread-work";
 import { parseScopedThreadKey, scopedThreadKey } from "@t3tools/client-runtime/environment";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
@@ -29,7 +30,7 @@ import { boatEnvironment } from "../state/boat";
 import { environmentSnapshotAtom } from "../state/shell";
 import { sentThreads } from "../state/threads";
 import { waitForAtomValue } from "../state/waitForAtomValue";
-import { BranchButton, useBranch } from "./ThreadWorkLine";
+import { BranchButton, useBranch, useLiveWork } from "./ThreadWorkLine";
 import {
   arrivedThreadsAtom,
   copyAskedAtAtom,
@@ -132,7 +133,8 @@ export function ThreadLosses({ threadRef }: { readonly threadRef: ScopedThreadRe
   const isGone = useAtomValue(isThreadGoneAtom(scopedThreadKey(threadRef)));
   const isOnVm = useAtomValue(isConnectedAtom(environmentId)) && !isGone;
   const copy = useAtomValue(threadSends.copyAtom(environmentId), (copied) => copied?.copy ?? null);
-  const branch = useBranch(copy);
+  const branch = useBranch(threadRef);
+  const live = useLiveWork(threadRef);
   if (losses === null) {
     return (
       <p role="status" className="flex items-center gap-2 text-muted-foreground text-sm">
@@ -143,14 +145,19 @@ export function ThreadLosses({ threadRef }: { readonly threadRef: ScopedThreadRe
   }
   const { isUncertain, work } = losses;
   const amount = workLossText(losses, m);
-  const others = otherLossTexts(losses, m);
   const paths = fileLossPaths(losses);
   const ignored = work && ignoredFilesText(work, m);
-  const branchCopy =
-    amount !== null && !isOnVm && copy !== null && threadWorkAction(copy) === "branch"
-      ? copy
+  const shown = isOnVm ? live : copy;
+  const offered =
+    amount !== null && shown !== null && threadWorkAction(shown, isOnVm) === "branch"
+      ? shown
       : null;
-  const savedIn = branchCopy && branch && hasAllWork(branch, branchCopy) ? branch.branch : null;
+  const savedIn = offered && branch && hasAllWork(branch, offered, isOnVm) ? branch.branch : null;
+  // The VM hands over large files as well, so the branch has them.
+  const others = otherLossTexts(
+    savedIn && isOnVm && work ? { ...losses, work: withoutLargeFiles(work) } : losses,
+    m,
+  );
   if (amount === null && others.length === 0 && !isUncertain && ignored === null) return null;
   const heading = (
     <h3 className="font-medium text-muted-foreground text-xs">
@@ -171,9 +178,7 @@ export function ThreadLosses({ threadRef }: { readonly threadRef: ScopedThreadRe
           <span className="min-w-0 truncate">
             {savedIn === null ? amount : gt`In your branch ${{ branch: savedIn }}`}
           </span>
-          {branchCopy?.work ? (
-            <BranchButton copy={branchCopy} work={branchCopy.work} isOutlined />
-          ) : null}
+          {offered ? <BranchButton shown={offered} isOutlined /> : null}
         </div>
       )}
       {others.length > 0 ? (
@@ -191,7 +196,7 @@ export function ThreadLosses({ threadRef }: { readonly threadRef: ScopedThreadRe
           ) : null}
         </>
       ) : null}
-      {amount !== null && isOnVm ? (
+      {amount !== null && isOnVm && offered === null ? (
         <p className="text-muted-foreground text-xs">
           <T>T3 Code can make a branch of the commits and changes once the cloud machine sleeps.</T>
         </p>

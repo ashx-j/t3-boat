@@ -7,12 +7,20 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Result from "effect/Result";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpRouter from "effect/http/HttpRouter";
 import * as HttpServer from "effect/http/HttpServer";
 
+import { ThreadId } from "@t3tools/contracts/baseSchemas";
+import { makeMcpTestBaseLayer } from "../../testkit/McpToolkitSupport.ts";
+import { makeCheckouts } from "./checkouts.testkit.ts";
+import { takeBranch } from "./BoatThreadResults.ts";
+import { startRef, uncommittedRef } from "./ThreadVmLocalWork.ts";
+import * as ThreadWorkPack from "./ThreadWorkPack.ts";
 import * as ServerConfig from "../config.ts";
 import * as ProcessRunner from "../processRunner.ts";
 import * as Transfers from "./threadVmTransfers.ts";
@@ -129,8 +137,11 @@ it.live("accepts only the registered direction, cleans an aborted push and close
     assert.deepEqual(yield* info(url + "/limit", authorization, "git-upload-pack"), missing);
     yield* fs.rename(folder + "/one.git", folder + "/two.git");
     yield* Transfers.cleanOnStart;
+    yield* git("--git-dir=two.git", "update-ref", "refs/t3b/result", oid);
+    const advertised = yield* git("ls-remote", origin + "/two");
+    assert.notInclude(advertised, "refs/t3b/report");
     yield* git("init", "--bare", "--template=", "fetch.git");
-    yield* git("--git-dir=fetch.git", "fetch", origin + "/two", "refs/t3b/report");
+    yield* git("--git-dir=fetch.git", "fetch", origin + "/two", "refs/t3b/result");
     assert.equal((yield* git("--git-dir=fetch.git", "rev-parse", "FETCH_HEAD")).trim(), oid);
   }).pipe(Effect.scoped, Effect.provide(testServer)),
 );
@@ -222,4 +233,179 @@ it.live(
         yield* git("--git-dir=" + id + ".git", "cat-file", "-e", "refs/t3b/start:history");
       }
     }).pipe(Effect.scoped, Effect.provide(testServer)),
+);
+
+it.live(
+  "serves only the result for one fetch, counts cloud changes and never moves an existing branch",
+  () =>
+    Effect.gen(function* () {
+      const { fs, origin, info, folder } = yield* openRoute;
+      const { git, gitHub, home, mine, vm, commit, write } = yield* makeCheckouts;
+      yield* git(home, "clone", "--quiet", gitHub, vm);
+      const threadId = ThreadId.make("cloud");
+      yield* commit(vm, { base: "unpushed" });
+      yield* git(vm, "update-ref", startRef(threadId), "HEAD");
+      yield* commit(vm, { edited: "mine" });
+      yield* git(vm, "update-ref", uncommittedRef(threadId), "HEAD");
+      yield* git(vm, "reset", "--mixed", "HEAD^");
+      yield* write(vm, { cloud: "new" });
+      yield* git(vm, "add", "cloud");
+      yield* git(vm, "commit", "-qm", "cloud");
+      yield* write(vm, { another: "file", ".env": "secret" });
+      const pack = yield* ThreadWorkPack.make;
+      const register = yield* Transfers.registerResult;
+      const runner = yield* ProcessRunner.ProcessRunner;
+      const fetch = Effect.fnUntraced(function* (name = "t3code/cloud/fix") {
+        const { prepared, served } = yield* register((root, result) =>
+          pack({ cwd: vm, threadId, folder: root, previous: null, result }),
+        );
+        assert.deepInclude(prepared.work, { commits: 1, uncommittedFiles: 1, changedFiles: 2 });
+        assert(served);
+        const { tryId, token } = served;
+        const url = origin + "/" + tryId;
+        const auth = "Bearer " + token;
+        assert.deepEqual(yield* info(url, auth), [404, "Not Found"]);
+        assert.include(String((yield* info(url, auth, "git-upload-pack"))[1]), "refs/t3b/result");
+        const branch = yield* takeBranch(runner, mine, { ...served, url, name });
+        assert.deepEqual(yield* info(url, auth, "git-upload-pack"), [404, "Not Found"]);
+        assert.isFalse(yield* fs.exists(folder + "/" + tryId + ".git"));
+        return branch;
+      });
+      const first = yield* fetch();
+      assert.deepInclude(first, { branch: "t3code/cloud/fix", created: true });
+      assert.equal(yield* git(mine, "show", first.branch + ":edited"), "mine");
+      assert.equal(yield* git(mine, "show", first.branch + ":another"), "file");
+      const names = yield* git(mine, "ls-tree", "--name-only", first.branch);
+      assert.notInclude(names.split("\n"), ".env");
+      const same = { branch: first.branch, created: false };
+      assert.deepInclude(yield* fetch(), same);
+      // The user renamed the thread.
+      assert.deepInclude(yield* fetch("t3code/cloud/renamed"), same);
+      yield* write(vm, { another: "changed" });
+      const second = { branch: first.branch + "-2", created: true };
+      assert.deepInclude(yield* fetch(), second);
+      assert.equal(yield* git(mine, "show", first.branch + ":another"), "file");
+      yield* git(mine, "branch", "-D", first.branch);
+      assert.deepInclude(yield* fetch(), { ...second, created: false });
+      assert.equal(yield* git(mine, "status", "--short"), "");
+      assert.equal(yield* git(mine, "branch", "--show-current"), "main");
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(ProcessRunner.layer.pipe(Layer.provideMerge(makeMcpTestBaseLayer()))),
+    ),
+);
+
+/** Lets the script put its folder in `home`, which no other test uses. */
+const makeRunner = Effect.fnUntraced(function* (home: string) {
+  const runner = yield* ProcessRunner.ProcessRunner;
+  return ProcessRunner.ProcessRunner.of({
+    ...runner,
+    run: (input) => runner.run({ ...input, env: { ...input.env, HOME: home } }),
+  });
+});
+
+const isScriptFolder = (name: string) => name.startsWith("t3b-");
+
+it.live("brings work of any size, and holds the VM to the size that it told", () =>
+  Effect.gen(function* () {
+    const { fs, origin } = yield* openRoute;
+    const { git, gitHub, home, mine, vm, commit, write } = yield* makeCheckouts;
+    const size = 80 * 1024 * 1024;
+    // Zeros download as next to nothing.
+    yield* fs.writeFile(gitHub + "/zeros", new Uint8Array(size));
+    yield* git(gitHub, "add", "zeros");
+    yield* commit(gitHub, { small: "1" });
+    yield* git(home, "clone", "--quiet", gitHub, vm);
+    yield* git(mine, "fetch", "--quiet", gitHub, "+refs/heads/*:refs/remotes/origin/*");
+    const pack = yield* ThreadWorkPack.make;
+    const register = yield* Transfers.registerResult;
+    const runner = yield* makeRunner(home);
+    const threadId = ThreadId.make("cloud");
+    const fetch = Effect.fnUntraced(function* (name: string, told?: number) {
+      const { served } = yield* register((folder, result) =>
+        pack({ cwd: vm, threadId, folder, previous: null, result }),
+      );
+      assert(served);
+      const bytes = told ?? served.bytes;
+      const url = origin + "/" + served.tryId;
+      const made = yield* Effect.result(takeBranch(runner, mine, { ...served, url, name, bytes }));
+      return { bytes: served.bytes, made };
+    });
+
+    yield* write(vm, { small: "2" });
+    const small = yield* fetch("t3code/cloud/small", 0);
+    assert.isBelow(small.bytes, 64 * 1024);
+    assert.isTrue(Result.isSuccess(small.made));
+
+    for (const content of [NodeCrypto.randomBytes(size), new Uint8Array(size)]) {
+      content[0] = 1;
+      yield* fs.writeFile(vm + "/large", content);
+      const large = yield* fetch("t3code/cloud/large", 0);
+      assert.isAbove(large.bytes, size);
+      assert(Result.isFailure(large.made));
+      assert.equal(large.made.failure.failure.reason, "checkout-behind");
+    }
+    assert.equal(yield* git(mine, "branch", "--list", "t3code/cloud/large"), "");
+    const { made } = yield* fetch("t3code/cloud/large");
+    assert.isTrue(Result.isSuccess(made));
+    assert.equal(yield* git(mine, "cat-file", "-s", "t3code/cloud/large:large"), String(size));
+    assert.isFalse((yield* fs.readDirectory(home)).some(isScriptFolder));
+  }).pipe(
+    Effect.scoped,
+    Effect.provide(ProcessRunner.layer.pipe(Layer.provideMerge(makeMcpTestBaseLayer()))),
+  ),
+);
+
+it.live("keeps the checkout's own HTTP header, and cleans up when it is stopped", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const { git, home, mine } = yield* makeCheckouts;
+    yield* git(mine, "config", "http.extraHeader", "X-Secret: local");
+    const runner = yield* makeRunner(home);
+    const seen: Array<{ url: string | undefined; secret: unknown }> = [];
+    const asked = Promise.withResolvers<void>();
+    const port = yield* Effect.acquireRelease(
+      Effect.promise(async () => {
+        const server = NodeHttp.createServer(({ headers, url }, response) => {
+          seen.push({ url, secret: headers["x-secret"] });
+          // One that hangs, until the test has seen what a refusal does.
+          if (url?.startsWith("/hangs")) return asked.resolve();
+          response.writeHead(404).end();
+        });
+        await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+        return server;
+      }),
+      (server) =>
+        Effect.sync(() => {
+          server.closeAllConnections();
+          server.close();
+        }),
+    ).pipe(
+      Effect.map((server) => {
+        const address = server.address();
+        assert(address !== null && typeof address === "object");
+        return address.port;
+      }),
+    );
+    const ticket = (path: string) => ({
+      tryId: "result-1",
+      token: "a".repeat(64),
+      bytes: 1,
+      name: "t3code/cloud/fix",
+      url: `http://127.0.0.1:${port}/${path}`,
+    });
+    const { failure } = yield* Effect.flip(takeBranch(runner, mine, ticket("gone")));
+    assert.deepEqual(failure, { reason: "network" });
+    assert.isTrue(seen.some(({ url }) => url?.startsWith("/gone/done")));
+    assert.isTrue(seen.every(({ secret }) => secret === undefined));
+
+    const running = yield* Effect.forkChild(takeBranch(runner, mine, ticket("hangs")));
+    yield* Effect.promise(() => asked.promise);
+    assert.isTrue((yield* fs.readDirectory(home)).some(isScriptFolder));
+    yield* Fiber.interrupt(running);
+    assert.isFalse((yield* fs.readDirectory(home)).some(isScriptFolder));
+  }).pipe(
+    Effect.scoped,
+    Effect.provide(ProcessRunner.layer.pipe(Layer.provideMerge(makeMcpTestBaseLayer()))),
+  ),
 );

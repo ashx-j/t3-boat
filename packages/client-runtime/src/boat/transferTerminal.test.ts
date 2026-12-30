@@ -24,9 +24,12 @@ const input: MachineTransfer = {
 };
 
 it("fits both scripts into the terminal RPC and refuses an oversized variable before opening", () => {
-  for (const action of [input.action, { ...remote, mode: "folder", name: "result" } as const]) {
+  const folder = { ...remote, mode: "folder", name: "result", bytes: 1 } as const;
+  for (const action of [input.action, folder]) {
     const env = transferEnvironment(action, true);
     expect(env).not.toBeNull();
+    // Of 8,192, so that a change to a script does not end at the limit.
+    expect(Math.max(...Object.values(env ?? {}).map((value) => value.length))).toBeLessThan(7_500);
     expect(
       isOpen({
         threadId: input.threadId,
@@ -36,7 +39,6 @@ it("fits both scripts into the terminal RPC and refuses an oversized variable be
       }),
     ).toBe(true);
   }
-  const folder = { ...remote, mode: "folder" } as const;
   expect(transferEnvironment({ ...folder, name: "a".repeat(8192) }, true)).not.toBeNull();
   expect(transferEnvironment({ ...folder, name: "a".repeat(8193) }, true)).toBeNull();
 });
@@ -66,14 +68,8 @@ it.effect(
               threadId: "thread",
               terminalId: "count",
             } as const,
-            {
-              type: "exited",
-              exitCode: 0,
-              exitSignal: null,
-              threadId: "thread",
-              terminalId: "count",
-            } as const,
-          ),
+            // As on Windows, where the shell can miss the `exit` that waits as input.
+          ).pipe(Stream.concat(Stream.never)),
         close: ({ threadId, deleteHistory }: TerminalCloseInput) =>
           Effect.sync(() => {
             if (deleteHistory) calls.push(threadId);

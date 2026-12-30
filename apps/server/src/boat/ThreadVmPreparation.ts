@@ -119,6 +119,9 @@ export const prepare = Effect.fn("ThreadVmPreparation.prepare")(function* (
     reason: null,
     projectId: project.id,
     ...(project.source && { source: project.source }),
+    ...(project.source !== "empty" && {
+      checkout: { repositoryUrl: project.repositoryUrl, subdirectory: project.subdirectory },
+    }),
     workspacePath: null,
     ...Option.getOrUndefined(Option.filter(previous, () => prepared)),
     hosted: false,
