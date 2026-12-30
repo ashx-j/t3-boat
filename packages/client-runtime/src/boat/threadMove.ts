@@ -244,12 +244,13 @@ export interface ThreadMove extends BoatMoveTarget {
 
 /** Keep an occupied composer intact when the pending draft has more than text. */
 export function cancelledMoveDraft(
+  threadId: ThreadId,
   existing: string | null,
   pending: string,
   hasAttachments: boolean,
 ) {
   if (existing === null) return { action: "restore" } as const;
-  if (hasAttachments) return { action: "separate" } as const;
+  if (hasAttachments) return { action: "separate", draftId: `boat-move-${threadId}` } as const;
   return { action: "append", prompt: [existing, pending].filter(Boolean).join("\n\n") } as const;
 }
 

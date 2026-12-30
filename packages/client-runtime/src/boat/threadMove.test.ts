@@ -134,12 +134,15 @@ describe("the last look at the original", () => {
 });
 
 it("returns both messages to the original or keeps attachments in a separate draft", () => {
-  expect(cancelledMoveDraft("local", "cloud", false)).toEqual({
+  expect(cancelledMoveDraft(inCloud.threadId, "local", "cloud", false)).toEqual({
     action: "append",
     prompt: "local\n\ncloud",
   });
-  expect(cancelledMoveDraft("local", "cloud", true)).toEqual({ action: "separate" });
-  expect(cancelledMoveDraft(null, "cloud", true)).toEqual({ action: "restore" });
+  expect(cancelledMoveDraft(inCloud.threadId, "local", "cloud", true)).toEqual({
+    action: "separate",
+    draftId: "boat-move-moved",
+  });
+  expect(cancelledMoveDraft(inCloud.threadId, null, "cloud", true)).toEqual({ action: "restore" });
 });
 
 describe("moves on the starter", () => {

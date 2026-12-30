@@ -38,6 +38,7 @@ import {
   composerDraftHasNonPromptContent,
   composerDraftHasUserContent,
   DraftId,
+  refreshMoveDrafts,
   useComposerDraftStore,
 } from "../composerDraftStore";
 import { getLocalStorageItem, setLocalStorageItem } from "../hooks/useLocalStorage";
@@ -383,9 +384,11 @@ async function leaveTakenBackThread(
   const threadRef = { environmentId, threadId };
   const isOpen = isThreadRoutePathname(router.state.location.pathname, threadRef);
   const store = useComposerDraftStore.getState();
+  if (original) refreshMoveDrafts(threadRef, original);
   const pending = store.getComposerDraft(threadRef);
   const existing = original && store.getComposerDraft(original);
   const draft = cancelledMoveDraft(
+    threadId,
     existing && composerDraftHasUserContent(existing) ? existing.prompt : null,
     pending?.prompt ?? "",
     composerDraftHasNonPromptContent(pending),
@@ -407,9 +410,10 @@ async function leaveTakenBackThread(
     return;
   }
   if (!isOpen && !composerDraftHasUserContent(pending)) return;
-  const draftId = newDraftId();
+  const separate = draft.action === "separate" ? draft : null;
+  const draftId = separate ? DraftId.make(separate.draftId) : newDraftId();
   createDraft({ environmentId: projectEnvironmentId ?? hostId, projectId }, draftId, {
-    threadId: newThreadId(),
+    threadId: separate ? ThreadId.make(separate.draftId) : newThreadId(),
   });
   store.moveComposerContent(threadRef, draftId);
   if (isOpen) await leaveThread(threadRef, () => openDraft(router, draftId));
