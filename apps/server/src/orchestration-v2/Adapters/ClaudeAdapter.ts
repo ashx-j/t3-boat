@@ -7976,6 +7976,8 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             {
               // A notice received during a turn must wait for a later turn to answer it.
               readonly providerTurnId: OrchestrationV2ProviderTurn["id"] | null;
+              // A replayed wake can absorb a later notice at a tool round or replay its own result.
+              readonly replayedDuringTurnId?: OrchestrationV2ProviderTurn["id"];
               readonly task: OrchestrationV2PendingBackgroundTask;
               readonly stopped?: true;
               // The notice's run id, which the wake turn answering it names as its origin.runId.
@@ -13780,6 +13782,9 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               }
               held.set(notifiedTask.taskId, {
                 providerTurnId: replayed ? null : turn.providerTurnId,
+                ...(replayed && turn.nativeWakeStarted && message.status !== "stopped"
+                  ? { replayedDuringTurnId: turn.providerTurnId }
+                  : {}),
                 task: { ...notifiedTask, awaited: true },
                 ...(message.status === "stopped" ? { stopped: true } : {}),
                 ...(message.run_id === undefined ? {} : { runId: message.run_id }),
@@ -14225,7 +14230,10 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               const held = heldTurnNotificationsByNativeThread.get(liveQuery.nativeThreadId);
               if (held !== undefined) {
                 for (const [taskId, entry] of held) {
-                  if (entry.providerTurnId !== context.providerTurnId) continue;
+                  if (
+                    (entry.providerTurnId ?? entry.replayedDuringTurnId) !== context.providerTurnId
+                  )
+                    continue;
                   // TaskStop acknowledges the stop before Claude separately reports the agent's exit.
                   const stopAck = toolResults.some((result) => {
                     const call = findToolCall(context, result.tool_use_id);

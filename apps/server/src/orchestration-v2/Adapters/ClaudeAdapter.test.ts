@@ -11313,6 +11313,8 @@ describe("ClaudeAdapter background tasks, wakes, ScheduleWakeup, Monitor, Stop &
   );
 
   it.effect.each([
+    { timing: "during wake", first: "local_bash", second: "local_bash" },
+    { timing: "before tool round", first: "local_bash", second: "local_bash" },
     { timing: "buffered", first: "local_bash", second: "local_bash" },
     { timing: "buffered", first: "local_agent", second: "local_agent" },
     { timing: "active", first: "local_agent", second: "local_agent" },
@@ -11324,7 +11326,7 @@ describe("ClaudeAdapter background tasks, wakes, ScheduleWakeup, Monitor, Stop &
     { timing: "idle", first: "local_bash", second: "local_agent" },
     { timing: "idle", first: "local_bash", second: "local_workflow" },
     { timing: "idle", first: "local_agent", second: "local_bash" },
-  ] as const)("keeps both wakes when $timing ($first, $second)", ({ timing, first, second }) =>
+  ] as const)("concurrent wakes: $timing ($first, $second)", ({ timing, first, second }) =>
     Effect.gen(function* () {
       const h = yield* makeClaudeHarness();
       const tasks = ["first", "second"].map((name, index) => ({
@@ -11343,13 +11345,22 @@ describe("ClaudeAdapter background tasks, wakes, ScheduleWakeup, Monitor, Stop &
             ...(task.taskType === "local_workflow" ? {} : { isBackgrounded: true }),
           }),
         ),
-        ...(timing === "idle" ? [] : notices),
+        ...(timing === "active" || timing === "buffered" ? notices : []),
         turnOneResult,
       ]);
       yield* h.awaitTerminal(1);
       if (timing === "idle") yield* h.claude.emitAll(notices);
+      const duringWake = timing === "during wake" || timing === "before tool round";
+      if (duringWake) yield* h.claude.emitAndWait(notices[0]!);
 
       yield* h.claude.emitAndWait(F.init());
+      if (duringWake) yield* h.claude.emitAndWait(notices[1]!);
+      if (timing === "before tool round") {
+        yield* h.claude.emitAll([
+          F.assistantToolUse({ id: "read", name: "Read", input: {} }),
+          F.toolResult({ toolUseId: "read", content: "one" }),
+        ]);
+      }
       yield* h.claude.emitAndWait(F.assistantText("First done."));
       yield* h.claude.emitAndWait(
         F.result({
@@ -11361,6 +11372,16 @@ describe("ClaudeAdapter background tasks, wakes, ScheduleWakeup, Monitor, Stop &
         yield* h.awaitContinuation(1);
         yield* h.startWakeTurn();
         yield* h.awaitTerminal(2);
+        if (timing === "before tool round") {
+          assert.deepEqual(h.publishedRoster(), []);
+          assert.isFalse(yield* h.hasPendingBackgroundWork);
+          yield* h.startTurn("Continue.", {
+            plugins: { instructions: ["Use pnpm."], skillFolders: [] },
+          });
+          assert.equal(h.claude.closeCount(), 1);
+          yield* h.finishTurn();
+          return;
+        }
         yield* assertPluginChangeBlocked(h);
         assert.deepEqual(
           h.publishedRoster().map((task) => task.taskId),
