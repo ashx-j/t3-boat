@@ -173,6 +173,37 @@ it.effect("adds and removes a host across existing registries and cached checkou
   }).pipe(Effect.provide(layerRegistry)),
 );
 
+it.effect("snapshots a JavaScript host before startup and defaults missing URL parsers", () =>
+  Effect.gen(function* () {
+    const { activation, api } = yield* setup;
+    const github = sourceControlDefinitions.get("github");
+    const definition = { kind, recognizeRemote: () => null };
+    const released = yield* Deferred.make<void>();
+    yield* Effect.promise(() =>
+      api.registerDriver({
+        kind,
+        // @ts-expect-error JavaScript plugins can supply only the fields required at registration.
+        definition,
+        make: Effect.gen(function* () {
+          definition.kind = SourceControlProviderKind.make("changed");
+          yield* Effect.addFinalizer(() => Deferred.succeed(released, undefined));
+          return fakeSourceControlDriverInstance(kind);
+        }),
+      }),
+    );
+    definition.kind = github.kind;
+    assert.strictEqual(sourceControlDefinitions.find(kind)?.kind, kind);
+    const url = "https://other.example.test/unrecognized";
+    assert.isNull(sourceControlDefinitions.parseChangeRequestUrl(url));
+    assert.isNull(sourceControlDefinitions.changeRequestUrlFromReferenceAutolink(url));
+
+    activation.controller.abort();
+    yield* Deferred.await(released);
+    assert.strictEqual(sourceControlDefinitions.find(github.kind), github);
+    assert.isUndefined(sourceControlDefinitions.find(kind));
+  }).pipe(Effect.provide(layerDrivers)),
+);
+
 it.effect.each(["stop", "deadline", "failure"] as const)(
   "releases resources acquired during driver startup on %s",
   (reason) =>

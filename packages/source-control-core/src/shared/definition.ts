@@ -848,10 +848,12 @@ export function makeSourceControlDefinitionRegistry(
 ): SourceControlDefinitionRegistry {
   const byKind = new Map<string, SourceControlDefinition>();
   const add = (definition: SourceControlDefinition) => {
-    if (byKind.has(definition.kind)) {
-      throw new Error(`Source control host '${definition.kind}' is defined more than once.`);
+    const { kind } = definition;
+    if (byKind.has(kind)) {
+      throw new Error(`Source control host '${kind}' is defined more than once.`);
     }
-    byKind.set(definition.kind, definition);
+    byKind.set(kind, definition);
+    return kind;
   };
   for (const definition of builtIns) add(definition);
   let definitions = builtIns;
@@ -936,15 +938,15 @@ export function makeSourceControlDefinitionRegistry(
       return definitions;
     },
     register: (definition) => {
-      add(definition);
+      const kind = add(definition);
       definitions = [...definitions, definition];
       claimOrder = [...claimOrder, definition];
       recognitionOrder = [...recognitionOrder, definition];
       let registered = true;
       return () => {
-        if (!registered) return;
+        if (!registered || byKind.get(kind) !== definition) return;
         registered = false;
-        byKind.delete(definition.kind);
+        byKind.delete(kind);
         definitions = definitions.filter((other) => other !== definition);
         claimOrder = claimOrder.filter((other) => other !== definition);
         recognitionOrder = recognitionOrder.filter((other) => other !== definition);

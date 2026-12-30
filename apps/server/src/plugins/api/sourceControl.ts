@@ -16,14 +16,23 @@ export const makeSourceControlApi = (
     readonly sourceControlDrivers: SourceControlPluginDrivers.SourceControlPluginDrivers["Service"];
   },
 ): PluginApi["sourceControl"] => ({
-  runtime: { unknownDefinition: UNKNOWN_SOURCE_CONTROL_CLIENT, providerAuth },
+  runtime: { unknownDefinition: { ...UNKNOWN_SOURCE_CONTROL_CLIENT }, providerAuth },
   registerDriver: (driver) => {
+    const { kind, definition: provided, make } = driver ?? {};
+    // Keep the host's identity and callbacks stable while its asynchronous startup runs.
+    const definition = {
+      ...UNKNOWN_SOURCE_CONTROL_CLIENT,
+      ...provided,
+      recognizeRemote: provided?.recognizeRemote,
+    };
     if (
-      !isKind(driver?.kind) ||
-      driver.kind === UNKNOWN_SOURCE_CONTROL_CLIENT.kind ||
-      driver.definition?.kind !== driver.kind ||
-      typeof driver.definition.recognizeRemote !== "function" ||
-      !Effect.isEffect(driver.make)
+      !isKind(kind) ||
+      kind === UNKNOWN_SOURCE_CONTROL_CLIENT.kind ||
+      definition.kind !== kind ||
+      typeof definition.recognizeRemote !== "function" ||
+      typeof definition.parseChangeRequestUrl !== "function" ||
+      typeof definition.changeRequestUrlFromReferenceAutolink !== "function" ||
+      !Effect.isEffect(make)
     ) {
       return refused(
         new TypeError(
@@ -32,10 +41,10 @@ export const makeSourceControlApi = (
       );
     }
     return facade.addUntilStop(
-      services.sourceControlDrivers.add(driver),
+      services.sourceControlDrivers.add({ kind, definition, make }),
       Effect.logInfo("plugin source control host removed", {
         pluginId: facade.pluginId,
-        kind: driver.kind,
+        kind,
       }),
     );
   },
