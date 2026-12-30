@@ -10994,7 +10994,11 @@ describe("ClaudeAdapter background tasks, wakes, ScheduleWakeup, Monitor, Stop &
             yield* h.claude.emitAndWait(wakeNotification);
             yield* endOnEmptyNotice(4);
             assert.isTrue(yield* blocked);
-            yield* h.startTurn("Go on.", { providerTurnOrdinal: 5 });
+            yield* h.startTurn("Go on.", {
+              providerTurnOrdinal: 5,
+              plugins: { instructions: ["Use pnpm."], skillFolders: [] },
+            });
+            assert.equal(h.claude.closeCount(), 1);
             yield* h.claude.emitAndWait(F.init());
             yield* h.finishTurn();
             assert.isFalse(yield* blocked);

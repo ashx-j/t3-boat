@@ -6087,8 +6087,8 @@ function isClaudeConversationNotFoundResult(message: SDKMessage): boolean {
 /** What Claude is doing by its own frames, before T3 holds any back or replays them. */
 interface ClaudeReplyProgress {
   inTurn: boolean;
-  /** A task's notice that no request has carried yet, or that the open turn started with. */
-  notice: "waiting" | "inTurn" | undefined;
+  // After an empty result, compaction still waits but the next user message can end the wait.
+  notice: "waiting" | "inTurn" | "emptyResult" | undefined;
 }
 
 function wakesClaude(message: Extract<SDKMessage, { subtype: "task_notification" }>) {
@@ -6098,14 +6098,14 @@ function wakesClaude(message: Extract<SDKMessage, { subtype: "task_notification"
 function trackClaudeReplyProgress(progress: ClaudeReplyProgress, message: SDKMessage) {
   if (isClaudeTurnStartMessage(message)) {
     progress.inTurn = true;
-    if (progress.notice === "waiting") progress.notice = "inTurn";
+    if (progress.notice !== undefined) progress.notice = "inTurn";
   } else if (message.type === "system" && message.subtype === "task_notification") {
     if (wakesClaude(message)) progress.notice = "waiting";
   } else if (message.type === "result") {
     progress.inTurn = false;
     // Tasks that report together get an empty result first, then one wake for all of them.
     if (progress.notice === "inTurn") {
-      progress.notice = isClaudeEmptyTaskNotificationSuccess(message) ? "waiting" : undefined;
+      progress.notice = isClaudeEmptyTaskNotificationSuccess(message) ? "emptyResult" : undefined;
     }
   } else if (
     message.type === "user" &&
@@ -17057,7 +17057,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
           return (
             listening ||
             live.replyProgress.inTurn ||
-            live.replyProgress.notice !== undefined ||
+            live.replyProgress.notice === "waiting" ||
             live.lastTurn?.owesSubagentWake === true ||
             (yield* liveProcessRunsBackgroundWork(live)) ||
             (yield* holdsScheduledWork(live.nativeThreadId)) ||
