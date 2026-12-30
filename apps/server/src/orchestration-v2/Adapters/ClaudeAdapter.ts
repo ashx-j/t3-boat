@@ -13078,10 +13078,10 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
           }
           const isNotification =
             message.type === "system" && message.subtype === "task_notification";
-          // Claude delivers a subagent-owned task's notice to that subagent, so no root turn replays it.
+          // A stopped command or one owned by a subagent has no root wake to replay its notice.
           const isPendingTaskNotification =
             isNotification &&
-            Reflect.get(message, "owned_by_subagent") !== true &&
+            wakesClaude(message) &&
             (yield* isWakeEligibleOpaqueBackgroundTaskOnNativeThread(
               wakeInput.nativeThreadId,
               message.task_id,
@@ -13693,13 +13693,15 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               return updated;
             });
             const turn = input.activeContext;
+            const eligible = yield* isWakeEligibleOpaqueBackgroundTaskOnNativeThread(
+              input.nativeThreadId,
+              message.task_id,
+            );
             const notifiedTask =
+              eligible &&
+              wakesClaude(message) &&
               turn !== null &&
-              turn === (yield* Ref.get(activeTurn)) &&
-              (yield* isWakeEligibleOpaqueBackgroundTaskOnNativeThread(
-                input.nativeThreadId,
-                message.task_id,
-              ))
+              turn === (yield* Ref.get(activeTurn))
                 ? (rosterForNativeThread(
                     yield* Ref.get(pendingBackgroundTasksByNativeThread),
                     input.nativeThreadId,
@@ -13717,7 +13719,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               input.nativeThreadId,
               message.task_id,
             );
-            if (turn !== null && notifiedTask !== undefined && wakesClaude(message)) {
+            if (turn !== null && notifiedTask !== undefined) {
               let held = heldTurnNotificationsByNativeThread.get(input.nativeThreadId);
               if (held === undefined) {
                 held = new Map();
@@ -13729,7 +13731,8 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                 ...(message.run_id === undefined ? {} : { runId: message.run_id }),
               });
             }
-            rosterChanged = removed;
+            // An empty roster can precede the notice while the published task still awaits its wake.
+            rosterChanged = removed || (eligible && !wakesClaude(message));
           }
 
           if (!rosterChanged) {
@@ -17875,7 +17878,6 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                     ) {
                       const idle = (yield* Ref.get(activeTurn)) === null;
                       if (
-                        idle &&
                         !(yield* isWakeEligibleOpaqueBackgroundTaskOnNativeThread(
                           context.nativeThreadId,
                           message.task_id,

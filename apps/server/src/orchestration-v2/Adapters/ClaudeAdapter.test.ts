@@ -11237,38 +11237,37 @@ describe("ClaudeAdapter background tasks, wakes, ScheduleWakeup, Monitor, Stop &
       }).pipe(Effect.provide(layerAdapterTest)),
   );
 
-  it.effect.each([{ status: "stopped" as const }, { ownedBySubagent: true }])(
-    "a command whose end wakes no turn does not hold settlement: %j",
-    (notice) =>
-      Effect.gen(function* () {
-        const h = yield* makeClaudeHarness();
-        yield* h.startTurn("Start the server in the background, then stop.");
-        yield* h.claude.emitAll([
-          F.taskStarted({
-            taskId: WAKE_TASK_ID,
-            toolUseId: WAKE_TOOL_USE_ID,
-            description: WAKE_TASK_DESCRIPTION,
-            isBackgrounded: true,
-            taskType: "local_bash",
-          }),
-          F.taskNotification({
-            taskId: WAKE_TASK_ID,
-            toolUseId: WAKE_TOOL_USE_ID,
-            summary: WAKE_SUMMARY,
-            ...notice,
-          }),
-          F.assistantText("Started it."),
-          turnOneResult,
-        ]);
-        yield* h.awaitTerminal(1);
-        assert.isFalse(backgroundWorkHoldsCompletion(h.publishedRoster()));
+  it.effect.each([
+    { when: "active", notice: { status: "stopped" as const } },
+    { when: "active", notice: { ownedBySubagent: true } },
+    { when: "idle", notice: { status: "stopped" as const } },
+    { when: "after empty roster", notice: { ownedBySubagent: true } },
+  ])("a command whose end wakes no turn does not hold settlement: %j", ({ when, notice }) =>
+    Effect.gen(function* () {
+      const h = yield* makeClaudeHarness();
+      yield* h.startTurn("Start the server in the background, then stop.");
+      yield* h.claude.emitAndWait(wakeTaskStarted);
+      if (when !== "active") yield* h.finishTurn();
+      if (when === "after empty roster") yield* h.claude.emitAndWait(F.bgTasksChanged([]));
+      yield* h.claude.emitAndWait(
+        F.taskNotification({
+          taskId: WAKE_TASK_ID,
+          toolUseId: WAKE_TOOL_USE_ID,
+          summary: WAKE_SUMMARY,
+          ...notice,
+        }),
+      );
+      if (when === "active") yield* h.finishTurn();
+      assert.isFalse(yield* h.runtime.owesBackgroundWake!(h.lastProviderThread()));
+      yield* h.harness.awaitMatchingEvent(() => h.publishedRoster().length === 0);
+      assert.lengthOf(h.continuationRequests, 0);
 
-        yield* h.startTurn("Continue.", {
-          plugins: { instructions: ["Use pnpm."], skillFolders: [] },
-        });
-        assert.equal(h.claude.processCount(), 2);
-        yield* h.finishTurn();
-      }).pipe(Effect.provide(layerAdapterTest)),
+      yield* h.startTurn("Continue.", {
+        plugins: { instructions: ["Use pnpm."], skillFolders: [] },
+      });
+      assert.equal(h.claude.processCount(), 2);
+      yield* h.finishTurn();
+    }).pipe(Effect.provide(layerAdapterTest)),
   );
 
   it.effect("keeps a replayed wake running when only the earlier wake's result is buffered", () =>
@@ -12079,11 +12078,13 @@ describe("ClaudeAdapter background tasks, wakes, ScheduleWakeup, Monitor, Stop &
         );
         assert.equal(yield* h.runtime.releaseOnNetworkChange!, emptyLevel !== "sibling");
 
-        if (emptyLevel === "none") {
+        if (emptyLevel === "none" || emptyLevel === "after") {
+          if (emptyLevel === "after") yield* h.startTurn("Summarize.", { providerTurnOrdinal: 3 });
           yield* h.claude.emitAndWait({ ...wakeNotification });
+          if (emptyLevel === "after") yield* h.finishTurn();
           assert.lengthOf(h.continuationRequests, 1);
           yield* h.startTurn("Continue.", {
-            providerTurnOrdinal: 3,
+            providerTurnOrdinal: emptyLevel === "after" ? 4 : 3,
             plugins: { instructions: ["Use pnpm."], skillFolders: [] },
           });
           assert.equal(h.claude.closeCount(), 1);
