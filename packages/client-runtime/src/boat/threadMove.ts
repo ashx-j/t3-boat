@@ -39,7 +39,7 @@ import {
   executeConnectedEnvironmentHttpRequest,
   withOrchestrationProtocolHeader,
 } from "../state/environmentHttpAuth.ts";
-import { threadCanStartHandoff } from "../state/peerLinks.ts";
+import { threadCanMoveNow, threadCanStartHandoff } from "../state/peerLinks.ts";
 import type { EnvironmentProject, EnvironmentThreadShell } from "../state/models.ts";
 import { sameData } from "../state/sameData.ts";
 import { type CloudHost, cloudSetupStep, selectCloudHost } from "./cloudDraft.ts";
@@ -198,7 +198,27 @@ export function selectMoveHost<
   return { host, step: lacksTransfers ? "update-server" : cloudSetupStep(host) } as const;
 }
 
-export type CloudHandoff = Pick<HandoffRequestItem, "id" | "continuationPrompt">;
+/** A retry keeps the prompt but no longer needs to answer a card. */
+export type CloudHandoff = Partial<Pick<HandoffRequestItem, "id" | "continuationPrompt">>;
+
+export function cloudMoveWaitStatus(
+  confirmed: EnvironmentThreadShell,
+  current: EnvironmentThreadShell | null,
+) {
+  if (!current || current.archivedAt !== null || !threadCanStartHandoff(current.handoff)) {
+    return "unavailable";
+  }
+  if (
+    current.latestRun?.runId !== confirmed.latestRun?.runId ||
+    current.latestUserMessageAt !== confirmed.latestUserMessageAt
+  ) {
+    return "changed";
+  }
+  return threadCanMoveNow(current) ? "ready" : "waiting";
+}
+
+export const cloudMovePromptTooLong = (card: CloudHandoff | undefined) =>
+  (card?.continuationPrompt?.length ?? 0) > BOAT_MOVE_PROMPT_MAX_CHARS;
 
 export function prefersCloud(suggestion: EnvironmentId | undefined, hasMachines: boolean) {
   return suggestion?.toLowerCase() === "cloud" || !hasMachines;
@@ -230,9 +250,7 @@ export function cloudMoveRequest(input: {
       source: { environmentId, threadId: thread.id, handoffId },
       ...conversation,
       ...(input.card?.continuationPrompt && {
-        continuationPrompt: input.card.continuationPrompt
-          .slice(0, BOAT_MOVE_PROMPT_MAX_CHARS)
-          .trimEnd(),
+        continuationPrompt: input.card.continuationPrompt,
       }),
       title: source.title.slice(0, 512),
       modelSelection,

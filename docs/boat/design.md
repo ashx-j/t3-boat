@@ -952,15 +952,18 @@ Decided:
 - The card of `t3_thread_handoff` offers Cloud wherever the move dialog does. An agent can
   suggest it with `environmentId: "Cloud"`. The fork still offers the tool to a thread when policy
   disables links, without looking up any linked machine. An official server decides for itself
-  whether to offer the tool.
-- A confirmation during the agent's turn waits in the dialog until the thread is idle. Closing the
-  dialog or app while it waits leaves the request open. The move takes the agent's remaining work
-  along, reserving room at the start of the continuation for the notice about the VM.
+  whether to offer the tool. With a Boat key the fork tells the agent how to suggest Cloud.
+  Both mobile apps can decline the request even with links off.
+- A confirmation during the agent's turn waits in the dialog for that turn. A new message or turn
+  cancels the wait, as does moving the thread elsewhere, archiving it or deleting it. Closing the
+  dialog or app while it waits leaves the request open. If the remaining work and the notice about
+  the VM do not fit together, the dialog asks for shorter instructions before answering the card.
 - After reading the conversation, the app declines the request by its id just before sending the
   move. This is the only answer an official server accepts for an unlinked destination. The server
   refuses an already answered card and starts no turn. The card reads "Declined". The banner shows
-  the move and links to the cloud thread. After a failure the user can retry or cancel the move
-  and ask again.
+  the move and links to the cloud thread. If packing fails before the starter saves the move, the
+  dialog keeps the instructions for another try. For “Move again” the starter returns them with
+  the answer to `boat.discardMove` before it forgets the failed send.
 
 Proposed:
 

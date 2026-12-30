@@ -32,6 +32,8 @@ import { v2ThreadShell } from "../state/orchestrationV2TestFixtures.ts";
 import {
   cancelledMoveDraft,
   cloudMoveRequest,
+  cloudMoveWaitStatus,
+  cloudMovePromptTooLong,
   prefersCloud,
   cloudMoveModel,
   createThreadMoveAtoms,
@@ -155,9 +157,46 @@ it("returns both messages to the original or keeps attachments in a separate dra
   expect(cancelledMoveDraft(inCloud.threadId, null, "cloud", true)).toEqual({ action: "restore" });
 });
 
-it("uses the agent's remaining work for a card move and leaves room for the VM notice", () => {
+it("waits only for the confirmed turn and cancels for a steer, a new turn or a move elsewhere", () => {
+  const thread = scopeThreadShell(original.environmentId, {
+    ...v2ThreadShell,
+    latestRunId: RunId.make("asking"),
+    activeRunId: RunId.make("asking"),
+    status: "running",
+  });
+  const idle = scopeThreadShell(original.environmentId, {
+    ...v2ThreadShell,
+    latestRunId: RunId.make("asking"),
+  });
+  expect(cloudMoveWaitStatus(thread, thread)).toBe("waiting");
+  expect(cloudMoveWaitStatus(thread, idle)).toBe("ready");
+  expect(
+    cloudMoveWaitStatus(thread, { ...thread, latestUserMessageAt: "2026-01-02T00:00:00Z" }),
+  ).toBe("changed");
+  expect(
+    cloudMoveWaitStatus(
+      thread,
+      scopeThreadShell(original.environmentId, {
+        ...v2ThreadShell,
+        latestRunId: RunId.make("later"),
+      }),
+    ),
+  ).toBe("changed");
+  expect(
+    cloudMoveWaitStatus(thread, {
+      ...idle,
+      handoff: { ...inCloud, state: "departed", handoffId: "linked", label: "Other" },
+    }),
+  ).toBe("unavailable");
+  expect(cloudMoveWaitStatus(thread, { ...idle, archivedAt: "2026-01-02T00:00:00Z" })).toBe(
+    "unavailable",
+  );
+  expect(cloudMoveWaitStatus(thread, null)).toBe("unavailable");
+});
+
+it("keeps the full instructions on retry and detects when they leave no room for the VM notice", () => {
   const thread = scopeThreadShell(original.environmentId, v2ThreadShell);
-  const move = (continuationPrompt: string) =>
+  const move = (continuationPrompt: string, retry = false) =>
     cloudMoveRequest({
       thread,
       starterId: hostId,
@@ -170,10 +209,13 @@ it("uses the agent's remaining work for a card move and leaves room for the VM n
       conversation: { lastPosition: 2, unsettledAt: null, messages: [] },
       modelSelection: thread.modelSelection,
       includeUncommitted: true,
-      card: { id: TurnItemId.make("card"), continuationPrompt },
+      card: { ...(!retry && { id: TurnItemId.make("card") }), continuationPrompt },
     }).conversation;
   expect(move("Run the tests.").continuationPrompt).toBe("Run the tests.");
-  expect(move("a".repeat(120_000)).continuationPrompt).toHaveLength(BOAT_MOVE_PROMPT_MAX_CHARS);
+  const continuationPrompt = "a".repeat(BOAT_MOVE_PROMPT_MAX_CHARS);
+  expect(cloudMovePromptTooLong({ continuationPrompt })).toBe(false);
+  expect(move(continuationPrompt, true).continuationPrompt).toBe(continuationPrompt);
+  expect(cloudMovePromptTooLong({ continuationPrompt: continuationPrompt + "!" })).toBe(true);
 });
 
 it("selects Cloud when the agent names it or there are no other machines", () => {

@@ -9,6 +9,8 @@ import {
 import {
   type CloudHandoff,
   cloudMoveModel,
+  cloudMovePromptTooLong,
+  cloudMoveWaitStatus,
   prefersCloud,
   isMovingToCloud,
   selectMoveHost,
@@ -143,7 +145,13 @@ export function useCloudHandoff(
 }
 
 /** Cloud as a place that a started thread can move to. Null for a thread that cannot go there. */
-export function useCloudMove(threadRef: ScopedThreadRef, close: () => void, card?: CloudHandoff) {
+export function useCloudMove(
+  threadRef: ScopedThreadRef,
+  close: () => void,
+  initialCard?: CloudHandoff,
+) {
+  const [card, setCard] = useState(initialCard);
+  const [retryError, setRetryError] = useState<string | null>(null);
   const gt = useGT();
   const m = useMessages();
   const thread = useThreadShell(threadRef);
@@ -178,14 +186,15 @@ export function useCloudMove(threadRef: ScopedThreadRef, close: () => void, card
   const [takesChanges, setTakesChanges] = useState(true);
   const [picked, setPicked] = useState<ModelSelection | null>(null);
   const hasOtherMove = useAtomValue(threadMoves.uncertainAtom(scopedThreadKey(threadRef)));
-  const [waiting, setWaiting] = useState<((idle: EnvironmentThreadShell) => Promise<void>) | null>(
+  const isStarting = useAtomValue(isStartingMoveAtom(scopedThreadKey(threadRef)));
+  const [waiting, setWaiting] = useState<((current: EnvironmentThreadShell | null) => void) | null>(
     null,
   );
   const isIdle = thread !== null && threadCanMoveNow(thread);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the server reports when the asking turn ends, closing the dialog cancels the wait
   useEffect(() => {
-    if (waiting && thread && isIdle) void waiting(thread);
-  }, [waiting, thread, isIdle]);
+    waiting?.(thread);
+  }, [waiting, thread]);
   if (thread === null || project === null || !offersCloud(thread)) return null;
 
   const { source } = describeCloudProject(project);
@@ -201,7 +210,8 @@ export function useCloudMove(threadRef: ScopedThreadRef, close: () => void, card
 
   const move = async (idle: EnvironmentThreadShell) => {
     if (!host || !selection) return;
-    close();
+    if (!card) close();
+    setRetryError(null);
     const starterId = host.environmentId;
     const error = await startCloudMove({
       thread: idle,
@@ -210,6 +220,14 @@ export function useCloudMove(threadRef: ScopedThreadRef, close: () => void, card
       includeUncommitted,
       modelSelection: selection,
     });
+    if (error && "retry" in error) {
+      setCard(error.retry);
+      setRetryError(
+        thrownErrorMessage(error.error, m) ?? m(msg("Could not move the thread to Cloud")),
+      );
+      return;
+    }
+    if (card) close();
     if (error === null) return;
     toastManager.add(
       stackedThreadToast({
@@ -221,11 +239,33 @@ export function useCloudMove(threadRef: ScopedThreadRef, close: () => void, card
   };
 
   const confirm = () => {
-    if (isIdle) void move(thread);
-    else setWaiting(() => move);
+    if (isIdle) return void move(thread);
+    setWaiting(() => (current: EnvironmentThreadShell | null) => {
+      const status = cloudMoveWaitStatus(thread, current);
+      if (status === "waiting") return;
+      if (status === "ready" && current) {
+        setWaiting(null);
+        return void move(current);
+      }
+      close();
+      toastManager.add(
+        stackedThreadToast({
+          type: "info",
+          title:
+            status === "changed"
+              ? gt`Move cancelled because the thread received a new message or started another turn.`
+              : gt`Move cancelled because this thread is no longer available here.`,
+        }),
+      );
+    });
   };
 
-  const panel = waiting ? (
+  const tooLong = cloudMovePromptTooLong(card);
+  const panel = tooLong ? (
+    <p role="alert" className="text-warning-foreground text-sm">
+      {gt`The instructions are too long for Cloud. Ask the agent to suggest the move again with shorter instructions.`}
+    </p>
+  ) : waiting ? (
     <p className="flex items-center gap-2 text-muted-foreground text-sm">
       <Spinner size="sm" />
       {gt`Waiting for the agent to finish this turn…`}
@@ -238,7 +278,12 @@ export function useCloudMove(threadRef: ScopedThreadRef, close: () => void, card
     <ComposerBannerStack items={[setup.item]} detached />
   ) : (
     <div className="flex flex-col gap-4 text-sm">
-      {isIdle || card ? null : (
+      {retryError && (
+        <p role="alert" className="text-destructive">
+          {retryError}
+        </p>
+      )}
+      {isIdle || card?.id ? null : (
         <p className="text-warning-foreground">
           {gt`This thread is working. Stop it or wait until it is done.`}
         </p>
@@ -313,11 +358,21 @@ export function useCloudMove(threadRef: ScopedThreadRef, close: () => void, card
   return {
     label: gt`Cloud`,
     description: m(cloudDescription),
-    moveLabel: card && !isIdle ? gt`Move after this turn` : gt`Move to Cloud`,
+    moveLabel: retryError
+      ? gt`Try again`
+      : card?.id && !isIdle
+        ? gt`Move after this turn`
+        : gt`Move to Cloud`,
     panel,
     /** Null while something is missing. */
     move:
-      !waiting && supported && setup === null && (isIdle || !!card) && selection !== null
+      !waiting &&
+      !isStarting &&
+      !tooLong &&
+      supported &&
+      setup === null &&
+      (isIdle || !!card?.id) &&
+      selection !== null
         ? confirm
         : null,
     onClose: () => {
