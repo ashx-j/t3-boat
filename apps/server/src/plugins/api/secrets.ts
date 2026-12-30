@@ -114,9 +114,10 @@ export const makeSecretsApi = (
         if (cancel.aborted) return { status: "cancelled" as const };
         const takeSaved = Effect.gen(function* () {
           const ref = yield* secretRequests.savedRef({ threadId, turnItemId });
-          if (Option.isNone(ref)) return undefined;
+          // A temporary store read failure also returns None.
+          if (Option.isNone(ref)) return yield* new SecretRequestError({ reason: "read_failed" });
           return yield* secretRequests.consume({ ref: ref.value, projectId });
-        });
+        }).pipe(Effect.retry({ times: 1 }));
         const status = yield* Effect.uninterruptibleMask((restore) =>
           Effect.gen(function* () {
             yield* record("pending");
@@ -151,12 +152,12 @@ export const makeSecretsApi = (
         }
 
         // A deleted thread can still have an unconsumed answer in its original project.
-        const value = yield* takeSaved;
         if (status === "unavailable" || cancel.aborted) {
+          yield* takeSaved.pipe(Effect.ignore);
           return { status: "cancelled" as const };
         }
-        if (value === undefined) return yield* new SecretRequestError({ reason: "read_failed" });
-        return { status, value };
+        const value = yield* takeSaved;
+        return cancel.aborted ? { status: "cancelled" as const } : { status, value };
       }),
     ),
 });

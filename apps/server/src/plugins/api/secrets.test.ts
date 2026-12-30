@@ -64,11 +64,19 @@ const setup = Effect.gen(function* () {
   });
   const asked = yield* Deferred.make<TurnItemId>();
   let failRead = false;
+  let missSavedRef = false;
   let rejectedClosures = 0;
   const rejected = new Set<string>();
   const api = makeSecretsApi(facade, {
     crypto: yield* SecureRandom.SecureRandom,
-    secretRequests,
+    secretRequests: {
+      ...secretRequests,
+      savedRef: (target) => {
+        if (!missSavedRef) return secretRequests.savedRef(target);
+        missSavedRef = false;
+        return Effect.succeedNone;
+      },
+    },
     threads: {
       ...threads,
       getProjectThreadRecords: (target, fields, filter) =>
@@ -119,6 +127,9 @@ const setup = Effect.gen(function* () {
     run,
     rejectClosures: (count: number) => {
       rejectedClosures = count;
+    },
+    failNextLookup: () => {
+      missSavedRef = true;
     },
     failNextRead: () => {
       failRead = true;
@@ -247,14 +258,15 @@ it.effect.each([1, 3])(
 );
 
 it.effect.each(["completed", "deleted"] as const)(
-  "consumes an answer saved just before the thread is %s",
+  "retries a missed lookup for an answer saved before the thread is %s",
   (action) =>
     Effect.gen(function* () {
-      const { api, asked, secretRequests, run, sink } = yield* setup;
+      const { api, asked, secretRequests, run, sink, failNextLookup } = yield* setup;
       const request = api.request(input);
       const turnItemId = yield* Deferred.await(asked);
       const secret = "synthetic";
       yield* secretRequests.answer({ threadId, turnItemId, answer: { type: "save", secret } });
+      failNextLookup();
       const now = yield* DateTime.now;
       yield* sink.write({
         events: [
