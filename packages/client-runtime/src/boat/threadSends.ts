@@ -790,9 +790,9 @@ export function threadSendFailureText(
           return resolve(msg("Shorten the Windows project path to 240 characters or fewer."));
         case "too-large": {
           if (failure.bytes === undefined || failure.maxBytes === undefined)
-            return resolve(msg("Send fewer files or push the branch."));
+            return resolve(msg("The files are too large for the cloud machine."));
           return resolve(
-            msg`The files need ${{ bytes: failure.bytes.toLocaleString() }} bytes. The limit is ${{ limit: failure.maxBytes.toLocaleString() }} bytes. Send fewer files or push the branch.`,
+            msg`The files need ${{ bytes: failure.bytes.toLocaleString() }} bytes. The limit is ${{ limit: failure.maxBytes.toLocaleString() }} bytes.`,
           );
         }
         case "conflicts":

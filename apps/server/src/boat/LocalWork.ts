@@ -126,12 +126,23 @@ export function takeLocalWork(input: {
   /** Branches that an earlier message of the thread brought. They go back to GitHub's state. */
   readonly formerBranches: ReadonlyArray<string>;
   readonly plain?: boolean;
-  readonly projectFiles?: { readonly plain: boolean };
+  readonly projectFiles?: {
+    readonly environmentId: string;
+    readonly plain: boolean;
+    readonly unbornFolder?: string;
+    readonly subdirectory?: string;
+  };
   /** What the thread starts from. T3 Code would take the default branch if it is gone. */
   readonly base: string;
 }): string {
   const { base, branch, bundleFile, formerBranches, start, threadId } = input;
   const ref = uncommittedRef(threadId);
+  const marker = JSON.stringify({
+    environmentId: input.projectFiles?.environmentId,
+    threadId,
+    head: start?.transfer?.head,
+    subdirectory: input.projectFiles?.subdirectory,
+  });
   const lines = [
     "set -e",
     "export GIT_TERMINAL_PROMPT=0",
@@ -139,7 +150,11 @@ export function takeLocalWork(input: {
     ...(input.projectFiles
       ? [
           'root="$HOME/.t3/projects/project"',
-          'if test -d "$root/.git"; then cd "$root"; else',
+          `published=${quote(marker)}`,
+          'if test -e "$root" || test -L "$root"; then',
+          '  test ! -L "$root" && test -d "$root/.git" && test "$(cat "$root/.git/boat-project")" = "$published" || exit 1',
+          '  cd "$root"',
+          "else",
           '  mkdir -p "$HOME/.t3/projects"',
           "  export staging",
           '  staging=$(mktemp -d "$HOME/.t3/projects/.incoming-XXXXXX")',
@@ -212,7 +227,9 @@ T3_CHECK_SPACE`,
     );
     if (input.plain) return lines.join("\n");
     lines.push(
-      `git fetch --quiet --no-tags "$repository" ${head}`,
+      'git fetch --quiet --no-tags --update-shallow "$repository" refs/t3b/head',
+      `test "$(git rev-parse FETCH_HEAD)" = "${head}"`,
+      `git rev-list ${head} >/dev/null`,
       ...(start.hasUncommitted ? [`again git update-ref ${ref} ${head}`] : []),
     );
   } else if (bundleFile !== null) {
@@ -231,7 +248,15 @@ T3_CHECK_SPACE`,
   if (branch !== null) lines.push(`move ${quote(branch)} ${start.commit}`);
   lines.push(`again git update-ref ${startRef(threadId)} ${start.commit}`);
   if (input.projectFiles)
-    lines.push('if test -n "${staging:-}"; then mv -T "$staging" "$root"; trap - EXIT; fi');
+    lines.push(
+      'if test -n "${staging:-}"; then',
+      ...(input.projectFiles.unbornFolder ? ["  git config t3boat.unborn true"] : []),
+      '  echo "$published" >.git/boat-project',
+      '  mv -Tn "$staging" "$root"',
+      '  test ! -d "$staging"',
+      "  trap - EXIT",
+      "fi",
+    );
   return lines.join("\n");
 }
 
@@ -410,7 +435,7 @@ const make = Effect.gen(function* () {
       return yield* unreadable("Could not pack the thread folder.");
     }
     return {
-      sent: { ...work, checkout: folder },
+      sent: { ...work, checkout: folder, ...(project === "unborn" && { unborn: true }) },
       branch,
       bundlePath,
       start: { commit: head, parents: [], hasBundle: false, hasUncommitted: false },
@@ -422,14 +447,15 @@ const make = Effect.gen(function* () {
     projectId,
     baseRef,
     original,
+    threadId,
   }: BoatReadLocalWorkInput & { readonly original?: BoatConversation["source"] }) {
     const { cwd: root, remotes } = yield* readProject(projectId);
     let cwd = root;
-    if (original) {
-      if (original.environmentId !== (yield* environment.getEnvironmentId)) {
-        return yield* failed({ reason: "invalid-workspace" });
-      }
-      cwd = (yield* originalFolder(projectId, original.threadId)) ?? root;
+    if (original && original.environmentId !== (yield* environment.getEnvironmentId))
+      return yield* failed({ reason: "invalid-workspace" });
+    const sourceThread = original?.threadId ?? threadId;
+    if (sourceThread) {
+      cwd = (yield* originalFolder(projectId, sourceThread)) ?? root;
       baseRef = null;
     }
     const folder = yield* makeFolder;
@@ -705,24 +731,21 @@ const make = Effect.gen(function* () {
     needsFiles: Effect.fn("BoatLocalWork.needsFiles")((projectId) =>
       readProject(projectId).pipe(Effect.map(({ remotes }) => !remotes.length)),
     ),
-    read: Effect.fn("BoatLocalWork.read")((input: BoatReadLocalWorkInput) =>
-      input.threadId
-        ? plainFolder(input.projectId, input.threadId, "count").pipe(
-            Effect.map(({ sent }) => sent),
-            Effect.scoped,
-          )
-        : inspect(input).pipe(
-            Effect.flatMap((found) =>
-              found.snapshot === undefined
-                ? Effect.succeed(describe(found))
-                : snapshotFolder(found.snapshot, "count", found.unborn ? "unborn" : "folder").pipe(
-                    Effect.map(({ sent }) => sent),
-                  ),
-            ),
-            asSendError,
-            Effect.scoped,
-          ),
-    ),
+    read: Effect.fn("BoatLocalWork.read")(function* (input: BoatReadLocalWorkInput) {
+      if (input.threadId && (yield* folders.isScratchProject(input.projectId))) {
+        return (yield* plainFolder(input.projectId, input.threadId, "count")).sent;
+      }
+      return yield* inspect(input).pipe(
+        Effect.flatMap((found) =>
+          found.snapshot === undefined
+            ? Effect.succeed(describe(found))
+            : snapshotFolder(found.snapshot, "count", found.unborn ? "unborn" : "folder").pipe(
+                Effect.map(({ sent }) => sent),
+              ),
+        ),
+        asSendError,
+      );
+    }, Effect.scoped),
     pack,
   });
 });

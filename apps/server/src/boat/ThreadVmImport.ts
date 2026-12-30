@@ -119,11 +119,13 @@ const make = Effect.gen(function* () {
         }
         return { worktreePath, branch: null, undo, commit: clearMarker };
       }
-      const prefix = request?.project.subdirectory ?? "";
       const { workspaceRoot: cwd } = yield* projects.getById(projectId).pipe(
         Effect.flatMap(Effect.fromOption),
         Effect.mapError(() => refused("The cloud project was not found.")),
       );
+      const prefix =
+        request?.project.subdirectory ??
+        (yield* read(cwd, ["rev-parse", "--show-prefix"])).replace(/\r?\n$/, "");
       const start = ThreadVmLocalWork.startRef(threadId);
       const tip = (yield* read(cwd, [
         "rev-parse",

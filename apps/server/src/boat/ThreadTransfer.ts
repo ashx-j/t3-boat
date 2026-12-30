@@ -1,9 +1,11 @@
 import { BOAT_LOCAL_WORK_MAX_PATHS, type BoatLocalWork } from "@t3tools/contracts/boat/localWork";
+import { BoatCheckoutSubdirectory } from "@t3tools/contracts/boat/threadVm";
 import type { BoatReadTransferResult } from "@t3tools/contracts/boat/threadSend";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Schedule from "effect/Schedule";
+import * as Schema from "effect/Schema";
 import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
@@ -28,6 +30,7 @@ export const failure = (transferProblem: string, bytes?: number, maxBytes?: numb
     },
   });
 
+const isSubdirectory = Schema.is(BoatCheckoutSubdirectory);
 const NAMED =
   "/^stayed=/p; /^branch=/p; /^ignored=/p; /^secret=/p; /^nested=/p; /^case=/p; /^lfs=/p";
 
@@ -47,7 +50,7 @@ if test -f "$GIT_DIR/refs/t3b/report"; then
   git rev-parse --verify "refs/t3b/start^{commit}" 2>/dev/null || echo missing
   git rev-parse --verify "refs/t3b/head^{commit}" 2>/dev/null || echo missing
   git rev-parse --verify "refs/t3b/head^" 2>/dev/null || echo none
-  { git cat-file blob refs/t3b/report | head -c 8192; printf '\\n'; } | sed -n '$d; /^kind=/p; /^start=/p; /^head=/p; /^commits=/p; /^changes=/p; ${NAMED}'
+  { git cat-file blob refs/t3b/report | head -c 8192; printf '\\n'; } | sed -n '$d; /^kind=/p; /^prefix=/p; /^start=/p; /^head=/p; /^commits=/p; /^changes=/p; ${NAMED}'
   git cat-file blob refs/t3b/answer | head -c 1024 | sed -n '/^done$/p'
   exit
 fi
@@ -95,6 +98,7 @@ export function parse(stdout: string) {
   const submodulePaths = paths(/^nested=/);
   const listed = ignoredPaths.length + lfsPaths.length + submodulePaths.length;
   const work: BoatLocalWork = {
+    ...(field("kind") === "unborn" && { unborn: true }),
     commits: number("commits") ?? 0,
     changedFiles: number("changes") ?? 0,
     checkout: null,
@@ -117,6 +121,7 @@ export function parse(stdout: string) {
   const branch = field("branch") || null;
   const validBranch =
     !branch || (branch.length <= 1024 && !branch.startsWith("-") && !/[\x00-\x1f]/.test(branch));
+  const subdirectory = field("prefix")?.replace(/\/$/, "") || null;
   const nothing = at === -1 && lines.includes("nothing");
   const valid =
     at !== -1 &&
@@ -128,7 +133,8 @@ export function parse(stdout: string) {
     head === field("head") &&
     (start === head || lines[at + 3] === start) &&
     lines.includes("done") &&
-    validBranch;
+    validBranch &&
+    (subdirectory === null || isSubdirectory(subdirectory));
   return {
     work,
     branch,
@@ -144,7 +150,9 @@ export function parse(stdout: string) {
     needed: number("bytes"),
     maxBytes: number("maxBytes"),
     onGitHub: nothing && branch ? { branch, work } : null,
-    arrived: valid ? { start, head, branch, work, plain: field("kind") === "folder" } : null,
+    arrived: valid
+      ? { start, head, branch, work, subdirectory, plain: field("kind") === "folder" }
+      : null,
   };
 }
 

@@ -25,6 +25,7 @@ import { ManagedProjectFolders } from "../project/ManagedProjectFolders.ts";
 import * as ProcessRunner from "../processRunner.ts";
 import { makeCheckouts, PROJECT } from "./checkouts.testkit.ts";
 import * as LocalWork from "./LocalWork.ts";
+import * as ThreadTransfer from "./ThreadTransfer.ts";
 import * as ThreadVmLocalWork from "./ThreadVmLocalWork.ts";
 
 const THREAD = ThreadId.make("thread-1");
@@ -235,21 +236,29 @@ it.effect("starts a project from a folder, its first files, then its committed h
     yield* git(mine, "init", "--initial-branch=main");
     yield* fs.remove(`${mine}/.npmrc`);
     const unborn = yield* pack("main");
+    assert.isTrue(unborn.sent.unborn);
     assert.equal(
       yield* git(unborn.push!.repository, "ls-tree", "--name-only", "refs/t3b/head"),
       "note",
     );
-    yield* commit(mine, { note: "second", ".env": "committed" });
+    const pointer = `version https://git-lfs.github.com/spec/v1\noid sha256:${"a".repeat(64)}\nsize 10\n`;
+    yield* commit(mine, { note: "second", ".env": "committed", asset: pointer });
+    yield* commit(mine, { note: "boundary" });
+    yield* fs.writeFileString(
+      `${mine}/.git/shallow`,
+      (yield* git(mine, "rev-parse", "HEAD")) + "\n",
+    );
     yield* write(mine, { note: "third", ".env": "private", extra: "new" });
     const packed = yield* pack("main");
     assert.isTrue(packed.files);
+    assert.deepEqual(packed.sent.leftBehind.lfsPaths, ["asset"]);
     const start = packed.start!;
     const transfer = { tryId: "test", head: packed.push!.head };
     const transfers = `${home}/.t3/userdata/boat-transfers`;
     yield* fs.makeDirectory(transfers);
     yield* fs.rename(packed.push!.repository, `${transfers}/test.git`);
     const command = LocalWork.takeLocalWork({
-      projectFiles: { plain: false },
+      projectFiles: { plain: false, environmentId: "test" },
       threadId: THREAD,
       branch: "main",
       base: "main",
@@ -257,14 +266,21 @@ it.effect("starts a project from a folder, its first files, then its committed h
       bundleFile: null,
       formerBranches: [],
     });
-    const result = yield* runner.run({
+    const checkout = `${home}/.t3/projects/project`;
+    const run = runner.run({
       command: "bash",
       args: ["-c", command],
       cwd: home,
       env: { HOME: home },
     });
+    yield* git(home, "init", "--quiet", checkout);
+    assert.notEqual((yield* run).code, 0);
+    yield* fs.rename(checkout, `${home}/unrelated`);
+    const result = yield* run;
     assert.equal(result.code, 0, result.stderr);
-    const checkout = `${home}/.t3/projects/project`;
+    assert.equal((yield* run).code, 0);
+    assert.equal(yield* git(checkout, "rev-list", "--count", "HEAD"), "1");
+    yield* git(checkout, "fsck", "--connectivity-only");
     assert.equal(yield* git(checkout, "rev-parse", "main"), yield* git(mine, "rev-parse", "HEAD"));
     assert.equal(yield* git(checkout, "show", `${transfer.head}:.env`), "committed");
     assert.equal(yield* git(checkout, "show", `${transfer.head}:note`), "third");
@@ -372,11 +388,15 @@ it.effect("the script leaves a clean start to GitHub, but only if GitHub's branc
     yield* git(home, "init", "--quiet", "--bare", vm);
     yield* git(vm, "init", "--quiet", "--bare", `${vm}/limit`);
     yield* git(gitHub, "push", "--quiet", `${vm}/limit`, "HEAD:refs/t3b-limit/1000000");
-    const answer = Effect.fnUntraced(function* (base: string | null, canUseGitHub = true) {
+    const answer = Effect.fnUntraced(function* (
+      base: string | null,
+      canUseGitHub = true,
+      cwd = mine,
+    ) {
       const action = { mode: "send", url: "https://vm.example", token: "t", base } as const;
       const { code, stderr } = yield* runner.run({
         command: "git",
-        args: ["-C", mine, "t3b"],
+        args: ["-C", cwd, "t3b"],
         env: {
           ...transferEnvironment({ ...action, includeUncommitted: true, canUseGitHub }, false),
           HOME: home,
@@ -412,6 +432,14 @@ it.effect("the script leaves a clean start to GitHub, but only if GitHub's branc
       yield* git(vm, "rev-parse", "refs/t3b/start"),
       yield* git(mine, "rev-parse", "HEAD"),
     );
+    yield* git(mine, "remote", "remove", "origin");
+    yield* commit(mine, { asset: `oid sha256:${"a".repeat(64)}\n` });
+    assert.equal(yield* answer(null, false, mine + "/in"), "done");
+    const report = yield* git(vm, "cat-file", "-p", "refs/t3b/report");
+    const head = yield* git(mine, "rev-parse", "HEAD");
+    const parsed = ThreadTransfer.parse(`complete\n${head}\n${head}\nnone\n${report}\ndone`);
+    assert.equal(parsed.arrived?.subdirectory, "in");
+    assert.deepEqual(parsed.work.leftBehind.lfsPaths, ["asset"]);
   }).pipe(Effect.provide(layerTest)),
 );
 
@@ -432,7 +460,11 @@ it.effect(
         worktreePath: checkout,
       }).thread;
       yield* (yield* EventSinkV2).write({ events: [threadCreatedEvent("event:created", thread)] });
-      const packed = yield* (yield* LocalWork.LocalWork).pack({
+      const service = yield* LocalWork.LocalWork;
+      const preview = yield* service.read({ projectId: PROJECT, threadId: THREAD, baseRef: null });
+      assert.equal(preview.checkout, checkout);
+      assert.deepEqual(preview.untrackedPaths, ["note"]);
+      const packed = yield* service.pack({
         projectId: PROJECT,
         baseRef: "main",
         includeUncommitted: true,

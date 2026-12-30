@@ -78,6 +78,7 @@ export const BoatThreadProject = Schema.Union([
   Schema.Struct({
     ...ProjectDetails,
     source: Schema.Literal("files"),
+    originalFolder: Schema.optionalKey(Schema.String),
     subdirectory: Schema.optionalKey(Schema.NullOr(BoatCheckoutSubdirectory)),
   }),
 ]);

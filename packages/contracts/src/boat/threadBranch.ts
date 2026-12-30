@@ -65,6 +65,7 @@ export type BoatServedThreadWork = typeof BoatServedThreadWork.Type;
 export const BoatThreadWorkTicket = Schema.Struct({
   /** For Git projects sent as files, the starter pins the branch to the sent history. */
   baseCommit: Schema.optionalKey(Schema.String.check(Schema.isPattern(/^[a-f0-9]{40}$/))),
+  unbornFolder: Schema.optionalKey(Schema.String),
   ...WorkTry,
   url: Schema.String,
   name: Schema.String,

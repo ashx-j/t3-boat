@@ -19,6 +19,7 @@ export type TransferAction =
   | (TransferRemote & {
       readonly mode: "branch" | "folder";
       readonly baseCommit?: string;
+      readonly unbornFolder?: string;
       readonly name: string;
       /** The VM's own number, which the script holds it to. */
       readonly bytes: number;
@@ -46,6 +47,7 @@ export function transferEnvironment(action: TransferAction, windows: boolean) {
         : "baseCommit" in action
           ? (action.baseCommit ?? "")
           : "",
+    T3B_UNBORN: "unbornFolder" in action ? (action.unbornFolder ?? "") : "",
     T3B_NAME: "name" in action ? action.name : "",
     T3B_BYTES: "bytes" in action ? String(action.bytes) : "0",
     GIT_CONFIG_COUNT: "1",
@@ -109,6 +111,7 @@ export function terminalResult(text: string, mode: TransferAction["mode"]) {
 const REASONS: Readonly<
   Record<string, Exclude<BoatThreadBranchError["failure"]["reason"], "git-failed">>
 > = {
+  "other-repository": "other-repository",
   "checkout-behind": "checkout-behind",
   "branch-exists": "branch-exists",
   "partial-clone": "partial-clone",

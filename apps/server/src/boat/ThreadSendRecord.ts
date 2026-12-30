@@ -8,7 +8,11 @@ import {
   BoatThreadSend,
   BoatThreadSendFailure,
 } from "@t3tools/contracts/boat/threadSend";
-import { BoatStartThreadVmInput, BoatThreadProject } from "@t3tools/contracts/boat/threadVm";
+import {
+  BoatCheckoutSubdirectory,
+  BoatStartThreadVmInput,
+  BoatThreadProject,
+} from "@t3tools/contracts/boat/threadVm";
 import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { ChatAttachment } from "@t3tools/contracts/chatAttachment";
 import * as Schema from "effect/Schema";
@@ -37,6 +41,8 @@ export const ThreadSendRecord = Schema.Struct({
     Schema.Struct({
       commit: Schema.String.check(Schema.isPattern(/^[a-f0-9]{40}$/)),
       plain: Schema.Boolean,
+      unbornFolder: Schema.optionalKey(Schema.String),
+      subdirectory: Schema.optionalKey(BoatCheckoutSubdirectory),
     }),
   ),
   /** The repository on GitHub, also once `payload` is gone. */

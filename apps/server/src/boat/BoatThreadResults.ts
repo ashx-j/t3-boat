@@ -197,6 +197,7 @@ const make = Effect.gen(function* () {
         ticket: served.served && {
           ...served.served,
           ...(source.baseCommit && { baseCommit: source.baseCommit }),
+          ...(source.unbornFolder && { unbornFolder: source.unbornFolder }),
           url: `${session.address}${TRANSFER_PATH}/${served.served.tryId}`,
           name: BRANCH_PREFIX + (branchNameFromTitle(title) || "thread"),
         },

@@ -175,6 +175,8 @@ fi
 if [ "$T3B_PLAIN" != 1 ] && git rev-parse --git-dir >/dev/null 2>&1; then
   kind=repo
   prefix=$GIT_PREFIX
+  case "$prefix" in *'
+'*) refuse invalid-name ;; esac
   borrow
   shallow=$(git rev-parse --path-format=absolute --git-path shallow)
   [ ! -f "$shallow" ] || cp "$shallow" "$g/shallow"
@@ -306,6 +308,7 @@ if [ "$files" = 1 ]; then
     GIT_AUTHOR_DATE='1000000000 +0000' GIT_COMMITTER_DATE='1000000000 +0000' source_git commit-tree "$@"
   }
   if [ -z "$start" ]; then
+    if [ "$kind" = repo ]; then kind=unborn; fi
     start=$(commit "$tree" -m 'Project files')
     head=$start
   elif [ "$tree" != "$(git rev-parse "$start^{tree}")" ]; then
@@ -321,6 +324,10 @@ if [ "$kind" = repo ]; then
 fi
 bytes=$(GIT_OBJECT_DIRECTORY="$g/objects" git rev-list --disk-usage --objects "$head" --not --remotes="$T3B_REMOTE") || refuse missing-object
 unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY
+if [ "$kind" = repo ] && ! git for-each-ref --count=1 --format='%(refname)' "refs/remotes/$T3B_REMOTE" | grep -q .; then
+  vm -c core.quotePath=false diff --name-only --no-ext-diff --no-textconv -G'^oid sha256:[0-9a-f]{64}$' 4b825dc642cb6eb9a060e54bf8d69288fbee4904 "$head" |
+    sed 's/^/lfs=/' >>"$tmp/stayed"
+fi
 vm update-ref refs/t3b/start "$start"
 vm update-ref refs/t3b/head "$head"
 {
@@ -367,6 +374,13 @@ most=$((T3B_BYTES + T3B_BYTES / 10 + 67108864))
 [ "$best" -gt "$T3B_BYTES" ] || refuse no-space
 if [ "$T3B_MODE" = branch ]; then
   borrow
+  if [ -n "$T3B_UNBORN" ]; then
+    [ "$T3B_UNBORN" -ef "./$GIT_PREFIX" ] || refuse other-repository
+  fi
+  if [ -n "$T3B_BASE" ] && ! git cat-file -e "$T3B_BASE^{commit}" 2>/dev/null; then
+    [ -n "$T3B_UNBORN" ] && ! git rev-parse --verify -q HEAD >/dev/null || refuse other-repository
+    [ -z "$(git for-each-ref --count=1 refs/heads)" ] || refuse other-repository
+  fi
   ref="refs/heads/$T3B_NAME"
   git check-ref-format "$ref" || refuse invalid-name
   git for-each-ref --format='create refs/have/%(objectname) %(objectname)' refs/heads refs/remotes |
@@ -416,7 +430,7 @@ if [ "$T3B_MODE" = branch ]; then
   if [ ! -s "$tmp/commits" ]; then base=refs/t3b/result; fi
   if [ -n "$T3B_BASE" ]; then
     vm merge-base --is-ancestor "$T3B_BASE" refs/t3b/result || refuse invalid-result
-    if git cat-file -e "$T3B_BASE^{commit}" 2>/dev/null; then base=$T3B_BASE; fi
+    if [ -z "$T3B_UNBORN" ]; then base=$T3B_BASE; fi
   fi
 fi
 before=0

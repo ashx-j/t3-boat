@@ -73,6 +73,7 @@ export function describeCloudProject(project: EnvironmentProject): BoatThreadPro
     : {
         ...details,
         source: "files",
+        originalFolder: project.workspaceRoot,
         ...(github.subdirectory &&
           root &&
           workspace.startsWith(`${root}/`) && { subdirectory: github.subdirectory }),

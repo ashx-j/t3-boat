@@ -352,6 +352,50 @@ it.live("brings work of any size, and holds the VM to the size that it told", ()
   ),
 );
 
+it.live("requires the sent commit, or the original empty repository for a first commit", () =>
+  Effect.gen(function* () {
+    const { fs, origin } = yield* openRoute;
+    const { git, home, mine, vm, commit, write } = yield* makeCheckouts;
+    const threadId = ThreadId.make("cloud");
+    const empty = home + "/empty";
+    yield* git(home, "init", "--quiet", empty);
+    yield* git(home, "init", "--quiet", vm);
+    const size = 70 * 1024 * 1024;
+    yield* fs.writeFile(vm + "/large", new Uint8Array(size));
+    yield* commit(vm, { note: "first" });
+    const baseCommit = yield* git(vm, "rev-parse", "HEAD");
+    yield* git(vm, "update-ref", startRef(threadId), baseCommit);
+    yield* write(vm, { note: "changed" });
+    const pack = yield* ThreadWorkPack.make;
+    const register = yield* Transfers.registerResult;
+    const takeBranch = yield* makeTakeBranch;
+    const fetch = Effect.fnUntraced(function* (cwd: string, unbornFolder?: string) {
+      const { served } = yield* register((folder, result) =>
+        pack({ cwd: vm, threadId, folder, previous: null, result }),
+      ).pipe(Effect.orDie);
+      assert(served);
+      if (unbornFolder) assert.isAbove(served.bytes, size);
+      return yield* takeBranch(cwd, {
+        ...served,
+        baseCommit,
+        ...(unbornFolder && { unbornFolder }),
+        name: "t3code/cloud/result",
+        url: origin + "/" + served.tryId,
+      });
+    });
+    assert.equal((yield* Effect.flip(fetch(mine))).failure.reason, "other-repository");
+    yield* git(vm, "config", "t3boat.unborn", "true");
+    assert.equal((yield* Effect.flip(fetch(empty, mine))).failure.reason, "other-repository");
+    assert.equal((yield* Effect.flip(fetch(mine, mine))).failure.reason, "other-repository");
+    const made = yield* fetch(empty, empty);
+    assert.equal(yield* git(empty, "show", made.branch + ":note"), "changed");
+    assert.isFalse((yield* fetch(empty)).created);
+  }).pipe(
+    Effect.scoped,
+    Effect.provide(ProcessRunner.layer.pipe(Layer.provideMerge(makeMcpTestBaseLayer()))),
+  ),
+);
+
 it.live("keeps the checkout's own HTTP header, and cleans up when it is stopped", () =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;

@@ -127,6 +127,7 @@ const threadWork = createThreadWorkAtoms({
 });
 
 export const useLiveWork = (ref: ScopedThreadRef) => useAtomValue(threadWork.liveAtom(ref));
+export const useWorkSource = (ref: ScopedThreadRef) => useAtomValue(threadWork.sourceAtom(ref));
 
 function readBranches(): ReadonlyArray<ThreadBranch> {
   try {
@@ -245,7 +246,7 @@ export const useBranch = (copy: ScopedThreadRef | null) =>
 
 /** Null when the VM cannot hand over the work. */
 function useSource(shown: ShownThreadWork) {
-  const source = useAtomValue(threadWork.sourceAtom(shown));
+  const source = useWorkSource(shown);
   const power = useAtomValue(powerAtom(shown.environmentId));
   return canFetchWork(shown, power) && (source?.source !== "files" || source.baseCommit)
     ? source

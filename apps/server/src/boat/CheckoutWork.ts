@@ -52,6 +52,9 @@ export const NO_STATUS: CheckoutStatus = {
   nestedRepositories: [],
 };
 
+// Git's empty tree is the base when no file in the snapshot is already on the other machine.
+export const EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
+
 export const splitPaths = (output: string) => output.split("\0").filter((entry) => entry !== "");
 
 /** Reads `git status --porcelain=v2 -z` without renames. */
@@ -354,7 +357,7 @@ export const makeWith = Effect.fnUntraced(function* (limits: typeof LIMITS) {
     head: string,
   ) {
     let paths: ReadonlyArray<string> | undefined;
-    for (const parent of parents) {
+    for (const parent of parents.length ? parents : [EMPTY_TREE]) {
       const changed = new Set(
         splitPaths(
           yield* read(store, [

@@ -370,11 +370,13 @@ Proposed:
   project is ready, because it would otherwise work on the wrong files.
 - For a project outside GitHub the VM accepts the transfer as soon as its server answers. The
   starter records the commit and whether the source was a plain folder before it asks the VM to
-  check out the commit. A rename puts the complete checkout at `projects/project`. Only then can
-  T3 register the project with its title, scripts and subdirectory and start the thread.
+  check out the commit. Git takes the shallow boundary with the history and walks that history
+  before publishing the checkout. A rename puts it at `projects/project` with a marker in `.git`
+  for this delivery. An existing folder without that marker cannot become the project. When an
+  official server lacks a repository identity, the script's Git prefix tells the VM which
+  subdirectory to use for the project and its setup.
 - The agent sees a Git repository even for a plain folder. The first commit holds exactly the files
-  sent. This lets T3 use its normal worktrees and setup scripts and gives a later merge a base that
-  the starter knows independently of the VM. The original folder stays outside Git.
+  sent. This lets T3 use its normal worktrees and setup scripts. The original folder stays outside Git.
 - For "No project", the VM prepares the project independently and checks out the files in the
   thread's own folder during import.
 - A cloud thread with a project uses T3's normal worktree. That names the branch, runs the project's setup
@@ -923,7 +925,8 @@ Decided:
 - The dialog that moves a thread to another machine offers Cloud for every project and "No project",
   also with no linked machine and without permission to use them. A missing key, template or agent is
   set up before the move. After provider setup the reminder opens the same thread with Cloud selected.
-  Ignored files and uncommitted changes to .env files stay behind. An unpushed commit travels
+  The dialog reads the thread's own checkout, including a detached worktree. Ignored files and
+  uncommitted changes to .env files stay behind. An unpushed commit travels
   with every file in it. The dialog names unpushed commits without a count on an official server.
   A move uses the same project setup script as a new cloud thread.
 - A "No project" move requires `boatFolderMoves` on both the starter and the VM. The source stays
@@ -1492,16 +1495,19 @@ Proposed:
 - The files of a plain folder come back into a new folder next to the original. Those of a "No project"
   thread go to a folder that the user can find. This comes first, because it cannot damage anything and a
   merge that has a conflict needs it as well.
-- For a plain folder the starter keeps the id of the commit that went to the VM. The script merges
-  into the original folder only with that commit as the base.
+- For a plain folder the starter keeps the id of the commit that went to the VM. For an official
+  server it learns that id only from the VM. Before merging, the sender must verify the base
+  against its own snapshot of what it sent.
 - The question before the merge says how many files change, are new and go away, and how large the
   result is. The script checks everything before it writes. After a conflict, or with a file in the way,
   it writes nothing and the user still has the new folder.
 - A write that fails halfway is rolled back. The old versions of the changed files stay on the user's machine
   until the user confirms the result, and never go to the VM.
 - For Git without GitHub, Create branch targets only the original project on the machine that sent it.
-  The starter puts the sent commit on the ticket. The project machine checks that the result descends
-  from that commit before creating a branch. A plain folder has no branch to receive. Until fetching
+  The project machine checks that it already has the sent commit and that the result descends
+  from it. When the send made a first commit, the original project folder can also receive the branch
+  while it has no branches. The VM counts the whole checkout for that download, because the project
+  lacks the first commit. A plain folder has no branch to receive. Until fetching
   a folder is available the thread and delete question warn that its work is only on the VM.
 - After a stop, only the VM has work on code that is not on GitHub. The copy at home has the conversation
   and not the work. The thread's row and the question before a delete say so, with the date until which Boat promises to keep the

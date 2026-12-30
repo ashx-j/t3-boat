@@ -104,10 +104,10 @@ function useThreadWork(thread: EnvironmentThreadShell | null, project: Environme
           environmentId: thread.environmentId,
           input: { projectId: thread.projectId, threadId: thread.id, baseRef: null },
         })
-      : folder && project && capabilities?.boat && (branch || capabilities.boatFileProjects)
+      : folder && thread && capabilities?.boatFileProjects
         ? boatEnvironment.localWork({
             environmentId: folder.environmentId,
-            input: { projectId: project.id, baseRef: branch },
+            input: { projectId: thread.projectId, threadId: thread.id, baseRef: null },
           })
         : null,
   );

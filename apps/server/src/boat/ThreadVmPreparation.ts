@@ -1,4 +1,5 @@
 import { CommandId } from "@t3tools/contracts/baseSchemas";
+import { BoatCheckoutSubdirectory } from "@t3tools/contracts/boat/threadVm";
 import { GitCommandError } from "@t3tools/contracts/git";
 import { SourceControlRepositoryError } from "@t3tools/contracts/sourceControl";
 import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
@@ -67,6 +68,15 @@ class ThreadVmRepositoryUnknownError extends Schema.TaggedError<ThreadVmReposito
     return "Git could not say which repository the project's checkout belongs to.";
   }
 }
+
+const decodePublishedProject = Schema.decodeUnknownOption(
+  Schema.fromJsonString(
+    Schema.Struct({
+      environmentId: Schema.String,
+      subdirectory: Schema.optionalKey(BoatCheckoutSubdirectory),
+    }),
+  ),
+);
 
 const isSourceControlRepositoryError = Schema.is(SourceControlRepositoryError);
 const isGitCommandError = Schema.is(GitCommandError);
@@ -234,11 +244,21 @@ export const prepare = Effect.fn("ThreadVmPreparation.prepare")(function* (
       .remove(clonesPath, { recursive: true, force: true })
       .pipe(Effect.ignore({ log: true }));
     yield* fileSystem.makeDirectory(clonesPath, { recursive: true });
+    let subdirectory = project.subdirectory;
     // Delivery publishes a complete checkout with one rename, possibly after a long upload.
     if (project.source === "files") {
       yield* fileSystem
         .exists(workspaceRoot)
         .pipe(Effect.repeat({ while: (exists) => !exists, schedule: Schedule.spaced("1 second") }));
+      const published = yield* fileSystem
+        .readFileString(path.join(workspaceRoot, ".git", "boat-project"))
+        .pipe(
+          Effect.flatMap((text) => Effect.fromOption(decodePublishedProject(text))),
+          Effect.orElseSucceed(() => null),
+        );
+      if (published?.environmentId !== request.environmentId)
+        return yield* new ThreadVmFolderTakenError({ folder: workspaceRoot });
+      subdirectory ??= published.subdirectory ?? null;
     } else if (!(yield* fileSystem.exists(workspaceRoot))) {
       yield* cloneInto(workspaceRoot, project.repositoryUrl).pipe(
         Effect.retry({
@@ -259,7 +279,7 @@ export const prepare = Effect.fn("ThreadVmPreparation.prepare")(function* (
     const created = yield* projects.finishClone({
       projectId: project.id,
       workspaceRoot,
-      subdirectory: project.subdirectory,
+      subdirectory,
     });
     // The app groups projects by repository, and `finishClone` leaves the lookup running.
     if (

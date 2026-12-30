@@ -29,7 +29,7 @@ import { boatEnvironment } from "../state/boat";
 import { environmentSnapshotAtom } from "../state/shell";
 import { sentThreads } from "../state/threads";
 import { waitForAtomValue } from "../state/waitForAtomValue";
-import { BranchButton, useBranch, useLiveWork } from "./ThreadWorkLine";
+import { BranchButton, useBranch, useLiveWork, useWorkSource } from "./ThreadWorkLine";
 import {
   arrivedThreadsAtom,
   copyAskedAtAtom,
@@ -140,6 +140,7 @@ export function ThreadLosses({ threadRef }: { readonly threadRef: ScopedThreadRe
   const copy = useAtomValue(threadSends.copyAtom(environmentId), (copied) => copied?.copy ?? null);
   const branch = useBranch(threadRef);
   const live = useLiveWork(threadRef);
+  const source = useWorkSource(threadRef);
   if (losses === null) {
     return (
       <p role="status" className="flex items-center gap-2 text-muted-foreground text-sm">
@@ -202,7 +203,13 @@ export function ThreadLosses({ threadRef }: { readonly threadRef: ScopedThreadRe
       ) : null}
       {amount !== null && isOnVm && offered === null ? (
         <p className="text-muted-foreground text-xs">
-          <T>T3 Code can make a branch of the commits and changes once the cloud machine sleeps.</T>
+          {source?.source === "files" || copy?.source === "files" ? (
+            <T>Deleting the cloud machine also deletes this work.</T>
+          ) : (
+            <T>
+              T3 Code can make a branch of the commits and changes once the cloud machine sleeps.
+            </T>
+          )}
         </p>
       ) : null}
       {isUncertain ? (

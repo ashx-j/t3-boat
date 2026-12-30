@@ -191,7 +191,10 @@ export class BoatThreadSends extends Context.Service<
     readonly sourceOf: (
       environmentId: EnvironmentId,
       threadId: ThreadId,
-    ) => Effect.Effect<(BoatStartThreadVmInput & { readonly baseCommit?: string }) | null>;
+    ) => Effect.Effect<
+      | (BoatStartThreadVmInput & { readonly baseCommit?: string; readonly unbornFolder?: string })
+      | null
+    >;
     /** The thread that this server started the VM for. Null when it does not know of one. */
     readonly threadOf: (environmentId: EnvironmentId) => Effect.Effect<ThreadId | null>;
     /**
@@ -646,9 +649,19 @@ const make = Effect.gen(function* () {
         },
       },
     };
+    const unbornFolder = saved.local
+      ? record.localWork?.unborn && record.localWork.checkout
+      : work.unborn && payload.project?.source === "files" && payload.project.originalFolder;
     const next = {
       ...record,
-      ...(record.source === "files" && { files: { commit: start, plain: received.plain } }),
+      ...(record.source === "files" && {
+        files: {
+          commit: start,
+          plain: received.plain,
+          ...(unbornFolder && { unbornFolder }),
+          ...(received.subdirectory && { subdirectory: received.subdirectory }),
+        },
+      }),
       ...(transfer.from && { localWork: work }),
       transfer: { ...transfer, tryId, phase: "arrived" as const, bytes },
       payload: updated,
@@ -679,7 +692,7 @@ const make = Effect.gen(function* () {
         const vm = yield* vms.transferVm(request);
         yield* vm.ready;
         yield* ThreadDelivery.takeOnVm(vm, {
-          projectFiles: record.files,
+          projectFiles: { ...record.files, environmentId },
           threadId,
           start,
           branch: record.original ? null : (branch ?? null),
@@ -1827,6 +1840,7 @@ const make = Effect.gen(function* () {
           environmentId,
           projectId,
           baseCommit: record.files.commit,
+          ...(record.files.unbornFolder && { unbornFolder: record.files.unbornFolder }),
           ...(projectTitle && {
             project: {
               source: "files" as const,

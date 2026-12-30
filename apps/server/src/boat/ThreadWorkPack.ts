@@ -343,7 +343,14 @@ const makeWith = Effect.fnUntraced(function* (
     );
     const stashes = (yield* find(checkout, ["stash", "list", "--format=%H"]))?.split("\n") ?? [];
     const last = hasChanges ? uncommitted : head;
-    const lfs = commits > 0 ? yield* git.readLfsPaths(store, parents, head) : [];
+    const lfs =
+      commits > 0
+        ? yield* git.readLfsPaths(
+            store,
+            parents.length === 0 && isAfterStart ? [start] : parents,
+            head,
+          )
+        : [];
     const leftOut = (
       [
         ["too-large", chosen?.["too-large"]],
@@ -443,7 +450,10 @@ const makeWith = Effect.fnUntraced(function* (
         parents.length === 0
           ? start
           : (yield* find(checkout, ["merge-base", "--independent", ...parents]))?.split("\n")[0];
-      const bytes = packed + (yield* weigh(store, base ?? head, last));
+      const unborn =
+        (yield* find(checkout, ["config", "--local", "--bool", "t3boat.unborn"])) === "true";
+      const bytes =
+        packed + (yield* weigh(store, unborn ? CheckoutWork.EMPTY_TREE : (base ?? head), last));
       yield* fs.rename(store, input.result);
       return { work: { ...found, state: "saved" as const }, file: null, bytes };
     }

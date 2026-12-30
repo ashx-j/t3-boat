@@ -147,6 +147,41 @@ const setUp = Effect.gen(function* () {
   };
 });
 
+it.effect("only the published delivery can supply a file project and its folder within Git", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const { baseDir } = yield* ServerConfig.ServerConfig;
+    const vm = yield* setUp;
+    const checkout = baseDir + "/projects/project";
+    const start = ThreadVmPreparation.prepare({
+      ...request,
+      project: { id: projectId, source: "files", title: "App", scripts: [], subdirectory: null },
+    }).pipe(
+      Effect.scoped,
+      Effect.provideService(HostProcess.Environment, {
+        ...(yield* HostProcess.Environment),
+        T3_BOAT_HOST_COMMAND: baseDir + "/missing-host-command",
+      }),
+    );
+    yield* fs.makeDirectory(checkout, { recursive: true });
+    yield* start;
+    assert.equal((yield* vm.readRecord).phase, "failed");
+    yield* fs.remove(checkout);
+    yield* fs.rename(baseDir + "/origin", checkout);
+    const publish = (environmentId: string) =>
+      fs.writeFileString(
+        checkout + "/.git/boat-project",
+        JSON.stringify({ environmentId, subdirectory: "apps/web" }),
+      );
+    yield* publish("other");
+    yield* start;
+    assert.equal((yield* vm.readRecord).phase, "failed");
+    yield* publish(request.environmentId);
+    yield* start;
+    assert.equal((yield* vm.readRecord).workspacePath, checkout + "/apps/web");
+  }).pipe(Effect.provide(layerTest)),
+);
+
 it.effect("a clone that a kill cut short is started again, also while hosting fails", () =>
   Effect.gen(function* () {
     const fileSystem = yield* FileSystem.FileSystem;
