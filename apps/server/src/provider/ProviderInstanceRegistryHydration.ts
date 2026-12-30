@@ -82,7 +82,13 @@ export const deriveRegistryConfig = (settings: ServerSettings) => {
         projectEnabledDefaults.add(instanceId);
         continue;
       }
-      if (resolveProviderInstanceEnabled(existing)) continue;
+      // A late driver's schema may default to disabled even when no flag was saved.
+      if (
+        resolveProviderInstanceEnabled(existing) &&
+        (existing.enabled === true ||
+          BUILT_IN_DRIVERS.some((driver) => driver.driverKind === existing.driver))
+      )
+        continue;
       merged[instanceId] = {
         ...existing,
         enabled: true,

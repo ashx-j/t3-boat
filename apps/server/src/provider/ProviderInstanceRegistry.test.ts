@@ -40,6 +40,7 @@ import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as PubSub from "effect/PubSub";
 import * as Schema from "effect/Schema";
+import * as Semaphore from "effect/Semaphore";
 import * as TestClock from "effect/testing/TestClock";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientResponse from "effect/http/HttpClientResponse";
@@ -1002,21 +1003,20 @@ describe("ProviderInstanceRegistry secret environment", () => {
     };
     const gate = Deferred.makeUnsafe<void>();
     const reading = Deferred.makeUnsafe<void>();
+    const otherGate = Deferred.makeUnsafe<void>();
+    const otherReading = Deferred.makeUnsafe<void>();
+    const semaphore = Semaphore.makeUnsafe(1);
     const resolver = Layer.succeed(SecretResolver.SecretResolver, {
       label: (provider) => Effect.succeed(provider),
       read: (references) =>
-        Deferred.succeed(reading, undefined).pipe(
-          Effect.andThen(
-            references.some((ref) => ref.provider === secret.provider)
-              ? Deferred.await(gate)
-              : Effect.void,
-          ),
-          Effect.andThen(
-            Effect.sync(() => {
-              reads.push(references.map((reference) => reference.reference));
-              return references.map((reference) => vault.get(reference.reference));
-            }),
-          ),
+        semaphore.withPermits(1)(
+          Effect.gen(function* () {
+            const personal = references.some((ref) => ref.provider === secret.provider);
+            yield* Deferred.succeed(personal ? reading : otherReading, undefined);
+            yield* Deferred.await(personal ? gate : otherGate);
+            reads.push(references.map((reference) => reference.reference));
+            return references.map((reference) => vault.get(reference.reference));
+          }),
         ),
       invalidate: (references = []) =>
         Effect.sync(() => {
@@ -1055,6 +1055,8 @@ describe("ProviderInstanceRegistry secret environment", () => {
       makeGated,
       gate,
       reading,
+      otherGate,
+      otherReading,
       driver,
       resolver,
     };
@@ -1104,13 +1106,21 @@ describe("ProviderInstanceRegistry secret environment", () => {
     }).pipe(Effect.provide(resolver));
   });
 
-  it.effect("honors project enablement of a late driver's default before and after a reset", () => {
-    const { driver, resolver } = setup({});
+  it.effect("honors project enablement of a late driver's saved and default instances", () => {
+    const { driver, resolver } = setup(
+      {},
+      Schema.Struct({
+        enabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
+      }),
+    );
     const defaultId = defaultInstanceIdForDriver(driverKind);
     const settings = {
       ...DEFAULT_SERVER_SETTINGS,
+      providerInstances: { [instanceId]: { driver: driverKind, config: {} } },
       projectSettingsOverrides: {
-        [ProjectId.make("project")]: { providerInstances: { [defaultId]: { enabled: true } } },
+        [ProjectId.make("project")]: {
+          providerInstances: { [defaultId]: { enabled: true }, [instanceId]: { enabled: true } },
+        },
       },
     };
     return Effect.gen(function* () {
@@ -1120,6 +1130,7 @@ describe("ProviderInstanceRegistry secret environment", () => {
       });
       const remove = yield* addDriver(driver);
       expect((yield* registry.getInstance(defaultId))?.enabled).toBe(true);
+      expect((yield* registry.getInstance(instanceId))?.enabled).toBe(true);
 
       const saved = ServerSettings.applyProviderInstanceMutation(settings, {
         operation: "upsert",
@@ -1144,8 +1155,9 @@ describe("ProviderInstanceRegistry secret environment", () => {
         enabled: true,
         displayName: undefined,
       });
-      yield* reconcile(DEFAULT_SERVER_SETTINGS);
+      yield* reconcile({ ...settings, projectSettingsOverrides: {} });
       expect((yield* registry.getInstance(defaultId))?.enabled).toBe(false);
+      expect((yield* registry.getInstance(instanceId))?.enabled).toBe(false);
       yield* remove;
     }).pipe(Effect.provide(resolver));
   });
@@ -1311,16 +1323,25 @@ describe("ProviderInstanceRegistry secret environment", () => {
         },
       });
       expect((yield* registry.getInstance(disabled))?.enabled).toBe(false);
-      const updated = yield* registry.getInstance(changed);
-      expect(updated?.enabled).toBe(true);
-      expect(fixture.created.at(-1)?.[0]?.value).toBe("replacement");
-
+      expect(yield* registry.getInstance(changed)).toBeUndefined();
+      const removeOther = yield* addDriver({
+        ...fixture.driver,
+        driverKind: ProviderDriverKind.make("another"),
+      });
       const changes = yield* registry.subscribeChanges;
       yield* Deferred.succeed(fixture.gate, undefined);
       yield* PubSub.take(changes);
+      yield* Deferred.await(fixture.otherReading);
       expect((yield* registry.getInstance(instanceId))?.enabled).toBe(true);
       expect((yield* registry.getInstance(disabled))?.enabled).toBe(false);
-      expect(yield* registry.getInstance(changed)).toBe(updated);
+      expect(yield* registry.getInstance(changed)).toBeUndefined();
+      yield* removeOther;
+
+      const replacementChanges = yield* registry.subscribeChanges;
+      yield* Deferred.succeed(fixture.otherGate, undefined);
+      yield* PubSub.take(replacementChanges);
+      expect((yield* registry.getInstance(changed))?.enabled).toBe(true);
+      expect(fixture.created.at(-1)?.[0]?.value).toBe("replacement");
       yield* remove;
     }).pipe(Effect.provide(fixture.resolver));
   });
