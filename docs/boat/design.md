@@ -919,6 +919,11 @@ Decided:
   asks for the files. A missing or empty thread folder sends an empty tree, never the shared parent.
   An older window cannot claim that transfer. The VM uses the transfer's index to restore the files
   and a marker to resume an interrupted checkout. Once the thread exists, a retry leaves its files alone.
+- Even if someone ran `git init` in a "No project" thread, the move takes the current files as a plain
+  folder. This keeps credential files out of the transfer even when committed. Git history, the index
+  and ignored files stay behind. The dialog says what stays. A starter with the folder counts files
+  and bytes from metadata. On an official server the dialog gives the general rule, because starting a
+  terminal just to count files would run a command before the user chose to move.
 - Before settling, the app asks the starter to confirm delivery and check with Boat that the VM
   still has its disk. A cached link cannot confirm either. The app then checks the original's last position
   and when it was last reopened, also after a reload. A manual settlement finishes the move even
@@ -945,11 +950,6 @@ Decided:
 
 Proposed:
 
-- Even if someone ran `git init` in a "No project" thread, the move takes the current files as a plain
-  folder. This keeps credential files out of the transfer even when committed. Git history, the index
-  and ignored files stay behind. The dialog says what stays. A starter with the folder counts files
-  and bytes from metadata. On an official server the dialog gives the general rule, because starting a
-  terminal just to count files would run a command before the user chose to move.
 - The original is the way back when the VM is gone, so the question before a delete names it.
 - An agent asks for a move with `t3_thread_handoff`. The user can pick Cloud on the card also on an
   official server. The app waits for the agent's turn to end and takes its text for the remaining work along.
