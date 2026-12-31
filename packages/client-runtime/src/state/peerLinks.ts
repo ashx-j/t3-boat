@@ -16,6 +16,7 @@ import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
 import type * as AtomRegistry from "effect/reactivity/AtomRegistry";
 
+import { isThreadMachine } from "../boat/threadMachines.ts";
 import type { EnvironmentRegistry } from "../connection/registry.ts";
 import {
   lazyScopedThreadKeySet,
@@ -346,6 +347,13 @@ export const defaultHandoffTarget = <
     (movable.length === 1 ? movable[0] : undefined)
   );
 };
+
+// A sleeping cloud VM has its own thread route and no peer link through the original.
+export const threadHandoffOpensDirectly = (
+  catalog: EnvironmentCatalogState,
+  environmentId: EnvironmentId,
+  connected: boolean,
+) => connected || isThreadMachine(catalog.entries.get(environmentId));
 
 /** The copy left behind takes no messages once the move is under way. */
 export const threadHandoffClosesComposer = (

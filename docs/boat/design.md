@@ -930,7 +930,8 @@ Proposed:
 
 Decided:
 
-- The original stays usable until the cloud thread has everything. Only an idle thread moves.
+- Only an idle thread moves. While the starter sends it, the original shows the move and stops
+  accepting messages in this app. A failure or cancellation opens the composer again.
 - A starter with `boatThreadMoves` accepts a `conversation` in place of `launch` in `boat.sendThread`.
   It saves the snapshot before answering. For local work the starter looks up the original thread's
   checkout, including a detached one. On another machine the transfer packs the thread's folder as
@@ -986,8 +987,14 @@ Decided:
   the user has reopened.
 - Settling needs an app that is connected to the starter and to the original's machine. With none open,
   the next one that connects does it.
-- A new message brings the original back by itself.
-- The app links the 2 threads on every device connected to the starter.
+- The original's machine may run the official server. It knows only about the settlement. The fork's
+  clients use the starter's link to show the same handoff as a move between linked machines. They
+  remember delivered links and the last position of each original while the starter is offline.
+- When the original is unchanged and the client lists the continuation, the cloud thread takes the
+  original's place. It keeps the title, group and pin. Opening the original follows the move, as does
+  an unsent draft. Both mobile clients need the VM in their own list before they can follow it.
+- A new turn on the original, deleting the continuation or losing its VM or thread removes the
+  handoff. The original is usable again, under Settled if it is still settled.
 - If another machine deleted the failed move while the starter was offline, “Move again” on the
   original cancels it on the starter before asking for a new snapshot.
 - On cancellation the starter asks Boat to delete the VM when the thread surely did not arrive,
@@ -1009,8 +1016,8 @@ Decided:
   the VM do not fit together, the dialog asks for shorter instructions before answering the card.
 - After reading the conversation, the app declines the request by its id just before sending the
   move. This is the only answer an official server accepts for an unlinked destination. The server
-  refuses an already answered card and starts no turn. The card reads "Declined". The banner shows
-  the move and links to the cloud thread. If packing fails before the starter saves the move, the
+  refuses an already answered card and starts no turn. The card reads "Declined". The app follows
+  the move as it does for a move from the menu. If packing fails before the starter saves the move, the
   dialog keeps the instructions for another try. For “Move again” the starter returns them with
   the answer to `boat.discardMove` before it forgets the failed send.
 
@@ -1604,9 +1611,9 @@ These cases could cost a message, work or the original of a thread.
 | The snapshot does not fit on the user's machine             | Everything as before. The script checks that first and says so                                               |
 | Fewer files arrive than the script counted                  | The message. The VM compares the 2 and the send fails                                                        |
 | The checkout is in a merge or a rebase                      | The commits go. The files stay at home, and the send says so                                                 |
-| The VM has the thread but has not confirmed the message     | The original stays open. Another try repeats the same command                                                |
+| The VM has the thread but has not confirmed the message     | The original stays on its machine. Another try repeats the same command                                      |
 | The original goes on after the snapshot                     | Both threads open. The app says so and never copies again for this move                                      |
-| The original cannot be settled                              | Both threads, with a link between them. The app checks the original again before another try                 |
+| The original cannot be settled                              | The app follows the move only if it can check the original and list the continuation                         |
 | The VM of a moved thread is gone                            | The original. A new message brings it back. The cloud conversation is at home only if a copy came home first |
 | Boat drops the disk of a stopped VM                         | Only a copy that came home before the loss. Work outside GitHub is lost unless it came home too              |
 | The result is larger than the VM said                       | The work on the VM. Nothing is written at home                                                               |

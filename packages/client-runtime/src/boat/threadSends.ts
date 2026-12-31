@@ -54,7 +54,7 @@ import {
   sleepOfCopy,
   withThreadCopy,
 } from "./threadCopies.ts";
-import { isThreadMachine } from "./threadMachines.ts";
+import { CLOUD_MACHINE_LABEL, isThreadMachine } from "./threadMachines.ts";
 
 export interface CloudThreadSend {
   /** The user's machine that keeps the message. */
@@ -68,7 +68,6 @@ interface MessageStart extends Pick<BoatThreadSend, "threadId" | "attachments" |
 
 const isThreadVmError = Schema.is(BoatThreadVmError);
 const NO_SENDS: ReadonlyMap<EnvironmentId, CloudThreadSend> = new Map();
-const LABEL = "Cloud";
 const EMPTY_SNAPSHOT: OrchestrationV2ShellSnapshot = {
   schemaVersion: 1,
   snapshotSequence: 0,
@@ -85,7 +84,11 @@ const placeholders = new Map<EnvironmentId, ConnectionCatalogEntry>();
 function unpairedEntry(environmentId: EnvironmentId): ConnectionCatalogEntry {
   let entry = placeholders.get(environmentId);
   if (entry === undefined) {
-    const base = { environmentId, label: LABEL, connectionId: `unpaired:${environmentId}` };
+    const base = {
+      environmentId,
+      label: CLOUD_MACHINE_LABEL,
+      connectionId: `unpaired:${environmentId}`,
+    };
     entry = {
       target: new BearerConnectionTarget(base),
       profile: Option.some(
@@ -502,6 +505,17 @@ export function createSentThreadAtoms<E>(input: {
     Atom.make((get) => {
       const send = get(standsInAtom(environmentId))?.send;
       if (send === undefined) return null;
+      const { original, state } = send;
+      // The original already has a row with progress, retry and cancellation.
+      if (
+        original &&
+        state.phase !== "sent" &&
+        get(sends.catalogValueAtom).entries.get(original.environmentId)?.enabled &&
+        get(input.snapshotAtom(original.environmentId))?.threads.some(
+          (thread) => thread.id === original.threadId && thread.archivedAt === null,
+        )
+      )
+        return null;
       const model =
         send.modelSelection ??
         get(sends.projectAtom(environmentId))?.defaultModelSelection ??

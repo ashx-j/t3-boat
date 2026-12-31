@@ -28,6 +28,7 @@ import type { OrchestratorMcpImportedMessage } from "@t3tools/contracts/orchestr
 import type { ServerProvider } from "@t3tools/contracts/server";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 import * as Atom from "effect/reactivity/Atom";
 import type * as AtomRegistry from "effect/reactivity/AtomRegistry";
 
@@ -83,13 +84,13 @@ type Turn = Pick<OrchestrationV2Run, "id" | "ordinal" | "status">;
  * Where a conversation is: the number of its last turn that nobody rewound. A finished turn can still
  * get items, so their count would change by itself.
  */
-const lastTurnPosition = (turns: ReadonlyArray<Turn>) =>
+export const lastTurnPosition = (turns: ReadonlyArray<Turn>) =>
   turns.reduce(
     (last, { ordinal, status }) => (status === "rolled_back" ? last : Math.max(last, ordinal)),
     0,
   );
 
-const readTurns = (threadId: ThreadId) =>
+export const readTurns = (threadId: ThreadId) =>
   request(ORCHESTRATION_V2_WS_METHODS.getThreadProjection, { threadId, fields: ["runs"] }).pipe(
     Effect.map(({ runs, thread }) => ({
       turns: runs,
@@ -322,21 +323,27 @@ const isNewer = (move: ThreadMove, other: ThreadMove) =>
     ? other.delivered
     : (move.send?.createdAt ?? "") >= (other.send?.createdAt ?? "");
 
-export function createThreadMoveAtoms(input: {
+interface MoveSources {
   readonly catalogValueAtom: Atom.Atom<EnvironmentCatalogState>;
   /** What a machine reports about its cloud threads. */
   readonly cloudAtom: (hostId: EnvironmentId) => Atom.Atom<BoatCloudState | null>;
-  readonly connectedAtom: (hostId: EnvironmentId) => Atom.Atom<boolean>;
   /** The cloud threads that the user deleted here. */
   readonly deletedAtom: Atom.Atom<ReadonlyArray<ThreadId>>;
-  /** A thread as its machine lists it. Null while this client may not settle it. */
-  readonly settleableAtom: (
-    ref: ScopedThreadRef,
-  ) => Atom.Atom<Pick<
-    EnvironmentThreadShell,
-    "settledOverride" | "archivedAt" | "latestRun"
-  > | null>;
-}) {
+  readonly cacheMoves?: (
+    reported: MoveSources["cloudAtom"],
+  ) => (hostId: EnvironmentId) => Atom.Atom<BoatCloudState["moves"]>;
+}
+
+export function createMoveIndex(input: MoveSources) {
+  const reportedAtom = Atom.family((hostId: EnvironmentId) =>
+    Atom.make((get) => {
+      const entry = get(input.catalogValueAtom).entries.get(hostId);
+      const live = entry?.enabled && !entry.unsupportedReason ? get(input.cloudAtom(hostId)) : null;
+      return live ?? Option.getOrNull(get.self<BoatCloudState | null>());
+    }),
+  );
+  const savedMovesAtom = input.cacheMoves?.(reportedAtom);
+
   const uncertainAtom = Atom.family((threadKey: string) =>
     Atom.make((get) =>
       [...enabledEnvironmentIds(get(input.catalogValueAtom))].some((id) =>
@@ -352,11 +359,15 @@ export function createThreadMoveAtoms(input: {
     const catalog = get(input.catalogValueAtom);
     const deleted = get(input.deletedAtom);
     const moves = new Map<string, ThreadMove>();
-    for (const hostId of enabledEnvironmentIds(catalog)) {
-      if (isThreadMachine(catalog.entries.get(hostId))) continue;
-      const cloud = get(input.cloudAtom(hostId));
+    for (const [hostId, entry] of catalog.entries) {
+      if (isThreadMachine(entry)) continue;
+      const cloud = get(reportedAtom(hostId));
+      const saved = savedMovesAtom && get(savedMovesAtom(hostId));
       const sends = new Map(cloud?.sends.map((send) => [send.threadId, send]));
-      const delivered = (cloud?.moves ?? []).map((move) => ({ ...move, delivered: true }));
+      const delivered = ((cloud ? cloud.moves : saved) ?? []).map((move) => ({
+        ...move,
+        delivered: true,
+      }));
       const pending = (cloud?.sends ?? []).flatMap(({ original, environmentId, threadId, state }) =>
         original && state.phase !== "sent"
           ? [{ original, environmentId, threadId, delivered: false }]
@@ -382,6 +393,23 @@ export function createThreadMoveAtoms(input: {
   /** The moves that went on after the snapshot, as far as this client looked. */
   const wentOnAtom = Atom.make<ReadonlySet<string>>(new Set<string>()).pipe(Atom.keepAlive);
 
+  return { movesAtom, moveAtom, uncertainAtom, wentOnAtom };
+}
+
+export function createThreadMoveAtoms(
+  input: MoveSources & {
+    readonly connectedAtom: (hostId: EnvironmentId) => Atom.Atom<boolean>;
+    /** A thread as its machine lists it. Null while this client may not settle it. */
+    readonly settleableAtom: (
+      ref: ScopedThreadRef,
+    ) => Atom.Atom<Pick<
+      EnvironmentThreadShell,
+      "settledOverride" | "archivedAt" | "latestRun"
+    > | null>;
+  },
+) {
+  const index = createMoveIndex(input);
+  const { movesAtom, moveAtom, wentOnAtom } = index;
   const openOriginalsAtom = Atom.make((get) =>
     [...get(movesAtom).values()].flatMap((move) => {
       if (!move.delivered || !get(input.connectedAtom(move.hostId))) return [];
@@ -434,5 +462,5 @@ export function createThreadMoveAtoms(input: {
     );
   };
 
-  return { movesAtom, moveAtom, uncertainAtom, wentOnAtom, settleOriginals };
+  return { ...index, settleOriginals };
 }

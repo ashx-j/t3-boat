@@ -1,6 +1,5 @@
 import {
   cloudMoveRequest,
-  createThreadMoveAtoms,
   canContinueElsewhere as canMove,
   offersCloudMove,
   isMovingToCloud,
@@ -22,7 +21,6 @@ import {
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
-import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { BoatThreadSendError } from "@t3tools/contracts/boat/threadSend";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
@@ -36,18 +34,16 @@ import { randomUUID } from "../lib/utils";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { boatEnvironment } from "../state/boat";
 import { readProject } from "../state/entities";
-import { environmentPresentations } from "../state/presentation";
-import { environmentSession, sessionHasScope } from "../state/session";
 import {
   openThreadHandoffDialog,
   readCanMoveThreads,
   threadHandoffEnvironment,
 } from "../state/threadHandoff";
-import { environmentThreadShells } from "../state/threads";
+import { threadMoves } from "../state/threads";
 import { waitForAtomValue } from "../state/waitForAtomValue";
 import { sendProjectFiles } from "./localWork";
 import { cloudHostsAtom, cloudProjectWithSettings } from "./pickCloud";
-import { cloudOfHostAtom, isOnThreadVm, threadSends } from "./threadSends";
+import { isOnThreadVm } from "./threadSends";
 
 const QUIET = { reportFailure: false, reportDefect: false };
 const LIST_TIMEOUT_MS = 10_000;
@@ -56,25 +52,7 @@ const isSendError = Schema.is(BoatThreadSendError);
 const run = <W, A, E>(command: AtomCommand<W, A, E>, input: W) =>
   runAtomCommand(appAtomRegistry, command, input, QUIET);
 
-export const threadMoves = createThreadMoveAtoms({
-  catalogValueAtom: threadSends.catalogValueAtom,
-  cloudAtom: cloudOfHostAtom,
-  connectedAtom: Atom.family((id: EnvironmentId) =>
-    Atom.make((get) => get(environmentPresentations.connectionPhaseAtom(id)) === "connected"),
-  ),
-  deletedAtom: threadSends.deletedAtom,
-  settleableAtom: Atom.family((ref: ScopedThreadRef) =>
-    Atom.make((get) =>
-      get(environmentPresentations.connectionPhaseAtom(ref.environmentId)) === "connected" &&
-      sessionHasScope(
-        get(environmentSession.sessionStateAtom(ref.environmentId)),
-        AuthOrchestrationOperateScope,
-      )
-        ? get(environmentThreadShells.threadShellAtom(ref))
-        : null,
-    ),
-  ),
-});
+export { threadMoves };
 
 export const readMove = (thread: ScopedThreadRef) =>
   appAtomRegistry.get(threadMoves.moveAtom(scopedThreadKey(thread)));

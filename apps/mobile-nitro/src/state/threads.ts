@@ -13,6 +13,7 @@ import { createChildThreadApprovalsAtom } from "@t3tools/client-runtime/state/th
 import {
   createEnvironmentThreadDetailAtoms,
   createEnvironmentThreadShellAtoms,
+  createMobileMoveSnapshots,
   createEnvironmentThreadStateAtoms,
   startIdleThreadPageSaver,
   createOlderSettledThreadAtoms,
@@ -116,11 +117,19 @@ export const threadEnvironment = createThreadEnvironmentAtoms(
 // The trial has no thread-tag filter setting, so no tag hides a thread.
 const NO_HIDDEN_TAGS = Atom.make<ReadonlyArray<string> | null>(null);
 
+const movedSnapshotAtom = createMobileMoveSnapshots(connectionAtomRuntime, {
+  connectionStateAtom: environmentCatalog.stateAtom,
+  catalogValueAtom: environmentCatalog.catalogValueAtom,
+  snapshotAtom: threadEnvironment.snapshotAtom,
+  configValueAtom: serverEnvironment.configValueAtom,
+  hiddenThreadTagsAtom: () => NO_HIDDEN_TAGS,
+});
+
 /** Threads across every connected environment, with run and request state for list rows. */
 export const environmentThreadShells = createEnvironmentThreadShellAtoms({
   catalogValueAtom: environmentCatalog.catalogValueAtom,
   connectionPhaseAtom: environmentPresentations.connectionPhaseAtom,
-  snapshotAtom: threadEnvironment.snapshotAtom,
+  snapshotAtom: movedSnapshotAtom,
   shellStateAtom: environmentShell.stateValueAtom,
   threadFamilyAtom: threadFamilies.familyAtom,
   hiddenThreadTagsAtom: () => NO_HIDDEN_TAGS,
@@ -162,7 +171,7 @@ const noViewAtom = Atom.make(null).pipe(Atom.keepAlive, Atom.withLabel("nitro:no
 
 const steadyShells = createSteadyShellAtoms({
   catalogValueAtom: environmentCatalog.catalogValueAtom,
-  snapshotAtom: threadEnvironment.snapshotAtom,
+  snapshotAtom: movedSnapshotAtom,
   shellStateAtom: environmentShell.stateValueAtom,
   rowActionsAtom: threadEnvironment.rowActionsAtom,
   connectionStateAtom: environmentCatalog.stateAtom,

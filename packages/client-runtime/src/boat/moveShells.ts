@@ -1,0 +1,209 @@
+import type { EnvironmentId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { BoatCloudState } from "@t3tools/contracts/boat/cloudState";
+import { BOAT_WS_METHODS } from "@t3tools/contracts/boat/rpc";
+import type {
+  OrchestrationV2ShellSnapshot,
+  OrchestrationV2ThreadShell,
+} from "@t3tools/contracts/orchestrationV2";
+import type { ServerConfig } from "@t3tools/contracts/server";
+import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
+
+import { AVAILABLE_CONNECTION_STATE, type SupervisorConnectionState } from "../connection/model.ts";
+import type { EnvironmentRegistry } from "../connection/registry.ts";
+import { parseScopedThreadKey, scopedThreadKey } from "../environment/scoped.ts";
+import type { EnvironmentCatalogState } from "../state/connections.ts";
+import { persistQuery } from "../state/queryPersistence.ts";
+import {
+  createEnvironmentQueryAtomFamily,
+  createEnvironmentRpcSubscriptionAtomFamily,
+} from "../state/runtime.ts";
+import { sameData } from "../state/sameData.ts";
+import { createCommandPermissions } from "../state/commandPermissions.ts";
+import { CLOUD_MACHINE_LABEL, threadMachineGone } from "./threadMachines.ts";
+import { createMoveIndex, lastTurnPosition, readTurns, type ThreadMove } from "./threadMove.ts";
+
+type Snapshot = (id: EnvironmentId) => Atom.Atom<OrchestrationV2ShellSnapshot | null>;
+type Cloud = (id: EnvironmentId) => Atom.Atom<BoatCloudState | null>;
+const links = persistQuery(BoatCloudState.fields.moves.schema);
+const MOVES_KEY = "boat:delivered-moves";
+
+export function cacheMoves<R, E>(runtime: Atom.AtomRuntime<R, E>) {
+  return (cloudAtom: Cloud) =>
+    Atom.family((id: EnvironmentId) => {
+      const live = Atom.make((get) => {
+        const cloud = get(cloudAtom(id));
+        return cloud === null ? null : (cloud.moves ?? []);
+      }).pipe(Atom.withEquality(sameData));
+      const saved = runtime.atom((get) => {
+        const moves = get(live);
+        return moves === null
+          ? links.load(id, MOVES_KEY).pipe(Effect.map(Option.getOrUndefined))
+          : links.save(id, MOVES_KEY, moves).pipe(Effect.as(moves));
+      });
+      return Atom.make((get) => AsyncResult.getOrElse(get(saved), () => undefined));
+    });
+}
+
+interface MoveShells {
+  readonly catalogValueAtom: Atom.Atom<EnvironmentCatalogState>;
+  readonly snapshotAtom: Snapshot;
+  readonly hiddenThreadTagsAtom: (id: EnvironmentId) => Atom.Atom<readonly string[] | null>;
+  readonly goneAtom?: (key: string) => Atom.Atom<boolean>;
+  readonly moves: ReturnType<typeof createMoveIndex>;
+}
+
+// A settled shell has no turn ordinal. Another device may have continued and settled it again.
+export function createMoveSnapshots<R, E>(
+  runtime: Atom.AtomRuntime<EnvironmentRegistry | R, E>,
+  input: MoveShells,
+) {
+  const position = createEnvironmentQueryAtomFamily(runtime, {
+    label: "boat:move-position",
+    staleTimeMs: Number.POSITIVE_INFINITY,
+    persistence: persistQuery(Schema.Number),
+    execute: ({ threadId }: { threadId: ThreadId; runId: RunId | null }) =>
+      readTurns(threadId).pipe(Effect.map(({ turns }) => lastTurnPosition(turns))),
+  });
+  return projectMoves(input, (get, move, thread) =>
+    AsyncResult.getOrElse(
+      get(
+        position({
+          environmentId: move.original.environmentId,
+          input: { threadId: thread.id, runId: thread.latestRunId },
+        }),
+      ),
+      () => null,
+    ),
+  );
+}
+
+export function projectMoves(
+  input: MoveShells,
+  position: (
+    get: Atom.AtomContext,
+    move: ThreadMove,
+    source: OrchestrationV2ThreadShell,
+  ) => number | null,
+) {
+  const bySource = Atom.family((id: EnvironmentId) =>
+    Atom.make((get) =>
+      [...get(input.moves.movesAtom).values()].filter((move) => move.original.environmentId === id),
+    ).pipe(Atom.withEquality(sameData)),
+  );
+  const listed = Atom.family((key: string) =>
+    Atom.make((get) => {
+      const ref = parseScopedThreadKey(key);
+      if (!ref) return false;
+      const entry = get(input.catalogValueAtom).entries.get(ref.environmentId);
+      if (
+        !entry?.enabled ||
+        entry.unsupportedReason !== undefined ||
+        (input.goneAtom && get(input.goneAtom(key)))
+      )
+        return false;
+      const row = get(input.snapshotAtom(ref.environmentId))?.threads.find(
+        (thread) => thread.id === ref.threadId,
+      );
+      return (
+        row !== undefined &&
+        row.archivedAt === null &&
+        row.deletedAt === null &&
+        !get(input.hiddenThreadTagsAtom(ref.environmentId))?.some((tag) => row.tags?.includes(tag))
+      );
+    }),
+  );
+  const handoff = (
+    get: Atom.AtomContext,
+    move: ThreadMove,
+    source: OrchestrationV2ThreadShell,
+  ): OrchestrationV2ThreadShell["handoff"] => {
+    if (source.handoff || source.archivedAt || source.handoffBlocked || source.activeRunId) return;
+    const {
+      environmentId,
+      threadId,
+      original: { handoffId, lastPosition },
+    } = move;
+    const target = { environmentId, handoffId, label: CLOUD_MACHINE_LABEL };
+    if (!move.delivered) {
+      return move.send?.state.phase === "failed" ? undefined : { ...target, state: "departing" };
+    }
+    if (get(input.moves.wentOnAtom).has(handoffId) || !get(listed(scopedThreadKey(move)))) return;
+    if (position(get, move, source) !== lastPosition) return;
+    return { ...target, state: "departed", threadId };
+  };
+  return Atom.family((id: EnvironmentId) => {
+    const copies = new WeakMap<OrchestrationV2ThreadShell, OrchestrationV2ThreadShell>();
+    return Atom.make((get) => {
+      const snapshot = get(input.snapshotAtom(id));
+      if (!snapshot) return null;
+      const moves = get(bySource(id));
+      if (moves.length === 0) return snapshot;
+      const byThread = new Map(moves.map((move) => [move.original.threadId, move]));
+      let threads: OrchestrationV2ThreadShell[] | undefined;
+      for (const [index, source] of snapshot.threads.entries()) {
+        const move = byThread.get(source.id);
+        if (!move) continue;
+        const next = handoff(get, move, source);
+        if (!next) continue;
+        let copy = copies.get(source);
+        if (!copy || !sameData(copy.handoff, next)) {
+          copy = { ...source, handoff: next };
+          copies.set(source, copy);
+        }
+        threads ??= snapshot.threads.slice();
+        threads[index] = copy;
+      }
+      return threads ? { ...snapshot, threads } : snapshot;
+    });
+  });
+}
+
+export function createMobileMoveSnapshots<R, E>(
+  runtime: Atom.AtomRuntime<EnvironmentRegistry | R, E>,
+  input: Pick<MoveShells, "catalogValueAtom" | "snapshotAtom" | "hiddenThreadTagsAtom"> & {
+    readonly connectionStateAtom: (
+      id: EnvironmentId,
+    ) => Atom.Atom<AsyncResult.AsyncResult<SupervisorConnectionState, unknown>>;
+    readonly configValueAtom: (id: EnvironmentId) => Atom.Atom<ServerConfig | null>;
+  },
+) {
+  const subscribe = createEnvironmentRpcSubscriptionAtomFamily(runtime, {
+    label: "environment-data:boat:cloud",
+    tag: BOAT_WS_METHODS.subscribe,
+    idleTtlMs: 0,
+  });
+  const { permissionAtom } = createCommandPermissions(runtime, BOAT_WS_METHODS.pairThreadVm);
+  const cloudAtom = Atom.family((environmentId: EnvironmentId) =>
+    Atom.make((get) =>
+      get(input.configValueAtom(environmentId))?.environment.capabilities.boatThreadMoves ===
+        true && get(permissionAtom(environmentId))
+        ? AsyncResult.getOrElse(get(subscribe({ environmentId, input: {} })), () => null)
+        : null,
+    ),
+  );
+  const moves = createMoveIndex({
+    catalogValueAtom: input.catalogValueAtom,
+    cloudAtom,
+    deletedAtom: Atom.make([]),
+    cacheMoves: cacheMoves(runtime),
+  });
+  const goneAtom = Atom.family((key: string) =>
+    Atom.make((get) => {
+      const ref = parseScopedThreadKey(key);
+      return (
+        ref !== null &&
+        threadMachineGone(
+          AsyncResult.getOrElse(
+            get(input.connectionStateAtom(ref.environmentId)),
+            () => AVAILABLE_CONNECTION_STATE,
+          ),
+        )
+      );
+    }),
+  );
+  return createMoveSnapshots(runtime, { ...input, moves, goneAtom });
+}

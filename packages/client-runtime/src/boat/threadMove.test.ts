@@ -20,6 +20,7 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as SubscriptionRef from "effect/SubscriptionRef";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
 import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 
@@ -28,7 +29,10 @@ import * as EnvironmentSupervisor from "../connection/supervisor.ts";
 import { scopedThreadKey } from "../environment/scoped.ts";
 import type { EnvironmentCatalogState } from "../state/connections.ts";
 import { scopeThreadShell } from "../state/models.ts";
-import { v2ThreadShell } from "../state/orchestrationV2TestFixtures.ts";
+import { createEnvironmentThreadShellAtoms } from "../state/threadShell.ts";
+import { threadHandoffClosesComposer } from "../state/peerLinks.ts";
+import { projectMoves } from "./moveShells.ts";
+import { v2ShellSnapshot, v2ThreadShell } from "../state/orchestrationV2TestFixtures.ts";
 import {
   cancelledMoveDraft,
   cloudMoveRequest,
@@ -279,7 +283,7 @@ describe("moves on the starter", () => {
 
   function setup(first: BoatCloudState, deleted: ThreadId[] = []) {
     const registry = AtomRegistry.make();
-    const cloudAtom = Atom.make(first).pipe(Atom.keepAlive);
+    const cloudAtom = Atom.make<BoatCloudState | null>(first).pipe(Atom.keepAlive);
     const connected = Atom.make(true).pipe(Atom.keepAlive);
     const threadAtom = Atom.make({
       settledOverride: null as "settled" | "active" | null,
@@ -292,18 +296,112 @@ describe("moves on the starter", () => {
       httpBaseUrl: "http://starter.test",
       wsBaseUrl: "ws://starter.test",
     });
+    const deletedAtom = Atom.make(deleted);
+    const starters = Atom.make<EnvironmentCatalogState>({
+      isReady: true,
+      entries: new Map([[hostId, { target, profile: Option.none(), enabled: true }]]),
+    });
     const moves = createThreadMoveAtoms({
-      catalogValueAtom: Atom.make<EnvironmentCatalogState>({
-        isReady: true,
-        entries: new Map([[hostId, { target, profile: Option.none(), enabled: true }]]),
-      }),
+      catalogValueAtom: starters,
       cloudAtom: () => cloudAtom,
       connectedAtom: () => connected,
-      deletedAtom: Atom.make(deleted),
+      deletedAtom,
       settleableAtom: () => threadAtom as never,
     });
-    return { registry, cloudAtom, threadAtom, connected, moves };
+    return { registry, cloudAtom, threadAtom, connected, moves, deletedAtom, target, starters };
   }
+
+  it("follows only an unchanged original with a listed, usable continuation", () => {
+    const { registry, moves, cloudAtom, deletedAtom, target, starters } = setup(
+      cloudOf({ sends: [moveSend({ phase: "delivering" })] }),
+    );
+    const catalogValueAtom = Atom.make<EnvironmentCatalogState>({
+      isReady: true,
+      entries: new Map(
+        [original.environmentId, inCloud.environmentId].map((id) => [
+          id,
+          { target, profile: Option.none(), enabled: true },
+        ]),
+      ),
+    });
+    const source = { ...v2ThreadShell, id: original.threadId };
+    const destination = { ...v2ThreadShell, id: inCloud.threadId };
+    const snapshots = Atom.family((_id: EnvironmentId) => Atom.make(v2ShellSnapshot));
+    const gone = Atom.make(false);
+    const ordinal = Atom.make(2);
+    const hiddenThreadTagsAtom = () => Atom.make(null);
+    const shells = createEnvironmentThreadShellAtoms({
+      catalogValueAtom,
+      snapshotAtom: projectMoves(
+        {
+          catalogValueAtom,
+          moves,
+          snapshotAtom: snapshots,
+          hiddenThreadTagsAtom,
+          goneAtom: () => gone,
+        },
+        (get) => get(ordinal),
+      ),
+      hiddenThreadTagsAtom,
+      threadGroupsEnabledAtom: () => Atom.make(true),
+      connectionPhaseAtom: () => Atom.make("connected" as const),
+      shellStateAtom: () => Atom.make({ status: "live" as const, removedAt: new Map() }),
+      threadFamilyAtom: () => Atom.make(AsyncResult.initial()),
+    });
+    const rows = () => registry.get(shells.navigationThreadShellsAtom).map((row) => row.id);
+    const handoff = () => registry.get(shells.threadShellAtom(original))?.handoff;
+    registry.set(snapshots(original.environmentId), { ...v2ShellSnapshot, threads: [source] });
+    registry.set(snapshots(inCloud.environmentId), { ...v2ShellSnapshot, threads: [] });
+    expect(handoff()?.state).toBe("departing");
+    expect(threadHandoffClosesComposer(handoff())).toBe(true);
+    registry.set(
+      cloudAtom,
+      cloudOf({ sends: [moveSend({ phase: "failed", failure: { reason: "no-answer" } })] }),
+    );
+    expect(handoff()).toBeNull();
+    registry.set(cloudAtom, cloudOf({ cancelledMoves: [original] }));
+    expect(handoff()).toBeNull();
+
+    const arrived = cloudOf({ moves: [{ ...inCloud, original }] });
+    registry.set(cloudAtom, arrived);
+    expect(rows()).toEqual([original.threadId]);
+    expect(handoff()).toBeNull();
+    registry.set(snapshots(inCloud.environmentId), { ...v2ShellSnapshot, threads: [destination] });
+    expect(handoff()).toMatchObject({ ...inCloud, state: "departed" });
+    expect(rows()).toEqual([inCloud.threadId]);
+    registry.set(cloudAtom, null);
+    expect(rows()).toEqual([inCloud.threadId]);
+    const enabled = registry.get(starters);
+    registry.set(starters, {
+      isReady: true,
+      entries: new Map([[hostId, { target, profile: Option.none(), enabled: false }]]),
+    });
+    expect(rows()).toEqual([inCloud.threadId]);
+    registry.set(starters, enabled);
+    const paired = registry.get(catalogValueAtom);
+    const entries = new Map(paired.entries);
+    entries.delete(inCloud.environmentId);
+    registry.set(catalogValueAtom, { isReady: true, entries });
+    expect(rows()).toEqual([original.threadId]);
+    expect(handoff()).toBeNull();
+    registry.set(catalogValueAtom, paired);
+    registry.set(gone, true);
+    expect(handoff()).toBeNull();
+    expect(rows()).toContain(original.threadId);
+    registry.set(gone, false);
+    registry.set(deletedAtom, [inCloud.threadId]);
+    expect(handoff()).toBeNull();
+    registry.set(deletedAtom, []);
+    registry.set(cloudAtom, arrived);
+    registry.set(ordinal, 3);
+    expect(rows()).toEqual([original.threadId, inCloud.threadId]);
+    expect(handoff()).toBeNull();
+    registry.set(ordinal, 2);
+    expect(rows()).toEqual([inCloud.threadId]);
+    registry.set(cloudAtom, cloudOf({}));
+    expect(handoff()).toBeNull();
+    expect(rows()).toContain(original.threadId);
+  });
 
   it("requires a fresh confirmation after reconnect and never settles a cancelled move", async () => {
     const { registry, cloudAtom, connected, moves } = setup(

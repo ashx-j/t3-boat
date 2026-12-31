@@ -1,6 +1,9 @@
 import { useAtomValue } from "@effect/atom-react";
 import { environmentTurnedOff } from "@t3tools/client-runtime/state/connections";
-import { threadAwaitsAdoption } from "@t3tools/client-runtime/state/peerLinks";
+import {
+  threadAwaitsAdoption,
+  threadHandoffOpensDirectly,
+} from "@t3tools/client-runtime/state/peerLinks";
 import {
   isAtomCommandInterrupted,
   runAtomCommand,
@@ -108,8 +111,13 @@ function ThreadHandoffCardContent(props: { readonly thread: EnvironmentThreadShe
   const handoff = thread.handoff;
   const moved = handoff?.state === "departed" ? handoff : null;
   const movedId = moved?.handoffId;
-  const connectedThere =
-    moved !== null && presentations.get(moved.environmentId)?.connection.phase === "connected";
+  const opensDirectly =
+    moved !== null &&
+    threadHandoffOpensDirectly(
+      catalog,
+      moved.environmentId,
+      presentations.get(moved.environmentId)?.connection.phase === "connected",
+    );
   const connection = useConnectLinkedEnvironment({
     viaEnvironmentId: thread.environmentId,
     environmentId: moved?.environmentId ?? thread.environmentId,
@@ -129,7 +137,7 @@ function ThreadHandoffCardContent(props: { readonly thread: EnvironmentThreadShe
   useEffect(() => {
     const current = latestRef.current.moved;
     if (movedId === undefined || current === null || !screenFocused || turnedOff) return;
-    if (connectedThere) {
+    if (opensDirectly) {
       latestRef.current.navigation.replace("Thread", {
         environmentId: current.environmentId,
         threadId: current.threadId,
@@ -141,7 +149,7 @@ function ThreadHandoffCardContent(props: { readonly thread: EnvironmentThreadShe
     if (followTried.has(current.environmentId)) return;
     followTried.add(current.environmentId);
     void latestRef.current.connection.connect();
-  }, [movedId, connectedThere, screenFocused, turnedOff]);
+  }, [movedId, opensDirectly, screenFocused, turnedOff]);
 
   if (handoff === null && threadAwaitsAdoption(thread)) {
     return <AdoptMovedThread thread={thread} canAdopt={canAdopt} />;
@@ -173,7 +181,7 @@ function ThreadHandoffCardContent(props: { readonly thread: EnvironmentThreadShe
 
   const openThere = () => {
     if (handoff.state !== "departed") return;
-    if (presentations.get(handoff.environmentId)?.connection.phase === "connected") {
+    if (opensDirectly) {
       navigation.push("Thread", {
         environmentId: handoff.environmentId,
         threadId: handoff.threadId,
