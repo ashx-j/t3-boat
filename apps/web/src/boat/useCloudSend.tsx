@@ -28,7 +28,7 @@ import { AuthTerminalOperateScope, AuthTerminalReadScope } from "@t3tools/contra
 import { BOAT_GITHUB_URL } from "@t3tools/contracts/boat/threadVm";
 import type { BoatRetrySendInput } from "@t3tools/contracts/boat/threadSend";
 import { ChatAttachmentId } from "@t3tools/contracts/chatAttachment";
-import { MessageId } from "@t3tools/contracts/baseSchemas";
+import { EnvironmentId, MessageId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { Link } from "@tanstack/react-router";
 import { msg, T, useMessages } from "gt-react";
@@ -48,7 +48,9 @@ import { cancelMove, isCancellingAtom, moveAgain } from "./cloudMoveActions";
 import { useEnvironmentsWithScope } from "../state/session";
 import { useProjects } from "../state/entities";
 import { environmentPresentations } from "../state/presentation";
-import { cloudProjectWithSettings } from "./pickCloud";
+import { cloudHostsAtom, cloudProjectWithSettings } from "./pickCloud";
+import { endVm } from "./draftVms";
+import { randomUUID } from "../lib/utils";
 import { sendProjectFiles } from "./localWork";
 import { serverEnvironment } from "../state/server";
 import { sentThreads } from "../state/threads";
@@ -180,13 +182,35 @@ export function useSendProgress(entry: CloudThreadSend | null) {
   const retry = async (github = false, filesFrom?: BoatRetrySendInput["filesFrom"]) => {
     if (failure === null) return;
     setIsRetrying(true);
-    const newVm = needsNewVm(failure) ? nextVmId(environmentId) : undefined;
+    const local = filesFrom && !filesFrom.project && needsNewVm(failure) ? filesFrom : null;
+    const host =
+      local &&
+      appAtomRegistry
+        .get(cloudHostsAtom)({ environmentId: hostId, projectId: local.projectId })
+        .find((next) => next.environmentId === hostId);
+    const prepared =
+      host?.startsWithFiles && host.canDelete && host.canSend
+        ? EnvironmentId.make(`cloud-${randomUUID()}`)
+        : null;
+    if (prepared && local) {
+      void run(boatEnvironment.startThreadVm, {
+        environmentId: hostId,
+        input: { environmentId: prepared, projectId: local.projectId, files: true },
+      });
+    }
+    const newVm = prepared ?? (needsNewVm(failure) ? nextVmId(environmentId) : undefined);
     const error = await retryCloudSend({
       send,
       github,
       filesFrom,
       newVm,
-      retry: (input) => run(boatEnvironment.retrySend, { environmentId: hostId, input }),
+      retry: async (input) => {
+        const result = await run(boatEnvironment.retrySend, { environmentId: hostId, input });
+        if (prepared && result._tag === "Failure") {
+          endVm({ hostId, environmentId: prepared, threadId: ThreadId.make(prepared) });
+        }
+        return result;
+      },
       moved: async (vm) => {
         const atom = threadSends.sendAtom(vm);
         await waitForAtomValue({

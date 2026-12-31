@@ -266,6 +266,7 @@ export const make = Effect.gen(function* () {
       boatThreadMoves: true,
       boatFileProjects: true,
       boatFolderMoves: true,
+      boatStartWithFiles: true,
       boatThreadResults: true,
       boatFolderResults: true,
       boatTransfers: true,

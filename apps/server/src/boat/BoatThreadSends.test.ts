@@ -120,6 +120,7 @@ const layerLocalWork = (beforePack: Effect.Effect<void>) =>
 const fakeVms = Effect.gen(function* () {
   const calls = yield* Queue.unbounded<"start" | "sign in">();
   const removals = yield* Queue.unbounded<EnvironmentId>();
+  const starts = yield* Queue.unbounded<EnvironmentId>();
   const server = (
     outcome: Outcome,
     {
@@ -160,7 +161,7 @@ const fakeVms = Effect.gen(function* () {
           read: Effect.never,
           exists,
           wake: () => Effect.never,
-          start: () => Effect.void,
+          start: ({ environmentId }) => Queue.offer(starts, environmentId).pipe(Effect.asVoid),
           pair: () => Effect.never,
           ready: () => Effect.andThen(Queue.offer(calls, "start"), ready),
           transferVm,
@@ -184,7 +185,7 @@ const fakeVms = Effect.gen(function* () {
       ),
       Layer.provide(layerLocalWork(beforePack)),
     );
-  return { calls, removals, server };
+  return { calls, starts, removals, server };
 });
 
 const awaitSend = (phase: BoatThreadSend["state"]["phase"]) =>
@@ -349,6 +350,41 @@ it.effect("keeps an accepted message through a restart, a failure, a repeat and 
       });
       assert.deepStrictEqual(edited.localWork, heldBack);
     }).pipe(Effect.provide(server(templateMissing)));
+  }).pipe(Effect.provide(layerServerDisk)),
+);
+
+it.effect("an agent starts a files VM before packing and can retry a rejected send", () =>
+  Effect.gen(function* () {
+    const { server, starts, removals } = yield* fakeVms;
+    const message = input();
+    const request = {
+      ...message,
+      files: true,
+      launch: { ...message.launch, creationSource: "mcp" as const },
+    };
+    const attempts: EnvironmentId[] = [];
+    const beforePack = Effect.gen(function* () {
+      attempts.push(Option.getOrThrow(yield* Queue.poll(starts)));
+    });
+    yield* Effect.gen(function* () {
+      const sends = yield* BoatThreadSends.BoatThreadSends;
+      assert.equal(yield* reasonOf(sends.send(request)), "attachment-unavailable");
+      assert.equal(yield* Queue.take(removals), attempts[0]);
+      yield* saveNotes;
+      yield* sends.send(request);
+      yield* sends.send(request);
+      assert.lengthOf(attempts, 2);
+      assert.notEqual(attempts[1], attempts[0]);
+      assert.equal((yield* sends.detailsOf(THREAD))?.environmentId, attempts[1]);
+      assert.deepStrictEqual(yield* Queue.clear(starts), []);
+    }).pipe(
+      Effect.provide(
+        server(Effect.never, {
+          beforePack,
+          removed: Effect.succeed({ vm: "deleted", keptBecause: null }),
+        }),
+      ),
+    );
   }).pipe(Effect.provide(layerServerDisk)),
 );
 

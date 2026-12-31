@@ -288,6 +288,7 @@ export function useCloudDraft(input: {
               };
               appAtomRegistry.set(refusalAtom(draftId), null);
               appAtomRegistry.set(handOverAtom(draftId), thread);
+              startVm(draftId, latestCloud);
               const work = await settleLocalWork(latestCloud, latest.branch);
               const choice = localWorkChoice(latestCloud, work);
               const handOver = {

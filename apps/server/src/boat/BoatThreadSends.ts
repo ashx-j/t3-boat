@@ -1,4 +1,9 @@
-import { CommandId, EnvironmentId, type ThreadId } from "@t3tools/contracts/baseSchemas";
+import {
+  CommandId,
+  EnvironmentId,
+  type ProjectId,
+  type ThreadId,
+} from "@t3tools/contracts/baseSchemas";
 import type {
   BoatConversation,
   BoatDiscardMoveResult,
@@ -293,7 +298,7 @@ function withNewUploads(launch: BoatKeptLaunch): BoatKeptLaunch {
 }
 
 function listed(
-  { record, delivering, claimed }: Send,
+  { record, delivering, claimed, ticket }: Send,
   threadVms: ReadonlyArray<BoatThreadVm>,
 ): BoatThreadSend | undefined {
   const {
@@ -321,6 +326,9 @@ function listed(
         state: { phase: "sent", sentAt: DateTime.formatIso(DateTime.makeUnsafe(state.at)) },
       };
     case "pending": {
+      if (send.transfer && ticket?.ready && ticket.tryId === send.transfer.tryId) {
+        send.transfer = { ...send.transfer, ready: true };
+      }
       if (send.transfer && claimed?.tryId === send.transfer.tryId && claimed.started) {
         send.transfer = { ...send.transfer, started: true };
       }
@@ -1054,6 +1062,21 @@ const make = Effect.gen(function* () {
     return { launch, mayHaveArrived: false, ...(localWork && { localWork }) };
   });
 
+  // An agent has no draft to own a VM if packing fails. Only use a fresh id for each attempt.
+  const startForAgent = Effect.fn("BoatThreadSends.startForAgent")(function* (
+    environmentId: EnvironmentId,
+    projectId: ProjectId,
+  ) {
+    yield* vms.start({ environmentId, projectId, files: true });
+    yield* Effect.addFinalizer((exit) =>
+      Exit.isFailure(exit)
+        ? vms
+            .remove(environmentId)
+            .pipe(Effect.ignore({ log: true }), Effect.forkIn(scope), Effect.asVoid)
+        : Effect.void,
+    );
+  });
+
   const accept = Effect.fn("BoatThreadSends.accept")(function* (input: SendInput) {
     const { environmentId, projectId } = input;
     const fingerprint = yield* Effect.all([
@@ -1102,10 +1125,15 @@ const make = Effect.gen(function* () {
       input.launch.creationSource === "mcp" &&
       !scratch &&
       !input.project &&
-      !input.localWork &&
       (input.files || (yield* localWork.needsFiles(projectId)))
     ) {
-      input = { ...input, localWork: { includeUncommitted: false } };
+      const vm = EnvironmentId.make(`cloud-${yield* random.uuidV4()}`);
+      yield* startForAgent(vm, projectId);
+      input = {
+        ...input,
+        environmentId: vm,
+        localWork: input.localWork ?? { includeUncommitted: false },
+      };
     }
     // Can take a minute, so other threads' sends do not wait for it.
     const packed =
@@ -1414,6 +1442,7 @@ const make = Effect.gen(function* () {
         const original = record;
         const currentTry = record.transfer;
         if (input.filesFrom) {
+          if (!asked) yield* startForAgent(environmentId, input.filesFrom.projectId);
           record = yield* retryWithFiles(record, payload, input.filesFrom);
         } else if (input.githubInsteadOf !== undefined) {
           if (
@@ -1459,7 +1488,7 @@ const make = Effect.gen(function* () {
         }).pipe(Effect.mapError(() => failed("not-saved")));
         if (input.githubInsteadOf !== undefined) yield* cleanTransfer(original);
         yield* deliverInBackground(record.threadId, asked);
-      }).pipe(Effect.uninterruptible),
+      }).pipe(Effect.scoped, Effect.uninterruptible),
     );
   });
   const retry = (input: BoatRetrySendInput) => tryAgain(input, true);

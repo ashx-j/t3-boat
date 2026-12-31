@@ -232,19 +232,18 @@ export function prefersCloud(suggestion: EnvironmentId | undefined, hasMachines:
   return suggestion?.toLowerCase() === "cloud" || requestsFiles(suggestion) || !hasMachines;
 }
 
-export function cloudMoveRequest(input: {
+type MoveDestination = {
   readonly card?: CloudHandoff | undefined;
   readonly thread: EnvironmentThreadShell;
   readonly project: BoatThreadProject;
   readonly starterId: EnvironmentId;
   /** Names this move. A later one of the same thread needs another. */
   readonly handoffId: string;
-  readonly conversation: CloudConversation;
-  readonly modelSelection: ModelSelection;
-  readonly includeUncommitted: boolean;
-}): BoatSendConversationInput {
-  const { thread, handoffId, conversation, modelSelection, includeUncommitted } = input;
-  const { environmentId, projectId, source } = thread;
+};
+
+export function cloudMoveVmRequest(input: MoveDestination) {
+  const { thread, handoffId } = input;
+  const { environmentId, projectId } = thread;
   const isRemote = input.starterId !== environmentId;
   const files = input.project.source === "github" && requestsFiles(input.card?.environmentId);
   return {
@@ -253,6 +252,21 @@ export function cloudMoveRequest(input: {
     ...(isRemote
       ? { project: files ? asFiles(input.project) : input.project }
       : files && { files }),
+  };
+}
+
+export function cloudMoveRequest(
+  input: MoveDestination & {
+    readonly conversation: CloudConversation;
+    readonly modelSelection: ModelSelection;
+    readonly includeUncommitted: boolean;
+  },
+): BoatSendConversationInput {
+  const { thread, handoffId, conversation, modelSelection, includeUncommitted } = input;
+  const { environmentId, source } = thread;
+  const isRemote = input.starterId !== environmentId;
+  return {
+    ...cloudMoveVmRequest(input),
     localWork: {
       includeUncommitted: input.project.source === "empty" || includeUncommitted,
       ...(isRemote && { transferFrom: environmentId }),

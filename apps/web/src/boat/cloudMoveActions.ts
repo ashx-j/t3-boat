@@ -1,5 +1,6 @@
 import {
   cloudMoveRequest,
+  cloudMoveVmRequest,
   createThreadMoveAtoms,
   canContinueElsewhere as canMove,
   offersCloudMove,
@@ -23,7 +24,7 @@ import {
 } from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
-import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { type EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { BoatThreadSendError } from "@t3tools/contracts/boat/threadSend";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
@@ -45,6 +46,7 @@ import {
 } from "../state/threadHandoff";
 import { environmentThreadShells } from "../state/threads";
 import { waitForAtomValue } from "../state/waitForAtomValue";
+import { endVm } from "./draftVms";
 import { sendProjectFiles } from "./localWork";
 import { cloudHostsAtom, cloudProjectWithSettings } from "./pickCloud";
 import { cloudOfHostAtom, isOnThreadVm, threadSends } from "./threadSends";
@@ -95,6 +97,38 @@ export const canContinueElsewhere = (thread: EnvironmentThreadShell) =>
     readCanMoveThreads(thread.environmentId) || offersCloud(thread),
   );
 
+export function prepareCloudMove(
+  thread: EnvironmentThreadShell,
+  starterId: EnvironmentId,
+  card: CloudHandoff | undefined,
+  startsWithFiles: boolean,
+) {
+  const project = readProject(thread);
+  if (!project || isMovingToCloud(readMove(scopeThreadRef(thread.environmentId, thread.id))))
+    return;
+  const handoffId = randomUUID();
+  const input = cloudMoveVmRequest({
+    thread,
+    starterId,
+    card,
+    handoffId,
+    project: cloudProjectWithSettings(project),
+  });
+  // An older starter would silently clone GitHub instead.
+  if ("files" in input && !startsWithFiles) return;
+  void run(boatEnvironment.startThreadVm, { environmentId: starterId, input });
+  return {
+    starterId,
+    handoffId,
+    discard: () =>
+      endVm({
+        hostId: starterId,
+        environmentId: input.environmentId,
+        threadId: ThreadId.make(handoffId),
+      }),
+  };
+}
+
 const startingAtom = Atom.make<ReadonlyArray<string>>([]).pipe(Atom.keepAlive);
 /** Whether this window reads the thread for a move that no other window can see yet. */
 export const isStartingMoveAtom = Atom.family((threadKey: string) =>
@@ -102,14 +136,27 @@ export const isStartingMoveAtom = Atom.family((threadKey: string) =>
 );
 
 /** Null once the starter has the conversation, otherwise the error and any instructions for a retry. */
-export async function startCloudMove(input: Parameters<typeof moveToCloud>[0]) {
+export async function startCloudMove(
+  input: Parameters<typeof moveToCloud>[0],
+  prepared: ReturnType<typeof prepareCloudMove>,
+) {
   const { environmentId, id } = input.thread;
   const key = scopedThreadKey(scopeThreadRef(environmentId, id));
-  if (appAtomRegistry.get(startingAtom).includes(key)) return null;
+  if (appAtomRegistry.get(startingAtom).includes(key)) {
+    prepared?.discard();
+    return null;
+  }
+  if (prepared && prepared.starterId !== input.starterId) {
+    prepared.discard();
+    prepared = undefined;
+  }
   appAtomRegistry.set(startingAtom, [...appAtomRegistry.get(startingAtom), key]);
   try {
-    return await moveToCloud(input);
+    return await moveToCloud(input, prepared?.handoffId ?? randomUUID(), () => {
+      prepared = undefined;
+    });
   } finally {
+    prepared?.discard();
     appAtomRegistry.set(
       startingAtom,
       appAtomRegistry.get(startingAtom).filter((other) => other !== key),
@@ -117,13 +164,17 @@ export async function startCloudMove(input: Parameters<typeof moveToCloud>[0]) {
   }
 }
 
-async function moveToCloud(input: {
-  readonly card?: CloudHandoff | undefined;
-  readonly thread: EnvironmentThreadShell;
-  readonly starterId: EnvironmentId;
-  readonly modelSelection: ModelSelection;
-  readonly includeUncommitted: boolean;
-}): Promise<Error | { error: Error; retry: CloudHandoff } | null> {
+async function moveToCloud(
+  input: {
+    readonly card?: CloudHandoff | undefined;
+    readonly thread: EnvironmentThreadShell;
+    readonly starterId: EnvironmentId;
+    readonly modelSelection: ModelSelection;
+    readonly includeUncommitted: boolean;
+  },
+  handoffId: string,
+  accepted: () => void,
+): Promise<Error | { error: Error; retry: CloudHandoff } | null> {
   const { thread, starterId } = input;
   const { environmentId, id: threadId, projectId } = thread;
   const original = scopeThreadRef(environmentId, threadId);
@@ -153,7 +204,6 @@ async function moveToCloud(input: {
       return error instanceof Error ? error : new Error(String(error));
     }
   }
-  const handoffId = randomUUID();
   const result = await run(boatEnvironment.sendThread, {
     environmentId: starterId,
     input: cloudMoveRequest({
@@ -197,6 +247,7 @@ async function moveToCloud(input: {
         }
       : failure;
   }
+  accepted();
   if (starterId === environmentId) return null;
   const isThisMove = (move: ThreadMove | null) => move?.original.handoffId === handoffId;
   await waitForAtomValue({

@@ -76,6 +76,30 @@ done
 CONDITION
 chmod 700 "$boat_dir/start-condition"
 
+# The starter can run this as soon as Boat accepts commands, before it restores services.
+cat >"$boat_dir/start" <<'START'
+#!/usr/bin/env bash
+export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+port="$1"
+mark="$XDG_RUNTIME_DIR/t3-hosted-$port"
+if [ "$2" = hosted ]; then
+  touch "$mark"
+else
+  ( "$HOME/.ascii/host" "$port" --public >/dev/null && touch "$mark" ) &
+fi
+# Boat fetches the snapshot on demand. Read ahead across the executable as it starts.
+for file in "$HOME"/.t3/runtime/versions/*/t3; do
+  [ -f "$file" ] || continue
+  chunk=$(( ($(stat -c %s "$file") + 8388607) / 8388608 ))
+  for i in {0..7}; do
+    dd if="$file" of=/dev/null bs=1M skip=$((i * chunk)) count="$chunk" status=none &
+  done
+done
+systemctl --user start --no-block t3code.service
+wait
+START
+chmod 700 "$boat_dir/start"
+
 # A drop-in, because T3 writes the unit itself anew when it updates.
 drop_in_dir="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/$service.d"
 mkdir -p "$drop_in_dir"
@@ -139,4 +163,7 @@ curl -fsSL --retry 3 --max-time 60 "$T3_INSTALL_URL" -o "$installer" ||
 run "T3 Code $T3_VERSION could not be installed." \
   env T3CODE_RELEASE_BASE_URL="$T3_RELEASES_URL" T3CODE_VERSION="$T3_VERSION" sh "$installer"
 rm "$installer"
+if [ ! -e "$state_dir/statev2.sqlite" ]; then
+  run "T3 Code could not prepare its database." "$HOME/.local/bin/t3" __boat-template-database "$state_dir"
+fi
 run "T3 Code could not set up its service." "$HOME/.local/bin/t3" service install

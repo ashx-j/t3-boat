@@ -757,7 +757,11 @@ export function threadSendProgressText(
   resolve: M = mSource,
 ): string {
   if (state.phase === "sent") return resolve(msg("Connecting to Cloud"));
-  if (transfer && transfer.phase !== "arrived" && (transfer.from || transfer.bytes > 0)) {
+  if (
+    transfer &&
+    transfer.phase !== "arrived" &&
+    ((transfer.from && transfer.ready) || transfer.bytes > 0)
+  ) {
     return transfer.bytes === 0
       ? resolve(msg`Preparing files on ${{ machine }}`)
       : resolve(

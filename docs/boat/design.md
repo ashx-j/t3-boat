@@ -80,6 +80,10 @@ Proposed:
   without the project. With only `boat` it needs an update, and the draft offers that as the next step.
   Before a VM starts, another machine that finishes setup first can take over. Once the draft requests
   a VM or hands over a message, the starter stays the same through reloads and retries.
+- Selecting Cloud in a move dialog starts its VM when the starter can also delete it. Confirming
+  uses the same move id. Changing the destination or closing without sending discards the VM
+  like a dropped draft. Sending a draft also asks for its VM before checking or packing local work,
+  in case typing did not start one.
 - Cloud is there for a `t3 triage` draft too. The move menu and the agent's card offer Cloud even
   without linked machines or permission to use them.
 - For a project on another machine the starter gets a short description. It says where the code comes
@@ -125,13 +129,14 @@ Decided:
 
 Proposed:
 
-- The key carries ten actions: `sandbox.create`, `sandbox.read`, `sandbox.fork`, `sandbox.resume`,
-  `sandbox.stop`, `sandbox.update`, `sandbox.delete-own`, `exec`, `account.read` and
-  `snapshot.read`. Without the last one only the copies of finished threads are missing. A fork needs
+- New keys carry 11 actions: `sandbox.create`, `sandbox.read`, `sandbox.fork`, `sandbox.resume`,
+  `sandbox.stop`, `sandbox.update`, `sandbox.delete-own`, `exec`, `account.read`, `host` and
+  `snapshot.read`. Without `host` the VM opens its own port. Without `snapshot.read` only the
+  copies of finished threads are missing. A fork needs
   both `sandbox.create` and `sandbox.fork`. `account.read` lets the Cloud page show the account's
   limits. It also lists the names of the account's keys, never a secret.
 - The Cloud page saves only a key that Boat accepts, so a mistyped key never replaces one that works. The
-  check reads the account and proves only `account.read`. Proving the other nine actions would start a
+  check reads the account and proves only `account.read`. Proving the other actions would start a
   VM, so a missing one shows when a call first needs it. Boat then answers 403 with
   `api_key_action_forbidden` and does not name the action, so the error lists what the call needs.
 - Reading the account needs the permission to change settings, because it shows billing details of the
@@ -180,6 +185,12 @@ Proposed:
 - The condition fails at once on the template itself, by a mark in memory that is gone after the next
   boot. Elsewhere it waits up to 20 seconds for Boat's variables, which come about a second before the
   service starts. It sits in a drop-in, because T3 writes the service file anew at each update.
+- Setup runs only the database migrations in a temporary directory, then links the closed database
+  into the template. Even listing sessions would give the template an identity and signing key.
+  The final check rejects either one.
+- Boat accepts commands before it restores enabled services. At a new fork the starter queues a
+  command that starts the same service through systemd and reads the executable in parallel.
+  Boat still restores the service if the command fails. Neither path restarts a running server.
 - The template carries the version of the server that built it, and only a server of that version forks
   it. Setup installs that version from this fork's releases, so a version without a release cannot be
   set up.
@@ -382,10 +393,10 @@ Proposed:
   edit, test and commit. There is no GitHub remote in that checkout. A link to an existing pull
   request gives no access to it. Without access the agent cannot push, open a pull request or
   update one. Use “Create branch” on the machine that supplied the files, then push from there.
-- T3 hosts its port with Boat's `host` command, through a login shell, because the command needs
-  `ASCII_API_URL`, which Boat sets in `~/.bashrc` and not for services. Boat's API would take one more
-  permission on the user's key. The clone does not wait when hosting fails. T3 keeps trying, and the
-  record says whether it did, so the user's machine can do it through exec instead.
+- As soon as a new VM leaves provisioning, the starter asks Boat to host T3's port. On refusal or
+  timeout the early command runs the VM's own `host` while T3 starts. A mark in the user session
+  tells T3 the port is open. Without it, including on a cold wake, T3 runs `host` in a login shell
+  for Boat's variables and retries in parallel with the clone.
 - The send returns the VM's address as soon as Boat answers the fork. The thread starts only once the
   project is ready, because it would otherwise work on the wrong files.
 - For a project outside GitHub the VM accepts the transfer as soon as its server answers. The
@@ -466,6 +477,9 @@ Proposed:
   The starter refuses that switch for a move and when the app knew that GitHub has no such branch.
   The script runs `git ls-remote "$T3B_URL/limit" 'refs/t3b-limit/*'`
   until it sees the limit in bytes. This lists a single name without granting access to fetch files.
+- The starter reports that Cloud is starting until registration on the VM succeeds. A sender can
+  already have the address by then. After registration the starter checks the push once a second
+  and backs off on command failures.
 - The script pushes `refs/t3b/start` first and `refs/t3b/head` second. The blob at `refs/t3b/answer`
   says `done` and must arrive before or together with `refs/t3b/report`, even for a shallow clone.
   The report names the branch, start and head. A refusal sends only the answer, with `refused=<reason>`
@@ -642,7 +656,10 @@ Proposed:
 - If the source and the VM both changed a file, the source wins. If only the VM did, the VM keeps it, and
   a deletion there counts as a change. A file that was on the VM before is never T3's, also when the
   source has the same one.
-- T3's own settings go over the connection that delivers the thread. They include MCP servers with their
+- Once T3 answers, the starter checks Boat's project variables and sends settings while the project
+  clones or files arrive. This session needs no checkout and cannot run a thread. Delivery checks
+  the settings again before choosing a model, because the user can change them while drafting.
+  They include MCP servers with their
   secrets, disabled skills and servers, the names of custom models and the instruction texts. A server
   that is a command goes with its arguments and variables. MCP servers at a local or private address and
   browser sign-ins to MCP servers stay behind. Of the agents' own settings only the custom models go,
@@ -925,6 +942,9 @@ Proposed:
   asks for `localWork: "all"` to include uncommitted files, including a repository's first files.
   A plain folder always sends its eligible files. With the user’s agreement the agent can ask
   for `source: "files"` for a project on its machine, also on the same request after a refusal.
+  When the starter packs files locally, an agent send or a retry with files can start a VM before
+  packing. A failed attempt drops that VM. The request id still identifies the send, but a retry
+  after a packing failure needs a fresh VM id because Boat remembers deleted forks.
 
 ### Moving a started thread
 

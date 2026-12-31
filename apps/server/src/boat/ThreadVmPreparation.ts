@@ -168,6 +168,7 @@ export const prepare = Effect.fn("ThreadVmPreparation.prepare")(function* (
     );
 
   const environment = yield* HostProcess.Environment;
+  const runtime = environment.XDG_RUNTIME_DIR;
   const hostCommand =
     environment[HOST_COMMAND_VARIABLE]?.trim() ||
     path.join(yield* HostProcess.HomeDirectory, ".ascii", "host");
@@ -317,10 +318,16 @@ export const prepare = Effect.fn("ThreadVmPreparation.prepare")(function* (
   const logHostFailure = Effect.catch((error: unknown) =>
     Effect.logWarning("Could not host T3's port through Boat", { cause: error }),
   );
-  yield* host.pipe(
-    // The clone does not wait for a host command that keeps failing.
-    Effect.catch(() => host.pipe(Effect.retry(HOST_RETRY), logHostFailure, Effect.forkScoped)),
-  );
+  if (
+    runtime &&
+    (yield* fileSystem
+      .exists(path.join(runtime, `t3-hosted-${config.port}`))
+      .pipe(Effect.orElseSucceed(() => false)))
+  ) {
+    yield* save({ hosted: true });
+  } else {
+    yield* host.pipe(Effect.retry(HOST_RETRY), logHostFailure, Effect.forkScoped);
+  }
   if (!prepared) yield* setUpProject;
 });
 
