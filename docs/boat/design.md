@@ -93,16 +93,22 @@ Proposed:
   before making another. Changing size, template or setup invalidates an unused spare.
 - The starter serializes creating, claiming and discarding the spare across windows and devices.
   A spare has its own random Boat variable and no thread request, project, agent files or
-  public port. The starter records its ownership before the fork. To claim it, the starter
-  records the intent and asks for a normal stop. A slow stop falls back to a normal thread fork.
-  Once stopped, it forks the replacement spare with the same account-wide idempotency key
-  that an ordinary fork would use for this thread. Only the winner can resume the stopped VM
-  with the thread variables. It keeps the same Boat environment. Boat can return the warm
-  machine, but the request still has to wait for the stop and the replacement reservation.
-  A label alone cannot prove which project a VM belongs to. After an uncertain resume, the
-  starter keeps the reservation until it sees the new variables, even after a restart. It
-  never deletes a VM that might have been claimed. If a replacement API key cannot delete
-  the old spare, the next spare waits until Boat confirms the old one has stopped.
+  public port. The starter records its ownership before the fork. It stops the spare in the
+  background so that an exact disk save never delays Send. Boat usually keeps the stopped
+  machine for 10 minutes. Recent user activity can renew it. A send during preparation uses
+  an ordinary fork. The starter checks for 2 free slots before preparing a spare or reserving
+  a claim, leaving the last slot for the user's work. If a concurrent start takes that slot,
+  the starter gives up the unused replacement and retries the same resume once.
+- The replacement fork reserves the thread's account-wide idempotency key before the starter
+  resumes a spare. Its pinned Boat environment id and version tell the starter what a new
+  thread would get. The starter re-pins on a mismatch. A matching version needs only the new
+  per-sandbox variables, which Boat accepts on resume. Boat does not guarantee a warm
+  machine for this operation. The starter checks the variables before handing over data.
+- After an uncertain resume, a label cannot prove which project a VM belongs to. The starter
+  keeps the reservation across restarts until it sees the new variables or confirms that the
+  old spare stayed stopped and unchanged after a grace period. It leaves an uncertain disk
+  in Boat. If a replacement API key cannot delete the old spare, the next spare waits until
+  Boat confirms the old one has stopped.
 - A move starts early only when the starter can also delete its VM. Confirming
   uses the same move id. Changing the destination or closing without sending discards the VM
   like a dropped draft. A Web Lock protects the saved reservation while the dialog is open.

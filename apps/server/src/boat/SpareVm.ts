@@ -58,7 +58,9 @@ function matches(spare: Spare, template: Template, preferences: Preferences) {
 }
 
 const ready = (vm: BoatApi.BoatSandbox) =>
-  ["ready", "idle", "running"].includes(vm.state) && !vm.dataExpiredAt && !vm.stop;
+  ["ready", "idle", "running"].includes(vm.state) &&
+  !vm.dataExpiredAt &&
+  (!vm.stop || !BoatApi.isStopRunning(vm.stop));
 
 /** Owned by the starter, so all of its clients contend for the same spare. */
 export const makeSpareVm = Effect.gen(function* () {
@@ -88,6 +90,7 @@ export const makeSpareVm = Effect.gen(function* () {
   let spare: Spare | undefined;
   let activeAt: number | undefined;
   let nextCheck = 0;
+  let renewedAt = -Infinity;
   let needsCleanup = yield* fs.exists(filePath).pipe(Effect.orElseSucceed(() => true));
 
   const newMarker = random
@@ -96,7 +99,10 @@ export const makeSpareVm = Effect.gen(function* () {
 
   // A fork made by hand inherits the variables but none of the labels.
   const locate = Effect.fn("SpareVm.locate")(function* ({ id, marker }: Owner) {
-    const candidates = yield* boat.listSandboxes({ ...labels, [BOAT_LABEL.spare]: marker });
+    const candidates = yield* boat.listSandboxes(
+      { ...labels, [BOAT_LABEL.spare]: marker },
+      "environmentId",
+    );
     const owned = candidates.filter((vm) => !id || vm.id === id);
     if (owned.length > 1 || owned.some((vm) => vm.variables === null))
       return yield* new BoatApi.BoatAnswerInvalidError({ operation: "listSandboxes" });
@@ -146,23 +152,31 @@ export const makeSpareVm = Effect.gen(function* () {
   };
 
   const discard = Effect.fn("SpareVm.discard")(function* () {
+    const owner = spare?.owner ?? (yield* read);
     spare = undefined;
-    const owner = yield* read;
     if (owner) {
       const { claim } = owner;
       if (claim?.resume) {
         // Old variables can still be visible after a successful resume. Never delete this VM.
         const current = yield* locate(owner);
         if (!confirmed(current, claim)) {
-          if (current || !owner.id || (yield* Clock.currentTimeMillis) - claim.resume.at < 120_000)
+          if (!owner.id || (yield* Clock.currentTimeMillis) - claim.resume.at < 120_000)
             return false;
-          const missing = yield* boat
-            .getSandbox(owner.id)
-            .pipe(
-              Effect.as(false),
-              Effect.catchTags({ BoatNotFoundError: () => Effect.succeed(true) }),
-            );
-          if (!missing) return false;
+          const observed = yield* boat
+            .getSandbox(owner.id, "variables")
+            .pipe(Effect.catchTags({ BoatNotFoundError: () => Effect.undefined }));
+          // A crash before resume leaves an archived, unchanged spare. Release the reservation but keep that disk.
+          if (current || observed) {
+            if (
+              !current ||
+              !observed ||
+              current.state !== "archived" ||
+              observed.state !== "archived" ||
+              !unassigned(current, owner) ||
+              !unassigned(observed, owner)
+            )
+              return false;
+          }
         } else if (owner.id) yield* rememberResume(owner.id, claim.resume.at);
       } else if (!(yield* removeUnused(owner))) return false;
       if (
@@ -201,6 +215,40 @@ export const makeSpareVm = Effect.gen(function* () {
       ? Math.ceil((activeAt + preferences.spareIdleMinutes * 60_000 - now) / 1000)
       : 0;
 
+  // A reservation costs one running slot. The thread itself must be able to take another.
+  const hasRoom = boat.limits().pipe(
+    Effect.map(
+      ({ canStart, activeSandboxes, maxActiveSandboxes }) =>
+        canStart && maxActiveSandboxes - activeSandboxes >= 2,
+    ),
+    Effect.timeout("1500 millis"),
+    Effect.orElseSucceed(() => false),
+  );
+
+  const park = Effect.fn("SpareVm.park")(function* (
+    current: BoatApi.BoatSandbox,
+    ttlSeconds: number,
+    now: number,
+  ) {
+    if (ready(current)) {
+      yield* boat.stopSandbox({ sandboxId: current.id, retry: false });
+    } else if (current.state === "archived") {
+      const stoppedAt = Date.parse(current.stoppedAt ?? "");
+      // Boat can return the same machine for ten minutes. Only recent input warrants renewing it.
+      if (
+        now - Math.max(stoppedAt, renewedAt) >= 9 * 60_000 &&
+        activeAt !== undefined &&
+        now - activeAt < 60_000 &&
+        ttlSeconds >= 60 &&
+        (yield* hasRoom)
+      ) {
+        renewedAt = now;
+        yield* boat.resumeSandbox({ sandboxId: current.id, ttlSeconds });
+        nextCheck = now + 5_000;
+      }
+    } else if (current.state !== "archiving") nextCheck = now + 5_000;
+  });
+
   const reconcile = Effect.fn("SpareVm.reconcile")(
     function* () {
       const { boat: preferences } = yield* settings.getSettings;
@@ -208,13 +256,15 @@ export const makeSpareVm = Effect.gen(function* () {
       const ttlSeconds = remaining(preferences, now);
       if (ttlSeconds <= 0) {
         activeAt = undefined;
-        spare = undefined;
         nextCheck = 0;
-        if (needsCleanup && preferences.apiKey) yield* discard();
+        if (needsCleanup && preferences.apiKey) {
+          nextCheck = now + 30_000;
+          if (yield* discard()) nextCheck = 0;
+        } else spare = undefined;
         return;
       }
       if (now < nextCheck && (!spare || Equal.equals(spare.preferences, preferences))) return;
-      nextCheck = now + 60_000;
+      nextCheck = now + Math.min(ttlSeconds, 60) * 1000;
       const template = yield* templates.find.pipe(
         Effect.asSome,
         Effect.catchIf(
@@ -235,19 +285,22 @@ export const makeSpareVm = Effect.gen(function* () {
         if (
           current &&
           unassigned(current, spare.owner) &&
-          !["archived", "cancelled"].includes(current.state) &&
+          current.state !== "cancelled" &&
           !current.dataExpiredAt
         ) {
-          yield* boat.updateSandbox({
-            sandboxId: current.id,
-            ttlSeconds,
-          });
           spare = { ...spare, preferences };
+          yield* park(current, ttlSeconds, now);
           return;
         }
       }
       if (needsCleanup && !(yield* discard())) return;
-      if (Option.isNone(template) || ttlSeconds < 60) return;
+      if (
+        Option.isNone(template) ||
+        !template.value.environment ||
+        ttlSeconds < 60 ||
+        !(yield* hasRoom)
+      )
+        return;
       const marker = yield* newMarker;
       // A restart or a lost fork reply can leave the marker without a sandbox id.
       yield* save({ marker });
@@ -256,6 +309,9 @@ export const makeSpareVm = Effect.gen(function* () {
       const owner = { marker, id };
       yield* save(owner);
       spare = { owner, template: template.value, preferences };
+      const current = yield* locate(owner);
+      if (current && unassigned(current, owner)) yield* park(current, ttlSeconds, now);
+      else nextCheck = now + 5_000;
     },
     lock.withPermit,
     Effect.catch(() => Effect.logWarning("Could not maintain the unused cloud VM")),
@@ -264,7 +320,9 @@ export const makeSpareVm = Effect.gen(function* () {
   const check = Effect.suspend(() =>
     activeAt !== undefined || needsCleanup ? reconcile() : Effect.void,
   );
-  yield* check.pipe(Effect.repeat(Schedule.spaced("30 seconds")), Effect.forkIn(scope));
+  yield* Effect.gen(function* () {
+    if ((yield* Clock.currentTimeMillis) >= nextCheck) yield* check;
+  }).pipe(Effect.repeat(Schedule.spaced("5 seconds")), Effect.forkIn(scope));
   yield* settings.streamChanges.pipe(
     Stream.map((value) => value.boat),
     Stream.changesWith(Equal.equals),
@@ -293,101 +351,116 @@ export const makeSpareVm = Effect.gen(function* () {
       if (!needsCleanup) return;
       const environmentId = thread.labels[BOAT_LABEL.environment]!;
       const variables = Object.keys(thread.env);
-      const owner = spare?.owner ?? (yield* read);
-      if (!owner?.id) return;
-      const sandboxId = owner.id;
-      let intent = owner.claim;
-      let replacementId: string;
-      if (intent?.resume && intent.environmentId === environmentId) {
-        const current = yield* locate(owner);
-        if (
-          !current ||
-          current.labels[BOAT_LABEL.repository] !== thread.labels[BOAT_LABEL.repository] ||
-          current.labels[BOAT_LABEL.environment] !== environmentId ||
-          variables.length !== intent.variables.length ||
-          !variables.every((key) => intent?.variables.includes(key))
-        )
-          return yield* unavailable();
-        if (confirmed(current, intent)) {
-          yield* rememberResume(sandboxId, intent.resume.at);
-          return sandboxId;
-        }
-        // Only a retry for the same thread can finish a claim interrupted just before resume.
-        if (
-          !unassigned(current, owner) ||
-          current.state !== "archived" ||
-          current.environment !== template.environment ||
-          (yield* Clock.currentTimeMillis) - intent.resume.at < 120_000 ||
-          (yield* boat.getSandbox(sandboxId)).state !== "archived" ||
-          !(yield* locate({ marker: intent.marker, id: intent.resume.replacementId }))
-        )
-          return yield* unavailable();
-        replacementId = intent.resume.replacementId;
-      } else {
-        if (
-          !spare ||
-          !matches(spare, template, preferences) ||
-          remaining(preferences, yield* Clock.currentTimeMillis) < 60
-        )
-          return;
-        const vm = yield* locate(owner);
-        if (!vm || !unassigned(vm, owner) || !ready(vm) || vm.environment !== template.environment)
-          return;
-        const original = spare;
-        intent = { marker: yield* newMarker, environmentId, variables };
-        yield* save({ ...owner, claim: intent });
-        spare = undefined;
-        nextCheck = 0;
-        // The spare has no thread data to flush. A slow stop can still fall back to a normal fork.
-        const stopped = yield* Effect.gen(function* () {
-          yield* boat.stopSandbox({ sandboxId, exact: false, retry: false });
-          yield* boat.getSandbox(sandboxId).pipe(
-            Effect.repeat({
-              until: (state) => state.state === "archived",
-              schedule: Schedule.spaced("200 millis"),
-            }),
-          );
-        }).pipe(Effect.timeout("2 seconds"), Effect.isSuccess);
-        const latest = (yield* settings.getSettings.pipe(Effect.mapError(unavailable))).boat;
-        const ttlSeconds = remaining(latest, yield* Clock.currentTimeMillis);
-        if (!stopped || ttlSeconds < 60 || !matches(original, template, latest)) return;
-        // A resume has no idempotency key. Only the winner of the account-wide fork may assign a spare.
-        const replacement = yield* fork(
-          template,
-          preferences,
-          ttlSeconds,
-          intent.marker,
-          thread.idempotencyKey,
-        );
-        replacementId = replacement.id;
-        yield* boat.updateSandbox({
-          sandboxId,
-          labels: { ...thread.labels, [BOAT_LABEL.spare]: owner.marker },
-        });
+      if (!spare) {
+        const pending = (yield* read)?.claim;
+        if (pending?.resume && pending.environmentId === environmentId) return yield* unavailable();
+        return;
       }
+      if (
+        remaining(preferences, yield* Clock.currentTimeMillis) < 60 ||
+        !matches(spare, template, preferences)
+      )
+        return;
+      const { owner } = spare;
+      const sandboxId = owner.id;
+      const [vm, room] = yield* Effect.all(
+        [
+          locate(owner).pipe(
+            Effect.timeout("1500 millis"),
+            Effect.orElseSucceed(() => undefined),
+          ),
+          hasRoom,
+        ],
+        { concurrency: 2 },
+      );
+      if (
+        !room ||
+        !vm ||
+        vm.state !== "archived" ||
+        vm.dataExpiredAt ||
+        !unassigned(vm, owner) ||
+        !vm.environmentId ||
+        vm.environmentVersion == null ||
+        !template.environment ||
+        vm.environment !== template.environment
+      )
+        return;
+
+      const latest = (yield* settings.getSettings.pipe(Effect.mapError(unavailable))).boat;
+      const ttlSeconds = remaining(latest, yield* Clock.currentTimeMillis);
+      if (ttlSeconds < 60 || !matches(spare, template, latest)) return;
+      // A resume has no idempotency key. Only the winner of the account-wide fork may assign a spare.
+      const intent = { marker: yield* newMarker, environmentId, variables };
+      yield* save({ ...owner, claim: intent });
+      spare = undefined;
+      nextCheck = 0;
+      const { id: replacementId } = yield* fork(
+        template,
+        preferences,
+        ttlSeconds,
+        intent.marker,
+        thread.idempotencyKey,
+      );
+      const replacement = { marker: intent.marker, id: replacementId };
+      // The fresh named fork pins the same version an ordinary thread would get, without reading any secrets.
+      const fresh = yield* locate(replacement).pipe(
+        Effect.repeat({
+          while: (candidate) => !candidate?.environmentId || candidate.environmentVersion == null,
+          times: 3,
+          schedule: Schedule.spaced("200 millis"),
+        }),
+      );
+      if (
+        !fresh ||
+        !unassigned(fresh, replacement) ||
+        !fresh.environmentId ||
+        fresh.environmentVersion == null ||
+        fresh.environment !== template.environment
+      )
+        return yield* unavailable();
+      const repin =
+        vm.environmentId !== fresh.environmentId ||
+        vm.environmentVersion !== fresh.environmentVersion;
+      yield* boat.updateSandbox({
+        sandboxId,
+        labels: { ...thread.labels, [BOAT_LABEL.spare]: owner.marker },
+      });
       const at = yield* Clock.currentTimeMillis;
       const claim = { ...intent, resume: { at, replacementId } };
       yield* save({ ...owner, claim });
-      const resumed = yield* boat
+      const resume = boat
         .resumeSandbox({
           sandboxId,
           env: thread.env,
+          ...(repin && { environment: template.environment }),
           ttlSeconds: thread.ttlSeconds,
         })
         .pipe(Effect.result);
+      let resumed = yield* resume;
+      // A concurrent start took the last slot. Free the replacement and retry the same VM under the original reservation.
+      const releaseReplacement =
+        Result.isFailure(resumed) &&
+        resumed.failure._tag === "BoatLimitReachedError" &&
+        resumed.failure.code === "limit_reached" &&
+        (yield* removeUnused(replacement));
+      if (releaseReplacement) resumed = yield* resume;
       if (
-        !intent.resume &&
         Result.isFailure(resumed) &&
         resumed.failure._tag !== "BoatUnavailableError" &&
         resumed.failure._tag !== "BoatConflictError" &&
         resumed.failure._tag !== "BoatAnswerInvalidError"
       ) {
-        // A definite refusal of the first attempt leaves both machines unused.
+        // A definite refusal leaves both machines unused.
         yield* save({ ...owner, claim: intent });
         return yield* resumed.failure;
       }
       const assigned = yield* locate(owner).pipe(
-        Effect.map((vm) => confirmed(vm, claim)),
+        Effect.map(
+          (assigned) =>
+            confirmed(assigned, claim) &&
+            assigned?.environmentId === fresh.environmentId &&
+            assigned?.environmentVersion === fresh.environmentVersion,
+        ),
         Effect.repeat({ until: Boolean, times: 4, schedule: Schedule.spaced("250 millis") }),
       );
       if (!assigned) {
@@ -395,11 +468,10 @@ export const makeSpareVm = Effect.gen(function* () {
         return yield* new BoatApi.BoatAnswerInvalidError({ operation: "resumeSandbox" });
       }
       yield* rememberResume(sandboxId, yield* Clock.currentTimeMillis);
-      const replacement = { marker: claim.marker, id: replacementId };
-      yield* save(replacement);
-      if (!intent.resume) {
+      if (releaseReplacement) yield* clear.pipe(Effect.mapError(unavailable));
+      else {
+        yield* save(replacement);
         spare = { owner: replacement, template, preferences };
-        nextCheck = (yield* Clock.currentTimeMillis) + 60_000;
       }
       return sandboxId;
     },
