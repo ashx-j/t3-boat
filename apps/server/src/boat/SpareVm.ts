@@ -170,6 +170,23 @@ export const makeSpareVm = Effect.gen(function* () {
     );
   };
 
+  // Stopping the unused replacement preserves the key while an assignment is uncertain.
+  const stopReservation = (owner: Owner) => {
+    let stopping = false;
+    return Effect.gen(function* () {
+      const current = yield* locate(owner);
+      if (!current || !unassigned(current, owner)) return false;
+      if (current.state === "archived") return true;
+      if (!stopping && ready(current)) {
+        yield* boat.stopSandbox({ sandboxId: current.id, retry: false });
+        stopping = true;
+      } else if (!stopping && current.state !== "archiving") {
+        nextCheck = (yield* Clock.currentTimeMillis) + 5_000;
+      }
+      return undefined;
+    });
+  };
+
   const discard = Effect.fn("SpareVm.discard")(function* () {
     const owner = spare?.owner ?? (yield* read);
     spare = undefined;
@@ -179,6 +196,7 @@ export const makeSpareVm = Effect.gen(function* () {
         // Old variables can still be visible after a successful resume. Never delete this VM.
         const current = yield* locate(owner);
         if (!confirmed(current, claim)) {
+          yield* stopReservation({ marker: claim.marker, id: claim.resume.replacementId });
           if (!owner.id || (yield* Clock.currentTimeMillis) - claim.resume.at < 120_000)
             return false;
           const observed = yield* boat
@@ -356,21 +374,52 @@ export const makeSpareVm = Effect.gen(function* () {
     yield* Fiber.join(yield* Effect.forkIn(reconcile(), scope));
   });
 
-  const makeRoom = Effect.gen(function* () {
+  // Boat can acknowledge a deletion several seconds before it releases the slot and the key.
+  const waitForRelease = (check: Effect.Effect<boolean | undefined, BoatApi.BoatApiError>) =>
+    check.pipe(
+      Effect.repeat({
+        while: (done) => done === undefined,
+        times: 8,
+        schedule: Schedule.spaced("1 second"),
+      }),
+      Effect.timeout("9 seconds"),
+      Effect.map(Boolean),
+      Effect.orElseSucceed(() => false),
+    );
+
+  const makeRoom = Effect.fn("SpareVm.makeRoom")(function* (owner: Owner) {
     nextCheck = (yield* Clock.currentTimeMillis) + 60_000;
-    return yield* discard().pipe(Effect.orElseSucceed(() => false));
+    if (!(yield* discard().pipe(Effect.orElseSucceed(() => false)))) return false;
+    return yield* waitForRelease(locate(owner).pipe(Effect.map((vm) => (vm ? undefined : true))));
   });
-  // An in-flight claim owns the replacement until it has proved the assignment.
+
   const releaseForThread = Effect.gen(function* () {
-    if (!spare) return false;
+    if (!spare) {
+      if (!needsCleanup) return false;
+      const claim = (yield* read)?.claim;
+      if (!claim?.resume) return false;
+      return yield* waitForRelease(
+        stopReservation({ marker: claim.marker, id: claim.resume.replacementId }),
+      );
+    }
     const current = yield* locate(spare.owner);
     if (!current || !unassigned(current, spare.owner)) return false;
-    // If the stop just finished, the fork can retry without losing the spare.
-    return current.state === "archived" || (yield* makeRoom);
+    return current.state === "archived" || (yield* makeRoom(spare.owner));
   }).pipe(
     lock.withPermit,
     Effect.orElseSucceed(() => false),
   );
+
+  const withCapacity = <A>(start: Effect.Effect<A, BoatApi.BoatApiError>) =>
+    start.pipe(
+      Effect.catchIf(
+        (error) => error._tag === "BoatLimitReachedError" && error.code === "limit_reached",
+        (error) =>
+          releaseForThread.pipe(
+            Effect.flatMap((released) => (released ? start : Effect.fail(error))),
+          ),
+      ),
+    );
 
   const claim = Effect.fn("SpareVm.claim")(
     function* (
@@ -484,7 +533,7 @@ export const makeSpareVm = Effect.gen(function* () {
         if (
           resumed.failure._tag === "BoatLimitReachedError" &&
           resumed.failure.code === "limit_reached" &&
-          (yield* makeRoom)
+          (yield* makeRoom(replacement))
         )
           return;
         return yield* resumed.failure;
@@ -509,7 +558,7 @@ export const makeSpareVm = Effect.gen(function* () {
   return {
     noteActivity,
     claim,
-    releaseForThread,
+    withCapacity,
     resumedAt: (id: string) => recentResumes.get(id),
   };
 });

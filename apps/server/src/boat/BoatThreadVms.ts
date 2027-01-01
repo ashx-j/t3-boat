@@ -745,13 +745,7 @@ const make = Effect.gen(function* () {
     const id =
       claimed ??
       (yield* ordinary.pipe(
-        Effect.catchIf(
-          (error) => error._tag === "BoatLimitReachedError" && error.code === "limit_reached",
-          (error) =>
-            spare.releaseForThread.pipe(
-              Effect.flatMap((released) => (released ? ordinary : Effect.fail(error))),
-            ),
-        ),
+        spare.withCapacity,
         Effect.mapError((error) =>
           error._tag === "BoatNotFoundError" ? failed("template-missing") : fromBoat(error),
         ),
@@ -771,7 +765,7 @@ const make = Effect.gen(function* () {
   const resume = (sandboxId: string) =>
     boat
       .resumeSandbox({ sandboxId })
-      .pipe(Effect.tap(forgetList), unlessPassing, Effect.map(Option.isSome));
+      .pipe(spare.withCapacity, Effect.tap(forgetList), unlessPassing, Effect.map(Option.isSome));
 
   /**
    * Ends a stop that is under way, and says when it resumed the VM for that. Boat gives the

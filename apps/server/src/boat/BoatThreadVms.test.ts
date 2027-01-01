@@ -3,6 +3,7 @@ import * as NodeUtil from "node:util";
 import { assert, it } from "@effect/vitest";
 import { CommandId, EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
 import type { BoatThreadVm } from "@t3tools/contracts/boat/threadVm";
+import * as Clock from "effect/Clock";
 import * as ConfigProvider from "effect/ConfigProvider";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
@@ -131,7 +132,22 @@ const fakeBoat = (options: {
     stops: new Array<{ exact?: boolean; role?: string | undefined }>(),
     conflicts: 0,
   };
-  const account = { version: 1, slots: 10, otherRunning: 0 };
+  const account = {
+    version: 1,
+    slots: 10,
+    otherRunning: 0,
+    deleteAfterMs: 0,
+    limitCode: "limit_reached",
+  };
+  const deleting = new Map<string, number>();
+  const observedDeletion = Deferred.makeUnsafe<void>();
+  const settleDeletes = Effect.map(Clock.currentTimeMillis, (now) => {
+    for (const [id, at] of deleting) {
+      if (at > now) continue;
+      sandboxes.delete(id);
+      deleting.delete(id);
+    }
+  });
   const running = () =>
     account.otherRunning + [...sandboxes.values()].filter((vm) => vm.state !== "archived").length;
   const reservations = new Map<string, { id: string; fork: Fork }>();
@@ -167,7 +183,7 @@ const fakeBoat = (options: {
   });
   const boat = BoatApi.BoatApi.of({
     limits: () =>
-      Effect.sync(() => ({
+      Effect.map(settleDeletes, () => ({
         activeSandboxes: running(),
         maxActiveSandboxes: account.slots,
         canStart: running() < account.slots,
@@ -202,9 +218,15 @@ const fakeBoat = (options: {
               actions: ["sandbox.delete-own"],
             }),
           )
-        : Effect.sync(() => void sandboxes.delete(id)),
+        : Effect.gen(function* () {
+            if (account.deleteAfterMs) {
+              deleting.set(id, (yield* Clock.currentTimeMillis) + account.deleteAfterMs);
+              const vm = sandboxes.get(id)!;
+              if (vm.state !== "archived") vm.state = "deleting";
+            } else sandboxes.delete(id);
+          }),
     listSandboxes: (labels) =>
-      Effect.sync(() => {
+      Effect.map(settleDeletes, () => {
         calls.lists++;
         const listed = [...sandboxes.keys()]
           .map(describeVm)
@@ -215,6 +237,8 @@ const fakeBoat = (options: {
           if (sandbox.stopsAfterList) sandbox.state = "archived";
           delete sandbox.stopsAfterList;
         }
+        if (listed.some((vm) => vm.state === "deleting"))
+          Deferred.doneUnsafe(observedDeletion, Effect.void);
         return listed;
       }),
     getSandbox: (id) =>
@@ -235,6 +259,7 @@ const fakeBoat = (options: {
             code: "unknown_environment",
           });
         }
+        yield* settleDeletes;
         const prior = reservations.get(fork.idempotencyKey);
         if (prior && sandboxes.has(prior.id)) {
           if (NodeUtil.isDeepStrictEqual(fork, prior.fork)) return { id: prior.id };
@@ -249,7 +274,7 @@ const fakeBoat = (options: {
           yield* options.onForkLimit ?? Effect.void;
           return yield* new BoatApi.BoatLimitReachedError({
             operation: "forkSandbox",
-            code: "limit_reached",
+            code: account.limitCode,
             retryAfterSeconds: null,
           });
         }
@@ -286,6 +311,7 @@ const fakeBoat = (options: {
     readSnapshotFile: () => Stream.empty,
     resumeSandbox: (input) =>
       Effect.gen(function* () {
+        yield* settleDeletes;
         const sandbox = sandboxes.get(input.sandboxId)!;
         if (sandbox.state === "archiving") {
           return yield* new BoatApi.BoatConflictError({
@@ -300,7 +326,7 @@ const fakeBoat = (options: {
         if (running() >= account.slots)
           return yield* new BoatApi.BoatLimitReachedError({
             operation: "resumeSandbox",
-            code: "limit_reached",
+            code: account.limitCode,
             retryAfterSeconds: null,
           });
         if (input.environment) sandbox.environmentVersion = account.version;
@@ -411,7 +437,14 @@ const fakeBoat = (options: {
       ),
     ),
   );
-  return { sandboxes, calls, layer, template, account };
+  return {
+    sandboxes,
+    calls,
+    layer,
+    template,
+    account,
+    awaitDeletion: Deferred.await(observedDeletion),
+  };
 };
 
 const withSpare = Layer.provideMerge(
@@ -590,30 +623,34 @@ it.layer(layerProject)("BoatThreadVms", (it) => {
     }).pipe(Effect.provide(layer.pipe(withSpare)));
   });
 
-  it.effect("gives up a replacement if another start takes the thread’s slot", () => {
-    const { layer, sandboxes, account, calls } = fakeBoat({
-      onServerStart: becomesReady,
-      beforeResume: Effect.sync(() => {
-        account.otherRunning = 1;
-      }),
-    });
-    return Effect.gen(function* () {
-      const vms = yield* BoatThreadVms.BoatThreadVms;
-      account.slots = 2;
-      yield* vms.noteActivity;
-      yield* vms.start(input("concurrent"));
-      yield* awaitProjectRead("concurrent");
-      yield* within(1, awaitPhase("concurrent", "ready"));
-      assert.deepStrictEqual(
-        calls.resumes.map(({ sandboxId }) => sandboxId),
-        ["box-1"],
-      );
-      assert.strictEqual(sandboxes.size, 1);
-      assert.strictEqual(sandboxes.get("box-3")?.fork.idempotencyKey, "concurrent:default");
-      assert.strictEqual(sandboxes.get("box-3")?.handOvers, 1);
-      assert.strictEqual(calls.conflicts, 0);
-    }).pipe(Effect.provide(layer.pipe(withSpare)));
-  });
+  it.effect(
+    "waits for the replacement key to be released if another start takes the thread’s slot",
+    () => {
+      const { layer, sandboxes, account, calls, awaitDeletion } = fakeBoat({
+        onServerStart: becomesReady,
+        beforeResume: Effect.sync(() => {
+          account.otherRunning = 1;
+        }),
+      });
+      return Effect.gen(function* () {
+        const vms = yield* BoatThreadVms.BoatThreadVms;
+        account.slots = 2;
+        yield* vms.noteActivity;
+        account.deleteAfterMs = 6_000;
+        yield* vms.start(input("concurrent"));
+        yield* awaitDeletion;
+        yield* within(1, awaitPhase("concurrent", "ready"));
+        assert.deepStrictEqual(
+          calls.resumes.map(({ sandboxId }) => sandboxId),
+          ["box-1"],
+        );
+        assert.strictEqual(sandboxes.size, 1);
+        assert.strictEqual(sandboxes.get("box-3")?.fork.idempotencyKey, "concurrent:default");
+        assert.strictEqual(sandboxes.get("box-3")?.handOvers, 1);
+        assert.strictEqual(calls.conflicts, 0);
+      }).pipe(Effect.provide(layer.pipe(withSpare)));
+    },
+  );
 
   it.effect(
     "retries a second fork only after the first claim no longer needs its reservation",
@@ -622,13 +659,14 @@ it.layer(layerProject)("BoatThreadVms", (it) => {
         const claiming = yield* Deferred.make<void>();
         const confirm = yield* Deferred.make<void>();
         const limited = yield* Deferred.make<void>();
-        const { layer, sandboxes, account } = fakeBoat({
+        const { layer, sandboxes, account, awaitDeletion } = fakeBoat({
           onServerStart: becomesReady,
           onClaim: () =>
             Deferred.succeed(claiming, undefined).pipe(Effect.andThen(Deferred.await(confirm))),
           onForkLimit: Deferred.succeed(limited, undefined).pipe(Effect.asVoid),
         });
         account.slots = 2;
+        account.deleteAfterMs = 6_000;
         yield* Effect.gen(function* () {
           const vms = yield* BoatThreadVms.BoatThreadVms;
           yield* vms.noteActivity;
@@ -641,7 +679,7 @@ it.layer(layerProject)("BoatThreadVms", (it) => {
           assert.strictEqual(sandboxes.get("box-2"), replacement);
           yield* Deferred.succeed(confirm, undefined);
           yield* awaitProjectRead("first");
-          yield* awaitProjectRead("second");
+          yield* awaitDeletion;
           yield* within(
             1,
             Effect.all([awaitPhase("first", "ready"), awaitPhase("second", "ready")]),
@@ -708,6 +746,7 @@ it.layer(layerProject)("BoatThreadVms", (it) => {
         const vms = yield* BoatThreadVms.BoatThreadVms;
         yield* vms.noteActivity;
         account.version = 2;
+        account.slots = 2;
         yield* vms.start(input("stale"));
         yield* Deferred.await(resuming);
         yield* within(1, awaitPhase("stale", "failed"));
@@ -717,12 +756,18 @@ it.layer(layerProject)("BoatThreadVms", (it) => {
       yield* Effect.gen(function* () {
         const vms = yield* BoatThreadVms.BoatThreadVms;
         yield* TestClock.adjust("3 minutes");
-        assert.isTrue(sandboxes.has("box-2"));
+        assert.strictEqual(sandboxes.get("box-2")?.state, "archived");
+        assert.strictEqual(sandboxes.get("box-1")?.state, "ready");
+        yield* startVm("unrelated");
+        assert.strictEqual(sandboxes.get("box-3")?.handOvers, 1);
         yield* vms.start(input("stale"));
         yield* awaitPhase("stale", "failed");
         const original = sandboxes.get("box-1")!;
         assert.strictEqual(original.handOvers, 0);
-        assert.strictEqual((yield* vms.read)[0]?.power, "failed");
+        assert.strictEqual(
+          (yield* vms.read).find((entry) => entry.environmentId === "stale")?.power,
+          "failed",
+        );
         original.environmentVersion = 3;
         original.environmentId = "another-owner";
         yield* TestClock.adjust("1 minute");
@@ -736,7 +781,8 @@ it.layer(layerProject)("BoatThreadVms", (it) => {
         yield* awaitProjectRead("stale");
         yield* within(1, awaitPhase("stale", "ready"));
         assert.strictEqual(original.handOvers, 1);
-        assert.strictEqual(sandboxes.size, 1);
+        assert.isFalse(sandboxes.has("box-2"));
+        assert.strictEqual(sandboxes.size, 2);
       }).pipe(Effect.provide(starter));
     }),
   );
@@ -1305,6 +1351,66 @@ it.layer(layerProject)("BoatThreadVms", (it) => {
     yield* start(input(name));
     yield* awaitProjectRead(name);
     yield* within(1, awaitPhase(name, "ready"));
+  });
+
+  it.effect(
+    "gives a wake the unused slot after deletion, but never retries a different quota",
+    () => {
+      const { sandboxes, calls, account, layer, awaitDeletion } = fakeBoat({
+        onServerStart: becomesReady,
+      });
+      return Effect.gen(function* () {
+        const { wake, noteActivity } = yield* BoatThreadVms.BoatThreadVms;
+        account.slots = 2;
+        yield* startVm("asleep");
+        sandboxes.get("box-1")!.state = "archived";
+        yield* noteActivity;
+        yield* startVm("active");
+        const replacement = sandboxes.get("box-3")!;
+        replacement.state = "archiving";
+        const waking = wake({ environmentId: vm("asleep"), repairs: true });
+        account.limitCode = "start_window_full";
+        yield* Effect.flip(waking);
+        assert.strictEqual(sandboxes.get("box-3"), replacement);
+        assert.lengthOf(calls.resumes, 2);
+        account.limitCode = "limit_reached";
+        account.deleteAfterMs = 6_000;
+        const retry = yield* Effect.forkChild(waking);
+        yield* awaitDeletion;
+        yield* within(1, Fiber.join(retry));
+        assert.lengthOf(calls.resumes, 4);
+        assert.strictEqual(sandboxes.get("box-1")?.state, "ready");
+        assert.strictEqual(sandboxes.get("box-2")?.state, "ready");
+        assert.isFalse(sandboxes.has("box-3"));
+      }).pipe(Effect.provide(layer.pipe(withSpare)));
+    },
+  );
+
+  it.effect("bounds the capacity wait when a deletion never completes", () => {
+    const { sandboxes, calls, account, layer, awaitDeletion } = fakeBoat({
+      onServerStart: becomesReady,
+    });
+    return Effect.gen(function* () {
+      const { wake, noteActivity } = yield* BoatThreadVms.BoatThreadVms;
+      yield* startVm("asleep");
+      sandboxes.get("box-1")!.state = "archived";
+      yield* noteActivity;
+      sandboxes.get("box-2")!.state = "archiving";
+      account.slots = 1;
+      account.deleteAfterMs = 60_000;
+      const waking = yield* Effect.forkChild(
+        Effect.flip(wake({ environmentId: vm("asleep"), repairs: true })),
+      );
+      yield* awaitDeletion;
+      yield* TestClock.adjust("10 seconds");
+      const error = yield* Fiber.join(waking);
+      assert.deepStrictEqual(error.failure, {
+        reason: "boat",
+        problem: { reason: "too-many-running" },
+      });
+      assert.lengthOf(calls.resumes, 1);
+      assert.strictEqual(sandboxes.get("box-2")?.state, "deleting");
+    }).pipe(Effect.provide(layer.pipe(withSpare)));
   });
 
   it.effect("wakes a VM once for all who ask, after the stop that was under way", () => {
