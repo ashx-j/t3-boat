@@ -22,7 +22,7 @@ import type { EnvironmentProject } from "../state/models.ts";
 import type { StartThreadTurnInput } from "../operations/commands.ts";
 import { sourceControlClients } from "../sourceControlClients.ts";
 import { normalizeThreadPullRequestKey } from "../threadPullRequests.ts";
-import { goesAlong, keepsChangesHere, projectBase, type ProjectWork } from "./localWork.ts";
+import { goesAlong, keepsChangesHere, projectRefQuery, type ProjectWork } from "./localWork.ts";
 
 export function draftStartTrigger(
   mode: BoatVmStartup,
@@ -314,10 +314,29 @@ interface DraftBase {
   readonly worktreePath: string | null;
 }
 
-/** The branch of GitHub's to start from: the base the user picked, or null for the default one. */
-function cloudRef(draft: DraftBase): string | null {
-  if (draft.envMode !== "worktree" || draft.worktreePath !== null) return null;
-  return draft.branch?.replace(/^origin\//, "") ?? null;
+/** Only a starter packing its own checkout still needs the name as the user saw it. */
+async function cloudDraftBase(
+  cloud: CloudDraft,
+  draft: DraftBase,
+  work: ProjectWork | null,
+  remote: string | null,
+  localBranchExists: (name: string) => Promise<boolean | null>,
+) {
+  const files = cloud.project?.source === "files";
+  if (cloud.project?.source === "empty") return null;
+  if (cloud.starterId === cloud.source.environmentId && !files) {
+    if (localWorkChoice(cloud, work) !== "none") return draft.branch;
+    if (draft.envMode !== "worktree" || draft.worktreePath !== null) return null;
+  }
+  if (work?.detachedHead) return null;
+  if (!draft.branch) return files ? null : (work?.githubBranch ?? null);
+  if (work?.selectedBranch) return work.selectedBranch;
+  if (work?.githubBranch) return work.githubBranch;
+  if (!remote) return draft.branch.includes("/") ? undefined : draft.branch;
+  const branch = projectRefQuery(draft.branch, remote);
+  if (branch === draft.branch) return branch;
+  const local = await localBranchExists(draft.branch);
+  return local === null ? undefined : local ? draft.branch : branch;
 }
 
 export type CloudTurn = Pick<
@@ -326,32 +345,31 @@ export type CloudTurn = Pick<
 > & { readonly modelSelection: ModelSelection };
 
 /** What the user's machine keeps of a draft's first message until the VM has it. */
-export function cloudThreadSend(input: {
+export async function cloudThreadSend(input: {
   readonly cloud: CloudDraft;
   readonly draft: DraftBase;
+  readonly remoteName: string | null;
+  readonly localBranchExists: (name: string) => Promise<boolean | null>;
   /** What the last read found. Null if there was none. */
   readonly work: ProjectWork | null;
-  readonly remoteName?: string;
   /** The pull request that the draft was made for. */
   readonly pullRequestUrl: string | null;
   readonly commandId: CommandId;
   readonly turn: CloudTurn;
-}): BoatSendMessageInput {
+}): Promise<BoatSendMessageInput | null> {
   const { cloud, draft, turn, work } = input;
+  const baseRef = await cloudDraftBase(
+    cloud,
+    draft,
+    work,
+    input.remoteName,
+    input.localBranchExists,
+  );
+  if (baseRef === undefined) return null;
   const choice = localWorkChoice(cloud, work);
   const remote = cloud.starterId !== cloud.source.environmentId;
   const files = cloud.project?.source === "files";
   const needsSnapshot = files || !remote || !work?.githubBranch || goesAlong(work, choice);
-  // With `origin/` the machine finds no local work, and without it the local branch of that name.
-  const baseRef =
-    remote || files
-      ? work?.detachedHead
-        ? null
-        : (projectBase(draft.branch, input.remoteName ?? "origin") ??
-          (files ? null : (work?.githubBranch ?? null)))
-      : choice === "none"
-        ? cloudRef(draft)
-        : draft.branch;
   const isHeldBack = choice === "all" && work !== null && keepsChangesHere(work);
   const pullRequest =
     input.pullRequestUrl === null

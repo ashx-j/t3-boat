@@ -62,6 +62,8 @@ export const BoatReadTransferResult = Schema.NullOr(
     tryId: Schema.String,
     baseRef: Schema.optionalKey(Schema.String),
     includeUncommitted: Schema.optionalKey(Schema.Boolean),
+    githubBranchOnly: Schema.optionalKey(Schema.Boolean),
+    repositoryUrl: Schema.optionalKey(BoatGitHubRepositoryUrl),
     /** The sender may answer that GitHub has everything, and the thread then starts from there. */
     canUseGitHub: Schema.optionalKey(Schema.Boolean),
     /** Only for the window that claimed the try. Its failure report needs it. */

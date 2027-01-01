@@ -80,6 +80,7 @@ interface PackInput {
   readonly cwd: string;
   readonly plain?: boolean;
   readonly fileProject?: boolean;
+  readonly allowFileFallback?: boolean;
   readonly threadId: ThreadId;
   /** Gets the bundle. Null for no bundle, only a look at what there is. */
   readonly folder: string | null;
@@ -297,17 +298,19 @@ const makeWith = Effect.fnUntraced(function* (
     folder: string,
     last: string,
     found: Omit<ThreadCopyWork, "state" | "fingerprint"> & { readonly fingerprint: string },
-    checkout: string | null,
+    github: { checkout: string; start: string | null; unborn: boolean } | null,
   ) {
     const packed = path.join(scratch, "bundle");
     const bytes = yield* git.writeBundle({
       store,
-      cwd: checkout ?? store,
+      cwd: github?.checkout ?? store,
       head: last,
-      remotes: checkout ? REMOTES : [],
+      remotes: github ? REMOTES : [],
+      ...(github?.start && { start: github.start }),
+      unborn: github?.unborn ?? false,
       file: packed,
     });
-    if (bytes > (checkout ? MAX_WORK_BYTES : MAX_STORED_FILE_WORK_BYTES)) {
+    if (bytes > (github ? MAX_WORK_BYTES : MAX_STORED_FILE_WORK_BYTES)) {
       return {
         work: {
           ...found,
@@ -383,8 +386,10 @@ const makeWith = Effect.fnUntraced(function* (
 
     // The user has everything up to here at home.
     const startsHere = start !== null && start === head;
-    const isAfterStart =
-      start !== null && (yield* find(checkout, ["merge-base", start, head])) === start;
+    const common = start && (yield* find(checkout, ["merge-base", start, head]));
+    const isAfterStart = start !== null && common === start;
+    if (input.allowFileFallback && parents.length === 0 && !common)
+      return unreadableWork("no-common-commit");
     const commits =
       start === null
         ? count
@@ -532,9 +537,20 @@ const makeWith = Effect.fnUntraced(function* (
       ),
       hasChanges ? measure(store, before, last) : Effect.succeed({ paths: [] }),
     ]);
+    // A GitHub checkout supplied by the project machine has no origin refs for bundle prerequisites.
+    const fallback = input.allowFileFallback && parents.length === 0;
+    const unborn =
+      !!(fallback || input.result) &&
+      (yield* find(checkout, ["config", "--local", "--bool", "t3boat.unborn"])) === "true";
+    const bundleStart = fallback && !unborn ? start : null;
     const fingerprint = NodeCrypto.hash(
       "sha256",
-      [head, hasChanges ? yield* treeOf(last) : "", String(count)].join("\n"),
+      [
+        head,
+        hasChanges ? yield* treeOf(last) : "",
+        String(count),
+        ...(bundleStart ? [bundleStart] : fallback && unborn ? ["unborn"] : []),
+      ].join("\n"),
       "hex",
     );
     // Until the agent commits them, the changes that came along are uncommitted here as well.
@@ -557,8 +573,6 @@ const makeWith = Effect.fnUntraced(function* (
         parents.length === 0
           ? start
           : (yield* find(checkout, ["merge-base", "--independent", ...parents]))?.split("\n")[0];
-      const unborn =
-        (yield* find(checkout, ["config", "--local", "--bool", "t3boat.unborn"])) === "true";
       const bytes =
         packed + (yield* weigh(store, unborn ? CheckoutWork.EMPTY_TREE : (base ?? head), last));
       yield* fs.rename(store, input.result);
@@ -582,7 +596,14 @@ const makeWith = Effect.fnUntraced(function* (
       if (file && size === file.bytes) return { work: { ...found, state: "saved" as const }, file };
     }
 
-    return yield* bundle(store, scratch, folder, last, found, input.fileProject ? null : checkout);
+    return yield* bundle(
+      store,
+      scratch,
+      folder,
+      last,
+      found,
+      input.fileProject ? null : { checkout, start: bundleStart, unborn },
+    );
   });
 
   const folderWork = Effect.fn("ThreadWorkPack.folderWork")(function* (

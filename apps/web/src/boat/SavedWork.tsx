@@ -165,10 +165,10 @@ export function RecoveryDetails({ copy }: { readonly copy: BoatThreadCopy }) {
               ? gt`Restore in an empty Git repository.`
               : gt`Restore in a checkout with the original base commits.`}
           </p>
-          <code className="wrap-anywhere" dir="ltr">
-            git fetch ./cloud-work.bundle refs/t3code/boat/head
-            <br />
-            git branch recovered FETCH_HEAD
+          <code className="wrap-anywhere select-all" dir="ltr">
+            {'git fetch ./cloud-work.bundle "refs/t3code/boat/*:'}
+            <wbr />
+            {'refs/heads/recovered/*"'}
           </code>
         </>
       ) : null}

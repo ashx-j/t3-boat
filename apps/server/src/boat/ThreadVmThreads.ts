@@ -123,6 +123,8 @@ export const makeThreadVmThreads = Effect.fn("ThreadVmThreads.make")(function* (
         threadId: id,
         folder,
         fileProject: request.project.source === "files",
+        allowFileFallback:
+          request.project.source === "github" && !!request.project.allowFileFallback,
         previous,
         ...(result && { result }),
       });

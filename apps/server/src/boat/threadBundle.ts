@@ -3,7 +3,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Stream from "effect/Stream";
 
 import type * as CheckoutWork from "./CheckoutWork.ts";
-import { BUNDLE_REF } from "./ThreadVmLocalWork.ts";
+import { BUNDLE_REF, UNBORN_BUNDLE_REF } from "./ThreadVmLocalWork.ts";
 
 /** The commits that a bundle builds on come before its data. Each merge of GitHub's work adds one. */
 const MAX_BASES = 100;
@@ -11,22 +11,23 @@ const MAX_HEADER_BYTES = 64 * 1024;
 const OID = "[a-f0-9]{40}(?:[a-f0-9]{24})?";
 /** Each part can match in one way only. Otherwise a few bad lines keep the server busy for days. */
 const HEADER = new RegExp(
-  `^# v(?:2 git bundle|3 git bundle\\n@object-format=(?:sha1|sha256))\\n((?:-${OID}(?: [^\\n]*)?\\n){0,${MAX_BASES}})(${OID}) ${BUNDLE_REF.replaceAll(".", "\\.")}\\n\\n`,
+  `^# v(?:2 git bundle|3 git bundle\\n@object-format=(?:sha1|sha256))\\n((?:-${OID}(?: [^\\n]*)?\\n){0,${MAX_BASES}})(${OID}) (${BUNDLE_REF}|${UNBORN_BUNDLE_REF})\\n\\n`,
 );
 
 export interface ThreadBundle {
   /** Where the pack starts in the file. */
   readonly packStart: number;
+  readonly ref: string;
   /** The commit that a branch gets. */
   readonly head: string;
   /** The commits that a repository must have before it can take the bundle. */
   readonly bases: ReadonlyArray<string>;
 }
 
-/** Accepts only the VM's ref, with prerequisites for GitHub and without them for file projects. */
+/** Only file projects and GitHub projects sent before their first commit have no prerequisites. */
 export const readBundleHeader = Effect.fn("threadBundle.readHeader")(function* (
   file: string,
-  standalone = false,
+  fileProject = false,
 ) {
   const fs = yield* FileSystem.FileSystem;
   const start = yield* fs.stream(file, { bytesToRead: MAX_HEADER_BYTES }).pipe(
@@ -35,12 +36,14 @@ export const readBundleHeader = Effect.fn("threadBundle.readHeader")(function* (
       (text, chunk) => text + Buffer.from(chunk).toString("latin1"),
     ),
   );
-  const [header, bases, head] = HEADER.exec(start) ?? [];
+  const [header, bases, head, ref] = HEADER.exec(start) ?? [];
   if (header === undefined || bases === undefined || head === undefined) return null;
-  if (standalone !== (bases.length === 0)) return null;
+  if (ref === undefined || (fileProject && ref !== BUNDLE_REF)) return null;
+  if ((fileProject || ref === UNBORN_BUNDLE_REF) !== (bases.length === 0)) return null;
   return {
     // Each byte is one character of latin1.
     packStart: header.length,
+    ref,
     head,
     bases: [...bases.matchAll(new RegExp(`^-(${OID})`, "gm"))].map(([, oid]) => oid!),
   } satisfies ThreadBundle;
@@ -48,8 +51,8 @@ export const readBundleHeader = Effect.fn("threadBundle.readHeader")(function* (
 
 /** A standalone bundle must restore into an empty repository without borrowing objects or running hooks. */
 export const validateBundle = Effect.fn("threadBundle.validate")(
-  function* (git: Effect.Success<typeof CheckoutWork.make>, file: string, standalone: boolean) {
-    const header = yield* readBundleHeader(file, standalone);
+  function* (git: Effect.Success<typeof CheckoutWork.make>, file: string, fileProject: boolean) {
+    const header = yield* readBundleHeader(file, fileProject);
     if (!header) return false;
     const fs = yield* FileSystem.FileSystem;
     const store = yield* fs.makeTempDirectoryScoped({ prefix: "boat-verify-" });
@@ -79,7 +82,7 @@ export const validateBundle = Effect.fn("threadBundle.validate")(
       "--object-format=" + (header.head.length === 64 ? "sha256" : "sha1"),
       ".",
     ]);
-    if (!standalone) {
+    if (header.bases.length > 0) {
       const bundle = yield* fs.readFile(file);
       const result = yield* git.execute(
         store,
@@ -107,7 +110,7 @@ export const validateBundle = Effect.fn("threadBundle.validate")(
       "--no-auto-maintenance",
       "--no-write-fetch-head",
       file,
-      BUNDLE_REF + ":" + BUNDLE_REF,
+      header.ref + ":" + BUNDLE_REF,
     ]);
     if ((yield* run(["rev-parse", "--verify", BUNDLE_REF + "^{commit}"])).trim() !== header.head)
       return false;
