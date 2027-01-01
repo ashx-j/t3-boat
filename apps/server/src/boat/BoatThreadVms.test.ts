@@ -313,7 +313,7 @@ const fakeBoat = (options: {
       Effect.gen(function* () {
         yield* settleDeletes;
         const sandbox = sandboxes.get(input.sandboxId)!;
-        if (sandbox.state === "archiving") {
+        if (sandbox.state === "archiving" && running() < account.slots) {
           return yield* new BoatApi.BoatConflictError({
             operation: "resumeSandbox",
             code: "sandbox_stopping",
@@ -689,6 +689,32 @@ it.layer(layerProject)("BoatThreadVms", (it) => {
           assert.strictEqual(sandboxes.get("box-3")?.handOvers, 1);
         }).pipe(Effect.provide(layer.pipe(withSpare)));
       }),
+  );
+
+  it.effect("shares a pending background deletion with a send after disabling spares", () =>
+    Effect.gen(function* () {
+      const limited = yield* Deferred.make<void>();
+      const { layer, sandboxes, account, awaitDeletion } = fakeBoat({
+        onServerStart: becomesReady,
+        onForkLimit: Deferred.succeed(limited, undefined).pipe(Effect.asVoid),
+      });
+      yield* Effect.gen(function* () {
+        const vms = yield* BoatThreadVms.BoatThreadVms;
+        const settings = yield* ServerSettings.ServerSettingsService;
+        yield* vms.noteActivity;
+        sandboxes.get("box-1")!.state = "archiving";
+        account.slots = 1;
+        account.deleteAfterMs = 6_000;
+        yield* settings.updateSettings({ boat: { vmStartup: "send" } });
+        yield* awaitDeletion;
+        yield* vms.start(input("confirmed"));
+        yield* Deferred.await(limited);
+        assert.strictEqual(sandboxes.get("box-1")?.state, "deleting");
+        yield* within(1, awaitPhase("confirmed", "ready"));
+        assert.strictEqual(sandboxes.size, 1);
+        assert.strictEqual(sandboxes.get("box-2")?.handOvers, 1);
+      }).pipe(Effect.provide(layer.pipe(withSpare)));
+    }),
   );
 
   it.effect("renews only on recent activity and ignores a stale stopped time", () => {
@@ -1382,6 +1408,36 @@ it.layer(layerProject)("BoatThreadVms", (it) => {
         assert.strictEqual(sandboxes.get("box-1")?.state, "ready");
         assert.strictEqual(sandboxes.get("box-2")?.state, "ready");
         assert.isFalse(sandboxes.has("box-3"));
+      }).pipe(Effect.provide(layer.pipe(withSpare)));
+    },
+  );
+
+  it.effect.each(["archived", "archiving"])(
+    "does not repair an %s VM that failed while waiting for a wake slot",
+    (state) => {
+      const { sandboxes, calls, account, layer, awaitDeletion } = fakeBoat({
+        onServerStart: becomesReady,
+      });
+      return Effect.gen(function* () {
+        const { wake, noteActivity } = yield* BoatThreadVms.BoatThreadVms;
+        yield* startVm("asleep");
+        const thread = sandboxes.get("box-1")!;
+        thread.state = state;
+        yield* noteActivity;
+        sandboxes.get("box-2")!.state = "archiving";
+        account.slots = 2;
+        account.otherRunning = state === "archived" ? 1 : 0;
+        account.deleteAfterMs = 6_000;
+        const waking = yield* Effect.forkChild(
+          Effect.flip(wake({ environmentId: vm("asleep"), repairs: false })),
+        );
+        yield* awaitDeletion;
+        account.otherRunning = 0;
+        thread.state = "error";
+        const error = yield* within(1, Fiber.join(waking));
+        assert.deepStrictEqual(error.failure, { reason: "vm-failed" });
+        assert.strictEqual(thread.state, "error");
+        assert.deepStrictEqual(calls.resumes, [{ sandboxId: "box-1" }]);
       }).pipe(Effect.provide(layer.pipe(withSpare)));
     },
   );

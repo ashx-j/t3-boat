@@ -100,8 +100,10 @@ Proposed:
   a claim, leaving the last slot for the user's work. If a concurrent start takes that slot,
   the starter drops the unused VMs after a definite refusal and forks the thread with the
   shared key. Deleting a reservation releases the key, so another resume would be unsafe.
-  A fork or wake that runs out of slots can give up an unused spare. It waits briefly for
-  Boat to finish deleting it before retrying once. An unconfirmed claim keeps its reservation.
+  A fork or wake that runs out of slots can give up an unused spare. The starter retains
+  ownership until Boat confirms deletion, so a caller can share a cleanup already in progress.
+  A wake checks the VM again before its one retry. A failed start on another device must
+  never turn a wake into an unauthorized repair. An unconfirmed claim keeps its reservation.
   The starter stops the verified unused replacement to free its slot without releasing the key.
 - The replacement fork reserves the thread's account-wide idempotency key before the starter
   resumes a spare. Its pinned Boat environment id and version tell the starter what a new

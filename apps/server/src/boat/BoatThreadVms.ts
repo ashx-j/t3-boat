@@ -762,21 +762,37 @@ const make = Effect.gen(function* () {
    * Without a length, Boat counts the one the VM last asked for from now on. True once Boat took
    * the call, which does not mean that the VM runs.
    */
-  const resume = (sandboxId: string) =>
-    boat
-      .resumeSandbox({ sandboxId })
-      .pipe(spare.withCapacity, Effect.tap(forgetList), unlessPassing, Effect.map(Option.isSome));
+  const makeResume = (sandboxId: string) => {
+    let retried = false;
+    const start = boat.resumeSandbox({ sandboxId }).pipe(Effect.tap(forgetList), Effect.as(true));
+    // Return to the wake loop after a capacity wait. Another starter may have changed the VM's state.
+    const first = spare.withCapacity(
+      start,
+      Effect.sync(() => {
+        retried = true;
+        return false;
+      }),
+    );
+    return Effect.suspend(() => (retried ? start : first)).pipe(
+      unlessPassing,
+      Effect.map(Option.contains(true)),
+    );
+  };
 
   /**
    * Ends a stop that is under way, and says when it resumed the VM for that. Boat gives the
    * machine back in the middle of a stop if it can, and else refuses until the stop is over.
    */
   const endStop = Effect.fn("BoatThreadVms.endStop")(
-    function* (sandboxId: string) {
+    function* ({ sandboxId, resume }: ReachAttempt) {
       while (true) {
         const answer = yield* boat.getSandbox(sandboxId).pipe(unlessPassing);
-        if (Option.isSome(answer) && !isStopping(answer.value)) return undefined;
-        if (Option.isSome(answer) && (yield* resume(sandboxId))) {
+        if (
+          Option.isSome(answer) &&
+          (!isStopping(answer.value) || answer.value.state === "error" || isLost(answer.value))
+        )
+          return undefined;
+        if (Option.isSome(answer) && (yield* resume)) {
           return yield* Clock.currentTimeMillis;
         }
         yield* Effect.sleep(POLL_INTERVAL);
@@ -795,6 +811,8 @@ const make = Effect.gen(function* () {
     readonly files?: boolean;
   }
 
+  type ReachAttempt = VmToReach & { readonly resume: ReturnType<typeof makeResume> };
+
   // Boat queues exec until ready. Its own restore starts enabled services several seconds later.
   const startEarly = Effect.fn("BoatThreadVms.startEarly")(function* (sandboxId: string) {
     const hosted = yield* boat
@@ -811,7 +829,7 @@ const make = Effect.gen(function* () {
    * is undefined when a stop began since `endStop`.
    */
   const awaitRunning = Effect.fn("BoatThreadVms.awaitRunning")(function* (
-    { sandboxId, existed, repairs }: VmToReach,
+    { sandboxId, existed, repairs, resume }: ReachAttempt,
     earlierResumeAt: number | undefined,
   ) {
     let resumedAt = earlierResumeAt;
@@ -841,7 +859,7 @@ const make = Effect.gen(function* () {
         if (isLost(answer.value) || isBroken) return yield* failed("vm-failed");
         // It can still be stopped after a resume that came in the middle of the stop.
         if ((state === "archived" || state === "error") && isSettled && !hasResumed) {
-          hasResumed = yield* resume(sandboxId);
+          hasResumed = yield* resume;
           if (hasResumed) resumedAt = now;
         }
       }
@@ -894,7 +912,7 @@ const make = Effect.gen(function* () {
    * Undefined when the VM stopped in the meantime.
    */
   const boot = Effect.fn("BoatThreadVms.boot")(
-    function* (vm: VmToReach, resumedAt: number | undefined) {
+    function* (vm: ReachAttempt, resumedAt: number | undefined) {
       const { sandboxId, environmentId } = vm;
       const running = yield* awaitRunning(vm, resumedAt);
       if (running === undefined) return undefined;
@@ -936,14 +954,15 @@ const make = Effect.gen(function* () {
    * Wakes the VM if it sleeps, and waits until T3 Code on it answers. `woke` says whether it slept
    * or stopped at any time since the call.
    */
-  const reach = Effect.fn("BoatThreadVms.reach")(function* (vm: VmToReach) {
+  const reach = Effect.fn("BoatThreadVms.reach")(function* (request: VmToReach) {
+    const vm = { ...request, resume: makeResume(request.sandboxId) };
     const resumedAt =
-      spare.resumedAt(vm.sandboxId) ?? (vm.existed ? yield* endStop(vm.sandboxId) : undefined);
+      spare.resumedAt(vm.sandboxId) ?? (vm.existed ? yield* endStop(vm) : undefined);
     const booted = yield* boot(vm, resumedAt);
     if (booted !== undefined) return booted;
     // It stopped after the first look. With a time, an `error` since then counts as a failed wake
     // and gets no resume, which would lose data.
-    const againAt = (yield* endStop(vm.sandboxId)) ?? (yield* Clock.currentTimeMillis);
+    const againAt = (yield* endStop(vm)) ?? (yield* Clock.currentTimeMillis);
     return (yield* boot(vm, againAt)) ?? (yield* failed("vm-failed"));
   }, Effect.ensuring(forgetList));
 
