@@ -35,7 +35,7 @@ import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import { useNavigate } from "@tanstack/react-router";
 import { msg, part, plural, useGT, useMessages } from "gt-react";
 import { ArrowUpRightIcon, CloudIcon } from "lucide-react";
-import { useEffect, useEffectEvent, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import {
   ComposerBannerStack,
@@ -245,37 +245,30 @@ export function useCloudMove(
   );
   const isIdle = thread !== null && threadCanMoveNow(thread);
   const prepared = useRef<ReturnType<typeof prepareCloudMove>>(undefined);
+  const startOnPick = host?.vmStartup === "select" && host.canDelete ? host.environmentId : null;
   const starter =
-    selected &&
+    startOnPick &&
     thread &&
     offersCloud(thread) &&
-    host?.canDelete &&
     step === "ready" &&
     !hasOtherMove &&
     !isStarting &&
     !cloudMovePromptTooLong(card) &&
     (isIdle || card?.id)
-      ? host.environmentId
+      ? startOnPick
       : null;
-  const prepare = useEffectEvent(() =>
-    thread && host
-      ? prepareCloudMove(thread, host.environmentId, card, host.startsWithFiles)
-      : undefined,
-  );
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- keep the VM only while this destination is selected or the move has claimed it
+  const onSelect = () => {
+    if (starter && source && host && thread && !prepared.current)
+      prepared.current = prepareCloudMove(thread, starter, card, host.startsWithFiles);
+  };
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- discard the reservation when the selected destination changes or closes
   useEffect(() => {
-    if (!starter || !source) return;
-    // Strict Mode can mount and remove this dialog in the same tick.
-    let active = true;
-    queueMicrotask(() => {
-      if (active) prepared.current = prepare();
-    });
+    if (!selected || !starter || !source) return;
     return () => {
-      active = false;
       prepared.current?.discard();
       prepared.current = undefined;
     };
-  }, [starter, source]);
+  }, [selected, starter, source]);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the server reports when the asking turn ends, closing the dialog cancels the wait
   useEffect(() => {
     waiting?.(thread);
@@ -446,7 +439,8 @@ export function useCloudMove(
     </div>
   );
   return {
-    label: gt`Cloud`,
+    onSelect,
+    label: startOnPick ? gt`Cloud · Starts a VM` : gt`Cloud`,
     description: m(cloudDescription),
     moveLabel: retryError
       ? gt`Try again`

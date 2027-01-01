@@ -70,6 +70,7 @@ import {
   threadVmProjectVariable,
   threadVmSourceVariable,
 } from "./ThreadVmRequest.ts";
+import { hasExpectedEnvironment, makeSpareVm } from "./SpareVm.ts";
 import { removeTransfer } from "./transfer.ts";
 import { connect, noAnswer } from "./VmClient.ts";
 
@@ -166,7 +167,11 @@ export class BoatThreadVms extends Context.Service<
      * Returns at once; `changes` has the progress and a failure. A repeated call joins the first
      * and, after a failure, continues with the VM that exists.
      */
-    readonly start: (input: VmRequest) => Effect.Effect<void>;
+    readonly start: (
+      input: VmRequest,
+      trigger?: "legacy" | "select" | "compose" | "send",
+    ) => Effect.Effect<void>;
+    readonly noteActivity: Effect.Effect<void>;
     /**
      * Wakes the VM if it sleeps and creates a new one-time code on it. Another server may have
      * started the VM. Waits for a `start` of the same VM.
@@ -386,6 +391,7 @@ export const makeSubdirectoryOf = Effect.gen(function* () {
 
 const make = Effect.gen(function* () {
   const boat = yield* BoatApi.BoatApi;
+  const spare = yield* makeSpareVm;
   const templates = yield* BoatTemplateVm.BoatTemplateVm;
   const agentFiles = yield* AgentFiles.AgentFiles;
   const projects = yield* ProjectService.ProjectService;
@@ -423,7 +429,7 @@ const make = Effect.gen(function* () {
    * development and installs do not see each other's VMs.
    */
   const listThreadVms = (wanted: Readonly<Record<string, string>>) =>
-    boat.listSandboxes({ ...wanted, [BOAT_LABEL.role]: "thread" }).pipe(
+    boat.listSandboxes({ ...wanted, [BOAT_LABEL.role]: "thread" }, "environmentId").pipe(
       Effect.mapError(fromBoat),
       Effect.flatMap((sandboxes) =>
         sandboxes.some(({ variables }) => variables === null)
@@ -511,9 +517,10 @@ const make = Effect.gen(function* () {
           if (!environmentId) continue;
           environmentIds.add(environmentId);
           if (gone.has(EnvironmentId.make(environmentId))) continue;
-          const power = powerOf(sandbox);
+          const usable = hasExpectedEnvironment(sandbox);
+          const power = usable ? powerOf(sandbox) : "failed";
           // A VM can change its own labels, so one of two could pose as the other.
-          if (powers.has(environmentId)) byEnvironment.delete(environmentId);
+          if (!usable || powers.has(environmentId)) byEnvironment.delete(environmentId);
           else byEnvironment.set(environmentId, sandbox);
           powers.set(environmentId, {
             environmentId: EnvironmentId.make(environmentId),
@@ -539,6 +546,7 @@ const make = Effect.gen(function* () {
       yield* Effect.logWarning("Several VMs on Boat claim one environment id", { environmentId });
       return yield* failed("vm-failed");
     }
+    if (sandbox && !hasExpectedEnvironment(sandbox)) return yield* failed("vm-failed");
     return sandbox;
   });
 
@@ -701,8 +709,8 @@ const make = Effect.gen(function* () {
       scripts: local ? resolveProjectScripts(serverSettings, project) : project.scripts,
     };
     const size = serverSettings.boat.machineSize;
-    // Boat binds a key to its request, and the user can change the size before the next try.
-    const idempotencyKey = `${input.environmentId}:${size}`;
+    // Keep the original default key even when competing starters prefer different sizes.
+    const idempotencyKey = `${input.environmentId}:default`;
     const request = yield* encodeThreadVmRequest({
       version: 1,
       environmentId: input.environmentId,
@@ -748,7 +756,12 @@ const make = Effect.gen(function* () {
       size,
       ttlSeconds: autoStopSeconds ?? Duration.toSeconds(DEFAULT_AUTO_STOP),
     } as const;
-    const { id } = yield* (
+    const claimed = yield* spare
+      .claim(template, serverSettings.boat, newVm)
+      .pipe(
+        Effect.mapError((error) => (error._tag === "BoatThreadVmError" ? error : fromBoat(error))),
+      );
+    const ordinary = (
       template.environment === null
         ? boat.forkSandbox(newVm)
         : boat.forkSandbox({ ...newVm, environment: template.environment })
@@ -759,10 +772,15 @@ const make = Effect.gen(function* () {
           error._tag === "BoatRequestRejectedError" && error.code === "unknown_environment",
         () => boat.forkSandbox({ ...newVm, idempotencyKey: `${idempotencyKey}:own-environment` }),
       ),
-      Effect.mapError((error) =>
-        error._tag === "BoatNotFoundError" ? failed("template-missing") : fromBoat(error),
-      ),
     );
+    const id =
+      claimed ??
+      (yield* ordinary.pipe(
+        spare.withCapacity,
+        Effect.mapError((error) =>
+          error._tag === "BoatNotFoundError" ? failed("template-missing") : fromBoat(error),
+        ),
+      )).id;
     yield* forgetList;
     // A fork request takes no name, and a VM works without one.
     yield* boat
@@ -775,21 +793,37 @@ const make = Effect.gen(function* () {
    * Without a length, Boat counts the one the VM last asked for from now on. True once Boat took
    * the call, which does not mean that the VM runs.
    */
-  const resume = (sandboxId: string) =>
-    boat
-      .resumeSandbox({ sandboxId })
-      .pipe(Effect.tap(forgetList), unlessPassing, Effect.map(Option.isSome));
+  const makeResume = (sandboxId: string) => {
+    let retried = false;
+    const start = boat.resumeSandbox({ sandboxId }).pipe(Effect.tap(forgetList), Effect.as(true));
+    // Return to the wake loop after a capacity wait. Another starter may have changed the VM's state.
+    const first = spare.withCapacity(
+      start,
+      Effect.sync(() => {
+        retried = true;
+        return false;
+      }),
+    );
+    return Effect.suspend(() => (retried ? start : first)).pipe(
+      unlessPassing,
+      Effect.map(Option.contains(true)),
+    );
+  };
 
   /**
    * Ends a stop that is under way, and says when it resumed the VM for that. Boat gives the
    * machine back in the middle of a stop if it can, and else refuses until the stop is over.
    */
   const endStop = Effect.fn("BoatThreadVms.endStop")(
-    function* (sandboxId: string) {
+    function* ({ sandboxId, resume }: ReachAttempt) {
       while (true) {
         const answer = yield* boat.getSandbox(sandboxId).pipe(unlessPassing);
-        if (Option.isSome(answer) && !isStopping(answer.value)) return undefined;
-        if (Option.isSome(answer) && (yield* resume(sandboxId))) {
+        if (
+          Option.isSome(answer) &&
+          (!isStopping(answer.value) || answer.value.state === "error" || isLost(answer.value))
+        )
+          return undefined;
+        if (Option.isSome(answer) && (yield* resume)) {
           return yield* Clock.currentTimeMillis;
         }
         yield* Effect.sleep(POLL_INTERVAL);
@@ -808,6 +842,8 @@ const make = Effect.gen(function* () {
     readonly files?: boolean;
   }
 
+  type ReachAttempt = VmToReach & { readonly resume: ReturnType<typeof makeResume> };
+
   // Boat queues exec until ready. Its own restore starts enabled services several seconds later.
   const startEarly = Effect.fn("BoatThreadVms.startEarly")(function* (sandboxId: string) {
     const hosted = yield* boat
@@ -824,11 +860,11 @@ const make = Effect.gen(function* () {
    * is undefined when a stop began since `endStop`.
    */
   const awaitRunning = Effect.fn("BoatThreadVms.awaitRunning")(function* (
-    { sandboxId, existed, repairs }: VmToReach,
+    { sandboxId, existed, repairs, resume }: ReachAttempt,
     earlierResumeAt: number | undefined,
   ) {
     let resumedAt = earlierResumeAt;
-    let hasResumed = false;
+    let hasResumed = !existed && earlierResumeAt !== undefined;
     let early = !existed;
     while (true) {
       const answer = yield* boat.getSandbox(sandboxId).pipe(unlessPassing);
@@ -854,7 +890,7 @@ const make = Effect.gen(function* () {
         if (isLost(answer.value) || isBroken) return yield* failed("vm-failed");
         // It can still be stopped after a resume that came in the middle of the stop.
         if ((state === "archived" || state === "error") && isSettled && !hasResumed) {
-          hasResumed = yield* resume(sandboxId);
+          hasResumed = yield* resume;
           if (hasResumed) resumedAt = now;
         }
       }
@@ -907,7 +943,7 @@ const make = Effect.gen(function* () {
    * Undefined when the VM stopped in the meantime.
    */
   const boot = Effect.fn("BoatThreadVms.boot")(
-    function* (vm: VmToReach, resumedAt: number | undefined) {
+    function* (vm: ReachAttempt, resumedAt: number | undefined) {
       const { sandboxId, environmentId } = vm;
       const running = yield* awaitRunning(vm, resumedAt);
       if (running === undefined) return undefined;
@@ -949,13 +985,15 @@ const make = Effect.gen(function* () {
    * Wakes the VM if it sleeps, and waits until T3 Code on it answers. `woke` says whether it slept
    * or stopped at any time since the call.
    */
-  const reach = Effect.fn("BoatThreadVms.reach")(function* (vm: VmToReach) {
-    const resumedAt = vm.existed ? yield* endStop(vm.sandboxId) : undefined;
+  const reach = Effect.fn("BoatThreadVms.reach")(function* (request: VmToReach) {
+    const vm = { ...request, resume: makeResume(request.sandboxId) };
+    const resumedAt =
+      spare.resumedAt(vm.sandboxId) ?? (vm.existed ? yield* endStop(vm) : undefined);
     const booted = yield* boot(vm, resumedAt);
     if (booted !== undefined) return booted;
     // It stopped after the first look. With a time, an `error` since then counts as a failed wake
     // and gets no resume, which would lose data.
-    const againAt = (yield* endStop(vm.sandboxId)) ?? (yield* Clock.currentTimeMillis);
+    const againAt = (yield* endStop(vm)) ?? (yield* Clock.currentTimeMillis);
     return (yield* boot(vm, againAt)) ?? (yield* failed("vm-failed"));
   }, Effect.ensuring(forgetList));
 
@@ -1535,7 +1573,18 @@ const make = Effect.gen(function* () {
         })),
       ),
     ),
-    start,
+    start: Effect.fn("BoatThreadVms.requestStart")(function* (input, trigger = "send") {
+      // Unmarked calls from older clients can even be an automatically selected move.
+      if (trigger === "legacy") return;
+      if (trigger !== "send") {
+        const current = yield* settings.getSettings.pipe(Effect.option);
+        if (Option.isNone(current)) return;
+        const { vmStartup } = current.value.boat;
+        if (vmStartup !== "select" && !(vmStartup === "compose" && trigger === "compose")) return;
+      }
+      yield* start(input);
+    }),
+    noteActivity: spare.noteActivity,
     pair,
     read: list,
     exists: Effect.fn("BoatThreadVms.exists")(function* (environmentId) {

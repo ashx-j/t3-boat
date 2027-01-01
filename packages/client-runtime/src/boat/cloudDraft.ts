@@ -14,6 +14,7 @@ import {
   type RepositoryIdentity,
   ScopedProjectRef,
 } from "@t3tools/contracts/environment";
+import type { BoatVmStartup } from "@t3tools/contracts/settings";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import * as Schema from "effect/Schema";
 
@@ -22,6 +23,16 @@ import type { StartThreadTurnInput } from "../operations/commands.ts";
 import { sourceControlClients } from "../sourceControlClients.ts";
 import { normalizeThreadPullRequestKey } from "../threadPullRequests.ts";
 import { goesAlong, keepsChangesHere, projectRefQuery, type ProjectWork } from "./localWork.ts";
+
+export function draftStartTrigger(
+  mode: BoatVmStartup,
+  intent: "pick" | "input" | null,
+  hasContent: boolean,
+) {
+  if (!intent || mode === "send" || mode === "spare") return null;
+  if (intent === "pick" && mode === "select") return "select";
+  return hasContent ? "compose" : null;
+}
 
 /** What an unsent draft remembers about the VM it will run on. */
 export const CloudDraft = Schema.Struct({

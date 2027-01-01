@@ -73,6 +73,7 @@ export const BOAT_WS_METHODS = {
   setUpTemplate: "boat.setUpTemplate",
   readAgentFiles: "boat.readAgentFiles",
   setAgentSource: "boat.setAgentSource",
+  noteActivity: "boat.noteActivity",
   startThreadVm: "boat.startThreadVm",
   pairThreadVm: "boat.pairThreadVm",
   sendThread: "boat.sendThread",
@@ -135,6 +136,7 @@ const BoatSetAgentSourceRpc = Rpc.make(BOAT_WS_METHODS.setAgentSource, {
 const BoatStartThreadVmRpc = Rpc.make(BOAT_WS_METHODS.startThreadVm, {
   payload: Schema.Struct({
     ...BoatStartThreadVmInput.fields,
+    trigger: Schema.optionalKey(Schema.Literals(["send", "compose", "select"])),
     files: Schema.optionalKey(Schema.Boolean),
   }),
   error: EnvironmentAuthorizationError,
@@ -275,6 +277,10 @@ export const BoatRpcGroup = RpcGroup.make(
   BoatSetUpTemplateRpc,
   BoatReadAgentFilesRpc,
   BoatSetAgentSourceRpc,
+  Rpc.make(BOAT_WS_METHODS.noteActivity, {
+    payload: Schema.Struct({}),
+    error: EnvironmentAuthorizationError,
+  }),
   BoatStartThreadVmRpc,
   BoatPairThreadVmRpc,
   BoatSendThreadRpc,
@@ -335,6 +341,7 @@ export const BOAT_CLIENT_GUARDED_RPC_SCOPES = {
   [BOAT_WS_METHODS.setUpTemplate]: AuthSettingsWriteScope,
   // Sends this machine's agent files and MCP secrets to every cloud VM from then on.
   [BOAT_WS_METHODS.setAgentSource]: AuthSettingsWriteScope,
+  [BOAT_WS_METHODS.noteActivity]: AuthOrchestrationOperateScope,
   [BOAT_WS_METHODS.startThreadVm]: AuthOrchestrationOperateScope,
   [BOAT_WS_METHODS.sendThread]: AuthOrchestrationOperateScope,
   [BOAT_WS_METHODS.importThread]: AuthOrchestrationOperateScope,
