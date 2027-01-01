@@ -257,6 +257,7 @@ const makeWorld = Effect.gen(function* () {
         ...(known?.sandboxes.values() ?? []),
       ]),
     forkSandbox: () => wakesOrChanges,
+    hostPort: () => wakesOrChanges,
     updateSandbox: () => wakesOrChanges,
     resumeSandbox: () => wakesOrChanges,
     runCommand: () => wakesOrChanges,

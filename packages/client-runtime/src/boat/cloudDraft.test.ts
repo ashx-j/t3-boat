@@ -30,6 +30,7 @@ import {
   cloudThreadSend,
   cloudSetupStep,
   describeCloudProject,
+  requiresCloudStarter,
   selectCloudHost,
   restoreCloudDraft,
   type CloudHost,
@@ -93,6 +94,8 @@ describe("the VM of a cloud draft", () => {
       uploadedAttachmentId: "file",
       uploadEnvironmentId: host.environmentId,
     };
+    expect(requiresCloudStarter(draft, [upload])).toBe(true);
+    expect(requiresCloudStarter(draft, [{ ...upload, file: {} }])).toBe(false);
     expect(selectCloudHost([local, ready], host.environmentId, draft, [upload])).toBe(local);
     expect(selectCloudHost([ready], host.environmentId, draft, [upload])).toBeNull();
     expect(

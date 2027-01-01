@@ -276,6 +276,8 @@ export function useCloudDraft(input: {
             /** Call it while the composer still has the message. */
             prepare: () => {
               keepsEarlierRef.current = keepsEarlierHandOver(draftId, canHaveSend);
+              const current = useComposerDraftStore.getState().getDraftSession(draftId)?.cloud;
+              if (current?.environmentId === cloud.environmentId) startVm(draftId, current);
             },
             start: async ({ input: turn }: { readonly input: CloudTurn }) => {
               const latest = useComposerDraftStore.getState().getDraftSession(draftId) ?? draft;
@@ -350,7 +352,9 @@ export function useCloudDraft(input: {
         : isPacking
           ? m(msg("Packing local work"))
           : null),
-    bannerItem: progressItem ?? (input.hasSecuredKey ? problemItem : (setup?.item ?? problemItem)),
+    bannerItem:
+      progressItem ??
+      (input.hasSecuredKey || !setup?.reason ? (problemItem ?? setup?.item) : setup.item),
     modelDisabledReason: (instanceId: ProviderInstanceId) => {
       const driver = providers.find((provider) => provider.instanceId === instanceId)?.driver;
       return cloud !== null && driver !== undefined && !canRunInCloud(driver)

@@ -84,9 +84,9 @@ function ThreadHandoffDialog({
     initialTarget ? CLOUD : null,
   );
   const options = targets.data?.options ?? [];
-  const cloud = useCloudMove(threadRef, onClose, card);
-  const toCloud =
-    cloud !== null && (picked === CLOUD || (picked === null && !isAsking && options.length === 0));
+  const cloudSelected = picked === CLOUD || (picked === null && !isAsking && options.length === 0);
+  const cloud = useCloudMove(threadRef, onClose, cloudSelected, card);
+  const toCloud = cloud !== null && cloudSelected;
   const chosen = toCloud
     ? undefined
     : defaultHandoffTarget(options, picked as EnvironmentId | null);

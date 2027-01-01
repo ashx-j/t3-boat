@@ -24,7 +24,9 @@ const MANAGED_PATHS = ["boat.storageEnvironmentId"];
 
 export function CloudStorageSettings({
   environment,
+  onSavingChange,
 }: {
+  readonly onSavingChange?: (saving: boolean) => void;
   readonly environment: EnvironmentPresentation;
 }) {
   const gt = useGT();
@@ -58,12 +60,17 @@ export function CloudStorageSettings({
   const save = async (id: EnvironmentId) => {
     setFailed(false);
     setSaving(id);
-    const result = await update({
-      environmentId,
-      input: { patch: { boat: { storageEnvironmentId: id === environmentId ? null : id } } },
-    });
-    setFailed(result._tag === "Failure");
-    setSaving(null);
+    onSavingChange?.(true);
+    try {
+      const result = await update({
+        environmentId,
+        input: { patch: { boat: { storageEnvironmentId: id === environmentId ? null : id } } },
+      });
+      setFailed(result._tag === "Failure");
+    } finally {
+      onSavingChange?.(false);
+      setSaving(null);
+    }
   };
   return (
     <SettingsSection title={gt`Thread storage`}>

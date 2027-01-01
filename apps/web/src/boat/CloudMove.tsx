@@ -16,7 +16,11 @@ import {
   isMovingToCloud,
   selectMoveHost,
 } from "@t3tools/client-runtime/boat/thread-move";
-import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
+import {
+  scopedThreadKey,
+  scopeThreadRef,
+  scopeProjectRef,
+} from "@t3tools/client-runtime/environment";
 import type { HandoffRequestItem } from "@t3tools/client-runtime/handoff-request";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { threadCanMoveNow } from "@t3tools/client-runtime/state/peerLinks";
@@ -31,7 +35,7 @@ import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import { useNavigate } from "@tanstack/react-router";
 import { msg, part, plural, useGT, useMessages } from "gt-react";
 import { ArrowUpRightIcon, CloudIcon } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useEffectEvent, useRef, useState } from "react";
 
 import {
   ComposerBannerStack,
@@ -65,11 +69,13 @@ import {
 import {
   isStartingMoveAtom,
   offersCloud,
+  prepareCloudMove,
   remindWhenReady,
   startCloudMove,
   threadMoves,
 } from "./cloudMoveActions";
 import { useHostSetup } from "./CloudSetup";
+import { SetupDialog, type SetupRequest } from "./SetupDialog";
 import { projectStatus } from "./localWork";
 import { cloudHostsAtom } from "./pickCloud";
 import { useSendProgress } from "./useCloudSend";
@@ -166,6 +172,7 @@ export function WorkingThreadNotice() {
 export function useCloudMove(
   threadRef: ScopedThreadRef,
   close: () => void,
+  selected: boolean,
   initialCard?: CloudHandoff,
 ) {
   const [card, setCard] = useState(initialCard);
@@ -201,10 +208,28 @@ export function useCloudMove(
         card,
       );
   };
-  const setup = useHostSetup(host, step, () => {
+  const [guide, setGuide] = useState<SetupRequest | null>(null);
+  const onOpenProviders = () => {
     remind();
     close();
-  });
+  };
+  const setup = useHostSetup(
+    host,
+    step,
+    () => {
+      if (!thread) return;
+      setGuide({
+        starter: host?.environmentId ?? null,
+        move: {
+          source: scopeProjectRef(environmentId, thread.projectId),
+          scratch: source === "empty",
+          files: source === "files",
+          onOpenProviders,
+        },
+      });
+    },
+    onOpenProviders,
+  );
   const { commits, work, isRepo } = useThreadWork(thread, project);
   const agent = useAtomValue(environmentPresentations.providersByEnvironmentAtom, (providers) =>
     providers
@@ -219,6 +244,38 @@ export function useCloudMove(
     null,
   );
   const isIdle = thread !== null && threadCanMoveNow(thread);
+  const prepared = useRef<ReturnType<typeof prepareCloudMove>>(undefined);
+  const starter =
+    selected &&
+    thread &&
+    offersCloud(thread) &&
+    host?.canDelete &&
+    step === "ready" &&
+    !hasOtherMove &&
+    !isStarting &&
+    !cloudMovePromptTooLong(card) &&
+    (isIdle || card?.id)
+      ? host.environmentId
+      : null;
+  const prepare = useEffectEvent(() =>
+    thread && host
+      ? prepareCloudMove(thread, host.environmentId, card, host.startsWithFiles)
+      : undefined,
+  );
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- keep the VM only while this destination is selected or the move has claimed it
+  useEffect(() => {
+    if (!starter || !source) return;
+    // Strict Mode can mount and remove this dialog in the same tick.
+    let active = true;
+    queueMicrotask(() => {
+      if (active) prepared.current = prepare();
+    });
+    return () => {
+      active = false;
+      prepared.current?.discard();
+      prepared.current = undefined;
+    };
+  }, [starter, source]);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the server reports when the asking turn ends, closing the dialog cancels the wait
   useEffect(() => {
     waiting?.(thread);
@@ -238,16 +295,21 @@ export function useCloudMove(
 
   const move = async (idle: EnvironmentThreadShell) => {
     if (!host || !selection) return;
+    const vm = prepared.current;
+    prepared.current = undefined;
     if (!card) close();
     setRetryError(null);
     const starterId = host.environmentId;
-    const error = await startCloudMove({
-      thread: idle,
-      starterId,
-      card,
-      includeUncommitted,
-      modelSelection: selection,
-    });
+    const error = await startCloudMove(
+      {
+        thread: idle,
+        starterId,
+        card,
+        includeUncommitted,
+        modelSelection: selection,
+      },
+      vm,
+    );
     if (error && "retry" in error) {
       setCard(error.retry);
       setRetryError(
@@ -391,7 +453,12 @@ export function useCloudMove(
       : card?.id && !isIdle
         ? gt`Move after this turn`
         : gt`Move to Cloud`,
-    panel,
+    panel: (
+      <>
+        {panel}
+        {guide && <SetupDialog request={guide} close={() => setGuide(null)} />}
+      </>
+    ),
     /** Null while something is missing. */
     move:
       !waiting &&
