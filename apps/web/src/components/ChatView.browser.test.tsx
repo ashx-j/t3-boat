@@ -44,6 +44,7 @@ import * as DateTime from "effect/DateTime";
 import * as Schema from "effect/Schema";
 import * as Effect from "effect/Effect";
 import * as Stream from "effect/Stream";
+import * as Atom from "effect/reactivity/Atom";
 import { expect, it, vi } from "vite-plus/test";
 import { cdp, page, userEvent } from "vite-plus/test/browser";
 
@@ -54,7 +55,7 @@ import { deriveTimelineWorking } from "~/components/ChatView.logic";
 import { environmentCatalog } from "~/connection/catalog";
 import { __setClientSettingsForTests } from "~/hooks/useSettings";
 import { appAtomRegistry } from "~/rpc/atomRegistry";
-import { environmentThreadDetails } from "~/state/threads";
+import { environmentThreadDetails, sentThreads, threadMoves } from "~/state/threads";
 import {
   composerFileNeedsReattach,
   DraftId,
@@ -64,9 +65,11 @@ import {
 import { buildMessageContext } from "~/lib/composerContextRecords";
 import {
   forgetVoiceRecording,
+  readDraftFile,
   readVoiceRecording,
   saveVoiceRecording,
 } from "~/lib/voiceRecordingStore";
+import { releaseDraftAttachment } from "~/lib/attachmentUploadQueue";
 import { useRightPanelStore } from "~/rightPanelStore";
 import {
   addPreparingComposerImages,
@@ -1385,6 +1388,61 @@ it.each([
   window.dispatchEvent(new Event("beforeunload"));
   await useComposerDraftStore.persist.rehydrate();
   expect(readComposerDraftPrompt(threadRef)).toContain("Summarise the slowest steps");
+});
+
+it("keeps a file attached after delivery through reload and confirmed remote deletion", async () => {
+  const thread = threadWithHistory("cloud-file", 1);
+  const target = scopeThreadRef(ENVIRONMENT_ID, thread.id);
+  const source = scopeThreadRef(EnvironmentId.make("source"), ThreadId.make("original"));
+  const original = { ...source, handoffId: "move", lastPosition: 1 };
+  const origins = Atom.make(new Map([[scopedThreadKey(target), original]]));
+  const deleted = Atom.make<Array<typeof target>>([]);
+  const { originalsAtom } = threadMoves;
+  const { deletedOnVmAtom } = sentThreads;
+  using _reset = {
+    [Symbol.dispose]() {
+      threadMoves.originalsAtom = originalsAtom;
+      sentThreads.deletedOnVmAtom = deletedOnVmAtom;
+    },
+  };
+  threadMoves.originalsAtom = origins;
+  sentThreads.deletedOnVmAtom = deleted;
+  using _environment = installFakeEnvironment([thread], { acceptCommands: true });
+  using _uploads = acceptAttachmentUploads();
+  await using _app = await openApp(`/${ENVIRONMENT_ID}/${thread.id}`);
+  await expect.element(page.getByText(`Answer 0 for ${thread.id}.`)).toBeVisible();
+  const file = new File(["unsent bytes"], "report.txt", { type: "text/plain" });
+  const attachment = {
+    type: "file" as const,
+    id: "after-delivery",
+    file,
+    name: file.name,
+    sizeBytes: file.size,
+    mimeType: file.type,
+  };
+  using _cleanup = { [Symbol.dispose]: () => forgetVoiceRecording(file.name, attachment.id) };
+  const store = useComposerDraftStore.getState();
+  store.setPrompt(target, "Edited in Cloud");
+  store.addFiles(target, [attachment]);
+  await vi.waitFor(async () => {
+    expect(store.getComposerDraft(target)?.files[0]?.uploadedAttachmentId).toBe("upload-1");
+    expect(await (await readDraftFile(attachment))?.text()).toBe("unsent bytes");
+  });
+  window.dispatchEvent(new Event("beforeunload"));
+  await useComposerDraftStore.persist.rehydrate();
+  expect(store.getComposerDraft(target)?.files[0]?.file).toBeNull();
+  appAtomRegistry.set(origins, new Map());
+  expect(store.getComposerDraft(source)).toBeNull();
+  const edited = store.getComposerDraft(target)?.prompt;
+  expect(edited).toContain("Edited in Cloud");
+  appAtomRegistry.set(deleted, [target]);
+  const restored = store.getComposerDraft(source);
+  expect(restored?.prompt).toBe(edited);
+  const returned = restored!.files[0]!;
+  expect(returned.uploadedAttachmentId).toBeUndefined();
+  expect(await (await readDraftFile(returned))?.text()).toBe("unsent bytes");
+  releaseDraftAttachment(returned);
+  expect(await readDraftFile(returned)).toBeNull();
 });
 
 it("recovers a saved voice recording from IndexedDB when reloaded mid-upload", async () => {

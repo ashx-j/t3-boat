@@ -314,6 +314,25 @@ describe("a thread that its machine still sends", () => {
     expect(power()).toBe("asleep");
   });
 
+  it("does not remember an early VM shell as proof that a move arrived", () => {
+    const { arrived, atoms, pair, rows, set } = setUp();
+    const original = {
+      environmentId: hostId,
+      threadId: ThreadId.make("original"),
+      handoffId: "move",
+      lastPosition: 1,
+    };
+    set(atoms.sendsAtom, [{ ...send({ phase: "delivering" }), original }]);
+    pair();
+    set(atoms.statusAtom, "live");
+    set(atoms.listAtom, listOf({ id: threadId }));
+    expect(arrived()).toEqual([]);
+    expect(rows()).toEqual(standIn);
+    set(atoms.sendsAtom, [{ ...sent, original }]);
+    expect(arrived()).toEqual([threadId]);
+    expect(rows()).toEqual(real);
+  });
+
   it("does not come back once the user archived the real one", () => {
     const { arrived, atoms, pair, rows, set } = setUp();
     set(atoms.sendsAtom, [sent]);

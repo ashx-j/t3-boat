@@ -15,6 +15,7 @@ import {
   threadSendFailureTitle,
   threadSendProgressText,
 } from "@t3tools/client-runtime/boat/thread-sends";
+import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { BOAT_AGENTS_URL } from "@t3tools/client-runtime/state/boat";
 import {
@@ -51,7 +52,7 @@ import { environmentPresentations } from "../state/presentation";
 import { cloudHostsAtom, cloudProjectWithSettings } from "./pickCloud";
 import { sendProjectFiles } from "./localWork";
 import { serverEnvironment } from "../state/server";
-import { sentThreads } from "../state/threads";
+import { sentThreads, threadMoves } from "../state/threads";
 import { waitForAtomValue } from "../state/waitForAtomValue";
 import { buildThreadRouteParams } from "../threadRoutes";
 import type { ChatMessage } from "../types";
@@ -352,12 +353,13 @@ export function useCloudSend(threadRef: ScopedThreadRef) {
   const progress = useSendProgress(entry);
   const isUnsent = standsIn && entry?.send.state.phase !== "sent";
   const original = entry?.send.original;
-  const files = useComposerDraftStore((state) =>
-    original && entry.send.state.phase !== "sent"
-      ? state.getComposerDraft(threadRef)?.files
-      : undefined,
+  const deliveredMove = useAtomValue(threadMoves.originalsAtom, (origins) =>
+    origins.has(scopedThreadKey(threadRef)),
   );
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Keep file bytes until the VM confirms the continuation, even if it already lists the thread.
+  const files = useComposerDraftStore((state) =>
+    original || deliveredMove ? state.getComposerDraft(threadRef)?.files : undefined,
+  );
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- A draft can return to the original after a reload, when its VM upload is unusable.
   useEffect(() => {
     for (const { id, file } of files ?? []) {
       if (!file || savedFiles.get(file) === id) continue;

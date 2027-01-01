@@ -383,6 +383,27 @@ describe("moves on the starter", () => {
     };
   }
 
+  it("keeps a partial VM import out of the list through failure and retry while the original is listed", () => {
+    const { registry, cloudAtom, rows, handoff, arrived, listDestination, snapshots, source } =
+      setupShells();
+    listDestination();
+    expect(rows()).toEqual([original.threadId]);
+    registry.set(
+      cloudAtom,
+      cloudOf({ sends: [moveSend({ phase: "failed", failure: { reason: "no-answer" } })] }),
+    );
+    expect(handoff()).toBeNull();
+    expect(rows()).toEqual([original.threadId]);
+    registry.set(snapshots(original.environmentId), { ...v2ShellSnapshot, threads: [] });
+    expect(rows()).toEqual([inCloud.threadId]);
+    registry.set(snapshots(original.environmentId), { ...v2ShellSnapshot, threads: [source] });
+    registry.set(cloudAtom, cloudOf({ sends: [moveSend({ phase: "delivering" })] }));
+    expect(handoff()?.state).toBe("departing");
+    expect(rows()).toEqual([original.threadId]);
+    registry.set(cloudAtom, arrived);
+    expect(rows()).toEqual([inCloud.threadId]);
+  });
+
   it("keeps a move closed during verification, but releases an unverified or advanced source", () => {
     const {
       registry,

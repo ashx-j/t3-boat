@@ -975,6 +975,8 @@ Decided:
   project's submodule settings and leaves setup pending in the requested folder of the restored checkout.
 - The import writes the thread first and can report success even when the message that continues it
   failed. The move counts as delivered only when the VM confirms that message by its fixed id.
+  Until then a client that lists the original shows progress and retry there, even when the VM
+  already lists the new thread.
 - The id of the cloud thread comes from the original and the move. A repeat finds that thread, keeps
   the first snapshot and tries the same command again without a second copy. If T3 recorded a refusal,
   it repeats the refusal and the original stays open.
@@ -1033,8 +1035,9 @@ Decided:
   another move. It lists these cancellations separately so an older app cannot treat them as deliveries.
 - Each device remembers the original while the move is pending. Even if another device cancels
   while this one is closed, its draft returns to the original below any text already there.
-  The browser keeps attached files in IndexedDB until it can upload them. If the original
-  composer is occupied and the pending message has attachments, it gets a separate draft.
+  The browser keeps files attached to the continuation in IndexedDB until the user sends or
+  discards them. Uploading to the VM is not enough because the original cannot use that upload.
+  If the original composer is occupied and the pending message has attachments, it gets a separate draft.
 - The card of `t3_thread_handoff` offers Cloud wherever the move dialog does. An agent can
   suggest it with `environmentId: "Cloud"`. The fork still offers the tool to a thread when policy
   disables links, without looking up any linked machine. An official server decides for itself
@@ -1416,7 +1419,8 @@ Decided:
 - Boat's delete comes first. If it fails, nothing has changed and the user can try again.
 - When the user deletes a moved thread, the app returns its unsent draft to the original before
   forgetting the VM. It handles an occupied composer as on cancellation. It remembers the original
-  with the draft because the starter can forget the move when the VM is lost.
+  with the draft because the starter can forget the move when the VM is lost. A device that learns
+  of the deletion from the VM returns its own draft too. A missing subscription proves no deletion.
 - Before that the app says what exists only on the VM. For a VM that sleeps, the copy has it. One that
   runs is asked, for at most 10 seconds. If neither can tell, the app says that. The same when the VM can
   have run since the copy, or can have the message although nobody confirmed it.

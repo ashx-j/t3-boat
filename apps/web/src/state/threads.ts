@@ -78,6 +78,7 @@ const threadCommands = createThreadEnvironmentAtoms(
   connectionAtomRuntime,
   sentThreads.snapshotAtom,
   environmentShell.commandHistoryAtom,
+  (ref) => environmentThreadShells.threadShellAtom(ref),
   sentThreads.awayThreadAtom,
   (environmentId) =>
     Effect.flatMap(

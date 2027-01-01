@@ -29,6 +29,7 @@ import { appAtomRegistry } from "../rpc/atomRegistry";
 import { boatEnvironment, servesBoat } from "../state/boat";
 import { serverEnvironment } from "../state/server";
 import { sentThreads } from "../state/threads";
+import { restoreDraftOnDelete } from "./takeBack";
 import { removeVmConnection, showKeptVm } from "./keptVm";
 import { listedThreads, lookForLosses, ThreadLosses } from "./ThreadLosses";
 import {
@@ -133,7 +134,9 @@ export function startForgettingDeletedThreads(): () => void {
       for (const ref of deleted) {
         if (handled.has(ref.threadId)) continue;
         handled.add(ref.threadId);
+        const restoreDraft = restoreDraftOnDelete(ref);
         void deleteLeftCopies(copiesOf(ref, () => ({ keepsWork: true })));
+        restoreDraft?.();
       }
     },
     { immediate: true },

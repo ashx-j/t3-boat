@@ -100,9 +100,12 @@ export function projectMoves(
     source: OrchestrationV2ThreadShell,
   ) => number | "pending" | "unavailable",
 ) {
-  const bySource = Atom.family((id: EnvironmentId) =>
+  const byEnvironment = Atom.family((id: EnvironmentId) =>
     Atom.make((get) =>
-      [...get(input.moves.movesAtom).values()].filter((move) => move.original.environmentId === id),
+      [...get(input.moves.movesAtom).values()].filter(
+        (move) =>
+          move.original.environmentId === id || (!move.delivered && move.environmentId === id),
+      ),
     ).pipe(Atom.withEquality(sameData)),
   );
   const listed = Atom.family((key: string) =>
@@ -169,8 +172,17 @@ export function projectMoves(
     return Atom.make((get) => {
       const snapshot = get(input.snapshotAtom(id));
       if (!snapshot) return null;
-      const moves = get(bySource(id));
+      const moves = get(byEnvironment(id));
       if (moves.length === 0) return snapshot;
+      // The original owns progress and retry until delivery, even if the VM already lists the import.
+      const incoming = moves.find((move) => move.environmentId === id);
+      if (incoming) {
+        if (!get(listed(scopedThreadKey(incoming.original)))) return snapshot;
+        return {
+          ...snapshot,
+          threads: snapshot.threads.filter((row) => row.id !== incoming.threadId),
+        };
+      }
       const byThread = new Map(moves.map((move) => [move.original.threadId, move]));
       let threads: OrchestrationV2ThreadShell[] | undefined;
       for (const [index, source] of snapshot.threads.entries()) {

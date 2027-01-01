@@ -427,12 +427,17 @@ function rememberOrigins(current: ReadonlyMap<string, ScopedThreadRef>) {
 export function restoreDraftOnDelete(target: ScopedThreadRef) {
   const key = scopedThreadKey(target);
   const saved = draftOrigins.get(key);
-  const original = appAtomRegistry.get(threadMoves.originalsAtom).get(key) ?? saved?.original;
+  const send = appAtomRegistry.get(threadSends.sendAtom(target.environmentId))?.send;
+  const delivered = send?.threadId === target.threadId && send.state.phase === "sent" ? send : null;
+  const original =
+    appAtomRegistry.get(threadMoves.originalsAtom).get(key) ??
+    saved?.original ??
+    delivered?.original;
   if (!original) return;
   const projectId =
     readThreadShell(original)?.projectId ??
     saved?.projectId ??
-    appAtomRegistry.get(threadSends.sendAtom(target.environmentId))?.send.projectId ??
+    delivered?.projectId ??
     readThreadShell(target)?.projectId ??
     readArchivedThreadShell(original)?.projectId ??
     readArchivedThreadShell(target)?.projectId;

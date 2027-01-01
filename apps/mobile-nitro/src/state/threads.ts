@@ -112,6 +112,7 @@ export const threadEnvironment = createThreadEnvironmentAtoms(
   connectionAtomRuntime,
   threadFamilies.snapshotAtom,
   environmentShell.commandHistoryAtom,
+  (ref) => environmentThreadShells.threadShellAtom(ref),
 );
 
 // The trial has no thread-tag filter setting, so no tag hides a thread.

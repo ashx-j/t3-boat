@@ -414,6 +414,8 @@ export function createSentThreadAtoms<E>(input: {
       const entry = get(sends.sendAtom(environmentId));
       if (entry === null) return null;
       const { state, threadId } = entry.send;
+      // The VM creates a shell before it imports the history. Only the starter confirms a move.
+      if (entry.send.original && state.phase !== "sent") return entry;
       const snapshot = get(input.snapshotAtom(environmentId));
       if (snapshot?.threads.some((thread) => thread.id === threadId)) return "arrived";
       const hasArrived = get(input.arrivedAtom).includes(threadId);
@@ -487,6 +489,8 @@ export function createSentThreadAtoms<E>(input: {
   const isListedAtom = Atom.family((environmentId: EnvironmentId) =>
     Atom.make((get) => {
       const threadId = get(sends.copyAtom(environmentId))?.copy.threadId;
+      const send = get(sends.sendAtom(environmentId))?.send;
+      if (send?.original && send.threadId === threadId && send.state.phase !== "sent") return false;
       return get(input.snapshotAtom(environmentId))?.threads.some(({ id }) => id === threadId);
     }),
   );
@@ -505,17 +509,6 @@ export function createSentThreadAtoms<E>(input: {
     Atom.make((get) => {
       const send = get(standsInAtom(environmentId))?.send;
       if (send === undefined) return null;
-      const { original, state } = send;
-      // The original already has a row with progress, retry and cancellation.
-      if (
-        original &&
-        state.phase !== "sent" &&
-        get(sends.catalogValueAtom).entries.get(original.environmentId)?.enabled &&
-        get(input.snapshotAtom(original.environmentId))?.threads.some(
-          (thread) => thread.id === original.threadId && thread.archivedAt === null,
-        )
-      )
-        return null;
       const model =
         send.modelSelection ??
         get(sends.projectAtom(environmentId))?.defaultModelSelection ??
