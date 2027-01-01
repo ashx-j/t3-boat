@@ -38,19 +38,24 @@ export function useProjectWork(cloud: CloudDraft | null, baseRef: string | null)
       : null,
   );
   const status = useEnvironmentQuery(canRead ? projectStatus(environmentId, cwd) : null);
+  const files = cloud?.project?.source === "files";
+  // Without refs, status can confirm a commit but cannot confirm the branch on GitHub.
+  const canPreview =
+    refs.isSuccess || (files ? !!status.data?.headSha : cloud?.localWork !== "none");
   return {
     status,
     cwd: canRead ? cwd : null,
     remoteName,
-    work: !status.isSuccess
-      ? null
-      : projectLocalWork(
-          status.data,
-          baseRef,
-          cwd ?? "",
-          refs.isSuccess ? refs.data : null,
-          remoteName,
-          cloud?.project?.source === "files",
-        ),
+    work:
+      !status.isSuccess || !canPreview
+        ? null
+        : projectLocalWork(
+            status.data,
+            baseRef,
+            cwd ?? "",
+            refs.isSuccess ? refs.data : null,
+            remoteName,
+            files,
+          ),
   };
 }
