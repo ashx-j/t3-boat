@@ -384,8 +384,11 @@ Proposed:
   another machine keeps its snapshot and ticket. If GitHub would have supplied the branch, use that
   remote's last fetched version. An agent that asked for neither a branch nor local work gets the
   repository default. A selected remote branch uses the checkout's name for the remote. A local
-  branch or worktree that has the same name takes precedence. The client keeps that exact name
-  when it asks the project machine to send files. A missing branch needs a fetch on that machine.
+  branch or worktree that has the same name takes precedence. A partial list cannot rule one out.
+  When the status read cannot tell, the client checks the full name against local refs on the
+  project machine before sending. If it cannot finish that check, the draft stays in the composer.
+  The starter saves the resolved branch once, including for sends that leave local work behind.
+  GitHub, file transfers and retries use it literally. A missing branch needs a fetch on that machine.
 - Only a window with access to the project can pick up an automatic fallback. If no window claims
   the request, the starter explains how to reconnect before the ordinary upload timeout. A window
   reconnecting in that time can claim once the project and session are available.

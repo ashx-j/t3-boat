@@ -16,6 +16,8 @@ import { isToolCheck } from "@t3tools/client-runtime/boat/tool-check";
 import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { runAtomCommand, squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
+import { readRefExists } from "@t3tools/client-runtime/state/vcs";
+import { AuthFilesystemReadScope } from "@t3tools/contracts/auth";
 import { CommandId, type EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { BoatLocalWork } from "@t3tools/contracts/boat/localWork";
 import { BoatThreadSendError } from "@t3tools/contracts/boat/threadSend";
@@ -23,6 +25,7 @@ import { BoatThreadSendError } from "@t3tools/contracts/boat/threadSend";
 import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { ServerProvider } from "@t3tools/contracts/server";
 import * as Schema from "effect/Schema";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
 import { CloudAlertIcon } from "lucide-react";
 import { msg, useMessages } from "gt-react";
@@ -44,6 +47,9 @@ import {
   useComposerDraftStore,
 } from "../composerDraftStore";
 import { readProject } from "../state/entities";
+import { readEnvironment } from "../state/environments";
+import { readEnvironmentScopeDenied } from "../state/session";
+import { vcsEnvironment } from "../state/vcs";
 import { useStableCallback } from "../hooks/useStableCallback";
 import { subscribeComposerInput } from "../lib/composerInput";
 import { useOwnerWindow } from "../lib/ownerWindow";
@@ -291,6 +297,7 @@ export function useCloudDraft(input: {
               appAtomRegistry.set(refusalAtom(draftId), null);
               appAtomRegistry.set(handOverAtom(draftId), thread);
               const work = await settleLocalWork(latestCloud, latest.branch);
+              const project = readProject(latestCloud.source);
               const choice = localWorkChoice(latestCloud, work);
               const handOver = {
                 ...thread,
@@ -299,15 +306,46 @@ export function useCloudDraft(input: {
                   : null,
               };
               appAtomRegistry.set(handOverAtom(draftId), handOver);
-              const input = cloudThreadSend({
+              const input = await cloudThreadSend({
                 cloud: latestCloud,
                 draft: latest,
-                remoteName: githubRemote(readProject(latestCloud.source)?.repositoryIdentity),
+                remoteName: project ? githubRemote(project.repositoryIdentity) : null,
+                localBranchExists: async (name) =>
+                  project
+                    ? readRefExists(appAtomRegistry, vcsEnvironment.readRefs, {
+                        environmentId: latestCloud.source.environmentId,
+                        cwd: project.workspaceRoot,
+                        name,
+                        localOnly: true,
+                      })
+                    : null,
                 work,
                 pullRequestUrl: checkoutPullRequestUrlToLink(latest),
                 commandId: CommandId.make(randomUUID()),
                 turn,
               });
+              if (!input) {
+                appAtomRegistry.set(handOverAtom(draftId), null);
+                if (!keepsEarlierRef.current) forgetHandOver(draftId);
+                const source = latestCloud.source.environmentId;
+                const host = readEnvironment(source);
+                const reason =
+                  host?.connection.phase !== "connected"
+                    ? m(msg("Reconnect the project machine."))
+                    : readEnvironmentScopeDenied(source, AuthFilesystemReadScope)
+                      ? m(
+                          msg`This connection lacks permission to see files on ${{ machine: host.label }}.`,
+                        )
+                      : !project
+                        ? m(
+                            msg(
+                              "This project is no longer on your machine. Add it again, then send again.",
+                            ),
+                          )
+                        : m(msg("Try again"));
+                const branch = m(msg`Could not read: ${{ paths: latest.branch ?? "" }}`);
+                return AsyncResult.fail(new Error(`${branch}. ${reason}`));
+              }
               const result = await runAtomCommand(
                 appAtomRegistry,
                 boatEnvironment.sendThread,

@@ -2,6 +2,7 @@ import type { CloudDraft } from "@t3tools/client-runtime/boat/cloud-draft";
 import {
   githubRemote,
   projectBase,
+  projectRefQuery,
   projectLocalWork,
 } from "@t3tools/client-runtime/boat/local-work";
 import { AuthFilesystemReadScope } from "@t3tools/contracts/auth";
@@ -21,7 +22,7 @@ export function useProjectWork(cloud: CloudDraft | null, baseRef: string | null)
   const isDenied = useEnvironmentScopeDenied(environmentId, AuthFilesystemReadScope);
   const cwd = project?.workspaceRoot;
   const remoteName = githubRemote(project?.repositoryIdentity);
-  const query = projectBase(baseRef, remoteName);
+  const query = projectRefQuery(baseRef, remoteName);
   const canRead =
     (cloud?.project?.source === "github" || cloud?.project?.source === "files") &&
     cloud.starterId !== environmentId &&
@@ -41,7 +42,7 @@ export function useProjectWork(cloud: CloudDraft | null, baseRef: string | null)
   return {
     status,
     cwd: canRead ? cwd : null,
-    branch: projectBase(baseRef, remoteName, status.data?.refName, refs.data),
+    branch: projectBase(baseRef, remoteName, status.data?.refName, refs.data) ?? null,
     remoteName,
     work: projectLocalWork(
       status.data,

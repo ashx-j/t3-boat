@@ -550,9 +550,14 @@ const make = Effect.gen(function* () {
       return { snapshot: cwd, unborn: false, files: true };
     }
     let base = yield* findBase(cwd, baseRef);
+    if (!base && baseRef) {
+      const branch = remoteBranch(github, baseRef);
+      if (branch !== baseRef) base = yield* findBase(cwd, branch);
+      baseRef = branch;
+    }
     if (files && !base && baseRef) {
       for (const remote of github) {
-        const branch = remoteBranch(github, baseRef);
+        const branch = baseRef;
         const commit = yield* find(cwd, [
           "rev-parse",
           "--verify",
@@ -577,7 +582,7 @@ const make = Effect.gen(function* () {
       return {
         base,
         checkout,
-        branch: baseRef && remoteBranch(remotes, baseRef),
+        branch: baseRef,
         folder,
         githubBranch: null,
         hasUnfinishedMerge: false,

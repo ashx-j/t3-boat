@@ -539,7 +539,7 @@ const make = Effect.gen(function* () {
         launch.workspaceStrategy.type === "root"
           ? null
           : (localWork?.branch ??
-            (project?.environmentId
+            (project?.environmentId || launch.creationSource === "web"
               ? launch.workspaceStrategy.baseRef
               : launch.workspaceStrategy.baseRef?.replace(/^origin\//, "")) ??
             null),
@@ -611,7 +611,9 @@ const make = Effect.gen(function* () {
     if (!transfer) {
       const pending = yield* newTransfer(from);
       transfer = pending.transfer;
-      let branch = asked?.branch ?? null;
+      let branch =
+        asked?.branch ??
+        (!asked && launch.creationSource === "web" ? (strategy.baseRef ?? null) : null);
       let local;
       if (!from) {
         const folder = path.join(yield* folderOf(record.threadId), ATTACHMENTS);
@@ -742,9 +744,7 @@ const make = Effect.gen(function* () {
           payload: {
             ...payload,
             launch:
-              workspaceStrategy.type === "worktree" &&
-              (!workspaceStrategy.baseRef ||
-                workspaceStrategy.baseRef.endsWith("/" + received.branch))
+              workspaceStrategy.type === "worktree" && !workspaceStrategy.baseRef
                 ? {
                     ...launch,
                     workspaceStrategy: { ...workspaceStrategy, baseRef: received.branch },

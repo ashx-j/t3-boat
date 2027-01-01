@@ -26,6 +26,10 @@ export type ProjectWork = BoatLocalWork & {
 export const githubRemote = (identity: RepositoryIdentity | null | undefined) =>
   identity?.origin ? "origin" : (identity?.locator.remoteName ?? "origin");
 
+export const projectRefQuery = (base: string | null, remote: string) =>
+  base?.startsWith(remote + "/") ? base.slice(remote.length + 1) : base;
+
+/** Undefined means the list cannot rule out a literal local branch with this name. */
 export function projectBase(
   base: string | null,
   remote: string,
@@ -38,7 +42,7 @@ export function projectBase(
     refs?.refs.some((ref) => !ref.isRemote && ref.name === base)
   )
     return base;
-  return base.slice(remote.length + 1);
+  return refs?.nextCursor === null ? projectRefQuery(base, remote) : undefined;
 }
 
 /** Names what is checked out. Before 0.1.17 a server only tells whether any ref has moved, or nothing. */
@@ -56,7 +60,8 @@ export function projectLocalWork(
   files = false,
 ): ProjectWork | null {
   if (!status?.isRepo) return null;
-  const branch = projectBase(base, remote, status.refName, refs) ?? status.refName;
+  const branch = projectBase(base ?? status.refName, remote, status.refName, refs);
+  if (branch === undefined) return null;
   const local = refs?.refs.find((ref) => !ref.isRemote && ref.name === branch);
   const upstreamIsGitHub = local?.upstreamRef === "refs/remotes/" + remote + "/" + branch;
   const listsGitHub = refs?.refs.some((ref) => ref.isRemote && ref.name === remote + "/" + branch);

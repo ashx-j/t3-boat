@@ -134,6 +134,7 @@ const fakeVms = Effect.gen(function* () {
   const calls = yield* Queue.unbounded<"start" | "sign in">();
   const removals = yield* Queue.unbounded<EnvironmentId>();
   const starts = yield* Queue.unbounded<EnvironmentId>();
+  const branches = yield* Queue.unbounded<string | null>();
   const server = (
     outcome: Outcome,
     {
@@ -179,7 +180,11 @@ const fakeVms = Effect.gen(function* () {
           ready: () => Effect.andThen(Queue.offer(calls, "start"), ready),
           transferVm,
           clearTransfer,
-          signIn: () => Effect.andThen(Queue.offer(calls, "sign in"), signIn),
+          signIn: ({ branch }) =>
+            Queue.offer(branches, branch).pipe(
+              Effect.andThen(Queue.offer(calls, "sign in")),
+              Effect.andThen(signIn),
+            ),
           remove: (environmentId) => Effect.andThen(Queue.offer(removals, environmentId), removed),
           forget: () => Effect.void,
         }),
@@ -198,7 +203,7 @@ const fakeVms = Effect.gen(function* () {
       ),
       Layer.provide(layerLocalWork(beforePack)),
     );
-  return { calls, starts, removals, server };
+  return { calls, starts, removals, branches, server };
 });
 
 const awaitSend = (phase: BoatThreadSend["state"]["phase"]) =>
@@ -792,47 +797,59 @@ it.effect(
     }).pipe(Effect.provide(layerServerDisk)),
 );
 
-it.effect("can drop the failed transfer for GitHub only for the try the user saw", () =>
-  Effect.gen(function* () {
-    yield* saveNotes;
-    const { server, calls } = yield* fakeVms;
-    yield* Effect.gen(function* () {
-      const sends = yield* BoatThreadSends.BoatThreadSends;
-      yield* sends.send(fromAnotherMachine);
-      const ticket = yield* sends.readTransfer(THREAD, { claim: true });
-      yield* sends.failTransfer({
-        threadId: THREAD,
-        claimId: ticket!.claimId!,
-        problem: "disconnected",
-      });
-      assert.isTrue((yield* awaitSend("failed"))?.transfer?.canUseGitHub);
-      assert.equal(
-        yield* reasonOf(
-          sends.retry({ threadId: THREAD, environmentId: ENVIRONMENT, githubInsteadOf: "stale" }),
+it.effect.each(["main", "upstream/release", "origin/release"])(
+  "uses the saved branch %s when dropping the failed transfer for GitHub",
+  (baseRef) =>
+    Effect.gen(function* () {
+      yield* saveNotes;
+      const { server, calls, branches } = yield* fakeVms;
+      yield* Effect.gen(function* () {
+        const sends = yield* BoatThreadSends.BoatThreadSends;
+        yield* sends.send({
+          ...fromAnotherMachine,
+          launch: {
+            ...fromAnotherMachine.launch,
+            creationSource: "web",
+            workspaceStrategy: { type: "worktree", baseRef },
+          },
+        });
+        const ticket = yield* sends.readTransfer(THREAD, { claim: true });
+        assert.equal(ticket?.baseRef, baseRef);
+        yield* sends.failTransfer({
+          threadId: THREAD,
+          claimId: ticket!.claimId!,
+          problem: "disconnected",
+        });
+        assert.isTrue((yield* awaitSend("failed"))?.transfer?.canUseGitHub);
+        assert.equal(
+          yield* reasonOf(
+            sends.retry({ threadId: THREAD, environmentId: ENVIRONMENT, githubInsteadOf: "stale" }),
+          ),
+          "other-send",
+        );
+        yield* sends.retry({
+          threadId: THREAD,
+          environmentId: ENVIRONMENT,
+          githubInsteadOf: ticket!.tryId,
+        });
+        assert.isNull(yield* sends.readTransfer(THREAD));
+        assert.equal(yield* Queue.take(calls), "start");
+        assert.equal(yield* Queue.take(branches), baseRef);
+        assert.isUndefined((yield* awaitSend("delivering"))?.transfer);
+      }).pipe(
+        Effect.provide(
+          server(Effect.never, {
+            ready: Effect.void,
+            transferVm: () =>
+              Effect.succeed({
+                address: "https://vm.example",
+                ready: Effect.never,
+                run: () => Effect.never,
+              }),
+          }),
         ),
-        "other-send",
       );
-      yield* sends.retry({
-        threadId: THREAD,
-        environmentId: ENVIRONMENT,
-        githubInsteadOf: ticket!.tryId,
-      });
-      assert.isNull(yield* sends.readTransfer(THREAD));
-      assert.equal(yield* Queue.take(calls), "start");
-      assert.isUndefined((yield* awaitSend("waiting"))?.transfer);
-    }).pipe(
-      Effect.provide(
-        server(Effect.never, {
-          transferVm: () =>
-            Effect.succeed({
-              address: "https://vm.example",
-              ready: Effect.never,
-              run: () => Effect.never,
-            }),
-        }),
-      ),
-    );
-  }).pipe(Effect.provide(layerServerDisk)),
+    }).pipe(Effect.provide(layerServerDisk)),
 );
 
 it.effect("starts from GitHub's branch when the script finds nothing that GitHub lacks", () =>

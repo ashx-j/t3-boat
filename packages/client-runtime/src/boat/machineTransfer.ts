@@ -16,7 +16,13 @@ import { WS_METHODS } from "@t3tools/contracts/rpc";
 
 import { request, subscribe } from "../rpc/client.ts";
 import { runEnvironmentCommand, runEnvironmentRpcCommand } from "../state/runtime.ts";
-import { commitOf, githubRemote, projectBase, projectLocalWork } from "./localWork.ts";
+import {
+  commitOf,
+  githubRemote,
+  projectBase,
+  projectRefQuery,
+  projectLocalWork,
+} from "./localWork.ts";
 import { type MachineTransfer, runTransferTerminal } from "./transferTerminal.ts";
 
 /** @public */
@@ -84,7 +90,7 @@ const readProjectWork = Effect.fn("Boat.readProjectWork")(function* (input: {
   readonly remote: string;
 }) {
   const { source, cwd, base, remote } = input;
-  const query = projectBase(base, remote);
+  const query = projectRefQuery(base, remote);
   const [local, refs] = yield* Effect.all(
     [
       runEnvironmentRpcCommand(source, WS_METHODS.vcsRefreshStatus, { cwd, localOnly: true }),
@@ -98,7 +104,8 @@ const readProjectWork = Effect.fn("Boat.readProjectWork")(function* (input: {
     { concurrency: "unbounded" },
   );
   if ("omitted" in local) return null;
-  const branch = projectBase(base, remote, local.refName, refs) ?? local.refName;
+  const branch = projectBase(base ?? local.refName, remote, local.refName, refs);
+  if (branch === undefined) return null;
   const upstream = `refs/remotes/${remote}/${branch}`;
   const isCounted = refs.refs.some(
     (ref) => ref.name === branch && !ref.isRemote && ref.current && ref.upstreamRef === upstream,

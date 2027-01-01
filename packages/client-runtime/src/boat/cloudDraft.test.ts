@@ -11,6 +11,8 @@ import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Option from "effect/Option";
 import * as SubscriptionRef from "effect/SubscriptionRef";
+import * as AtomRegistry from "effect/reactivity/AtomRegistry";
+import { readRefExists } from "../state/vcs.ts";
 import * as TestClock from "effect/testing/TestClock";
 import { describe, expect, it } from "@effect/vitest";
 import { PrimaryConnectionTarget } from "../connection/model.ts";
@@ -145,8 +147,10 @@ describe("the local work of a cloud draft", () => {
     githubBranch: "main",
     leftBehind: { ignoredFiles: 0, ignoredPaths: [], lfsPaths: [], submodulePaths: [] },
   };
-  const send = (input: Partial<Parameters<typeof cloudThreadSend>[0]>) => {
-    const { launch, localWork, project } = cloudThreadSend({
+  const send = async (input: Partial<Parameters<typeof cloudThreadSend>[0]>) => {
+    const request = await cloudThreadSend({
+      remoteName: "origin",
+      localBranchExists: async () => false,
       cloud,
       draft,
       work: null,
@@ -166,6 +170,8 @@ describe("the local work of a cloud draft", () => {
       },
       ...input,
     });
+    if (!request) return null;
+    const { launch, localWork, project } = request;
     return {
       ...(project && { project }),
       ...(launch.workspaceStrategy.type === "root" && { root: true }),
@@ -175,9 +181,9 @@ describe("the local work of a cloud draft", () => {
     };
   };
 
-  it("always transfers a branch tracked on another host, even with no local changes", () => {
+  it("always transfers a branch tracked on another host, even with no local changes", async () => {
     const project = { source: "files" as const, title: "App", environmentId: host.environmentId };
-    const plan = send({
+    const plan = await send({
       cloud: { ...cloud, starterId: EnvironmentId.make("starter"), project },
       work: { ...work, commits: 0, changedFiles: 0 },
     });
@@ -188,7 +194,7 @@ describe("the local work of a cloud draft", () => {
     });
   });
 
-  it("excludes env changes from the current checkout and leaves other branches unknown", () => {
+  it("excludes env changes from the current checkout and leaves other branches unknown", async () => {
     const status = {
       isRepo: true,
       isDefaultRef: true,
@@ -279,11 +285,19 @@ describe("the local work of a cloud draft", () => {
       draft: { ...draft, branch: literal },
       remoteName: "upstream",
     };
-    expect(send({ ...request, work: exact })).toMatchObject({
+    expect(await send({ ...request, work: exact })).toMatchObject({
       baseRef: literal,
       localWork: { transferFrom: host.environmentId, includeUncommitted: true },
     });
-    expect(send({ ...request, work: null }).baseRef).toBe(literal);
+    const partial = {
+      ...refs,
+      nextCursor: 100,
+      totalCount: 101,
+      refs: [{ ...main, name: "release", upstreamRef: "refs/remotes/upstream/release" }],
+    };
+    expect(
+      projectLocalWork({ ...status, refName: "release" }, literal, "/app", partial, "upstream"),
+    ).toBeNull();
     const localOnly = projectLocalWork(
       status,
       literal,
@@ -292,7 +306,7 @@ describe("the local work of a cloud draft", () => {
       "upstream",
     );
     expect(localOnly).toMatchObject({ onlyCommits: true });
-    expect(send({ ...request, work: localOnly }).baseRef).toBe(literal);
+    expect((await send({ ...request, work: localOnly }))?.baseRef).toBe(literal);
 
     const idle = {
       ...refs,
@@ -332,6 +346,61 @@ describe("the local work of a cloud draft", () => {
       changedPaths: ["credentials.json"],
     });
     expect(detached && takesLikelySecret(detached, "all")).toBe(true);
+  });
+
+  it("checks every page for a literal local name when status cannot tell, even without local work", async () => {
+    const registry = AtomRegistry.make();
+    const name = "upstream/release";
+    const remote = {
+      ...cloud,
+      starterId: EnvironmentId.make("starter"),
+      project: {
+        source: "github" as const,
+        title: "App",
+        environmentId: host.environmentId,
+        repositoryUrl: "https://github.com/me/app",
+      },
+    };
+    const selection = { draft: { ...draft, branch: name }, remoteName: "upstream" };
+    const ref = { name, current: false, isDefault: false, worktreePath: null };
+    for (const literal of [true, false]) {
+      const cursors: Array<number | undefined> = [];
+      const localBranchExists = (query: string) =>
+        readRefExists(
+          registry,
+          {
+            label: "test.refs",
+            run: (_, { input }) => {
+              expect(input.query).toBe(name);
+              expect(input.refKind).toBe("local");
+              cursors.push(input.cursor);
+              return Effect.succeed({
+                isRepo: true,
+                hasPrimaryRemote: true,
+                totalCount: 101,
+                refs:
+                  input.cursor === undefined
+                    ? [{ ...ref, isRemote: true }]
+                    : [{ ...ref, name: literal ? name : name + "-other" }],
+                nextCursor: input.cursor === undefined ? 100 : null,
+              });
+            },
+          },
+          { environmentId: host.environmentId, cwd: "/app", name: query, localOnly: true },
+        );
+      for (const choice of ["all", "none"] as const) {
+        const request = { ...selection, cloud: withLocalWork(remote, choice), localBranchExists };
+        const result = await send(request);
+        expect(result?.baseRef).toBe(literal ? name : "release");
+        expect(result?.localWork?.transferFrom).toBe(
+          choice === "all" ? host.environmentId : undefined,
+        );
+        expect(await send({ ...request, localBranchExists: async () => null })).toBeNull();
+      }
+      expect(cursors).toEqual([undefined, 100, undefined, 100]);
+    }
+    expect(await send({ ...selection, cloud: remote, remoteName: null })).toBeNull();
+    registry.dispose();
   });
 
   it.effect.each(["headSha", "refsDigest", null] as const)(
@@ -425,7 +494,7 @@ describe("the local work of a cloud draft", () => {
       }),
   );
 
-  it("sends local work from the project machine only when GitHub may lack something", () => {
+  it("sends local work from the project machine only when GitHub may lack something", async () => {
     const project = describeCloudProject({
       ...v2Project,
       environmentId: host.environmentId,
@@ -442,8 +511,8 @@ describe("the local work of a cloud draft", () => {
       },
     });
     const remote = { ...cloud, starterId: EnvironmentId.make("desktop"), project };
-    expect(send({ cloud: remote, draft: { ...draft, envMode: "local" } })).toMatchObject({
-      baseRef: "origin/main",
+    expect(await send({ cloud: remote, draft: { ...draft, envMode: "local" } })).toMatchObject({
+      baseRef: "main",
       localWork: { transferFrom: host.environmentId, includeUncommitted: true },
       project: {
         environmentId: host.environmentId,
@@ -452,60 +521,73 @@ describe("the local work of a cloud draft", () => {
       },
     });
     const clean = { ...work, commits: 0, changedFiles: 0 };
-    expect(send({ cloud: remote, work: clean })).toMatchObject({
+    expect(await send({ cloud: remote, work: clean })).toMatchObject({
       baseRef: "main",
       localWork: undefined,
     });
-    expect(send({ cloud: remote, work: { ...clean, onlyCommits: true } }).localWork).toBeDefined();
     expect(
-      send({ cloud: remote, work: { ...clean, githubBranch: null, detachedHead: "abc1234" } }),
+      (await send({ cloud: remote, work: { ...clean, onlyCommits: true } }))?.localWork,
+    ).toBeDefined();
+    expect(
+      await send({
+        cloud: remote,
+        work: { ...clean, githubBranch: null, detachedHead: "abc1234" },
+      }),
     ).toMatchObject({
       baseRef: undefined,
       localWork: { transferFrom: host.environmentId },
     });
     expect(
-      send({
+      await send({
         cloud: remote,
         work: { ...clean, checkout: null, githubBranch: "release" },
         draft: { ...draft, branch: "origin/release" },
       }),
     ).toMatchObject({ baseRef: "release", localWork: undefined });
     expect(
-      send({ cloud: remote, work: { ...clean, githubBranch: null } }).localWork?.transferFrom,
+      (await send({ cloud: remote, work: { ...clean, githubBranch: null } }))?.localWork
+        ?.transferFrom,
     ).toBe(host.environmentId);
-    expect(send({ cloud: remote, work: { ...clean, commits: 1 } }).localWork?.transferFrom).toBe(
-      host.environmentId,
-    );
     expect(
-      send({ cloud: { ...remote, localWork: "commits" }, work: { ...clean, changedFiles: 1 } })
-        .localWork,
+      (await send({ cloud: remote, work: { ...clean, commits: 1 } }))?.localWork?.transferFrom,
+    ).toBe(host.environmentId);
+    expect(
+      (
+        await send({
+          cloud: { ...remote, localWork: "commits" },
+          work: { ...clean, changedFiles: 1 },
+        })
+      )?.localWork,
     ).toBeUndefined();
     const empty = { source: "empty" as const, title: "Scratch", environmentId: host.environmentId };
-    expect(send({ cloud: { ...remote, project: empty } })).toEqual({ project: empty, root: true });
-    expect(send({ cloud: { ...cloud, project: empty } })).toEqual({ root: true });
+    expect(await send({ cloud: { ...remote, project: empty } })).toEqual({
+      project: empty,
+      root: true,
+    });
+    expect(await send({ cloud: { ...cloud, project: empty } })).toEqual({ root: true });
   });
 
-  it("is sent with the base as the user sees it, and without what the user leaves here", () => {
+  it("is sent with the base as the user sees it, and without what the user leaves here", async () => {
     const all = { localWork: { includeUncommitted: true }, baseRef: "origin/main" };
-    expect(send({})).toEqual(all);
+    expect(await send({})).toEqual(all);
     const commits = { ...all, localWork: { includeUncommitted: false } };
     const heldBack = { includeUncommitted: false, wantsUncommitted: true };
     for (const merge of [{ conflictedFiles: 1 }, { hasUnfinishedMerge: true }]) {
-      expect(send({ work: { ...work, ...merge } })).toEqual({ ...all, localWork: heldBack });
+      expect(await send({ work: { ...work, ...merge } })).toEqual({ ...all, localWork: heldBack });
     }
     expect([heldBack, commits.localWork, undefined].map(askedLocalWork)).toEqual([
       "all",
       "commits",
       "none",
     ]);
-    expect(send({ cloud: withLocalWork(cloud, "commits") })).toEqual(commits);
+    expect(await send({ cloud: withLocalWork(cloud, "commits") })).toEqual(commits);
     const none = withLocalWork(cloud, "none");
-    expect(send({ cloud: none, work: { ...work, githubBranch: null } })).toEqual(commits);
-    expect(send({ cloud: none, work })).toEqual({
+    expect(await send({ cloud: none, work: { ...work, githubBranch: null } })).toEqual(commits);
+    expect(await send({ cloud: none, work })).toEqual({
       localWork: undefined,
       baseRef: "main",
     });
-    expect(send({ cloud: withLocalWork(none, "all") })).toEqual(all);
+    expect(await send({ cloud: withLocalWork(none, "all") })).toEqual(all);
   });
 });
 

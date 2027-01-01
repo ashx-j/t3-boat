@@ -511,10 +511,13 @@ it.effect("the script leaves a clean start to GitHub, but only if GitHub's branc
 
     yield* git(mine, "remote", "rename", "origin", "upstream");
     yield* git(mine, "update-ref", "refs/remotes/upstream/release", "HEAD");
-    assert.match(
-      yield* answer("upstream/release", true, mine, "upstream"),
-      /^nothing\nbranch=release\n/,
-    );
+    assert.match(yield* answer("release", true, mine, "upstream"), /^nothing\nbranch=release\n/);
+    yield* git(mine, "update-ref", "refs/remotes/upstream/upstream/release", "HEAD~1");
+    yield* git(mine, "switch", "--quiet", "--create", "release");
+    yield* write(mine, { edited: "release edit" });
+    assert.equal(yield* answer("release", true, mine, "upstream"), "done");
+    assert.equal(yield* git(vm, "show", "refs/t3b/head:edited"), "release edit");
+    assert.include(yield* git(vm, "cat-file", "-p", "refs/t3b/report"), "branch=release");
     yield* git(mine, "switch", "--quiet", "--create", "upstream/release");
     yield* commit(mine, { onlyHere: "committed" });
     yield* write(mine, { edited: "changed" });
@@ -798,7 +801,7 @@ it.effect(
   "uses the selected remote branch and preserves a literal worktree branch on fallback",
   () =>
     Effect.gen(function* () {
-      const { git, mine, home, commit, pack } = yield* makeTravel;
+      const { git, mine, home, commit, pack, write } = yield* makeTravel;
       const { completeSnapshot } = yield* LocalWork.LocalWork;
       yield* git(mine, "remote", "rename", "origin", "upstream");
       const release = yield* git(mine, "rev-parse", "HEAD");
@@ -820,6 +823,13 @@ it.effect(
         assert.equal(result.branch, "release");
         assert.equal(result.push.head, release);
       }
+      yield* git(mine, "switch", "--quiet", "--create", "release");
+      yield* write(mine, { edited: "release edit" });
+      yield* git(mine, "update-ref", "refs/remotes/upstream/upstream/release", "HEAD");
+      const dirty = yield* pack(baseRef);
+      assert.equal(dirty.branch, "release");
+      assert.isTrue(dirty.start?.hasUncommitted);
+      assert.isFalse((yield* pack(baseRef, false)).start?.hasUncommitted ?? false);
       yield* commit(mine, { feature: "worktree" });
       const literal = yield* git(mine, "rev-parse", "HEAD");
       yield* git(mine, "worktree", "add", "--quiet", "-b", baseRef, home + "/release", "HEAD");
