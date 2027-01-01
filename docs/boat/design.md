@@ -991,7 +991,10 @@ Proposed:
 
 Decided:
 
-- The original stays usable until the cloud thread has everything. Only an idle thread moves.
+- Only an idle thread moves. While the starter sends it, the original shows progress and still
+  accepts messages. If the starter disconnects, the client remembers the pending move so the user
+  cannot start a second one. Both mobile clients also check before starting a move to a linked
+  machine, including from an open picker. A failure or cancellation leaves the original usable.
 - A starter with `boatThreadMoves` accepts a `conversation` in place of `launch` in `boat.sendThread`.
   It saves the snapshot before answering. For local work the starter looks up the original thread's
   checkout, including a detached one. On another machine the transfer packs the thread's folder as
@@ -1010,6 +1013,8 @@ Decided:
   project's submodule settings and leaves setup pending in the requested folder of the restored checkout.
 - The import writes the thread first and can report success even when the message that continues it
   failed. The move counts as delivered only when the VM confirms that message by its fixed id.
+  Until then a client that lists the original shows progress and retry there, even when the VM
+  already lists the new thread.
 - The id of the cloud thread comes from the original and the move. A repeat finds that thread, keeps
   the first snapshot and tries the same command again without a second copy. If T3 recorded a refusal,
   it repeats the refusal and the original stays open.
@@ -1047,8 +1052,18 @@ Decided:
   the user has reopened.
 - Settling needs an app that is connected to the starter and to the original's machine. With none open,
   the next one that connects does it.
-- A new message brings the original back by itself.
-- The app links the 2 threads on every device connected to the starter.
+- The original's machine may run the official server. It knows only about the settlement. The fork's
+  clients use the starter's link to show the same handoff as a move between linked machines. They
+  remember delivered links and the last position of each original while the starter is offline.
+- The original stays open until the client confirms delivery and checks its last position. It keeps
+  a confirmed handoff during a recheck of the same run while it can show the continuation. If the
+  check fails or times out, the original is usable again.
+- When the original is unchanged and the client lists the continuation, the cloud thread takes the
+  original's place. It keeps the title, group and pin. The original machine's setting determines
+  whether the group appears. Opening the original follows the move, as does
+  an unsent draft. Both mobile clients need the VM in their own list before they can follow it.
+- A new turn on the original, deleting the continuation or losing its VM or thread removes the
+  handoff. The original is usable again, under Settled if it is still settled.
 - If another machine deleted the failed move while the starter was offline, “Move again” on the
   original cancels it on the starter before asking for a new snapshot.
 - On cancellation the starter asks Boat to delete the VM when the thread surely did not arrive,
@@ -1057,8 +1072,12 @@ Decided:
   another move. It lists these cancellations separately so an older app cannot treat them as deliveries.
 - Each device remembers the original while the move is pending. Even if another device cancels
   while this one is closed, its draft returns to the original below any text already there.
-  The browser keeps attached files in IndexedDB until it can upload them. If the original
-  composer is occupied and the pending message has attachments, it gets a separate draft.
+  The browser saves files in IndexedDB when they join the draft, so a reload before the move
+  still leaves the new machine the bytes to upload. For older drafts with only an upload id, the
+  browser asks the original machine for the file if connected. Sending or discarding releases it.
+  The draft returns on a deletion reported by the VM, even after the starter drops the send.
+  If a removal could mean archive or settlement, the client asks the VM before restoring anything.
+  If the original composer is occupied and the pending message has attachments, it gets a separate draft.
 - The card of `t3_thread_handoff` offers Cloud wherever the move dialog does. An agent can
   suggest it with `environmentId: "Cloud"`. The fork still offers the tool to a thread when policy
   disables links, without looking up any linked machine. An official server decides for itself
@@ -1070,8 +1089,8 @@ Decided:
   the VM do not fit together, the dialog asks for shorter instructions before answering the card.
 - After reading the conversation, the app declines the request by its id just before sending the
   move. This is the only answer an official server accepts for an unlinked destination. The server
-  refuses an already answered card and starts no turn. The card reads "Declined". The banner shows
-  the move and links to the cloud thread. If packing fails before the starter saves the move, the
+  refuses an already answered card and starts no turn. The card reads "Declined". The app follows
+  the move as it does for a move from the menu. If packing fails before the starter saves the move, the
   dialog keeps the instructions for another try. For “Move again” the starter returns them with
   the answer to `boat.discardMove` before it forgets the failed send.
 
@@ -1438,6 +1457,10 @@ Decided:
 - A key with the actions that T3 asks for can delete only the sandboxes it created. A VM that another key
   started stays too, and T3 says so.
 - Boat's delete comes first. If it fails, nothing has changed and the user can try again.
+- When the user deletes a moved thread, the app returns its unsent draft to the original before
+  forgetting the VM. It handles an occupied composer as on cancellation. It remembers the original
+  with the draft because the starter can forget the move when the VM is lost. A device that learns
+  of the deletion from the VM returns its own draft too. A missing subscription proves no deletion.
 - Before that the app says what exists only on the VM. For a VM that sleeps, the copy has it. One that
   runs is asked, for at most 10 seconds. If neither can tell, the app says that. The same when the VM can
   have run since the copy, or can have the message although nobody confirmed it.
@@ -1665,9 +1688,9 @@ These cases could cost a message, work or the original of a thread.
 | The snapshot does not fit on the user's machine             | Everything as before. The script checks that first and says so                                               |
 | Fewer files arrive than the script counted                  | The message. The VM compares the 2 and the send fails                                                        |
 | The checkout is in a merge or a rebase                      | The commits go. The files stay at home, and the send says so                                                 |
-| The VM has the thread but has not confirmed the message     | The original stays open. Another try repeats the same command                                                |
+| The VM has the thread but has not confirmed the message     | The original stays on its machine. Another try repeats the same command                                      |
 | The original goes on after the snapshot                     | Both threads open. The app says so and never copies again for this move                                      |
-| The original cannot be settled                              | Both threads, with a link between them. The app checks the original again before another try                 |
+| The original cannot be settled                              | The app follows the move only if it can check the original and list the continuation                         |
 | The VM of a moved thread is gone                            | The original. A new message brings it back. The cloud conversation is at home only if a copy came home first |
 | Boat drops the disk of a stopped VM                         | Only a copy that came home before the loss. Work outside GitHub is lost unless it came home too              |
 | The result is larger than the VM said                       | The work on the VM. Nothing is written at home                                                               |

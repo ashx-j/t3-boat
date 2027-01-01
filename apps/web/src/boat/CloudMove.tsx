@@ -137,7 +137,7 @@ function useThreadWork(thread: EnvironmentThreadShell | null, project: Environme
 }
 
 const cloudDescription = msg(
-  "The thread continues in Cloud. This one settles once Cloud has everything, and a new message brings it back.",
+  "The thread continues in Cloud. If you delete the cloud thread, the original reappears.",
 );
 
 export function useCloudHandoff(
@@ -470,7 +470,10 @@ export function useCloudMove(
 }
 
 /** Where the thread went or is going, for the page of the original. */
-export function useCloudMoveBanner(threadRef: ScopedThreadRef): ComposerBannerStackItem | null {
+export function useCloudMoveBanner(
+  threadRef: ScopedThreadRef,
+  shell: EnvironmentThreadShell | null | undefined,
+): ComposerBannerStackItem | null {
   const gt = useGT();
   const navigate = useNavigate();
   const threadKey = scopedThreadKey(threadRef);
@@ -492,7 +495,9 @@ export function useCloudMoveBanner(threadRef: ScopedThreadRef): ComposerBannerSt
       title: gt`Moving to Cloud`,
     };
   }
-  if (move === null) return null;
+  if (move === null || shell?.handoff?.state === "departed") return null;
+  if (progress) return { ...progress.item, id: "cloud-move" };
+  if (!wentOn) return null;
   const open = (
     <Button
       size="xs"
@@ -508,14 +513,11 @@ export function useCloudMoveBanner(threadRef: ScopedThreadRef): ComposerBannerSt
       <ArrowUpRightIcon />
     </Button>
   );
-  if (progress) return { ...progress.item, id: "cloud-move" };
   return {
     id: "cloud-move",
     variant: "info",
     icon: <CloudIcon />,
-    title: wentOn
-      ? gt`This thread continues here and in Cloud`
-      : gt`This thread continues in Cloud`,
+    title: gt`This thread continues here and in Cloud`,
     actions: open,
   };
 }

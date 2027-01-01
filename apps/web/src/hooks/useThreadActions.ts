@@ -28,6 +28,7 @@ import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { type M, getMessages, useMessages, msg, part, plural } from "gt-react";
 import { useRouter } from "@tanstack/react-router";
 
+import { restoreDraftOnDelete } from "../boat/takeBack";
 import { readMove } from "../boat/cloudMoveActions";
 import {
   confirmVmDelete,
@@ -604,8 +605,10 @@ export function useThreadActions() {
 
   /** Its VM is gone or has lost it, so only the user's own machines still have the thread. */
   const deleteGoneThread = async (target: ScopedThreadRef) => {
+    const restoreDraft = restoreDraftOnDelete(target);
     const deleted = await deleteThreadCopies(target);
     if (deleted._tag === "Failure") return deleted;
+    restoreDraft?.();
     await leaveDeletedThread(target);
     await forgetThreadVm(target);
     clearDeletedCloudThread(target);
@@ -624,7 +627,11 @@ export function useThreadActions() {
     const confirmed = await confirmVmDelete(target, { asksAlways, title });
     if (confirmed) {
       await leaveThread(target, () => {
-        const onDeleted = () => clearDeletedCloudThread(target);
+        const restoreDraft = restoreDraftOnDelete(target);
+        const onDeleted = () => {
+          restoreDraft?.();
+          clearDeletedCloudThread(target);
+        };
         void deleteWithVm(target, { ...confirmed, title, onDeleted });
         return leaveDeletedThread(target);
       });
@@ -657,6 +664,9 @@ export function useThreadActions() {
     if (permissionFailure) return permissionFailure;
     const asleep = await awaitSleepingMachine(target.environmentId);
     if (asleep !== null) return asleep;
+    const restoreDraft = isOnThreadVm(target.environmentId)
+      ? restoreDraftOnDelete(target)
+      : undefined;
     const liveResolved = resolveThreadTarget(target);
     const archivedThread = liveResolved === null ? readArchivedThreadShell(target) : null;
     const resolved =
@@ -681,6 +691,7 @@ export function useThreadActions() {
         input: { threadId: target.threadId },
       });
       if (result._tag === "Success") {
+        restoreDraft?.();
         for (const ref of [
           target,
           ...threads
@@ -901,6 +912,7 @@ export function useThreadActions() {
     }
     expireThreadUndos(threadRef, [...LIST_PLACEMENT_UNDO_KINDS, "archive"]);
     refreshArchivedThreadsForEnvironment(threadRef.environmentId);
+    restoreDraft?.();
     releaseComposerDraftUploads(threadRef);
     clearComposerDraftForThread(threadRef);
     // The server deletes the thread's side chats with it.

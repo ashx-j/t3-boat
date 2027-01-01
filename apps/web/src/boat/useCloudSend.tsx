@@ -33,14 +33,12 @@ import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { Link } from "@tanstack/react-router";
 import { msg, T, useMessages } from "gt-react";
 import { CloudAlertIcon } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useState } from "react";
 
 import type { ComposerBannerStackItem } from "../components/chat/ComposerBannerStack";
 import { Button } from "../components/ui/button";
 import { Spinner } from "../components/ui/spinner";
 import { stackedThreadToast, toastManager } from "../components/ui/toast";
-import { useComposerDraftStore } from "../composerDraftStore";
-import { saveDraftFile } from "../lib/voiceRecordingStore";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { boatEnvironment } from "../state/boat";
 import { useEnvironmentLabel } from "../state/environments";
@@ -60,7 +58,6 @@ import { isCopyOnlyAtom, threadSends } from "./threadSends";
 import { useAgentFilesNotice } from "./useAgentFilesNotice";
 
 const LIST_TIMEOUT_MS = 5_000;
-const savedFiles = new WeakMap<File, string>();
 
 const run = <W, A, E>(command: AtomCommand<W, A, E>, input: W) =>
   runAtomCommand(appAtomRegistry, command, input, { reportFailure: false, reportDefect: false });
@@ -352,19 +349,6 @@ export function useCloudSend(threadRef: ScopedThreadRef) {
   const progress = useSendProgress(entry);
   const isUnsent = standsIn && entry?.send.state.phase !== "sent";
   const original = entry?.send.original;
-  const files = useComposerDraftStore((state) =>
-    original && entry.send.state.phase !== "sent"
-      ? state.getComposerDraft(threadRef)?.files
-      : undefined,
-  );
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Keep file bytes until the VM confirms the continuation, even if it already lists the thread.
-  useEffect(() => {
-    for (const { id, file } of files ?? []) {
-      if (!file || savedFiles.get(file) === id) continue;
-      savedFiles.set(file, id);
-      saveDraftFile(id, file);
-    }
-  }, [files]);
   const bannerItem =
     progress && original
       ? {

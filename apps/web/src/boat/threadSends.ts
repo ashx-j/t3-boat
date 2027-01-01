@@ -4,7 +4,7 @@ import {
   type createSentThreadAtoms,
 } from "@t3tools/client-runtime/boat/thread-sends";
 import { createThreadCopyAtoms } from "@t3tools/client-runtime/boat/thread-copies";
-import { isThreadMachine } from "@t3tools/client-runtime/boat/thread-machines";
+import { isThreadMachine, threadMachineGone } from "@t3tools/client-runtime/boat/thread-machines";
 import { parseScopedThreadKey, scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { AVAILABLE_CONNECTION_STATE, type MachineSleep } from "@t3tools/client-runtime/connection";
 import { enabledEnvironmentIds } from "@t3tools/client-runtime/state/connections";
@@ -285,11 +285,12 @@ export const isCopyOnlyAtom = Atom.family((environmentId: EnvironmentId) =>
 /** Whether Boat no longer has the thread's VM, so that the thread can only be read. */
 const isMachineGoneAtom = Atom.family((environmentId: EnvironmentId) =>
   Atom.make((get) => {
-    const { phase, sleep } = AsyncResult.getOrElse(
-      get(threadSends.connectionStateAtom(environmentId)),
-      () => AVAILABLE_CONNECTION_STATE,
+    return threadMachineGone(
+      AsyncResult.getOrElse(
+        get(threadSends.connectionStateAtom(environmentId)),
+        () => AVAILABLE_CONNECTION_STATE,
+      ),
     );
-    return phase !== "connected" && sleep?.power === "gone";
   }),
 );
 

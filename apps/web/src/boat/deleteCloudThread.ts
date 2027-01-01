@@ -29,6 +29,7 @@ import { appAtomRegistry } from "../rpc/atomRegistry";
 import { boatEnvironment, servesBoat } from "../state/boat";
 import { serverEnvironment } from "../state/server";
 import { sentThreads } from "../state/threads";
+import { movedThreadKeys, restoreDraftOnDelete } from "./takeBack";
 import { removeVmConnection, showKeptVm } from "./keptVm";
 import { listedThreads, lookForLosses, ThreadLosses } from "./ThreadLosses";
 import {
@@ -128,12 +129,14 @@ async function warnOfLeftCopy() {
 export function startForgettingDeletedThreads(): () => void {
   const handled = new Set<string>();
   return appAtomRegistry.subscribe(
-    sentThreads.deletedOnVmAtom,
+    sentThreads.deletedOnVmAtom(movedThreadKeys),
     (deleted) => {
       for (const ref of deleted) {
         if (handled.has(ref.threadId)) continue;
         handled.add(ref.threadId);
+        const restoreDraft = restoreDraftOnDelete(ref);
         void deleteLeftCopies(copiesOf(ref, () => ({ keepsWork: true })));
+        restoreDraft?.();
       }
     },
     { immediate: true },
@@ -353,8 +356,8 @@ export async function deleteWithVm(target: ScopedThreadRef, input: VmDelete) {
       ? deleteInT3(target, takesVm)
       : deleteThroughBoat(target, title, hosts, startsOn));
     if (failure !== null) return showDeleteFailure(target, input, failure);
-    if (takesVm) await removeVmConnection(environmentId);
     onDeleted();
+    if (takesVm) await removeVmConnection(environmentId);
   });
 }
 
