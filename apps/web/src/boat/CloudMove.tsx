@@ -16,7 +16,11 @@ import {
   isMovingToCloud,
   selectMoveHost,
 } from "@t3tools/client-runtime/boat/thread-move";
-import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
+import {
+  scopedThreadKey,
+  scopeThreadRef,
+  scopeProjectRef,
+} from "@t3tools/client-runtime/environment";
 import type { HandoffRequestItem } from "@t3tools/client-runtime/handoff-request";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { threadCanMoveNow } from "@t3tools/client-runtime/state/peerLinks";
@@ -70,6 +74,7 @@ import {
   threadMoves,
 } from "./cloudMoveActions";
 import { useHostSetup } from "./CloudSetup";
+import { SetupDialog, type SetupRequest } from "./SetupDialog";
 import { projectStatus } from "./localWork";
 import { cloudHostsAtom } from "./pickCloud";
 import { useSendProgress } from "./useCloudSend";
@@ -201,10 +206,28 @@ export function useCloudMove(
         card,
       );
   };
-  const setup = useHostSetup(host, step, () => {
+  const [guide, setGuide] = useState<SetupRequest | null>(null);
+  const onOpenProviders = () => {
     remind();
     close();
-  });
+  };
+  const setup = useHostSetup(
+    host,
+    step,
+    () => {
+      if (!thread) return;
+      setGuide({
+        starter: host?.environmentId ?? null,
+        move: {
+          source: scopeProjectRef(environmentId, thread.projectId),
+          scratch: source === "empty",
+          files: source === "files",
+          onOpenProviders,
+        },
+      });
+    },
+    onOpenProviders,
+  );
   const { commits, work, isRepo } = useThreadWork(thread, project);
   const agent = useAtomValue(environmentPresentations.providersByEnvironmentAtom, (providers) =>
     providers
@@ -391,7 +414,12 @@ export function useCloudMove(
       : card?.id && !isIdle
         ? gt`Move after this turn`
         : gt`Move to Cloud`,
-    panel,
+    panel: (
+      <>
+        {panel}
+        {guide && <SetupDialog request={guide} close={() => setGuide(null)} />}
+      </>
+    ),
     /** Null while something is missing. */
     move:
       !waiting &&

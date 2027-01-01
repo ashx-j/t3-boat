@@ -350,7 +350,9 @@ export function useCloudDraft(input: {
         : isPacking
           ? m(msg("Packing local work"))
           : null),
-    bannerItem: progressItem ?? (input.hasSecuredKey ? problemItem : (setup?.item ?? problemItem)),
+    bannerItem:
+      progressItem ??
+      (input.hasSecuredKey || !setup?.reason ? (problemItem ?? setup?.item) : setup.item),
     modelDisabledReason: (instanceId: ProviderInstanceId) => {
       const driver = providers.find((provider) => provider.instanceId === instanceId)?.driver;
       return cloud !== null && driver !== undefined && !canRunInCloud(driver)
