@@ -1136,12 +1136,16 @@ it.layer(Layer.merge(NodeServices.layer, NodeCryptoLayer.layer))("BoatThreadCopi
         yield* Effect.gen(function* () {
           const copies = yield* BoatThreadCopies.BoatThreadCopies;
           const copyId = "c".repeat(64);
+          yield* TestClock.adjust("1 second");
           yield* copies.setSettlement({ ...INPUT, settled: true, copyId }, THREAD);
           for (const { data, sha256 } of [conversation, work]) {
             yield* copies.syncStorage({ ...ref, kind: "write", data, sha256, offset: 0 });
           }
-          yield* copies.syncStorage({ ...ref, kind: "confirm", copy });
+          yield* copies.syncStorage({ ...ref, kind: "confirm", copy, settlement });
           assert.equal((yield* copies.read).settlements?.[0]?.copyId, copyId);
+          yield* copies.syncStorage({ ...ref, kind: "settle", settlement });
+          assert.equal((yield* copies.read).settlements?.[0]?.copyId, copyId);
+          assert.equal((yield* copies.read).settlements?.[0]?.settled, true);
         }).pipe(Effect.provide(starter.layerServer));
         yield* Effect.gen(function* () {
           const copies = yield* BoatThreadCopies.BoatThreadCopies;

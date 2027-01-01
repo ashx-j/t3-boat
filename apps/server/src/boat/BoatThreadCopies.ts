@@ -1947,10 +1947,7 @@ const make = Effect.gen(function* () {
                 input.settlement.copyId !== record.copy.copyId
               )
                 return yield* new StorageMismatch();
-              if (
-                record.settlement?.copyId !== record.copy.copyId ||
-                record.settlement.at < input.settlement.at
-              )
+              if (!record.settlement || record.settlement.at < input.settlement.at)
                 yield* save({ ...record, settlement: input.settlement });
             }
             return reply;

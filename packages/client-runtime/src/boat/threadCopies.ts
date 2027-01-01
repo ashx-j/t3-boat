@@ -770,9 +770,7 @@ export async function syncThreadStorage(
           if (
             settlement &&
             keeper.copy.copyId === copy.copyId &&
-            settlement.at >
-              (state.settlements?.find((change) => matches(change) && change.copyId === copy.copyId)
-                ?.at ?? "")
+            settlement.at > (state.settlements?.find(matches)?.at ?? "")
           )
             await client.sync(id, { kind: "settle", ...ref, settlement });
         } catch {
