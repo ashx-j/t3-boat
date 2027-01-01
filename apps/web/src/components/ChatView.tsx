@@ -3292,11 +3292,10 @@ export default function ChatView(props: ChatViewProps) {
     messages,
   );
   const threadHandoffBannerItem = useThreadHandoffBannerItem(activeThreadShell);
-  const cloudMoveBannerItem = useCloudMoveBanner(routeThreadRef);
+  const cloudMoveBannerItem = useCloudMoveBanner(routeThreadRef, activeThreadShell);
   const composerBannerItems = (() => {
-    const handoffItems = [threadHandoffBannerItem, cloudMoveBannerItem].filter(
-      (item) => item !== null,
-    );
+    const handoffItem = cloudMoveBannerItem ?? threadHandoffBannerItem;
+    const handoffItems = handoffItem ? [handoffItem] : [];
     const fallbackSelection = draftFallback?.selection;
     const defaultSelection =
       draftDefaultModelSelection ??

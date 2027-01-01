@@ -30,6 +30,7 @@ import {
   PrimaryConnectionTarget,
   type SupervisorConnectionState,
 } from "../connection/model.ts";
+import { scopedThreadKey } from "../environment/scoped.ts";
 import type { EnvironmentCatalogState } from "../state/connections.ts";
 import type { EnvironmentShellState } from "../state/shell.ts";
 import { v2Project, v2ThreadShell } from "../state/orchestrationV2TestFixtures.ts";
@@ -194,6 +195,8 @@ function setUp() {
     arrivedAtom,
     lostAtom,
   });
+  const movedKeys = Atom.make<readonly string[]>([]);
+  const deletedOnVmAtom = threads.deletedOnVmAtom((get) => get(movedKeys));
   registry.mount(threads.snapshotAtom(vmId));
   registry.mount(threads.arrivedIdsAtom);
   registry.mount(threads.lostIdsAtom);
@@ -208,6 +211,7 @@ function setUp() {
     archives,
     set: registry.set.bind(registry),
     atoms: {
+      movedKeys,
       catalogAtom,
       sendsAtom,
       copiesAtom,
@@ -235,7 +239,7 @@ function setUp() {
       })),
     arrived: () => registry.get(threads.arrivedIdsAtom),
     lost: () => registry.get(threads.lostIdsAtom),
-    deletedOnVm: () => registry.get(threads.deletedOnVmAtom),
+    deletedOnVm: () => registry.get(deletedOnVmAtom),
     pair: () =>
       registry.set(catalogAtom, {
         ...registry.get(catalogAtom),
@@ -322,6 +326,25 @@ describe("a thread that its machine still sends", () => {
     expect(power()).toBe("asleep");
   });
 
+  it("does not remember an early VM shell as proof that a move arrived", () => {
+    const { arrived, atoms, pair, rows, set } = setUp();
+    const original = {
+      environmentId: hostId,
+      threadId: ThreadId.make("original"),
+      handoffId: "move",
+      lastPosition: 1,
+    };
+    set(atoms.sendsAtom, [{ ...send({ phase: "delivering" }), original }]);
+    pair();
+    set(atoms.statusAtom, "live");
+    set(atoms.listAtom, listOf({ id: threadId }));
+    expect(arrived()).toEqual([]);
+    expect(rows()).toEqual(standIn);
+    set(atoms.sendsAtom, [{ ...sent, original }]);
+    expect(arrived()).toEqual([threadId]);
+    expect(rows()).toEqual(real);
+  });
+
   it("does not come back once the user archived the real one", () => {
     const { arrived, atoms, pair, rows, set } = setUp();
     set(atoms.sendsAtom, [sent]);
@@ -377,7 +400,14 @@ describe("a thread that its machine still sends", () => {
     expect(threads()).toHaveLength(1);
     set(atoms.presenceAtom, AsyncResult.success("deleted"));
     expect(threads()).toEqual([]);
-    expect(deletedOnVm()).toEqual([{ environmentId: vmId, threadId }]);
+    const ref = { environmentId: vmId, threadId };
+    expect(deletedOnVm()).toEqual([ref]);
+    set(atoms.movedKeys, [scopedThreadKey(ref)]);
+    expect(deletedOnVm()).toEqual([ref]);
+    set(atoms.sendsAtom, []);
+    expect(deletedOnVm()).toEqual([ref]);
+    set(atoms.presenceAtom, AsyncResult.success("missing"));
+    expect(deletedOnVm()).toEqual([]);
   });
 });
 
