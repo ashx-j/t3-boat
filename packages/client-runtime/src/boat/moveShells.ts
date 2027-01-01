@@ -1,3 +1,4 @@
+import { AuthOrchestrationReadScope, sessionGrantsScope } from "@t3tools/contracts/auth";
 import type { EnvironmentId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { BoatCloudState } from "@t3tools/contracts/boat/cloudState";
 import { BOAT_WS_METHODS } from "@t3tools/contracts/boat/rpc";
@@ -23,7 +24,7 @@ import {
   createEnvironmentRpcSubscriptionAtomFamily,
 } from "../state/runtime.ts";
 import { sameData } from "../state/sameData.ts";
-import { createCommandPermissions } from "../state/commandPermissions.ts";
+import { createEnvironmentSessionAtoms } from "../state/session.ts";
 import { CLOUD_MACHINE_LABEL, threadMachineGone } from "./threadMachines.ts";
 import { createMoveIndex, lastTurnPosition, readTurns, type ThreadMove } from "./threadMove.ts";
 
@@ -199,6 +200,32 @@ export function projectMoves(
   });
 }
 
+// A client that cannot pair a VM still needs to see a move already in progress.
+export function createMoveCloudAtom<R, E>(
+  runtime: Atom.AtomRuntime<EnvironmentRegistry | R, E>,
+  configValueAtom: (id: EnvironmentId) => Atom.Atom<ServerConfig | null>,
+  subscribe = createEnvironmentRpcSubscriptionAtomFamily(runtime, {
+    label: "environment-data:boat:cloud",
+    tag: BOAT_WS_METHODS.subscribe,
+    idleTtlMs: 0,
+  }),
+) {
+  const { sessionStateAtom } = createEnvironmentSessionAtoms(runtime);
+  return Atom.family((environmentId: EnvironmentId) =>
+    Atom.make((get) => {
+      if (!get(configValueAtom(environmentId))?.environment.capabilities.boatThreadMoves)
+        return null;
+      const session = get(sessionStateAtom(environmentId));
+      if (
+        !AsyncResult.isSuccess(session) ||
+        !sessionGrantsScope(session.value, AuthOrchestrationReadScope)
+      )
+        return null;
+      return AsyncResult.getOrElse(get(subscribe({ environmentId, input: {} })), () => null);
+    }),
+  );
+}
+
 export function createMobileMoveSnapshots<R, E>(
   runtime: Atom.AtomRuntime<EnvironmentRegistry | R, E>,
   input: Pick<MoveShells, "catalogValueAtom" | "snapshotAtom" | "hiddenThreadTagsAtom"> & {
@@ -208,23 +235,9 @@ export function createMobileMoveSnapshots<R, E>(
     readonly configValueAtom: (id: EnvironmentId) => Atom.Atom<ServerConfig | null>;
   },
 ) {
-  const subscribe = createEnvironmentRpcSubscriptionAtomFamily(runtime, {
-    label: "environment-data:boat:cloud",
-    tag: BOAT_WS_METHODS.subscribe,
-    idleTtlMs: 0,
-  });
-  const { permissionAtom } = createCommandPermissions(runtime, BOAT_WS_METHODS.pairThreadVm);
-  const cloudAtom = Atom.family((environmentId: EnvironmentId) =>
-    Atom.make((get) =>
-      get(input.configValueAtom(environmentId))?.environment.capabilities.boatThreadMoves ===
-        true && get(permissionAtom(environmentId))
-        ? AsyncResult.getOrElse(get(subscribe({ environmentId, input: {} })), () => null)
-        : null,
-    ),
-  );
   const moves = createMoveIndex({
     catalogValueAtom: input.catalogValueAtom,
-    cloudAtom,
+    cloudAtom: createMoveCloudAtom(runtime, input.configValueAtom),
     deletedAtom: Atom.make([]),
     cacheMoves: cacheMoves(runtime),
   });

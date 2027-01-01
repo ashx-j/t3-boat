@@ -17,6 +17,7 @@ import { createPeerLinkEnvironmentAtoms } from "@t3tools/client-runtime/state/pe
 import {
   createEnvironmentThreadDetailAtoms,
   createEnvironmentThreadShellAtoms,
+  createMoveCloudAtom,
   createMoveSnapshots,
   cacheMoves,
   selectThreadShell,
@@ -42,7 +43,6 @@ import * as Stream from "effect/Stream";
 
 import {
   arrivedThreadsAtom,
-  cloudOfHostAtom,
   isThreadGoneAtom,
   lostThreadsAtom,
   threadSends,
@@ -51,6 +51,7 @@ import { environmentCatalog } from "../connection/catalog";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { isDesktopLocalConnectionTarget } from "../connection/desktopLocal";
 import { connectionAtomRuntime } from "../connection/runtime";
+import { boatEnvironment } from "./boat";
 import { awaitSleepingMachine } from "./machineSleep";
 import { serverEnvironment } from "./server";
 import { environmentSession, sessionHasScope } from "./session";
@@ -135,7 +136,11 @@ export const startComposerTurn: typeof threadEnvironment.startTurn = {
 
 export const threadMoves = createThreadMoveAtoms({
   catalogValueAtom: threadSends.catalogValueAtom,
-  cloudAtom: cloudOfHostAtom,
+  cloudAtom: createMoveCloudAtom(
+    connectionAtomRuntime,
+    serverEnvironment.configValueAtom,
+    boatEnvironment.cloud,
+  ),
   cacheMoves: cacheMoves(connectionAtomRuntime),
   connectedAtom: Atom.family((id: EnvironmentId) =>
     Atom.make((get) => get(environmentPresentations.connectionPhaseAtom(id)) === "connected"),
