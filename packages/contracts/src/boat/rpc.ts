@@ -226,7 +226,7 @@ const BoatSubscribeThreadCopiesRpc = Rpc.make(BOAT_WS_METHODS.subscribeThreadCop
 
 // All copies. `boat.subscribeThreadCopies` has the newest ones and says when one changes.
 const BoatReadThreadCopiesRpc = Rpc.make(BOAT_WS_METHODS.readThreadCopies, {
-  payload: Schema.Struct({}),
+  payload: Schema.Struct({ revision: Schema.optionalKey(Schema.String) }),
   success: BoatThreadCopies,
   error: EnvironmentAuthorizationError,
 });

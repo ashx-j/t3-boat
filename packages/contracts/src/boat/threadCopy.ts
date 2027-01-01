@@ -130,6 +130,8 @@ export const BoatThreadCopy = Schema.Struct({
   threadId: ThreadId,
   /** The snapshot that `peerLinks.subscribeThread` sends has the same one, if it comes from this copy. */
   copyId: Schema.String,
+  isReadable: Schema.optionalKey(Schema.Boolean),
+  workPartial: Schema.optionalKey(Schema.Boolean),
   previousConversation: Schema.optionalKey(BoatStoredFile),
   previousWork: Schema.optionalKey(BoatStoredFile),
   workHash: Schema.optionalKey(Schema.String),
@@ -224,11 +226,12 @@ export type BoatThreadCopy = typeof BoatThreadCopy.Type;
 
 const ThreadRef = { environmentId: EnvironmentId, threadId: ThreadId };
 
-export const BoatSetCopySettlement = Schema.Struct({ ...ThreadRef, settled: Schema.Boolean });
+const SettlementFields = { copyId: Schema.optionalKey(Schema.String), settled: Schema.Boolean };
+export const BoatSetCopySettlement = Schema.Struct({ ...ThreadRef, ...SettlementFields });
 export type BoatSetCopySettlement = typeof BoatSetCopySettlement.Type;
 export const BoatCopySettlement = Schema.Struct({
   threadId: ThreadId,
-  settled: Schema.Boolean,
+  ...SettlementFields,
   at: IsoDateTime,
 });
 
@@ -289,6 +292,7 @@ export const BoatThreadCopies = Schema.Struct({
   /** The newest first by `savedAt`. A subscription has `BOAT_LISTED_COPIES` at most. A `sent` one in `sends` can be the same thread. */
   copies: Schema.Array(BoatThreadCopy),
   copyCount: NonNegativeInt,
+  olderRevision: Schema.optionalKey(Schema.String),
   /**
    * When Boat last said what the VMs do, which `freshness` and `disk` depend on.
    * Null since the server started without an answer. An old time means that nobody knows by now.

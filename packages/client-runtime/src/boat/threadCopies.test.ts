@@ -17,6 +17,7 @@ import {
   createConnectedStorageAtom,
   createThreadCopyAtoms,
   syncThreadStorage,
+  fileSource,
   type StorageMachine,
   deleteCopies,
   deleteLeftCopies,
@@ -144,6 +145,9 @@ it("reads a copy from one machine while that is connected, and believes the one 
   registry.set(connection(laptop), AsyncResult.success(connected));
   expect(entry()?.hostId).toBe(laptop);
   expect(registry.get(copiesAtom).size).toBe(1);
+  registry.set(kept(server), null);
+  registry.set(kept(laptop), keptAt("now", { isReadable: false }));
+  expect(entry()?.hostId).toBe(desktop);
 });
 
 it("keeps a thread that its VM deleted out of the list, and tells when a copy may be left", async () => {
@@ -280,4 +284,74 @@ it("retains earlier work and messages when only another keeper has them", async 
     "desktop work bundle",
     "desktop conversation first",
   ]);
+});
+
+it("repairs an unreadable target after two partial stops and keeps both complete predecessors", async () => {
+  const ref = { environmentId: vmId, threadId: ThreadId.make("thread") };
+  const origin = { owner: "account", sandboxId: "vm", address: null };
+  const first = keptAt("now", { ...ref, origin }).copies[0]!;
+  const previousConversation = { sha256: first.copyId, savedAt: first.savedAt };
+  const previousWork = { sha256: "full", savedAt: first.savedAt };
+  const partial = (day: number) => {
+    const savedAt = "2026-01-0" + day + "T01:00:00.000Z";
+    return {
+      ...first,
+      savedAt,
+      copyId: "copy-" + day,
+      missing: ["earlier-turns"],
+      workHash: "work-" + day,
+      workPartial: true,
+      work: { ...first.work, state: "saved" as const, savedAt },
+    };
+  };
+  const earlier = { ...partial(2), previousConversation, previousWork };
+  const latest = partial(3);
+  const oldChange = { ...ref, settled: true, at: latest.savedAt, copyId: earlier.copyId };
+  const machine = (id: EnvironmentId, copy: BoatThreadCopy): StorageMachine => ({
+    id,
+    owner: origin.owner,
+    target: server,
+    threads: id === laptop ? [ref] : [],
+    state: { ...keptAt("now", copy), settlements: [oldChange] },
+  });
+  const reads: string[] = [];
+  const confirmed: BoatThreadCopy[] = [];
+  const failed = await syncThreadStorage(
+    [
+      machine(laptop, latest),
+      machine(desktop, earlier),
+      machine(server, { ...latest, isReadable: false }),
+    ],
+    {
+      async read(id, input) {
+        reads.push(id + " " + input.kind + " " + input.sha256);
+        return { data: "YQ==", bytes: 1, sha256: input.sha256! };
+      },
+      async sync(id, input) {
+        expect(input.kind).not.toBe("settle");
+        if (input.kind === "confirm") {
+          expect(id).toBe(server);
+          expect(input.settlement).toBeUndefined();
+          confirmed.push(input.copy);
+        }
+        return { owner: origin.owner, received: latest.copyId };
+      },
+    },
+  );
+  expect(failed.size).toBe(0);
+  expect(confirmed).toMatchObject([{ ...latest, previousConversation, previousWork }]);
+  expect(reads).toEqual([
+    "laptop conversation copy-3",
+    "laptop work work-3",
+    "desktop previousConversation copy-1",
+    "desktop previousWork full",
+  ]);
+  const original = [
+    { hostId: laptop, copy: { ...first, savedAt: latest.savedAt } },
+    { hostId: desktop, copy: first },
+  ];
+  expect(fileSource(original, confirmed[0]!, "previousConversation")).toEqual({
+    hostId: desktop,
+    kind: "conversation",
+  });
 });

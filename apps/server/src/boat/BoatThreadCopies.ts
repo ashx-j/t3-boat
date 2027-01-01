@@ -10,12 +10,13 @@ import {
   MAX_STORED_FILE_WORK_BYTES,
   type BoatSetCopySettlement,
   type BoatSyncStorage,
+  type BoatStorageOrigin,
   type BoatStorageReply,
   type BoatReadWorkChunk,
   type BoatWorkChunk,
   BoatThreadCopyError,
   type BoatThreadCopies as BoatThreadCopiesState,
-  type BoatThreadCopy,
+  BoatThreadCopy,
 } from "@t3tools/contracts/boat/threadCopy";
 import type {
   BoatDeleteThreadCopyInput,
@@ -218,10 +219,13 @@ export class BoatThreadCopies extends Context.Service<
     readonly remove: (
       input: Omit<BoatDeleteThreadCopyInput, "forgetsVm">,
     ) => Effect.Effect<void, BoatThreadCopyError>;
+    readonly deletionOrigin: (
+      environmentId: EnvironmentId,
+    ) => Effect.Effect<BoatStorageOrigin | undefined>;
     /** For the thread that the VM was made for. Prevents collecting that VM again. */
     readonly forget: (
       input: BoatDeleteThreadInput,
-      options: { readonly isVmDeleted: boolean },
+      options: { readonly isVmDeleted: boolean; readonly origin?: BoatStorageOrigin },
     ) => Effect.Effect<void, BoatThreadCopyError>;
     /** The thread that the VM was made for, as far as the copy or a note says. */
     readonly threadOf: (environmentId: EnvironmentId) => Effect.Effect<ThreadId | null>;
@@ -273,7 +277,7 @@ const rowOf = ({
     previousConversationFile: _previous,
     checkedStandalone: _checked,
     bytes: _bytes,
-    isReadable: _isReadable,
+    isReadable,
     work,
     ...row
   } = copy;
@@ -283,11 +287,15 @@ const rowOf = ({
       ...row,
       ...seen,
       work: describeWork(work),
+      isReadable,
       ...(origin && { origin }),
       ...(storageHost && { storageHost }),
       ...(diskKeptUntil && seen.disk === "kept" && { diskKeptUntil }),
       ...(work.complete && { previousWork: work.complete }),
-      ...(work.held && { workHash: work.held.sha256 }),
+      ...(work.held && {
+        workHash: work.held.sha256,
+        ...(work.held.partial !== undefined && { workPartial: work.held.partial }),
+      }),
     },
   ];
 };
@@ -338,6 +346,8 @@ const stopsRound = ({ _tag }: { readonly _tag: string }) =>
   _tag === "BoatKeyRefusedError" ||
   _tag === "BoatPaymentRequiredError" ||
   _tag === "BoatLimitReachedError";
+
+const encodeOlderCopies = Schema.encodeEffect(Schema.fromJsonString(Schema.Array(BoatThreadCopy)));
 
 const make = Effect.gen(function* () {
   const boat = yield* BoatApi.BoatApi;
@@ -818,9 +828,7 @@ const make = Effect.gen(function* () {
         address: addressOf(sandbox) ?? (known?.sandboxId === sandbox.id ? known.address : null),
         deleted: known?.deleted ?? [],
         ...(known?.settlement &&
-          (known.copy?.copyId === copy?.copyId ||
-            !known.copy ||
-            (copy && known.settlement.at > copy.savedAt)) && { settlement: known.settlement }),
+          (!copy || known.settlement.copyId === copy.copyId) && { settlement: known.settlement }),
         ...lossyStopIn(yield* recordOf(environmentId), sandbox),
         seen: seenOnBoat(record, latest, false),
       });
@@ -1216,12 +1224,25 @@ const make = Effect.gen(function* () {
       );
       yield* removeFiles(folder, record.copy);
       if (record.copy === null) return Option.some(record);
-      const { work } = record.copy;
+      const { work, previousConversation, previousConversationFile, ...fields } = record.copy;
+      const { complete, ...current } = work;
+      const history =
+        previousConversation &&
+        previousConversationFile &&
+        (yield* fs.exists(
+          path.join(folder, FILES_PREFIX + previousConversation.sha256, previousConversationFile),
+        ));
+      const backup =
+        complete && (yield* fs.exists(path.join(folder, WORK_PREFIX + complete.sha256)));
       const hasWork =
         work.held === null ||
         (yield* fs.exists(path.join(folder, `${WORK_PREFIX}${work.held.sha256}`)));
       // The next look brings what is gone.
-      const copy = hasWork ? record.copy : { ...record.copy, work: { ...work, held: null } };
+      const copy = {
+        ...fields,
+        ...(history && { previousConversation, previousConversationFile }),
+        work: { ...current, held: hasWork ? work.held : null, ...(backup && { complete }) },
+      };
       const conversationPath = path.join(
         folder,
         `${FILES_PREFIX}${copy.copyId}`,
@@ -1427,6 +1448,25 @@ const make = Effect.gen(function* () {
     return [...others, { threadId, explicit, at: DateTime.formatIso(yield* DateTime.now) }];
   });
 
+  const deletionOrigin = Effect.fn("BoatThreadCopies.deletionOrigin")(function* (
+    environmentId: EnvironmentId,
+  ) {
+    yield* Deferred.await(loaded);
+    const record = yield* recordOf(environmentId);
+    if (record?.origin) return record.origin;
+    const sandbox = (yield* onBoat)?.sandboxes.get(environmentId);
+    if (
+      !sandbox ||
+      sandbox.access !== "owner" ||
+      (record?.sandboxId && record.sandboxId !== sandbox.id)
+    )
+      return undefined;
+    const account = yield* ownership;
+    return account?.ids.has(sandbox.id)
+      ? { owner: account.owner, sandboxId: sandbox.id, address: addressOf(sandbox) }
+      : undefined;
+  });
+
   const remove = Effect.fn("BoatThreadCopies.remove")(function* ({
     environmentId,
     threadId,
@@ -1441,7 +1481,8 @@ const make = Effect.gen(function* () {
         const record = yield* recordOf(environmentId);
         const sandbox = (yield* onBoat)?.sandboxes.get(environmentId);
         if (keepsWork && !record && !sandbox) return;
-        const sandboxId = record?.sandboxId ?? sandbox?.id ?? "";
+        const origin = keepsWork ? record?.origin : yield* deletionOrigin(environmentId);
+        const sandboxId = origin?.sandboxId ?? record?.sandboxId ?? sandbox?.id ?? "";
         const isHeld = record?.copy?.threadId === threadId;
         const work = record?.copy?.work;
         if (
@@ -1455,7 +1496,7 @@ const make = Effect.gen(function* () {
           version: 1,
           environmentId,
           sandboxId,
-          ...(record?.origin && { origin: record.origin }),
+          ...(origin && { origin }),
           address: record?.address ?? null,
           look: record?.look ?? null,
           seen: record?.seen ?? NOT_SEEN,
@@ -1472,7 +1513,7 @@ const make = Effect.gen(function* () {
   });
 
   const forget: BoatThreadCopies["Service"]["forget"] = Effect.fn("BoatThreadCopies.forget")(
-    function* ({ environmentId, threadId }, { isVmDeleted }) {
+    function* ({ environmentId, threadId }, { isVmDeleted, origin: captured }) {
       yield* changeRecord(
         environmentId,
         Effect.gen(function* () {
@@ -1483,12 +1524,12 @@ const make = Effect.gen(function* () {
             foreignFolders.delete(folder);
           }
           const record = yield* recordOf(environmentId);
+          const origin = record?.origin ?? captured ?? (yield* deletionOrigin(environmentId));
           yield* save({
             version: 1,
             environmentId,
-            // Nothing looks at the VM again, so it does not matter when Boat has not said which it is.
-            sandboxId: record?.sandboxId ?? "",
-            ...(record?.origin && { origin: record.origin }),
+            sandboxId: origin?.sandboxId ?? record?.sandboxId ?? "",
+            ...(origin && { origin }),
             address: record?.address ?? null,
             look: null,
             seen: NOT_SEEN,
@@ -1601,6 +1642,13 @@ const make = Effect.gen(function* () {
       ...(settlements.length && { settlements }),
       copies: copies.slice(0, limit),
       copyCount: copies.length,
+      ...(copies.length > limit && {
+        olderRevision: NodeCrypto.hash(
+          "sha256",
+          yield* encodeOlderCopies(copies.slice(limit)).pipe(Effect.orDie),
+          "hex",
+        ),
+      }),
       askedAt: asked === null ? null : DateTime.formatIso(DateTime.makeUnsafe(asked)),
       problem:
         (yield* SubscriptionRef.get(halt))?.reason === "key-not-allowed"
@@ -1610,7 +1658,7 @@ const make = Effect.gen(function* () {
   });
 
   const setSettlement = Effect.fn("BoatThreadCopies.setSettlement")(function* (
-    { environmentId, threadId, settled }: BoatSetCopySettlement,
+    { environmentId, threadId, settled, copyId: observed }: BoatSetCopySettlement,
     sentThread?: ThreadId | null,
   ) {
     yield* Deferred.await(loaded);
@@ -1621,6 +1669,7 @@ const make = Effect.gen(function* () {
           const record = yield* recordOf(environmentId);
           if (
             (record?.copy?.threadId ?? sentThread) !== threadId ||
+            (observed && record?.copy && observed !== record.copy.copyId) ||
             record?.forgotten ||
             record?.deleted.some((note) => note.threadId === threadId) ||
             foreignFolders.has(folderOf(environmentId))
@@ -1638,7 +1687,11 @@ const make = Effect.gen(function* () {
             look: null,
             seen: NOT_SEEN,
           };
-          yield* save({ ...base, settlement: { threadId, settled, at } });
+          const copyId = observed ?? record?.copy?.copyId;
+          yield* save({
+            ...base,
+            settlement: { threadId, settled, at, ...(copyId && { copyId }) },
+          });
         }),
       )
       .pipe(Effect.mapError((cause) => new BoatThreadCopyError({ environmentId, cause })));
@@ -1757,20 +1810,27 @@ const make = Effect.gen(function* () {
               });
               yield* removeFiles(folder, null);
             } else {
-              if (input.settlement.threadId !== threadId) return yield* new StorageMismatch();
-              if (!record.settlement || record.settlement.at < input.settlement.at)
+              if (
+                input.settlement.threadId !== threadId ||
+                input.settlement.copyId !== record.copy.copyId
+              )
+                return yield* new StorageMismatch();
+              if (
+                record.settlement?.copyId !== record.copy.copyId ||
+                record.settlement.at < input.settlement.at
+              )
                 yield* save({ ...record, settlement: input.settlement });
             }
             return reply;
           }
           const copy = yield* receive(git, folder, input, record?.copy ?? null);
           if (!copy || input.kind === "write") return reply;
-          const settlement =
-            input.settlement && (!record?.settlement || record.settlement.at < input.settlement.at)
-              ? input.settlement
-              : record?.settlement;
+          const { settlement: prior, ...remaining } = record ?? {};
+          const settlement = [prior, input.settlement]
+            .flatMap((change) => (change?.copyId === copy.copyId ? [change] : []))
+            .sort((a, b) => b.at.localeCompare(a.at))[0];
           yield* save({
-            ...record,
+            ...remaining,
             version: 1,
             environmentId,
             origin,
@@ -1799,6 +1859,7 @@ const make = Effect.gen(function* () {
 
   return BoatThreadCopies.of({
     syncStorage,
+    deletionOrigin,
     setSettlement,
     readWorkChunk,
     changes: Stream.unwrap(

@@ -145,7 +145,10 @@ export function createThreadSendAtoms<E>(input: {
   readonly deletedAtom: Atom.Atom<ReadonlyArray<ThreadId>>;
   readonly removedAtom?: Atom.Atom<ReadonlySet<string>>;
   readonly settlementsAtom?: Atom.Atom<
-    ReadonlyMap<string, { readonly at: string; readonly settled: boolean }>
+    ReadonlyMap<
+      string,
+      { readonly at: string; readonly settled: boolean; readonly copyId?: string }
+    >
   >;
   readonly snapshotAtom: (
     environmentId: EnvironmentId,
@@ -634,6 +637,15 @@ export function createSentThreadAtoms<E>(input: {
                       !snapshot?.threads.some(({ id }) => id === shell.id))) &&
                   changes.get(keyOf(shell.id));
                 if (!change) return shell;
+                const copy = get(sends.copyAtom(environmentId))?.copy;
+                const live = snapshot?.threads.find(({ id }) => id === shell.id);
+                if (
+                  change.copyId !== copy?.copyId ||
+                  (live &&
+                    (DateTime.toEpochMillis(live.updatedAt) > Date.parse(change.at) ||
+                      (copy && isNewerThanCopy(live, copy))))
+                )
+                  return shell;
                 const apply = change.settled ? settle : unsettle({ reason: "user" });
                 return apply(shell, DateTime.makeUnsafe(change.at), true);
               })

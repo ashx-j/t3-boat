@@ -40,6 +40,7 @@ import {
 } from "../boat/deleteCloudThread";
 import {
   settlementHost,
+  copySettlement,
   isDeleting,
   isOnThreadVm,
   isThreadGone,
@@ -1045,7 +1046,7 @@ export function useThreadActions() {
     if (host) {
       const result = await setCopySettlement({
         environmentId: host,
-        input: { ...target, settled: false },
+        input: copySettlement(target, false),
       });
       if (result._tag === "Failure" || isThreadGone(target)) return result;
     }
@@ -1166,7 +1167,7 @@ export function useThreadActions() {
     ThreadUndo.invalidate("snooze", scopedThreadKey(target));
     const action = ThreadUndo.begin("settle", scopedThreadKey(target));
     const saved = host
-      ? await setCopySettlement({ environmentId: host, input: { ...target, settled: true } })
+      ? await setCopySettlement({ environmentId: host, input: copySettlement(target, true) })
       : null;
     const result =
       saved && (saved._tag === "Failure" || isThreadGone(target))

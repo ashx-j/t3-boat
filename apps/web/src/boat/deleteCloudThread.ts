@@ -73,6 +73,9 @@ const readKeepers = (): ReadonlyArray<CopyKeeper> =>
     isConnected ? [{ hostId, canDelete: canDelete(hostId) }] : [],
   );
 
+const couldLeaveCopy = () =>
+  readMachines().some(({ hostId, isConnected }) => !isConnected || !canDelete(hostId));
+
 type DeleteOptions = Pick<BoatDeleteThreadCopyInput, "forgetsVm" | "keepsWork">;
 
 const copiesOf = (
@@ -102,12 +105,13 @@ const refusal = async (why: keyof typeof REFUSED) =>
 export async function deleteThreadCopies(target: ScopedThreadRef) {
   const result = await deleteCopies(copiesOf(target));
   if (result._tag === "Failed") return result.failure;
+  if (result._tag === "Deleted" && couldLeaveCopy()) await warnOfLeftCopy();
   return result._tag === "Deleted" ? AsyncResult.success(undefined) : refusal(result.why);
 }
 
 /** Deletes the copies of a thread that its VM has deleted. */
 export async function deleteCopiesAfterVm(target: ScopedThreadRef) {
-  if (!(await deleteLeftCopies(copiesOf(target)))) await warnOfLeftCopy();
+  if (!(await deleteLeftCopies(copiesOf(target))) || couldLeaveCopy()) await warnOfLeftCopy();
 }
 
 async function warnOfLeftCopy() {
@@ -304,7 +308,10 @@ async function deleteThroughBoat(
   }));
   const keepers = copies.keepers.filter(({ hostId }) => !deletion.doneOn.includes(hostId));
   copies.hideThread();
-  if (keepers.length > 0 && !(await deleteLeftCopies({ ...copies, keepers }))) {
+  if (
+    (keepers.length > 0 && !(await deleteLeftCopies({ ...copies, keepers }))) ||
+    couldLeaveCopy()
+  ) {
     await warnOfLeftCopy();
   }
   if (deletion.result.vm === "kept") await showKeptVm({ title }, keptVmText(deletion.result, m));
@@ -317,7 +324,10 @@ async function deleteInT3(
   forgetsVm: boolean,
 ): Promise<DeleteFailure | null> {
   const result = await deleteCopies(copiesOf(target, () => ({ forgetsVm })));
-  if (result._tag === "Deleted") return null;
+  if (result._tag === "Deleted") {
+    if (couldLeaveCopy()) await warnOfLeftCopy();
+    return null;
+  }
   const m = await getMessages();
   return withoutBoat(
     result._tag === "Failed"

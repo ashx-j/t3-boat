@@ -151,7 +151,9 @@ function setUp() {
   const statusAtom = Atom.make<EnvironmentShellState["status"]>("empty");
   const copiesAtom = Atom.make<CloudThreadCopies>(new Map());
   const removedAtom = Atom.make(new Set<string>());
-  const settlementsAtom = Atom.make(new Map<string, { settled: boolean; at: string }>());
+  const settlementsAtom = Atom.make(
+    new Map<string, { settled: boolean; at: string; copyId?: string }>(),
+  );
   const deletedAtom = Atom.make<ReadonlyArray<ThreadId>>([]);
   const familyAtom = Atom.make<AsyncResult.AsyncResult<OrchestrationV2ThreadFamily>>(
     AsyncResult.initial(true),
@@ -459,13 +461,21 @@ describe("a finished thread with a copy", () => {
 
     const key = `${vmId}:${threadId}`;
     const at = copy.savedAt;
-    set(atoms.settlementsAtom, new Map([[key, { settled: true, at }]]));
+    set(atoms.settlementsAtom, new Map([[key, { settled: true, at, copyId: copy.copyId }]]));
     expect(threads()).toMatchObject([{ id: threadId, settledOverride: "settled" }]);
     pair();
     set(atoms.listAtom, listOf(row));
     set(atoms.copiesAtom, copiesOf({ disk: "not-found" }));
-    set(atoms.settlementsAtom, new Map([[key, { settled: false, at }]]));
+    set(atoms.settlementsAtom, new Map([[key, { settled: false, at, copyId: copy.copyId }]]));
     expect(threads()).toMatchObject([{ id: threadId, settledOverride: "active" }]);
+    set(atoms.copiesAtom, copiesOf({ disk: "not-found", copyId: "later" }));
+    expect(threads()[0]?.settledOverride).not.toBe("active");
+    set(atoms.copiesAtom, copiesOf({ disk: "not-found" }));
+    set(
+      atoms.listAtom,
+      listOf({ ...row, updatedAt: DateTime.makeUnsafe("2026-01-02T00:00:00.000Z") }),
+    );
+    expect(threads()[0]?.settledOverride).not.toBe("active");
     set(atoms.removedAtom, new Set([`other:${threadId}`]));
     expect(threads()).toHaveLength(1);
     set(atoms.removedAtom, new Set([key]));

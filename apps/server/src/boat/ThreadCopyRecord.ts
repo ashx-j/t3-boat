@@ -23,6 +23,8 @@ const {
   work: _work,
   previousWork: _previousWork,
   workHash: _workHash,
+  workPartial: _partial,
+  isReadable: _readable,
   diskKeptUntil: _until,
   ...CopyFields
 } = BoatThreadCopy.fields;

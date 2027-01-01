@@ -47,6 +47,7 @@ const makeWorld = Effect.gen(function* () {
     read: notAsked(),
     setSettlement: notAsked,
     syncStorage: notAsked,
+    deletionOrigin: notAsked,
     readWorkChunk: notAsked,
     remove: notAsked,
     forget: notAsked,

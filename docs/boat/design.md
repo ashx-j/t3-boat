@@ -1335,14 +1335,17 @@ Proposed:
 - Prefer the snapshot on Boat. For a missed disk, relay bounded chunks between already authenticated
   connections. Recheck the copy identity, the account and any deletion before publishing a receipt.
   The selected server validates the conversation and work in temporary files and commits the record
-  last. Retry from a keeper on reconnect until the target reports the matching checksums.
+  last. Retry from a keeper on reconnect until the target reports readable files with the matching
+  checksums and save times. Compare each file across current and earlier versions independently,
+  since another machine can still have a complete version that this one missed.
 - Keep the last complete conversation and work independently alongside any newer partial result.
   Git must be able to restore a standalone bundle into an empty repository before it replaces a
   saved version. A partial conversation or bundle is available as well as the complete version.
   Standalone bundles for file projects and scratch can use the full 200 MiB stop budget, with
   the same time and file-count limits. A larger checkout still needs a direct fetch while the
   VM exists. Recover a bundle with `git fetch ./cloud-work.bundle refs/t3code/boat/head` and
-  `git branch recovered FETCH_HEAD`. A GitHub bundle needs the original base commits.
+  `git branch recovered FETCH_HEAD`. Git checks an incremental pack on arrival. A thin pack can
+  have unresolved deltas until the branch is created with the original base commits.
 - When the storage machine reconnects, check Boat for stopped VMs through the existing collector.
   The normal background checks and the record of an unfinished download cover failures and restarts.
   Keep a selection that goes offline, show that it is unavailable, and use other readable copies
@@ -1352,7 +1355,8 @@ Proposed:
   to the deletion notices in the copy subscription. Clients suppress stale rows for that pair.
   Reconcile a notice only against another copy of that same thread in the same account, without
   asking Boat to delete a VM. Settle and reopen persist in the existing record while the VM sleeps
-  or is gone. A live VM still owns its own state.
+  or is gone. Each change names the conversation the user saw, even when the starter has
+  only the send. A later conversation or newer VM activity takes precedence.
 - A saved conversation and its work have separate checksums and can arrive separately. Keep the
   last readable bundle when packing or downloading fails and say when it predates the conversation.
   The copy is limited to the conversation and checkout described below. Running provider sessions,

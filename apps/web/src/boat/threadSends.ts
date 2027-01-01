@@ -96,7 +96,15 @@ const copiesOfHostAtom = Atom.family((environmentId: EnvironmentId) =>
     const target = { environmentId, input: {} };
     const newest = AsyncResult.getOrElse(get(boatEnvironment.threadCopies(target)), () => null);
     if (newest === null || newest.copyCount <= newest.copies.length) return newest;
-    const all = AsyncResult.getOrElse(get(boatEnvironment.allThreadCopies(target)), () => null);
+    const all = AsyncResult.getOrElse(
+      get(
+        boatEnvironment.allThreadCopies({
+          environmentId,
+          input: newest.olderRevision ? { revision: newest.olderRevision } : {},
+        }),
+      ),
+      () => null,
+    );
     const listed = new Set(newest.copies.map((copy) => copy.environmentId));
     const last = newest.copies.at(-1)?.savedAt ?? "";
     // One that is newer than the end of the list and not in it was deleted since.
@@ -371,8 +379,10 @@ export const settlementHostAtom = Atom.family((key: string) =>
       if (state.phase === "connected" || state.sleep?.power !== "asleep") return null;
     }
     const preferred = get(storageAtom).get(ref.environmentId);
-    const hosts = get(threadKeptByAtom(ref.environmentId))
-      .filter(({ copy }) => copy.threadId === ref.threadId)
+    const current = get(threadSends.copyAtom(ref.environmentId))?.copy;
+    const keepers = get(threadKeptByAtom(ref.environmentId));
+    const hosts = keepers
+      .filter(({ copy }) => copy.threadId === ref.threadId && copy.copyId === current?.copyId)
       .map(({ hostId }) => hostId);
     const send = get(threadSends.sendAtom(ref.environmentId));
     if (
@@ -381,8 +391,21 @@ export const settlementHostAtom = Atom.family((key: string) =>
       get(isConnectedAtom(send.hostId))
     )
       hosts.push(send.hostId);
-    const granted = hosts.filter(
+    const catalog = get(environmentCatalog.catalogValueAtom);
+    for (const id of enabledEnvironmentIds(catalog)) {
+      if (
+        !isThreadMachine(catalog.entries.get(id)) &&
+        get(isConnectedAtom(id)) &&
+        get(cloudOfHostAtom(id))?.storageThreads?.some(
+          (thread) =>
+            thread.environmentId === ref.environmentId && thread.threadId === ref.threadId,
+        )
+      )
+        hosts.push(id);
+    }
+    const granted = [...new Set(hosts)].filter(
       (id) =>
+        !keepers.some((entry) => entry.hostId === id && entry.copy.copyId !== current?.copyId) &&
         get(serverEnvironment.configValueAtom(id))?.environment.capabilities.boatThreadStorage &&
         get(boatEnvironment.setCopySettlement.permissionAtom(id)),
     );
@@ -395,6 +418,11 @@ export const settlementHostAtom = Atom.family((key: string) =>
     return starter ?? (!preferred && granted.length === 1 ? granted[0]! : null);
   }),
 );
+
+export function copySettlement(ref: ScopedThreadRef, settled: boolean) {
+  const copy = appAtomRegistry.get(threadSends.copyAtom(ref.environmentId))?.copy;
+  return { ...ref, settled, ...(copy?.threadId === ref.threadId && { copyId: copy.copyId }) };
+}
 
 export const settlementHost = (ref: ScopedThreadRef) =>
   appAtomRegistry.get(settlementHostAtom(scopedThreadKey(ref)));
@@ -507,7 +535,7 @@ const storageConnectionsAtom = Atom.make((get) => {
       return [];
     const cloud = get(cloudOfHostAtom(id));
     const state = get(copiesOfHostAtom(id));
-    return state && cloud
+    return state && state.copies.length === state.copyCount && cloud
       ? [
           {
             id,

@@ -50,30 +50,27 @@ export const readBundleHeader = Effect.fn("threadBundle.readHeader")(function* (
 export const validateBundle = Effect.fn("threadBundle.validate")(
   function* (git: Effect.Success<typeof CheckoutWork.make>, file: string, standalone: boolean) {
     const header = yield* readBundleHeader(file, standalone);
-    if (!header || !standalone) return header !== null;
+    if (!header) return false;
     const fs = yield* FileSystem.FileSystem;
     const store = yield* fs.makeTempDirectoryScoped({ prefix: "boat-verify-" });
-    const run = (args: ReadonlyArray<string>) =>
-      git.read(
-        store,
-        [
-          "--git-dir=" + store,
-          "-c",
-          "core.hooksPath=/dev/null",
-          "-c",
-          "core.bigFileThreshold=32m",
-          ...args,
-        ],
-        {
-          env: {
-            GIT_ALLOC_LIMIT: "256m",
-            GIT_CONFIG_NOSYSTEM: "1",
-            GIT_CONFIG_GLOBAL: "/dev/null",
-            GIT_NO_LAZY_FETCH: "1",
-          },
-          raisesOomScore: true,
-        },
-      );
+    const options = {
+      env: {
+        LC_ALL: "C",
+        GIT_ALLOC_LIMIT: "256m",
+        GIT_CONFIG_NOSYSTEM: "1",
+        GIT_CONFIG_GLOBAL: "/dev/null",
+        GIT_NO_LAZY_FETCH: "1",
+      },
+      raisesOomScore: true,
+    };
+    const prefix = [
+      "--git-dir=" + store,
+      "-c",
+      "core.hooksPath=/dev/null",
+      "-c",
+      "core.bigFileThreshold=32m",
+    ];
+    const run = (args: ReadonlyArray<string>) => git.read(store, [...prefix, ...args], options);
     yield* run([
       "init",
       "--quiet",
@@ -82,6 +79,22 @@ export const validateBundle = Effect.fn("threadBundle.validate")(
       "--object-format=" + (header.head.length === 64 ? "sha256" : "sha1"),
       ".",
     ]);
+    if (!standalone) {
+      const bundle = yield* fs.readFile(file);
+      const result = yield* git.execute(
+        store,
+        [...prefix, "index-pack", "--stdin", "--fsck-objects", "--fix-thin", "--threads=2"],
+        {
+          ...options,
+          stdin: bundle.subarray(header.packStart),
+          allowNonZeroExit: true,
+        },
+      );
+      // Git checks the pack trailer before reporting external delta bases missing in this empty repo.
+      if (result.exitCode !== 0)
+        return /^fatal: pack has [1-9]\d* unresolved deltas?$/.test(result.stderr.trim());
+      return (yield* run(["cat-file", "-t", header.head])).trim() === "commit";
+    }
     yield* run([
       "-c",
       "fetch.fsckObjects=true",

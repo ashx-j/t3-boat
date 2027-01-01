@@ -38,7 +38,7 @@ import {
   type BackgroundWorkStopRequest,
   isBackgroundWorkStopPending,
 } from "@t3tools/client-runtime/state/thread-execution";
-import { settlementHostAtom } from "../../boat/threadSends";
+import { settlementHostAtom, isThreadGone } from "../../boat/threadSends";
 import { useMarkThreadVisited, useThreadActions } from "../../hooks/useThreadActions";
 import { settleAndAdvance } from "../../settleAndAdvance";
 import type { ChatShortcutCommands } from "./useChatShortcuts";
@@ -302,7 +302,12 @@ export function useThreadLifecycle(input: ThreadLifecycleInput) {
   const [unsnoozingThreadKey, setUnsnoozingThreadKey] = useState<string | null>(null);
   const isUnsnoozing = unsnoozingThreadKey !== null && unsnoozingThreadKey === activeThreadKey;
   const handleUnsnoozeActiveThread = async () => {
-    if (!activeThreadRef || storageHost || !threadTriagePermitted(activeThreadRef)) return;
+    if (
+      !activeThreadRef ||
+      isThreadGone(activeThreadRef) ||
+      !threadTriagePermitted(activeThreadRef)
+    )
+      return;
     const threadKey = scopedThreadKey(activeThreadRef);
     setUnsnoozingThreadKey(threadKey);
     // Commands settle into a result, so this always runs.

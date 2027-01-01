@@ -8,7 +8,7 @@ import {
   type BoatThreadCopy,
   type BoatReadWorkChunk,
 } from "@t3tools/contracts/boat/threadCopy";
-import { storedFile } from "@t3tools/client-runtime/boat/thread-copies";
+import { storedFile, fileSource } from "@t3tools/client-runtime/boat/thread-copies";
 import * as Atom from "effect/reactivity/Atom";
 import { useGT } from "gt-react";
 import { useState } from "react";
@@ -22,7 +22,7 @@ import { serverEnvironment } from "../state/server";
 import { threadKeptByAtom, threadSends } from "./threadSends";
 
 type Kind = NonNullable<BoatReadWorkChunk["kind"]>;
-async function download(host: EnvironmentId, copy: BoatThreadCopy, kind: Kind) {
+async function download(host: EnvironmentId, copy: BoatThreadCopy, kind: Kind, readKind: Kind) {
   const { environmentId, threadId } = copy;
   const file = storedFile(copy, kind);
   if (!file) return false;
@@ -41,7 +41,7 @@ async function download(host: EnvironmentId, copy: BoatThreadCopy, kind: Kind) {
         input: {
           environmentId,
           threadId,
-          kind,
+          kind: readKind,
           savedAt,
           offset,
           ...(checksum && { sha256: checksum }),
@@ -88,17 +88,11 @@ function Download({ copy, kind }: { readonly copy: BoatThreadCopy; readonly kind
   const gt = useGT();
   const [state, setState] = useState<"idle" | "busy" | "failed">("idle");
   const candidates = useAtomValue(downloadHostsAtom(copy.environmentId));
-  const file = storedFile(copy, kind);
-  const host = candidates.find(
-    ({ copy: other }) =>
-      other.threadId === copy.threadId &&
-      storedFile(other, kind)?.savedAt === file?.savedAt &&
-      (!file?.sha256 || storedFile(other, kind)?.sha256 === file.sha256),
-  )?.hostId;
+  const host = fileSource(candidates, copy, kind);
   const save = async () => {
     if (!host) return;
     setState("busy");
-    const ok = await download(host, copy, kind).catch(() => false);
+    const ok = await download(host.hostId, copy, kind, host.kind).catch(() => false);
     setState(ok ? "idle" : "failed");
   };
   return (
@@ -121,6 +115,7 @@ export function RecoveryDetails({ copy }: { readonly copy: BoatThreadCopy }) {
   const { work, previousConversation, previousWork, diskKeptUntil } = copy;
   const standalone = copy.source === "files" || copy.source === "empty";
   const incomplete =
+    copy.isReadable === false ||
     copy.freshness !== "current" ||
     copy.missing.includes("earlier-turns") ||
     work.state !== "saved" ||

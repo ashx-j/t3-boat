@@ -4,7 +4,7 @@ import type { BoatThreadCopy, BoatThreadWork } from "@t3tools/contracts/boat/thr
 import { describe, expect, it } from "vite-plus/test";
 
 import type { EnvironmentProject } from "../state/shell.ts";
-import { projectOfCopy } from "./threadCopies.ts";
+import { fileSource, projectOfCopy } from "./threadCopies.ts";
 import { branchPlan } from "./threadResult.ts";
 import {
   canFetchWork,
@@ -129,6 +129,27 @@ describe("the work of a cloud thread that GitHub lacks", () => {
     // What this client saw later is lost with the VM, and the copy is all there is.
     expect(shownWorkCopy({ ...input, copy, isOutdated: true, kept: [] })).toBeNull();
     expect(shownWorkCopy({ ...input, copy: more, isOutdated: true, kept: [] })).toBe(more);
+  });
+
+  it("offers the earlier files from another machine even when the preferred machine has the current work", () => {
+    const savedAt = "2026-01-01T01:00:00.000Z";
+    const current = {
+      ...copy,
+      missing: ["earlier-turns"],
+      work: { ...work, leftOut: [stash] },
+      workHash: "latest",
+    };
+    const previousConversation = { savedAt, sha256: "earlier" };
+    const previousWork = { savedAt, sha256: "whole" };
+    const kept = [
+      { hostId: laptop, copy: current },
+      { hostId: server, copy: { ...current, previousConversation, previousWork } },
+    ];
+    const shown = shownWorkCopy({ copy: current, kept, isConnected: false, isOutdated: false });
+    expect(shown).toMatchObject({ previousConversation, previousWork });
+    for (const kind of ["previousConversation", "previousWork"] as const) {
+      expect(fileSource(kept, shown!, kind)).toEqual({ hostId: server, kind });
+    }
   });
 
   it.each([

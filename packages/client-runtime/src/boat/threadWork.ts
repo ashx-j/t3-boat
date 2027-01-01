@@ -18,7 +18,7 @@ import type { EnvironmentProject } from "../state/shell.ts";
 import type { MachineSleep } from "../connection/model.ts";
 import { folderRepositoryNames, sentFolderText } from "./localWork.ts";
 import { isCheckoutOf } from "./cloudDraft.ts";
-import type { CloudThreadCopy, OpenThreadCopy } from "./threadCopies.ts";
+import { recoverableCopy, type CloudThreadCopy, type OpenThreadCopy } from "./threadCopies.ts";
 import { threadVmErrorText } from "./threadSends.ts";
 
 type LeftOut = BoatThreadWork["leftOut"][number];
@@ -193,7 +193,7 @@ export function shownWorkCopy(input: {
       entry.copy.work.state === "saved" &&
       entry.copy.work.savedAt !== null,
   );
-  const shown = holder?.copy ?? copy;
+  const shown = recoverableCopy(holder?.copy ?? copy, [copy, ...kept.map((entry) => entry.copy)]);
   return threadWorkAction(shown) === null && !shown.previousConversation && !shown.previousWork
     ? null
     : shown;

@@ -58,6 +58,8 @@ export const receive = Effect.fn("ThreadCopyTransfer.receive")(function* (
     copyId,
     work,
     workHash,
+    workPartial,
+    isReadable,
     previousWork,
     previousConversation,
     origin: _origin,
@@ -70,6 +72,7 @@ export const receive = Effect.fn("ThreadCopyTransfer.receive")(function* (
     ...fields
   } = copy;
   if (
+    isReadable === false ||
     copy.threadId !== threadId ||
     copy.environmentId !== input.environmentId ||
     (previous && previous.savedAt > copy.savedAt) ||
@@ -137,7 +140,7 @@ export const receive = Effect.fn("ThreadCopyTransfer.receive")(function* (
           savedAt: work.savedAt,
           partial:
             (prior?.sha256 !== workHash || prior.partial === true) &&
-            (hasOmissions(summary) || !!previousWork),
+            (workPartial ?? (hasOmissions(summary) || !!previousWork)),
         }
       : (prior ?? null);
   const complete = held?.partial ? newer(previousWork, priorComplete) : undefined;
