@@ -35,6 +35,7 @@ import { AgentFilesSettings } from "../../boat/AgentFilesSettings";
 import { CloudStorageSettings } from "../../boat/CloudStorageSettings";
 import { openCloudSetup } from "../../boat/SetupDialog";
 import { MachineSizeRow } from "../../boat/MachineSize";
+import { VmStartupRows } from "../../boat/VmStartup";
 import { FailedSetupCommand, SetupCommandsRow, useSetupCommands } from "../../boat/SetupCommands";
 import { boatEnvironment, refreshBoatAccount } from "../../state/boat";
 import type { EnvironmentPresentation } from "../../state/environments";
@@ -162,6 +163,7 @@ export function CloudThreadsRows({
     <>
       {!guide && setup}
       <MachineSizeRow environment={environment} onSavingChange={onSavingChange} />
+      {!guide && <VmStartupRows environment={environment} />}
       <SetupCommandsRow commands={commands} />
       {guide && setup}
     </>

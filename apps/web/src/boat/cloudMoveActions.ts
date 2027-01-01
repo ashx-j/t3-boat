@@ -118,7 +118,11 @@ export function prepareCloudMove(
   if ("files" in input && !startsWithFiles) return;
   const reservation = holdMoveVm(
     { hostId: starterId, environmentId: input.environmentId, threadId: ThreadId.make(handoffId) },
-    () => void run(boatEnvironment.startThreadVm, { environmentId: starterId, input }),
+    () =>
+      void run(boatEnvironment.startThreadVm, {
+        environmentId: starterId,
+        input: { ...input, trigger: "select" },
+      }),
   );
   return { starterId, handoffId, ...reservation };
 }

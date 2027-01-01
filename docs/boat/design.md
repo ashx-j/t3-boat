@@ -80,7 +80,44 @@ Proposed:
   without the project. With only `boat` it needs an update, and the draft offers that as the next step.
   Before a VM starts, another machine that finishes setup first can take over. Once the draft requests
   a VM or hands over a message, the starter stays the same through reloads and retries.
-- Selecting Cloud in a move dialog starts its VM when the starter can also delete it. Confirming
+- Cloud settings on the starter decide when to spend a start. “On send” waits for Send or a
+  confirmed move. “While composing” is the default. It also starts on user input with content
+  or a deliberate pick of Cloud with content. “On selection” includes an empty draft and an
+  explicit choice in the move dialog. Both pickers warn about the start in this mode. Restoring
+  a draft, opening a dialog with only one destination and finishing setup by themselves never
+  start a thread VM. A starter checks the trigger too, because an older client can still ask.
+- A fourth choice keeps one unused VM per starter. It waits for Send or a confirmed move to
+  assign a project. A foreground client reports user activity, never a timer or a reconnect.
+  After 15 minutes without activity by default, the starter deletes the spare. Boat's auto-stop
+  bounds the cost even if the starter dies or loses its key. A restart cleans up the old spare
+  before making another. Changing size, template or setup invalidates an unused spare.
+- The starter serializes creating, claiming and discarding the spare across windows and devices.
+  A spare has its own random Boat variable and no thread request, project, agent files or
+  public port. The starter records its ownership before the fork. It stops the spare in the
+  background so that an exact disk save never delays Send. Boat usually keeps the stopped
+  machine for 10 minutes. Recent user activity can renew it. A send during preparation uses
+  an ordinary fork. The starter checks for 2 free slots before preparing a spare or reserving
+  a claim, leaving the last slot for the user's work. If a concurrent start takes that slot,
+  the starter drops the unused VMs after a definite refusal and forks the thread with the
+  shared key. Deleting a reservation releases the key, so another resume would be unsafe.
+  A fork or wake that runs out of slots can give up an unused spare. The starter retains
+  ownership until Boat confirms deletion, so a caller can share a cleanup already in progress.
+  A wake checks the VM again before its one retry. A failed start on another device must
+  never turn a wake into an unauthorized repair. An unconfirmed claim keeps its reservation.
+  The starter stops the verified unused replacement to free its slot without releasing the key.
+- The replacement fork reserves the thread's account-wide idempotency key before the starter
+  resumes a spare. Its pinned Boat environment id and version tell the starter what a new
+  thread would get. The starter re-pins on a mismatch. A matching version needs only the new
+  per-sandbox variables, which Boat accepts on resume. Boat does not guarantee a warm
+  machine for this operation. An immutable variable name records the Boat environment id and
+  minimum version. Every starter checks that proof before handing over data, including after
+  a restart. A user can still upgrade that same environment to a newer version.
+- After an uncertain resume, a label cannot prove which project a VM belongs to. The starter
+  keeps the reservation across restarts until it sees the new variables or confirms that the
+  old spare stayed stopped and unchanged after a grace period. It leaves an uncertain disk
+  in Boat. If a replacement API key cannot delete the old spare, the next spare waits until
+  Boat confirms the old one has stopped.
+- A move starts early only when the starter can also delete its VM. Confirming
   uses the same move id. Changing the destination or closing without sending discards the VM
   like a dropped draft. A Web Lock protects the saved reservation while the dialog is open.
   After a reload the client can recover it and discard an unused VM. Plain HTTP lacks Web Locks,
@@ -106,9 +143,9 @@ Proposed:
 - If no connected machine can start VMs, the draft says so and what to do. It has no button that moves a
   machine to this fork, because the fork changes the database and older builds of upstream then refuse it.
 - The send button waits and gives the reason, and the text stays in the draft. After the last step the draft
-  starts its VM by itself, and the app says that Cloud is ready. A queue for the message was rejected. Only
+  follows the startup choice, and the app says that Cloud is ready. A queue for the message was rejected. Only
   the app would have that message, although the user takes it for sent.
-  If setup finishes on another page, the app still starts the VM and reports that Cloud is ready.
+  If setup finishes on another page, the app still reports that Cloud is ready.
 - Cloud keeps the selected project, including a plain folder, on either kind of server. The draft
   names the machine sending the files and what stays there. A project outside GitHub needs a
   starter and a VM with `boatFileProjects`. An older starter or template needs an update.
@@ -262,10 +299,9 @@ Proposed:
 - T3 on a VM needs no setting for its public address. A session is bound to a device key and to the address
   of the request, and Boat's proxy passes `Host` on unchanged and sets `X-Forwarded-Proto`.
 - The app makes up the environment id of a VM when the user picks Cloud, and the VM takes that id before
-  T3 first starts there. The app and the user's machine then know which server to expect. The id and
-  the VM's size are Boat's idempotency key, so a repeated request finds the same VM with nothing stored on
-  the machine. The size is in it because Boat refuses a key that comes back with another request. The
-  app derives it from the draft and its project, so a second window asks for the same VM. Only a VM that
+  T3 first starts there. The app and the user's machine then know which server to expect. The id
+  determines Boat's idempotency key, even when two starters have different sizes configured.
+  The app derives it from the draft and its project, so a second window asks for the same VM. Only a VM that
   broke gets a new id, because Boat would answer the old id with the broken VM. After a delete Boat would
   make a new VM for the old id, so T3 refuses it.
 - Starting a VM, watching it and pairing with it are separate calls to the user's machine. A start
@@ -1072,20 +1108,20 @@ Decided:
 
 Every path that starts a VM:
 
-| What happens                                                            | Starts                                                                                   |
-| ----------------------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
-| Typing, pasting or adding a file in a new cloud draft, or picking Cloud | 1 for each draft, also after a reload                                                    |
-| The last missing setup step of an open cloud draft                      | 1                                                                                        |
-| Send, "Try again", moving a thread to Cloud or `t3_cloud_thread_start`  | 1 if none runs. Retries for 10 minutes use the same VM                                   |
-| Sending the code of a repository that Boat may not read                 | 1, always a new one                                                                      |
-| Fetching results to the machine the code came from                      | 1 if it sleeps                                                                           |
-| An unfinished send after a restart of the server                        | 0 or 1, on the same VM                                                                   |
-| "Set up Cloud"                                                          | 1                                                                                        |
-| Opening a thread, even with no saved copy                               | 0                                                                                        |
-| Typing, sending, answering, archiving, renaming, pinning or "Wake"      | 1 if it sleeps. After a wake that failed, typing starts nothing, and the others still do |
-| Taking back a message that may have arrived                             | 1 if it sleeps                                                                           |
-| A due timer                                                             | 1 for all machines together, then with growing waits. 6 a minute                         |
-| A message or an answer whose connection was lost                        | 2 at most, then it waits for "Try again"                                                 |
+| What happens                                                           | Starts                                                                                   |
+| ---------------------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
+| Draft input or explicit Cloud selection, when enabled                  | 1 per draft or move, never for a restore alone                                           |
+| Activity with the spare enabled                                        | 1 unused VM per starter. A claim resumes it and makes room for a replacement             |
+| Send, "Try again", moving a thread to Cloud or `t3_cloud_thread_start` | 1 if none runs. Retries for 10 minutes use the same VM                                   |
+| Sending the code of a repository that Boat may not read                | 1, always a new one                                                                      |
+| Fetching results to the machine the code came from                     | 1 if it sleeps                                                                           |
+| An unfinished send after a restart of the server                       | 0 or 1, on the same VM                                                                   |
+| "Set up Cloud"                                                         | 1                                                                                        |
+| Opening a thread, even with no saved copy                              | 0                                                                                        |
+| Typing, sending, answering, archiving, renaming, pinning or "Wake"     | 1 if it sleeps. After a wake that failed, typing starts nothing, and the others still do |
+| Taking back a message that may have arrived                            | 1 if it sleeps                                                                           |
+| A due timer                                                            | 1 for all machines together, then with growing waits. 6 a minute                         |
+| A message or an answer whose connection was lost                       | 2 at most, then it waits for "Try again"                                                 |
 
 Reconnects, thread copies, status checks and deletes start nothing. Nothing caps how many threads an
 agent starts with `t3_cloud_thread_start`.

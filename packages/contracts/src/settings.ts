@@ -1536,6 +1536,10 @@ const BoatSetupCommands = TrimmedString.check(Schema.isMaxLength(20_000));
 export const BoatMachineSize = Schema.Literals(["small", "default"]);
 export type BoatMachineSize = typeof BoatMachineSize.Type;
 
+export const BoatVmStartup = Schema.Literals(["send", "compose", "select", "spare"]);
+export type BoatVmStartup = typeof BoatVmStartup.Type;
+export const BoatSpareIdleMinutes = Schema.Literals([5, 10, 15, 30, 60]);
+
 export const BoatSettings = Schema.Struct({
   storageEnvironmentId: Schema.optionalKey(Schema.NullOr(EnvironmentId)),
   apiKey: SettingsSecretValue.pipe(Schema.withDecodingDefault(Effect.succeed(""))),
@@ -1543,6 +1547,8 @@ export const BoatSettings = Schema.Struct({
   setupCommands: BoatSetupCommands.pipe(Schema.withDecodingDefault(Effect.succeed(""))),
   /** The machine of a new cloud thread. A thread keeps the size it started with. */
   machineSize: BoatMachineSize.pipe(Schema.withDecodingDefault(Effect.succeed("default"))),
+  vmStartup: BoatVmStartup.pipe(Schema.withDecodingDefault(Effect.succeed("compose"))),
+  spareIdleMinutes: BoatSpareIdleMinutes.pipe(Schema.withDecodingDefault(Effect.succeed(15))),
 });
 
 export const CodexMcpToolApproval = Schema.Struct({
@@ -2432,6 +2438,8 @@ export const ServerSettingsPatch = Schema.Struct({
       setupCommands: Schema.optionalKey(BoatSetupCommands),
       machineSize: Schema.optionalKey(BoatMachineSize),
       storageEnvironmentId: Schema.optionalKey(Schema.NullOr(EnvironmentId)),
+      vmStartup: Schema.optionalKey(BoatVmStartup),
+      spareIdleMinutes: Schema.optionalKey(BoatSpareIdleMinutes),
     }),
   ),
   speechModelId: Schema.optionalKey(Schema.String),

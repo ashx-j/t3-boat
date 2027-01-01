@@ -360,6 +360,7 @@ const makeWorld = Effect.gen(function* () {
       ),
   });
   const vms = BoatThreadVms.BoatThreadVms.of({
+    noteActivity: Effect.void,
     changes: Stream.never,
     onBoat: SubscriptionRef.changes(onBoat),
     read: Effect.succeed([]),

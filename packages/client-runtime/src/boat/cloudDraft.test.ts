@@ -30,6 +30,7 @@ import {
   cloudThreadSend,
   cloudSetupStep,
   describeCloudProject,
+  draftStartTrigger,
   requiresCloudStarter,
   selectCloudHost,
   restoreCloudDraft,
@@ -48,6 +49,17 @@ const cloud: CloudDraft = {
 };
 
 describe("the VM of a cloud draft", () => {
+  it("requires a fresh action, even for a restored draft that has content", () => {
+    expect(draftStartTrigger("select", null, true)).toBeNull();
+    expect(draftStartTrigger("compose", null, true)).toBeNull();
+    expect(draftStartTrigger("compose", "pick", false)).toBeNull();
+    expect(draftStartTrigger("compose", "pick", true)).toBe("compose");
+    expect(draftStartTrigger("compose", "input", true)).toBe("compose");
+    expect(draftStartTrigger("select", "pick", false)).toBe("select");
+    expect(draftStartTrigger("send", "input", true)).toBeNull();
+    expect(draftStartTrigger("spare", "pick", true)).toBeNull();
+  });
+
   it("keeps the VM and first message when loading an older draft", () => {
     const saved = {
       environmentId: cloud.environmentId,
