@@ -63,6 +63,8 @@ export const cloudHostsAtom = Atom.make((get) => {
           supportsTransfers: config.environment.capabilities.boatMachineTransfers === true,
           supportsProjects: config.environment.capabilities.boatThreadProjects === true,
           supportsFileProjects: config.environment.capabilities.boatFileProjects === true,
+          startsWithFiles: config.environment.capabilities.boatStartWithFiles === true,
+          canDelete: get(boatEnvironment.deleteThread.permissionAtom(environmentId)),
           supportsFolderMoves: config.environment.capabilities.boatFolderMoves === true,
           supportsMoves: config.environment.capabilities.boatThreadMoves === true,
           settings: config.settings,
@@ -84,9 +86,9 @@ export const cloudHostsAtom = Atom.make((get) => {
       ];
     },
   );
-  return (source: ScopedProjectRef) =>
+  return (source?: ScopedProjectRef) =>
     machines.map(({ settings, ...host }) => {
-      const projectId = source.environmentId === host.environmentId ? source.projectId : null;
+      const projectId = source?.environmentId === host.environmentId ? source.projectId : null;
       const agents = providerInstanceEntriesFor(
         providers.get(host.environmentId) ?? [],
         settings,

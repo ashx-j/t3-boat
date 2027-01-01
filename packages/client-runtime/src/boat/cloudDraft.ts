@@ -251,27 +251,31 @@ const priority = [
   "permission",
 ];
 
+type DraftUpload = {
+  readonly file: unknown;
+  readonly uploadedAttachmentId?: string;
+  readonly uploadEnvironmentId?: EnvironmentId;
+};
+
 /** A starter may already hold the only copy of a file after a reload. */
+export function requiresCloudStarter(cloud: CloudDraft, files: ReadonlyArray<DraftUpload> = []) {
+  if (cloud.isStarted || cloud.handedOver || !cloud.project) return true;
+  return files.some(
+    (file) =>
+      file.file === null &&
+      file.uploadedAttachmentId !== undefined &&
+      file.uploadEnvironmentId === cloud.starterId,
+  );
+}
+
 export function selectCloudHost<Host extends CloudHost>(
   hosts: ReadonlyArray<Host>,
   sourceId: EnvironmentId,
   cloud?: CloudDraft,
-  files: ReadonlyArray<{
-    readonly file: unknown;
-    readonly uploadedAttachmentId?: string;
-    readonly uploadEnvironmentId?: EnvironmentId;
-  }> = [],
+  files?: ReadonlyArray<DraftUpload>,
 ): Host | null {
   const capable = hosts.filter((host) => host.supportsProjects);
-  const onlyOnStarter =
-    cloud?.starterId &&
-    files.some(
-      (file) =>
-        file.file === null &&
-        file.uploadedAttachmentId !== undefined &&
-        file.uploadEnvironmentId === cloud.starterId,
-    );
-  if (cloud && (cloud.isStarted || cloud.handedOver || !cloud.project || onlyOnStarter)) {
+  if (cloud && requiresCloudStarter(cloud, files)) {
     return capable.find((host) => host.environmentId === cloud.starterId) ?? null;
   }
   const rank = (host: CloudHost) =>

@@ -105,6 +105,8 @@ export const BoatThreadSend = Schema.Struct({
       tryId: Schema.String,
       from: Schema.optionalKey(EnvironmentId),
       started: Schema.optionalKey(Schema.Boolean),
+      /** The VM registered this transfer and can accept the push. */
+      ready: Schema.optionalKey(Schema.Boolean),
       /** Whether a failed one can start from GitHub's branch instead. */
       canUseGitHub: Schema.optionalKey(Schema.Boolean),
       phase: Schema.Literals(["waiting", "receiving", "arrived"]),
@@ -214,6 +216,7 @@ export const BoatRetrySendInput = Schema.Struct({
   newEnvironmentId: Schema.optionalKey(EnvironmentId),
   /** Only drop the files of the failed attempt the user saw. */
   githubInsteadOf: Schema.optionalKey(Schema.String),
+  /** For local files with boatStartWithFiles, omit newEnvironmentId so the starter owns the fork. */
   filesFrom: Schema.optionalKey(
     Schema.Struct({
       projectId: ProjectId,

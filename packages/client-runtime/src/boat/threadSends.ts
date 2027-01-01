@@ -716,11 +716,11 @@ export const threadSendFailureTitle = (
 export const needsGitHubAccess = (failure: BoatThreadSendFailure) =>
   failure.reason === "project-failed" && failure.githubAccess === true;
 
+const repositoryName = (url: string) =>
+  url.replace(/^https:\/\/github\.com\//, "").replace(/\.git$/, "");
+
 export function matchesSendRepository(project: EnvironmentProject, url: string) {
-  return isCheckoutOf(
-    project.repositoryIdentity,
-    url.replace(/^https:\/\/github\.com\//, "").replace(/\.git$/, ""),
-  );
+  return isCheckoutOf(project.repositoryIdentity, repositoryName(url));
 }
 
 export function fileSources(
@@ -771,14 +771,20 @@ export function threadSendProgressText(
   resolve: M = mSource,
 ): string {
   if (state.phase === "sent") return resolve(msg("Connecting to Cloud"));
-  if (transfer && transfer.phase !== "arrived" && (transfer.from || transfer.bytes > 0)) {
+  if (
+    transfer &&
+    transfer.phase !== "arrived" &&
+    ((transfer.from && transfer.ready && transfer.started) || transfer.bytes > 0)
+  ) {
     return transfer.bytes === 0
       ? resolve(msg`Preparing files on ${{ machine }}`)
       : resolve(
           msg`Sending files from ${{ machine }} · ${{ bytes: transfer.bytes.toLocaleString() }} bytes`,
         );
   }
-  return state.phase === "waiting" ? resolve(msg("Starting Cloud")) : resolve(msg("Sending"));
+  return state.phase === "waiting" && !transfer?.ready
+    ? resolve(msg("Starting Cloud"))
+    : resolve(msg("Sending"));
 }
 
 /** Short, because it shares one line with the title and the buttons. */
@@ -786,6 +792,7 @@ export function threadSendFailureText(
   failure: BoatThreadSendFailure,
   resolve: M = mSource,
   isMove = false,
+  repositoryUrl?: string,
 ): string {
   switch (failure.reason) {
     case "boat":
@@ -813,7 +820,7 @@ export function threadSendFailureText(
       return resolve(msg`${{ model: failure.model }} is not available in Cloud`);
     case "agent-unavailable":
       return resolve(
-        msg`${{ agent: failure.agent }} cannot run in Cloud. Check its sign-in in Boat.`,
+        msg`${{ agent: failure.agent }} cannot run in Cloud. Sign in under Agents & Proxying in Boat and enable Agents credentials in Environment.`,
       );
     case "no-answer":
       return isMove
@@ -822,9 +829,16 @@ export function threadSendFailureText(
     case "unknown":
       return resolve(msg("Update T3 Code to see why."));
     case "project-failed":
-      return failure.githubAccess
-        ? resolve(msg("Boat can’t read this GitHub repository. Give Boat access, then try again."))
-        : failure.message;
+      if (!failure.githubAccess) return failure.message;
+      return repositoryUrl
+        ? resolve(
+            msg`Boat can’t read ${{ repository: repositoryName(repositoryUrl) }}. In Environment, open GitHub repositories and grant Boat access to this repository.`,
+          )
+        : resolve(
+            msg(
+              "Boat can’t read this repository. In Environment, open GitHub repositories and grant Boat access to the project.",
+            ),
+          );
     case "refused":
       switch (failure.transferProblem) {
         case undefined:

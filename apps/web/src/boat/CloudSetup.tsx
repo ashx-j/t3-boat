@@ -5,47 +5,28 @@ import {
   cloudSetupStep,
 } from "@t3tools/client-runtime/boat/cloud-draft";
 import { localFolderHistoryText } from "@t3tools/client-runtime/boat/local-work";
-import {
-  boatProblemText,
-  boatTemplateFailureText,
-  boatTemplatePhaseText,
-} from "@t3tools/client-runtime/state/boat";
+import { boatTemplatePhaseText } from "@t3tools/client-runtime/state/boat";
 import { AuthFilesystemReadScope } from "@t3tools/contracts/auth";
 import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
-import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { Link } from "@tanstack/react-router";
 import { msg, part, plural, useGT, useMessages } from "gt-react";
 import { CloudIcon } from "lucide-react";
 import type { ReactNode } from "react";
 
-import { APP_VERSION } from "../branding";
-import { ServerUpdateAction } from "../components/ServerUpdateAction";
-import { BoatKeyRow, useTemplateSetup } from "../components/settings/CloudSettings";
 import type { ComposerBannerStackItem } from "../components/chat/ComposerBannerStack";
 import { Button } from "../components/ui/button";
 import { Spinner } from "../components/ui/spinner";
 import { type DraftId, useComposerDraftStore } from "../composerDraftStore";
 import { formatBytes } from "../lib/formatBytes";
 import { localWorkQuery } from "./localWork";
-import { boatEnvironment } from "../state/boat";
 import { useEnvironment, useEnvironmentLabel } from "../state/environments";
 import { useEnvironmentScopeDenied } from "../state/session";
 import { useEnvironmentQuery } from "../state/query";
-import { resolveServerSelfUpdateCapability, supportsDesktopAppUpdate } from "../versionSkew";
 import { cloudHostsAtom, pickCloudModel } from "./pickCloud";
+import { openCloudSetup } from "./SetupDialog";
 import { useProjectWork } from "./useProjectWork";
 
-function SetupButton({ environmentId, label }: { environmentId: EnvironmentId; label: string }) {
-  const { button, setUp, requestProblem } = useTemplateSetup(environmentId);
-  return (
-    <>
-      {requestProblem}
-      {button(label, "outline", () => void setUp())}
-    </>
-  );
-}
-
-const notice = (title: string, actions?: ReactNode, children?: ReactNode, busy = false) => ({
+const notice = (title: string, actions?: ReactNode, busy = false) => ({
   reason: title,
   item: {
     id: "cloud-setup",
@@ -53,7 +34,6 @@ const notice = (title: string, actions?: ReactNode, children?: ReactNode, busy =
     icon: busy ? <Spinner size="xs" aria-hidden /> : <CloudIcon />,
     title: <span className="whitespace-normal">{title}</span>,
     actions,
-    children,
   } satisfies ComposerBannerStackItem,
 });
 
@@ -61,90 +41,39 @@ const notice = (title: string, actions?: ReactNode, children?: ReactNode, busy =
 export function useHostSetup(
   host: CloudHost | null,
   step: ReturnType<typeof cloudSetupStep>,
+  openGuide: () => void,
   onOpenProviders?: () => void,
 ) {
   const gt = useGT();
   const m = useMessages();
   const machine = useEnvironment(host?.environmentId ?? null);
-  const { refresh, error, isPending } = useEnvironmentQuery(
-    host?.loadFailed || host?.template?.status === "unavailable"
-      ? boatEnvironment.cloud({ environmentId: host.environmentId, input: {} })
-      : null,
+  const template = host?.template;
+  const open = (label: string) => (
+    <Button size="xs" variant="outline" onClick={openGuide}>
+      {label}
+    </Button>
   );
-  if (!host || !machine) return notice(gt`Connect a machine running T3 Code with Boat support.`);
-  const { environmentId, template } = host;
-  const { label, serverConfig } = machine;
+  if (!host || !machine || step === "permission" || step === "update-server")
+    return notice(gt`Connect a machine running T3 Code with Boat support.`, open(gt`Cloud setup`));
+  const { environmentId } = host;
   switch (step) {
-    case "update-server":
-      return notice(
-        gt`Update T3 Code on ${{ machine: label }} to start cloud threads.`,
-        <ServerUpdateAction
-          environmentId={environmentId}
-          serverLabel={label}
-          selfUpdate={resolveServerSelfUpdateCapability(serverConfig)}
-          installation={serverConfig?.environment.capabilities.serverInstallation}
-          desktopAppUpdate={supportsDesktopAppUpdate(serverConfig)}
-          targetVersion={APP_VERSION}
-          label={gt`Update`}
-        />,
-      );
-    case "permission":
-      return notice(gt`Connect to ${{ machine: label }} with permission to use Cloud.`);
     case "key":
-      return notice(
-        gt`Save a Boat API key on ${{ machine: label }}`,
-        undefined,
-        <div className="grid gap-1.5 ms-(--composer-banner-icon-column) pt-1 pe-2 pb-2 ps-1">
-          {template?.status === "unavailable" ? (
-            <div role="alert">{boatProblemText(template.problem, m)}</div>
-          ) : null}
-          {template?.status === "failed" ? (
-            <div role="alert">{boatTemplateFailureText(template.failure, m)}</div>
-          ) : null}
-          <BoatKeyRow
-            key={environmentId}
-            inline
-            environment={machine}
-            saved={serverConfig?.settings.boat.apiKey ?? ""}
-          />
-        </div>,
-      );
+    case "missing":
+      return notice(gt`Cloud is not set up.`, open(gt`Set up cloud`));
     case "building":
       return notice(
         template?.status === "building"
           ? gt`Setting up Cloud. ${{ step: boatTemplatePhaseText(template.phase, m) }}`
           : gt`Setting up`,
-        undefined,
-        undefined,
+        open(gt`Cloud setup`),
         true,
       );
-    case "missing":
     case "update":
+      return notice(gt`Cloud needs an update.`, open(gt`Update`));
     case "failed":
-      return notice(
-        step === "missing"
-          ? gt`Cloud is not set up.`
-          : step === "update"
-            ? gt`Cloud needs an update.`
-            : gt`Setup failed`,
-        <SetupButton
-          key={environmentId}
-          environmentId={environmentId}
-          label={step === "missing" ? gt`Set up cloud` : step === "update" ? gt`Update` : gt`Retry`}
-        />,
-        template?.status === "failed" ? boatTemplateFailureText(template.failure, m) : undefined,
-      );
+      return notice(gt`Setup failed`, open(gt`Cloud setup`));
     case "unavailable":
-      return notice(
-        gt`Status not loaded`,
-        <Button
-          size="xs"
-          variant="outline"
-          disabled={isPending}
-          onClick={refresh}
-        >{gt`Retry`}</Button>,
-        template?.status === "unavailable" ? boatProblemText(template.problem, m) : error,
-      );
+      return notice(gt`Status not loaded`, open(gt`Cloud setup`));
     case "agent":
       return notice(
         gt`Choose Claude Code or Codex for Cloud.`,
@@ -158,7 +87,7 @@ export function useHostSetup(
     case "ready":
       return null;
     default:
-      return notice(gt`Checking…`, undefined, undefined, true);
+      return notice(gt`Checking…`, undefined, true);
   }
 }
 
@@ -181,7 +110,9 @@ export function useCloudSetup(
   const remote =
     (cloud?.project?.source === "github" || files) &&
     host?.environmentId !== cloud.source.environmentId;
-  const setup = useHostSetup(host, cloudSetupStep(host, cloud ?? undefined));
+  const setup = useHostSetup(host, cloudSetupStep(host, cloud ?? undefined), () =>
+    openCloudSetup({ starter: host?.environmentId ?? null, ...(draftId && { draftId }) }),
+  );
   const isDenied = useEnvironmentScopeDenied(
     cloud?.source.environmentId ?? null,
     AuthFilesystemReadScope,

@@ -48,7 +48,7 @@ import { cancelMove, isCancellingAtom, moveAgain } from "./cloudMoveActions";
 import { useEnvironmentsWithScope } from "../state/session";
 import { useProjects } from "../state/entities";
 import { environmentPresentations } from "../state/presentation";
-import { cloudProjectWithSettings } from "./pickCloud";
+import { cloudHostsAtom, cloudProjectWithSettings } from "./pickCloud";
 import { sendProjectFiles } from "./localWork";
 import { serverEnvironment } from "../state/server";
 import { sentThreads } from "../state/threads";
@@ -180,7 +180,14 @@ export function useSendProgress(entry: CloudThreadSend | null) {
   const retry = async (github = false, filesFrom?: BoatRetrySendInput["filesFrom"]) => {
     if (failure === null) return;
     setIsRetrying(true);
-    const newVm = needsNewVm(failure) ? nextVmId(environmentId) : undefined;
+    const local = filesFrom && !filesFrom.project && needsNewVm(failure) ? filesFrom : null;
+    const host =
+      local &&
+      appAtomRegistry
+        .get(cloudHostsAtom)({ environmentId: hostId, projectId: local.projectId })
+        .find((next) => next.environmentId === hostId);
+    const starterPicksVm = host?.startsWithFiles && host.canDelete && host.canSend;
+    const newVm = !starterPicksVm && needsNewVm(failure) ? nextVmId(environmentId) : undefined;
     const error = await retryCloudSend({
       send,
       github,
@@ -300,7 +307,7 @@ export function useSendProgress(entry: CloudThreadSend | null) {
             transferring || denied ? (
               <div className="space-y-2 px-3 pb-2 text-xs leading-relaxed wrap-anywhere">
                 <p>
-                  {threadSendFailureText(failure, m, isMove)}
+                  {threadSendFailureText(failure, m, isMove, send.repositoryUrl)}
                   {isMove || denied
                     ? null
                     : ` ${m(msg("Trying again sends the files as they are then."))}`}
