@@ -916,12 +916,40 @@ const make = Effect.gen(function* () {
       manifest.writtenAt,
       Option.getOrElse(DateTime.make(snapshot.createdAt), () => DateTime.makeUnsafe(now)),
     );
-    // A repaired VM goes back to an older disk, and the first thread can be deleted there. What this
-    // server has stays. The work can be newer in a copy with the same conversation.
-    const isOlder = held != null && Date.parse(held.savedAt) > savedAt.epochMilliseconds;
-    if (held && (held.threadId !== thread.id || (held.isReadable && isOlder))) {
-      const copy = { ...held, work: heldWork(held.work) };
-      return yield* settle({ ...look, freshness: "unknown" }, copy);
+    const bringConversation = downloadConversation(
+      snapshotId,
+      conversation,
+      path.join(folder, `${FILES_PREFIX}${conversation.sha256}`),
+      { text, manifest, threadId: thread.id },
+    ).pipe(
+      Effect.as(true),
+      Effect.catchTags({
+        ThreadCopyUnreadableError: (cause) =>
+          Effect.logWarning("This version cannot show a cloud VM's copy of its thread", {
+            environmentId,
+            cause,
+          }).pipe(Effect.as(false)),
+      }),
+    );
+    // A repaired VM can go back to an older disk. Only identical bytes can repair the newer record.
+    if (
+      held &&
+      (held.threadId !== thread.id || Date.parse(held.savedAt) > savedAt.epochMilliseconds)
+    ) {
+      const repair = held.threadId === thread.id && isHeld && !held.isReadable;
+      if (repair && !(yield* bringConversation)) return yield* settle(damaged);
+      return yield* settle(
+        { ...look, freshness: "unknown" },
+        {
+          ...held,
+          ...(repair && {
+            isReadable: true,
+            conversationFile: conversation.name,
+            bytes: conversation.bytes,
+          }),
+          work: heldWork(held.work),
+        },
+      );
     }
 
     if (manifest.work.problem) {
@@ -954,26 +982,9 @@ const make = Effect.gen(function* () {
       conversationFile: isHere ? held.conversationFile : conversation.name,
       bytes: conversation.bytes,
       isReadable: true,
-      work: held && isOlder ? heldWork(held.work) : workOf(manifest, held?.work, details.savedAt),
+      work: workOf(manifest, held?.work, details.savedAt),
     };
-    if (!isHere) {
-      const isRead = yield* downloadConversation(
-        snapshotId,
-        conversation,
-        path.join(folder, `${FILES_PREFIX}${copy.copyId}`),
-        { text, manifest, threadId: thread.id },
-      ).pipe(
-        Effect.as(true),
-        Effect.catchTags({
-          ThreadCopyUnreadableError: (cause) =>
-            Effect.logWarning("This version cannot show a cloud VM's copy of its thread", {
-              environmentId,
-              cause,
-            }).pipe(Effect.as(false)),
-        }),
-      );
-      if (!isRead) return yield* settle(damaged);
-    }
+    if (!isHere && !(yield* bringConversation)) return yield* settle(damaged);
     yield* settle(look, copy);
     yield* removeFiles(folder, copy).pipe(Effect.ignore({ log: true }));
     yield* Effect.logInfo("Saved a copy of a cloud thread", {
@@ -1348,30 +1359,57 @@ const make = Effect.gen(function* () {
     return (yield* tryCollect(environmentId, true))?.reason ?? null;
   }, Effect.forkIn(scope));
 
-  const fileOf = (
+  // A probe runs every minute. Stream a file again only if it or its copy record changed.
+  const verifiedFiles = new WeakMap<NonNullable<ThreadCopyRecord["copy"]>, Map<string, string>>();
+  const intact = Effect.fnUntraced(
+    function* (
+      copy: NonNullable<ThreadCopyRecord["copy"]>,
+      file: string,
+      hash: string,
+      limit: number,
+    ) {
+      const checks = verifiedFiles.get(copy) ?? new Map<string, string>();
+      verifiedFiles.set(copy, checks);
+
+      const info = yield* fs.stat(file);
+      if (info.type !== "File" || !info.size || Number(info.size) > limit) return false;
+      const inode = Option.getOrNull(info.ino);
+      const modified = Option.getOrNull(info.mtime)?.getTime();
+      const stamp = [inode, modified, info.size].join(":");
+      if (inode !== null && modified !== undefined && checks.get(hash) === stamp) return true;
+      const digest = NodeCrypto.createHash("sha256");
+      yield* Stream.runForEach(fs.stream(file), (chunk) => Effect.sync(() => digest.update(chunk)));
+      if (digest.digest("hex") !== hash) return false;
+      checks.set(hash, stamp);
+      return true;
+    },
+    Effect.catch((error) => Effect.succeed(error.reason._tag === "NotFound" ? false : null)),
+  );
+
+  const fileOf = Effect.fn("BoatThreadCopies.fileOf")(function* (
     record: ThreadCopyRecord | undefined,
-    { environmentId, threadId }: ThreadInput,
+    input: ThreadInput,
     otherwise: MissingReason,
-  ): Effect.Effect<HeldThreadCopy, ThreadCopyMissingError> => {
+  ) {
+    const { environmentId, threadId } = input;
     const copy = record?.copy;
-    const isAsked = copy?.threadId === threadId;
-    const canComeAgain = otherwise === "unavailable" || otherwise === "vm-awake";
-    // Without a download to wait for, the file may still be whole: a read can fail once.
-    if (isAsked && (copy.isReadable || !canComeAgain)) {
-      return Effect.succeed({
-        isReadable: copy.isReadable,
-        copyId: copy.copyId,
-        conversationPath: path.join(
-          folderOf(environmentId),
-          `${FILES_PREFIX}${copy.copyId}`,
-          copy.conversationFile,
-        ),
+    if (copy?.threadId === threadId) {
+      const conversationPath = path.join(
+        folderOf(environmentId),
+        FILES_PREFIX + copy.copyId,
+        copy.conversationFile,
+      );
+      const valid = yield* intact(copy, conversationPath, copy.copyId, MAX_CONVERSATION_BYTES);
+      if (valid) return { copyId: copy.copyId, conversationPath, isReadable: true };
+      if (valid === false && copy.isReadable) yield* noteUnreadable(input, copy.copyId);
+      return yield* new ThreadCopyMissingError({
+        reason: valid === null || copy.isReadable ? "unavailable" : otherwise,
       });
     }
     const isDeleted = record?.deleted.some((deleted) => deleted.threadId === threadId);
-    const reason = isDeleted ? "deleted" : copy && !isAsked ? "other-thread" : otherwise;
-    return Effect.fail(new ThreadCopyMissingError({ reason }));
-  };
+    const reason = isDeleted ? "deleted" : copy ? "other-thread" : otherwise;
+    return yield* new ThreadCopyMissingError({ reason });
+  });
 
   /** Why there is none after a look at Boat that did not fail. */
   const reasonFor = Effect.fnUntraced(function* (
@@ -1547,51 +1585,32 @@ const make = Effect.gen(function* () {
     },
   );
 
-  // A probe runs every minute. Stream a file again only if it or its copy record changed.
-  const verifiedFiles = new WeakMap<NonNullable<ThreadCopyRecord["copy"]>, Map<string, string>>();
   const verifyCopy = Effect.fn("BoatThreadCopies.verifyCopy")(function* (
     environmentId: EnvironmentId,
   ) {
     const copy = (yield* recordOf(environmentId))?.copy;
     if (!copy) return false;
-    const checks = verifiedFiles.get(copy) ?? new Map<string, string>();
-    verifiedFiles.set(copy, checks);
-    const intact = Effect.fnUntraced(
-      function* (file: string, hash: string, limit: number) {
-        const info = yield* fs.stat(file);
-        if (info.type !== "File" || !info.size || Number(info.size) > limit) return false;
-        const inode = Option.getOrNull(info.ino);
-        const modified = Option.getOrNull(info.mtime)?.getTime();
-        const stamp = [inode, modified, info.size].join(":");
-        if (inode !== null && modified !== undefined && checks.get(hash) === stamp) return true;
-        const digest = NodeCrypto.createHash("sha256");
-        yield* Stream.runForEach(fs.stream(file), (chunk) =>
-          Effect.sync(() => digest.update(chunk)),
-        );
-        if (digest.digest("hex") !== hash) return false;
-        checks.set(hash, stamp);
-        return true;
-      },
-      Effect.orElseSucceed(() => false),
-    );
     const conversation = (hash: string, name: string) =>
       intact(
+        copy,
         path.join(folderOf(environmentId), FILES_PREFIX + hash, name),
         hash,
         MAX_CONVERSATION_BYTES,
       );
     const bundle = (hash: string) =>
-      intact(workPath(environmentId, hash), hash, MAX_STORED_FILE_WORK_BYTES);
+      intact(copy, workPath(environmentId, hash), hash, MAX_STORED_FILE_WORK_BYTES);
     const { work, previousConversation, previousConversationFile, ...fields } = copy;
     const { complete, held, ...rest } = work;
-    const readable = !copy.isReadable || (yield* conversation(copy.copyId, copy.conversationFile));
+    const readable = yield* conversation(copy.copyId, copy.conversationFile);
     const history =
       !previousConversation ||
       (!!previousConversationFile &&
         (yield* conversation(previousConversation.sha256, previousConversationFile)));
     const current = !held || (yield* bundle(held.sha256));
     const backup = !complete || (yield* bundle(complete.sha256));
-    if (readable && history && current && backup) return false;
+    // A later settlement can persist this record. Only remove references to proven damage.
+    if (readable === null || history === null || current === null || backup === null) return null;
+    if (readable === copy.isReadable && history && current && backup) return false;
     yield* locks.withLock(
       environmentId,
       Effect.gen(function* () {
@@ -1599,6 +1618,7 @@ const make = Effect.gen(function* () {
         if (record?.copy !== copy) return;
         const next = {
           ...fields,
+          isReadable: readable,
           ...(history &&
             previousConversation &&
             previousConversationFile && { previousConversation, previousConversationFile }),
@@ -1613,8 +1633,15 @@ const make = Effect.gen(function* () {
             ...(backup && complete && { complete }),
           },
         };
-        // A transient read failure must not erase the file or its durable reference.
-        yield* keep(readable ? { ...record, copy: next } : withoutFile(record, next));
+        const restored = { ...record, copy: next };
+        const listed = !copy.isReadable && readable ? yield* onBoat : null;
+        yield* keep(
+          !readable
+            ? withoutFile(record, next)
+            : listed
+              ? { ...restored, seen: seenOnBoat(restored, listed, false) }
+              : restored,
+        );
       }),
     );
     return true;
@@ -1624,7 +1651,7 @@ const make = Effect.gen(function* () {
     yield* Deferred.await(loaded);
     const all = yield* SubscriptionRef.get(records);
     const changed = yield* Effect.forEach(all.keys(), verifyCopy, { concurrency: 2 });
-    return changed.some(Boolean);
+    return changed.some((result) => result !== false);
   });
 
   const takeWork = Effect.fn("BoatThreadCopies.takeWork")(function* ({
@@ -1632,8 +1659,9 @@ const make = Effect.gen(function* () {
     threadId,
   }: ThreadInput) {
     yield* Deferred.await(loaded);
+    if ((yield* verifyCopy(environmentId)) === null)
+      return yield* new BoatThreadBranchError({ failure: { reason: "not-here-yet" } });
     // The VM can have stopped with newer work since Boat's last list.
-    yield* verifyCopy(environmentId);
     yield* refresh(environmentId).pipe(
       Effect.flatMap(Fiber.join),
       Effect.timeoutOption(NEWER_WORK_WAIT),
@@ -1774,7 +1802,8 @@ const make = Effect.gen(function* () {
       kind = "work",
     }: BoatReadWorkChunk) {
       yield* Deferred.await(loaded);
-      if (offset === 0) yield* verifyCopy(environmentId);
+      if (offset === 0 && (yield* verifyCopy(environmentId)) === null)
+        return yield* new BoatThreadBranchError({ failure: { reason: "not-here-yet" } });
       const copy = (yield* recordOf(environmentId))?.copy;
       const conversation = kind === "conversation" || kind === "previousConversation";
       const held =

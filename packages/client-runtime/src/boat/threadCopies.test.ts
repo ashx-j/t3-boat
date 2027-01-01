@@ -92,7 +92,7 @@ it("reads a copy from one machine while that is connected, and believes the one 
     Atom.make(AsyncResult.success<SupervisorConnectionState>(connected)),
   );
   const storageAtom = Atom.make(new Map<EnvironmentId, EnvironmentId>());
-  const { askedAtAtom, copiesAtom, keptByAtom } = createThreadCopyAtoms({
+  const { askedAtAtom, copiesAtom, keptByAtom, settlementsAtom } = createThreadCopyAtoms({
     catalogValueAtom: Atom.make<EnvironmentCatalogState>({
       isReady: true,
       entries: new Map([laptop, desktop, server].map((id) => [id, entryOf(id)])),
@@ -147,8 +147,15 @@ it("reads a copy from one machine while that is connected, and believes the one 
   expect(entry()?.hostId).toBe(laptop);
   expect(registry.get(copiesAtom).size).toBe(1);
   registry.set(kept(server), null);
-  registry.set(kept(laptop), keptAt("now", { isReadable: false }));
+  const ref = { threadId: ThreadId.make("thread"), environmentId: vmId };
+  const change = { ...ref, copyId: "copy-1", at: "2026-01-02T00:00:00.000Z", settled: true };
+  registry.set(kept(desktop), { ...keptAt("now", ref), settlements: [change] });
+  registry.set(kept(laptop), keptAt("now", { ...ref, ...other, isReadable: false }));
   expect(entry()?.hostId).toBe(desktop);
+  expect([...registry.get(settlementsAtom).values()]).toEqual([change]);
+  registry.set(kept(laptop), keptAt("now", { ...ref, ...other, isReadable: true }));
+  expect(entry()?.hostId).toBe(laptop);
+  expect(registry.get(settlementsAtom).size).toBe(0);
 });
 
 it("keeps a thread that its VM deleted out of the list, and tells when a copy may be left", async () => {
@@ -370,6 +377,11 @@ it("can settle on the only writable keeper of the same conversation and verified
   ]);
   expect(soleSettlementKeeper(copy, keepers, [desktop], owners)).toBe(desktop);
   expect(soleSettlementKeeper(copy, keepers, [desktop, laptop], owners)).toBeNull();
+  const damaged = { hostId: laptop, copy: { ...copy, isReadable: false } };
+  expect(soleSettlementKeeper(copy, [keepers[0]!, damaged], [desktop, laptop], owners)).toBe(
+    desktop,
+  );
+  expect(soleSettlementKeeper(copy, [damaged], [laptop], owners)).toBeNull();
   expect(soleSettlementKeeper(copy, keepers, [desktop], new Map([[desktop, "other"]]))).toBeNull();
   expect(soleSettlementKeeper({ ...copy, copyId: "later" }, keepers, [desktop], owners)).toBeNull();
   expect(

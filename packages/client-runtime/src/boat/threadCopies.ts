@@ -187,17 +187,13 @@ export function createThreadCopyAtoms<E>(input: {
   );
 
   const settlementsAtom = Atom.make((get) => {
-    const keepers = get(keepersAtom);
-    const latest = new Map<string, BoatThreadCopy>();
-    for (const { copies } of keepers) {
-      for (const copy of copies) {
-        const key = scopedThreadKey(copy);
-        if ((latest.get(key)?.savedAt ?? "") < copy.savedAt) latest.set(key, copy);
-      }
-    }
-    const changes = keepers
+    const displayed = get(copiesAtom);
+    const changes = get(keepersAtom)
       .flatMap(({ settlements }) => settlements ?? [])
-      .filter((change) => change.copyId === latest.get(scopedThreadKey(change))?.copyId);
+      .filter((change) => {
+        const copy = displayed.get(change.environmentId)?.copy;
+        return (!copy || copy.threadId === change.threadId) && change.copyId === copy?.copyId;
+      });
     return new Map(
       changes
         .sort((a, b) => a.at.localeCompare(b.at))
@@ -466,6 +462,7 @@ export function soleSettlementKeeper(
   const matches = keepers.filter(
     ({ hostId, copy }) =>
       writable.includes(hostId) &&
+      copy.isReadable !== false &&
       current.origin &&
       copy.origin &&
       owners.get(hostId) === current.origin.owner &&

@@ -18,6 +18,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import * as PlatformError from "effect/PlatformError";
 import * as Queue from "effect/Queue";
 import type * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
@@ -162,6 +163,7 @@ const makeWorld = Effect.gen(function* () {
     answer: (bytes: Uint8Array, _name: string): Stream.Stream<Uint8Array, BoatApi.BoatApiError> =>
       Stream.make(bytes),
     isRefused: false,
+    unavailable: null as string | null,
     owner: "owner",
     hidesStops: false,
     scratch: false,
@@ -380,6 +382,20 @@ const makeWorld = Effect.gen(function* () {
       }),
   });
   const layerServer = BoatThreadCopies.layer.pipe(
+    Layer.provide(
+      Layer.succeed(
+        FileSystem.FileSystem,
+        FileSystem.FileSystem.of({
+          ...fs,
+          stat: (file) =>
+            file === world.unavailable
+              ? Effect.fail(
+                  PlatformError.systemError({ _tag: "Busy", module: "FileSystem", method: "stat" }),
+                )
+              : fs.stat(file),
+        }),
+      ),
+    ),
     Layer.provide(Layer.succeed(BoatApi.BoatApi, boat)),
     Layer.provide(Layer.succeed(BoatThreadVms.BoatThreadVms, vms)),
     Layer.provide(Layer.succeed(PeerLinks.PeerLinks, links)),
@@ -561,7 +577,7 @@ it.layer(Layer.merge(NodeServices.layer, NodeCryptoLayer.layer))("BoatThreadCopi
   );
 
   it.effect(
-    "keeps newer work when the VM is back on an older disk with the same conversation",
+    "uses an older disk only to repair matching conversation bytes and keeps newer metadata and work",
     () =>
       Effect.gen(function* () {
         const { layerServer, stop, world } = yield* makeWorld;
@@ -570,15 +586,35 @@ it.layer(Layer.merge(NodeServices.layer, NodeCryptoLayer.layer))("BoatThreadCopi
           const fs = yield* FileSystem.FileSystem;
           const newer = yield* bundleOf("newer");
           world.work = newer;
-          yield* stop("vm-1", "same", NEXT_DAY);
-          yield* awaitCopy(({ work }) => work.state === "saved");
+          const lines = Effect.succeed(yield* snapshotLine("same"));
+          yield* stop("vm-1", "same", NEXT_DAY, lines);
+          const latest = yield* awaitCopy(({ work }) => work.state === "saved");
+          yield* fs.writeFileString((yield* copies.get(INPUT)).conversationPath, "cut");
+          yield* Effect.flip(copies.get(INPUT));
           world.work = yield* bundleOf("older");
-          yield* stop("vm-1", "same", {
-            ...THIRD_DAY,
-            writtenAt: WRITTEN_AT,
-            snapshotAt: SNAPSHOT_AT,
-          });
-          yield* awaitCopy(({ unknownBecause }) => unknownBecause === "not-proven");
+          yield* stop("vm-1", "different");
+          yield* Effect.flip(copies.follow(INPUT).pipe(Stream.runHead));
+          const [held] = (yield* copies.read).copies;
+          assert.equal(held?.copyId, latest.copyId);
+          assert.equal(held?.savedAt, latest.savedAt);
+          assert.equal(held?.workHash, latest.workHash);
+          assert.equal(held?.isReadable, false);
+          yield* stop(
+            "vm-1",
+            "old title",
+            {
+              ...THIRD_DAY,
+              writtenAt: WRITTEN_AT,
+              snapshotAt: SNAPSHOT_AT,
+            },
+            lines,
+          );
+          const repaired = yield* awaitCopy(
+            ({ isReadable, unknownBecause }) => !!isReadable && unknownBecause === "not-proven",
+          );
+          assert.equal(repaired.savedAt, latest.savedAt);
+          assert.equal(repaired.title, latest.title);
+          assert.equal(yield* readText, "same");
           const work = yield* copies.takeWork(INPUT);
           assert.deepStrictEqual(Buffer.from(yield* fs.readFile(work.bundlePath)), newer);
         }).pipe(Effect.scoped, Effect.provide(layerServer));
@@ -941,6 +977,42 @@ it.layer(Layer.merge(NodeServices.layer, NodeCryptoLayer.layer))("BoatThreadCopi
     }),
   );
 
+  it.effect(
+    "verifies conversation bytes before reads after VM loss and retries transient failures",
+    () =>
+      Effect.gen(function* () {
+        const { layerServer, stop, world, onBoat, readFolder } = yield* makeWorld;
+        yield* Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const copies = yield* BoatThreadCopies.BoatThreadCopies;
+          yield* stop("vm-1", "good");
+          const { copyId } = yield* awaitCopy(isCurrent);
+          yield* SubscriptionRef.set(onBoat, {
+            at: 1,
+            environmentIds: new Set<string>(),
+            sandboxes: new Map(),
+          });
+          yield* awaitCopy(({ disk }) => disk === "not-found");
+          const file = (yield* readFolder) + "/copy-" + copyId + "/conversation.ndjson";
+          world.unavailable = file;
+          assert.equal((yield* Effect.flip(copies.get(INPUT))).reason, "unavailable");
+          world.unavailable = null;
+          assert.equal(yield* readText, "good");
+          const original = yield* fs.readFileString(file);
+          const changed = original.replace("good", "evil");
+          assert.notEqual(changed, original);
+          yield* fs.writeFileString(file + ".tmp", changed);
+          yield* fs.rename(file + ".tmp", file);
+          yield* Effect.flip(copies.follow(INPUT).pipe(Stream.runHead));
+          yield* Effect.flip(copies.get(INPUT));
+          assert.equal((yield* copies.read).copies[0]?.isReadable, false);
+          yield* fs.writeFileString(file, original);
+          assert.equal(yield* readText, "good");
+          assert.equal((yield* copies.read).copies[0]?.isReadable, true);
+        }).pipe(Effect.provide(layerServer));
+      }),
+  );
+
   it.effect("takes a copy without an answer about the stop, and goes on while a VM hangs", () =>
     Effect.gen(function* () {
       const { layerServer, stop, wake, world } = yield* makeWorld;
@@ -1214,13 +1286,20 @@ it.layer(Layer.merge(NodeServices.layer, NodeCryptoLayer.layer))("BoatThreadCopi
         world.work = partial;
         world.partial = true;
         yield* stop("vm-1", "newer", NEXT_DAY, snapshotLine("newer", THREAD, "earlier"));
-        yield* awaitCopy(({ work }) => work.savedAt === NEXT_DAY.writtenAt);
+        const copy = yield* awaitCopy(({ work }) => work.savedAt === NEXT_DAY.writtenAt);
+        const copies = yield* BoatThreadCopies.BoatThreadCopies;
+        world.unavailable = (yield* readFolder) + "/work-" + copy.previousWork!.sha256;
+        assert.isNull((yield* copies.syncStorage({ kind: "probe" })).owner);
+        yield* copies.setSettlement({ ...INPUT, settled: true });
         return { whole, partial };
       }).pipe(Effect.provide(layerServer));
       yield* SubscriptionRef.set(onBoat, null);
+      world.unavailable = null;
       yield* Effect.gen(function* () {
         const copies = yield* BoatThreadCopies.BoatThreadCopies;
-        const [copy] = (yield* copies.read).copies;
+        const state = yield* copies.read;
+        assert.equal(state.settlements?.[0]?.settled, true);
+        const [copy] = state.copies;
         assert.equal(copy?.previousWork?.savedAt, WRITTEN_AT);
         assert.equal(copy?.previousConversation?.savedAt, WRITTEN_AT);
         const read = (kind: "previousConversation" | "previousWork" | "work", savedAt: string) =>
