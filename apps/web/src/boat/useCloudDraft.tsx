@@ -276,6 +276,8 @@ export function useCloudDraft(input: {
             /** Call it while the composer still has the message. */
             prepare: () => {
               keepsEarlierRef.current = keepsEarlierHandOver(draftId, canHaveSend);
+              const current = useComposerDraftStore.getState().getDraftSession(draftId)?.cloud;
+              if (current?.environmentId === cloud.environmentId) startVm(draftId, current);
             },
             start: async ({ input: turn }: { readonly input: CloudTurn }) => {
               const latest = useComposerDraftStore.getState().getDraftSession(draftId) ?? draft;
