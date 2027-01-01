@@ -112,6 +112,7 @@ const fakeBoat = (options: {
   /** The server's `T3_BOAT_LABELS`. */
   readonly labels?: string;
   readonly autoStopMinutes?: string;
+  readonly sharesSettings?: boolean;
 }) => {
   const sandboxes = new Map<string, FakeVm>();
   const calls = { lists: 0, resumes: new Array<ResumeInput>() };
@@ -197,6 +198,14 @@ const fakeBoat = (options: {
         yield* options.beforeForkAnswer ?? Effect.void;
         return { id };
       }),
+    hostPort: () =>
+      Effect.fail(
+        new BoatApi.BoatKeyNotAllowedError({
+          operation: "hostPort",
+          code: "api_key_action_forbidden",
+          actions: ["host"],
+        }),
+      ),
     updateSandbox: () => Effect.void,
     latestSnapshot: () => Effect.succeed(null),
     readSnapshotFile: () => Stream.empty,
@@ -280,7 +289,7 @@ const fakeBoat = (options: {
             Effect.sync(() => {
               sandboxes.get(sandboxId)!.handOvers++;
             }),
-          needsSettings: () => Effect.succeed(false),
+          needsSettings: () => Effect.succeed(options.sharesSettings ?? false),
           handOverSettings: ({ sandboxId, projectScope }) =>
             Effect.sync(() => void sandboxes.get(sandboxId)!.settings.push(projectScope)),
           problems: Stream.empty,
@@ -363,7 +372,9 @@ it.layer(layerProject)("BoatThreadVms", (it) => {
           (yield* decodeThreadVmRequest(box.fork.env!.T3_BOAT_VM!)).autoStopSeconds,
           1800,
         );
+        yield* TestClock.adjust("1 second");
         assert.isFalse(box.serving);
+        assert.include(box.commands, '"$HOME/.t3/boat/start" 3773 host');
         becomesReady(box);
         yield* within(1, transfer.ready);
         box.state = "archived";
@@ -443,6 +454,7 @@ it.layer(layerProject)("BoatThreadVms", (it) => {
   it.effect("keeps a foreign project separate at fork, delivery and wake", () => {
     const projectId = ProjectId.make("foreign");
     const { sandboxes, layer } = fakeBoat({
+      sharesSettings: true,
       onServerStart: (sandbox) => {
         becomesReady(sandbox);
         sandbox.record = { ...sandbox.record, projectId };
@@ -481,6 +493,7 @@ it.layer(layerProject)("BoatThreadVms", (it) => {
         allowFileFallback: true,
       });
       assert.notDeepEqual(request.author, AUTHOR);
+      assert.deepStrictEqual(sandbox.settings, ["external"]);
       const refused = yield* signIn({
         ...external,
         project: { ...project, subdirectory: "elsewhere" },
@@ -491,7 +504,7 @@ it.layer(layerProject)("BoatThreadVms", (it) => {
       assert.strictEqual(refused.failure.reason, "project-failed");
       sandbox.state = "archived";
       yield* within(1, wake({ environmentId: external.environmentId, repairs: true }));
-      assert.deepStrictEqual(sandbox.settings, ["external"]);
+      assert.deepStrictEqual(sandbox.settings, ["external", "external"]);
     }).pipe(Effect.provide(layer));
   });
 

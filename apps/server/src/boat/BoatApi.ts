@@ -42,6 +42,7 @@ const BoatOperation = Schema.Literals([
   "listSandboxes",
   "createSandbox",
   "forkSandbox",
+  "hostPort",
   "resumeSandbox",
   "stopSandbox",
   "getStop",
@@ -59,6 +60,7 @@ const OPERATION_ACTIONS: Readonly<Record<BoatOperation, ReadonlyArray<BoatKeyAct
   listSandboxes: ["sandbox.read"],
   createSandbox: ["sandbox.create"],
   forkSandbox: ["sandbox.create", "sandbox.fork"],
+  hostPort: ["host"],
   resumeSandbox: ["sandbox.resume"],
   stopSandbox: ["sandbox.stop"],
   getStop: ["sandbox.read"],
@@ -383,6 +385,7 @@ export class BoatApi extends Context.Service<
         readonly environment?: string;
       },
     ) => Effect.Effect<{ readonly id: string }, BoatApiError>;
+    readonly hostPort: (sandboxId: string, port: number) => Effect.Effect<void, BoatApiError>;
     readonly resumeSandbox: (input: {
       readonly sandboxId: string;
       /** Without it the sandbox keeps the auto-stop length it had. */
@@ -729,6 +732,16 @@ export const make = Effect.fnUntraced(function* (
         headers: { "Idempotency-Key": input.idempotencyKey },
         body: { ...newSandboxBody(input), environment: input.environment },
         decode: decodeForked,
+        repeatable: true,
+      });
+    }),
+    hostPort: Effect.fn("BoatApi.hostPort")(function* (sandboxId, port) {
+      yield* send({
+        operation: "hostPort",
+        method: "POST",
+        path: sandboxPath(sandboxId, "/host"),
+        body: { port, public: true },
+        decode: Effect.succeed,
         repeatable: true,
       });
     }),

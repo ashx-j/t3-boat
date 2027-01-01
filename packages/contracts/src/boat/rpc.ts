@@ -133,7 +133,10 @@ const BoatSetAgentSourceRpc = Rpc.make(BOAT_WS_METHODS.setAgentSource, {
 });
 
 const BoatStartThreadVmRpc = Rpc.make(BOAT_WS_METHODS.startThreadVm, {
-  payload: BoatStartThreadVmInput,
+  payload: Schema.Struct({
+    ...BoatStartThreadVmInput.fields,
+    files: Schema.optionalKey(Schema.Boolean),
+  }),
   error: EnvironmentAuthorizationError,
 });
 

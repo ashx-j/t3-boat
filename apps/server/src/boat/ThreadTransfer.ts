@@ -308,6 +308,6 @@ export const receive = Effect.fn("ThreadTransfer.receive")(function* (input: {
       }
     } else if (bytes !== status.bytes) yield* input.progress(open, status.bytes, lastActivity);
     bytes = status.bytes;
-    yield* Effect.sleep("5 seconds");
+    yield* Effect.sleep("1 second");
   }
 }, Effect.scoped);

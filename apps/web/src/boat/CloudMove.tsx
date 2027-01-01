@@ -31,7 +31,7 @@ import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import { useNavigate } from "@tanstack/react-router";
 import { msg, part, plural, useGT, useMessages } from "gt-react";
 import { ArrowUpRightIcon, CloudIcon } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useEffectEvent, useRef, useState } from "react";
 
 import {
   ComposerBannerStack,
@@ -65,6 +65,7 @@ import {
 import {
   isStartingMoveAtom,
   offersCloud,
+  prepareCloudMove,
   remindWhenReady,
   startCloudMove,
   threadMoves,
@@ -166,6 +167,7 @@ export function WorkingThreadNotice() {
 export function useCloudMove(
   threadRef: ScopedThreadRef,
   close: () => void,
+  selected: boolean,
   initialCard?: CloudHandoff,
 ) {
   const [card, setCard] = useState(initialCard);
@@ -219,6 +221,38 @@ export function useCloudMove(
     null,
   );
   const isIdle = thread !== null && threadCanMoveNow(thread);
+  const prepared = useRef<ReturnType<typeof prepareCloudMove>>(undefined);
+  const starter =
+    selected &&
+    thread &&
+    offersCloud(thread) &&
+    host?.canDelete &&
+    step === "ready" &&
+    !hasOtherMove &&
+    !isStarting &&
+    !cloudMovePromptTooLong(card) &&
+    (isIdle || card?.id)
+      ? host.environmentId
+      : null;
+  const prepare = useEffectEvent(() =>
+    thread && host
+      ? prepareCloudMove(thread, host.environmentId, card, host.startsWithFiles)
+      : undefined,
+  );
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- keep the VM only while this destination is selected or the move has claimed it
+  useEffect(() => {
+    if (!starter || !source) return;
+    // Strict Mode can mount and remove this dialog in the same tick.
+    let active = true;
+    queueMicrotask(() => {
+      if (active) prepared.current = prepare();
+    });
+    return () => {
+      active = false;
+      prepared.current?.discard();
+      prepared.current = undefined;
+    };
+  }, [starter, source]);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the server reports when the asking turn ends, closing the dialog cancels the wait
   useEffect(() => {
     waiting?.(thread);
@@ -238,16 +272,21 @@ export function useCloudMove(
 
   const move = async (idle: EnvironmentThreadShell) => {
     if (!host || !selection) return;
+    const vm = prepared.current;
+    prepared.current = undefined;
     if (!card) close();
     setRetryError(null);
     const starterId = host.environmentId;
-    const error = await startCloudMove({
-      thread: idle,
-      starterId,
-      card,
-      includeUncommitted,
-      modelSelection: selection,
-    });
+    const error = await startCloudMove(
+      {
+        thread: idle,
+        starterId,
+        card,
+        includeUncommitted,
+        modelSelection: selection,
+      },
+      vm,
+    );
     if (error && "retry" in error) {
       setCard(error.retry);
       setRetryError(

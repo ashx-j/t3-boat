@@ -240,6 +240,7 @@ const makeWorld = Effect.gen(function* () {
     deleteSandbox: () => wakesOrChanges,
     listSandboxes: () => wakesOrChanges,
     forkSandbox: () => wakesOrChanges,
+    hostPort: () => wakesOrChanges,
     updateSandbox: () => wakesOrChanges,
     resumeSandbox: () => wakesOrChanges,
     runCommand: () => wakesOrChanges,

@@ -1,4 +1,9 @@
-import { CommandId, EnvironmentId, type ThreadId } from "@t3tools/contracts/baseSchemas";
+import {
+  CommandId,
+  EnvironmentId,
+  type ProjectId,
+  type ThreadId,
+} from "@t3tools/contracts/baseSchemas";
 import type {
   BoatConversation,
   BoatDiscardMoveResult,
@@ -298,7 +303,7 @@ function withNewUploads(launch: BoatKeptLaunch): BoatKeptLaunch {
 }
 
 function listed(
-  { record, delivering, claimed }: Send,
+  { record, delivering, claimed, ticket }: Send,
   threadVms: ReadonlyArray<BoatThreadVm>,
 ): BoatThreadSend | undefined {
   const {
@@ -326,6 +331,9 @@ function listed(
         state: { phase: "sent", sentAt: DateTime.formatIso(DateTime.makeUnsafe(state.at)) },
       };
     case "pending": {
+      if (send.transfer && ticket?.ready && ticket.tryId === send.transfer.tryId) {
+        send.transfer = { ...send.transfer, ready: true };
+      }
       if (send.transfer && claimed?.tryId === send.transfer.tryId && claimed.started) {
         send.transfer = { ...send.transfer, started: true };
       }
@@ -1148,6 +1156,39 @@ const make = Effect.gen(function* () {
     return { launch, mayHaveArrived: false, ...(localWork && { localWork }) };
   });
 
+  // Only the starter can tell a failed attempt from a client that disconnected during packing.
+  const startForPacking = Effect.fn("BoatThreadSends.startForPacking")(function* (
+    environmentId: EnvironmentId,
+    projectId: ProjectId,
+  ) {
+    yield* vms.start({ environmentId, projectId, files: true });
+    yield* Effect.addFinalizer((exit) =>
+      Exit.isFailure(exit)
+        ? vms.remove(environmentId).pipe(
+            Effect.retry({
+              times: 4,
+              while: ({ failure }) => {
+                if (failure.reason !== "boat") return false;
+                const { problem } = failure;
+                if (problem.reason === "limit-reached") {
+                  return Effect.as(
+                    Effect.sleep(Duration.seconds(Math.max(5, problem.retryAfterSeconds ?? 60))),
+                    true,
+                  );
+                }
+                return problem.reason === "unreachable" || problem.reason === "unexpected-answer"
+                  ? Effect.as(Effect.sleep("1 minute"), true)
+                  : false;
+              },
+            }),
+            Effect.ignore({ log: true }),
+            Effect.forkIn(scope),
+            Effect.asVoid,
+          )
+        : Effect.void,
+    );
+  });
+
   const accept = Effect.fn("BoatThreadSends.accept")(function* (input: SendInput) {
     const { environmentId, projectId } = input;
     const fingerprint = yield* Effect.all([
@@ -1196,10 +1237,15 @@ const make = Effect.gen(function* () {
       input.launch.creationSource === "mcp" &&
       !scratch &&
       !input.project &&
-      !input.localWork &&
       (input.files || (yield* localWork.needsFiles(projectId)))
     ) {
-      input = { ...input, localWork: { includeUncommitted: false } };
+      const vm = EnvironmentId.make(`cloud-${yield* random.uuidV4()}`);
+      yield* startForPacking(vm, projectId);
+      input = {
+        ...input,
+        environmentId: vm,
+        localWork: input.localWork ?? { includeUncommitted: false },
+      };
     }
     // Can take a minute, so other threads' sends do not wait for it.
     const packed =
@@ -1468,7 +1514,10 @@ const make = Effect.gen(function* () {
         if (state.phase !== "failed" || payload === null) return;
         if (input.previousTryId !== undefined && input.previousTryId !== record.transfer?.tryId)
           return yield* failed("other-send");
-        const environmentId = input.newEnvironmentId ?? record.environmentId;
+        const localRetry = input.filesFrom && !input.filesFrom.project && !input.newEnvironmentId;
+        const environmentId = localRetry
+          ? EnvironmentId.make(`cloud-${yield* random.uuidV4()}`)
+          : (input.newEnvironmentId ?? record.environmentId);
         const isMoved = environmentId !== record.environmentId;
         const replacedVms = [
           ...(record.replacedVms ?? []),
@@ -1513,6 +1562,7 @@ const make = Effect.gen(function* () {
         }
         const currentTry = record.transfer;
         if (input.filesFrom) {
+          if (localRetry) yield* startForPacking(environmentId, input.filesFrom.projectId);
           record = yield* retryWithFiles(record, payload, input.filesFrom);
         } else if (input.githubInsteadOf !== undefined) {
           if (
@@ -1558,7 +1608,7 @@ const make = Effect.gen(function* () {
         }).pipe(Effect.mapError(() => failed("not-saved")));
         if (input.githubInsteadOf !== undefined) yield* cleanTransfer(original);
         yield* deliverInBackground(record.threadId, asked);
-      }).pipe(Effect.uninterruptible),
+      }).pipe(Effect.scoped, Effect.uninterruptible),
     );
   });
   const retry = (input: BoatRetrySendInput) => tryAgain(input, true);
@@ -1798,9 +1848,10 @@ const make = Effect.gen(function* () {
         {
           environmentId: saved.environmentId,
           threadId: launch.threadId,
-          ...(denied && {
-            newEnvironmentId: EnvironmentId.make(`cloud-${yield* random.uuidV4()}`),
-          }),
+          ...(denied &&
+            !input.files && {
+              newEnvironmentId: EnvironmentId.make(`cloud-${yield* random.uuidV4()}`),
+            }),
           ...(denied && input.files && { filesFrom: { projectId: input.projectId } }),
         },
         false,
@@ -2127,6 +2178,8 @@ const make = Effect.gen(function* () {
     }),
     threadOf: Effect.fn("BoatThreadSends.threadOf")(function* (environmentId) {
       yield* Deferred.await(loaded);
+      const pending = (yield* SubscriptionRef.get(packing)).get(environmentId);
+      if (pending) return pending.input.launch.threadId;
       const all = [...(yield* SubscriptionRef.get(sends)).values()];
       const found = all.find(
         ({ record }) =>
