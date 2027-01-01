@@ -233,6 +233,11 @@ describe("the local work of a cloud draft", () => {
       changedFiles: 1,
       leftBehind: { ignoredPaths: ["app/.ENV.local", ".env/keys"] },
     });
+    const unknown = projectLocalWork(status, "main", "/app", null, "origin", true);
+    expect(unknown).toMatchObject({ commitUnknown: true, changedPaths: [".envrc"] });
+    expect(
+      projectLocalWork(status, "main", "/app", refs, "origin", true)?.commitUnknown,
+    ).toBeUndefined();
     expect(projectLocalWork(status, "other", "/app", refs, "origin")).toBeNull();
     expect(
       projectLocalWork({ ...status, hasUpstream: false }, null, "/app", refs, "origin")

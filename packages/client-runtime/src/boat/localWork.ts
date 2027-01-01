@@ -17,6 +17,7 @@ import type { LocalWorkChoice } from "./cloudDraft.ts";
 export type ProjectWork = BoatLocalWork & {
   readonly changedPaths?: ReadonlyArray<string>;
   readonly detachedHead?: string;
+  readonly commitUnknown?: boolean;
   /** No folder has the base checked out. Nothing tells how many commits GitHub lacks. */
   readonly onlyCommits?: boolean;
   readonly notOnGitHub?: boolean;
@@ -87,7 +88,11 @@ export function projectLocalWork(
     .slice(0, BOAT_LOCAL_WORK_MAX_PATHS);
   return {
     ...(base && branch && { selectedBranch: branch }),
-    ...(files && !status.headSha && refs?.refs.length === 0 && { unborn: true }),
+    ...(files &&
+      !status.headSha &&
+      !elsewhere &&
+      !local &&
+      (refs?.refs.length === 0 ? { unborn: true } : { commitUnknown: true })),
     ...(branch === null && status.headSha && { detachedHead: status.headSha }),
     ...(onlyCommits && { onlyCommits }),
     ...(notOnGitHub && { notOnGitHub }),

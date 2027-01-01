@@ -39,9 +39,7 @@ export function useProjectWork(cloud: CloudDraft | null, baseRef: string | null)
   );
   const status = useEnvironmentQuery(canRead ? projectStatus(environmentId, cwd) : null);
   const files = cloud?.project?.source === "files";
-  // Without refs, status can confirm a commit but cannot confirm the branch on GitHub.
-  const canPreview =
-    refs.isSuccess || (files ? !!status.data?.headSha : cloud?.localWork !== "none");
+  const canPreview = refs.isSuccess || files || cloud?.localWork !== "none";
   return {
     status,
     cwd: canRead ? cwd : null,

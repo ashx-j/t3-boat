@@ -307,7 +307,7 @@ function DraftLocalWork({
   readonly choice: LocalWorkChoice;
   readonly elsewhere: ElsewhereChanges | null;
   readonly onChoice: (choice: LocalWorkChoice) => void;
-  readonly work: BoatLocalWork;
+  readonly work: ProjectWork;
 }) {
   const m = useMessages();
   const { commits, githubBranch } = work;
@@ -348,7 +348,7 @@ function DraftLocalWork({
                 <Switch
                   size="sm"
                   checked={takesChanges}
-                  disabled={staysHere}
+                  disabled={staysHere || (takesChanges && work.commitUnknown)}
                   onCheckedChange={(checked) => onChoice(checked ? "all" : "commits")}
                 />
               </label>
@@ -470,6 +470,7 @@ function LocalWorkControl({
   const elsewhere = useChangesElsewhere(cloud.source, found);
   if (cloud.project?.source === "files" && (work === null || work.folder || work.unborn))
     return null;
+  if (work?.commitUnknown && !hasLocalWork(work)) return null;
   if (!remote && (!isServed || (found === null && failure === null && !isConnected))) return null;
   if (!remote && found !== null && !hasLocalWork(found) && elsewhere === null) return null;
   const choice = localWorkChoice(cloud, found);

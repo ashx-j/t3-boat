@@ -149,7 +149,7 @@ export function useCloudSetup(
       folder && count !== undefined
         ? `${m(msg`${plural({ count }, { one: part`${{ count }} file`, other: part`${{ count }} files` })}`)} · ${formatBytes(folder.bytes)}`
         : null;
-    const known = remote ? work : local.data;
+    const known = remote ? (work?.commitUnknown ? null : work) : local.data;
     const plain = remote ? status.data?.isRepo === false : folder && !known?.unborn;
     const title = plain
       ? gt`Cloud sends project files from ${{ machine }}. Ignored files, node_modules, known credential files and .env files stay there.`
