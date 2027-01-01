@@ -1958,9 +1958,12 @@ const make = Effect.gen(function* () {
           const copy = yield* receive(git, folder, input, record?.copy ?? null);
           if (!copy || input.kind === "write") return reply;
           const { settlement: prior, ...remaining } = record ?? {};
-          const settlement = [prior, input.settlement]
-            .flatMap((change) => (change?.copyId === copy.copyId ? [change] : []))
-            .sort((a, b) => b.at.localeCompare(a.at))[0];
+          // A starter can settle a conversation it hasn't received yet. Another keeper may have only an older copy.
+          const waiting =
+            prior?.threadId === threadId && prior.copyId && prior.copyId !== record?.copy?.copyId;
+          const local = waiting || prior?.copyId === copy.copyId ? prior : undefined;
+          const remote = input.settlement?.copyId === copy.copyId ? input.settlement : undefined;
+          const settlement = remote && (!local || remote.at > local.at) ? remote : local;
           yield* save({
             ...remaining,
             version: 1,

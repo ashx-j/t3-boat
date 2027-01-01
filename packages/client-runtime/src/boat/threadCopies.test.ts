@@ -274,6 +274,7 @@ it("syncs the displayed settlement on reconnect despite a newer unreadable copy 
         state: { ...active, copies: [newer, busy], copyCount: 2 },
       },
       { ...machine, id: desktop, state: { ...active, settlements: [settlement] } },
+      { ...machine, id: EnvironmentId.make("same"), state: active, pending: [vmId] },
       {
         ...machine,
         id: server,

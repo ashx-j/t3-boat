@@ -699,7 +699,9 @@ export async function syncThreadStorage(
         candidates.some(
           (entry) =>
             entry.origin.sandboxId !== source.origin.sandboxId ||
-            (entry.pending && entry.copy.savedAt >= source.copy.savedAt),
+            (entry.pending &&
+              entry.copy.copyId !== source.copy.copyId &&
+              entry.copy.savedAt >= source.copy.savedAt),
         )
       ) {
         if (account.some((machine) => machine.state.copies.some(matches))) failed.add(target.id);
