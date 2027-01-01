@@ -383,12 +383,15 @@ Proposed:
   the VM against the saved repository even if the checkout has moved. A script already packing on
   another machine keeps its snapshot and ticket. If GitHub would have supplied the branch, use that
   remote's last fetched version. An agent that asked for neither a branch nor local work gets the
-  repository default. A missing branch needs a fetch on the project machine.
+  repository default. A selected remote branch uses the checkout's name for the remote. A local
+  branch or worktree that has the same name takes precedence. A missing branch needs a fetch on
+  the project machine.
 - Only a window with access to the project can pick up an automatic fallback. If no window claims
   the request, the starter explains how to reconnect before the ordinary upload timeout. A window
   reconnecting in that time can claim once the project and session are available.
 - When a user replaces a VM after a failure, the starter checks the saved repository and folder
-  before using the replacement, even if it is already running. A different remote on the same
+  before using the replacement, even if it is already running. The starter saves those details
+  with the accepted send, before it knows whether the VM can clone. A different remote on the same
   project must never receive the saved files.
 - A missing checkout, mismatched repository or missing terminal permission leaves the send available
   for retry or take back. An agent starting from just an address has no project machine. For that
@@ -1118,7 +1121,8 @@ Proposed:
 - Working covers a turn in progress with its tools and subagents, a working child thread, and a
   command that the agent told T3 it is waiting for.
 - A request in progress counts as user activity, as does an open transfer for 10 minutes after
-  registration or the last byte. The idle clock starts again after that activity.
+  registration or the last byte. The idle clock starts again after that activity. Waiting for
+  project files by itself counts as idle, including when a GitHub clone switched to files.
 - A turn that waits for the user's answer is Waiting, and so is a message queued behind it. A
   question that the agent asks while it works on leaves the thread Working.
 - A message in the queue of a thread that runs nothing is Waiting. T3 starts such a message within

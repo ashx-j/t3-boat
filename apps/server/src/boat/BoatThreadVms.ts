@@ -369,6 +369,21 @@ const findBranch = (branch: string | null) => {
   return `{ { ${has(local)} && echo ${quote(branch)}; } || { { ${has(remote)} || ${fetch}; } && echo ${quote(`origin/${branch}`)}; } || echo; }`;
 };
 
+export const makeSubdirectoryOf = Effect.gen(function* () {
+  const fileSystem = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  /** The project's folder in its checkout, with `/` between the parts, or null for the root. */
+  return Effect.fnUntraced(function* (workspaceRoot: string, rootPath?: string) {
+    if (rootPath === undefined) return null;
+    const realPath = (value: string) =>
+      fileSystem.realPath(value).pipe(Effect.orElseSucceed(() => value));
+    const relative = path.relative(yield* realPath(rootPath), yield* realPath(workspaceRoot));
+    return relative === "" || relative.startsWith("..") || path.isAbsolute(relative)
+      ? null
+      : relative.replaceAll(path.sep, "/");
+  });
+});
+
 const make = Effect.gen(function* () {
   const boat = yield* BoatApi.BoatApi;
   const templates = yield* BoatTemplateVm.BoatTemplateVm;
@@ -380,8 +395,7 @@ const make = Effect.gen(function* () {
   const enrichment = yield* ProjectEnrichmentService.ProjectEnrichmentService;
   const settings = yield* ServerSettings.ServerSettingsService;
   const git = yield* GitVcsDriver.GitVcsDriver;
-  const fileSystem = yield* FileSystem.FileSystem;
-  const path = yield* Path.Path;
+  const subdirectoryOf = yield* makeSubdirectoryOf;
   const http = yield* HttpClient.HttpClient;
   const digest = yield* Digest.Digest;
   const sourceVariable = (project: BoatThreadProject) =>
@@ -551,17 +565,6 @@ const make = Effect.gen(function* () {
 
   const run = (sandboxId: string, command: string, timeoutSeconds = COMMAND_TIMEOUT_SECONDS) =>
     boat.runCommand({ sandboxId, command, timeoutSeconds });
-
-  /** The project's folder in its checkout, with `/` between the parts, or null for the root. */
-  const subdirectoryOf = Effect.fnUntraced(function* (workspaceRoot: string, rootPath?: string) {
-    if (rootPath === undefined) return null;
-    const realPath = (value: string) =>
-      fileSystem.realPath(value).pipe(Effect.orElseSucceed(() => value));
-    const relative = path.relative(yield* realPath(rootPath), yield* realPath(workspaceRoot));
-    return relative === "" || relative.startsWith("..") || path.isAbsolute(relative)
-      ? null
-      : relative.replaceAll(path.sep, "/");
-  });
 
   /** Boat's word, because the VM can change its labels and its own record. */
   const isStartedFor = (
