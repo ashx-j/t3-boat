@@ -1602,7 +1602,8 @@ const make = Effect.gen(function* () {
     environmentId: EnvironmentId,
     only?: BoatReadWorkChunk["kind"],
   ) {
-    const copy = (yield* recordOf(environmentId))?.copy;
+    const existing = yield* recordOf(environmentId);
+    const copy = existing?.copy;
     if (!copy) return "verified";
     const checking = (kind: NonNullable<BoatReadWorkChunk["kind"]>) =>
       only === undefined || only === kind;
@@ -1629,7 +1630,10 @@ const make = Effect.gen(function* () {
     const backup = !checking("previousWork") || !complete || (yield* bundle(complete.sha256));
     // A later settlement can persist this record. Only remove references to proven damage.
     const pending = readable === null || history === null || current === null || backup === null;
+    const lostConversation =
+      checking("conversation") && readable === false && existing.look?.result === "copied";
     if (
+      !lostConversation &&
       (readable === true) === copy.isReadable &&
       history !== false &&
       current !== false &&
@@ -1661,7 +1665,7 @@ const make = Effect.gen(function* () {
         const restored = { ...record, copy: next };
         const listed = !copy.isReadable && readable ? yield* onBoat : null;
         yield* keep(
-          readable === false
+          checking("conversation") && readable === false
             ? withoutFile(record, next)
             : listed
               ? { ...restored, seen: seenOnBoat(restored, listed, false) }

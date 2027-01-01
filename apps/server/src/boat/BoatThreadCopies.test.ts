@@ -1013,6 +1013,27 @@ it.layer(Layer.merge(NodeServices.layer, NodeCryptoLayer.layer))("BoatThreadCopi
       }),
   );
 
+  it.effect("recovers from the same stop when a busy conversation proves damaged", () =>
+    Effect.gen(function* () {
+      const { layerServer, stop, world } = yield* makeWorld;
+      yield* Effect.gen(function* () {
+        const copies = yield* BoatThreadCopies.BoatThreadCopies;
+        const fs = yield* FileSystem.FileSystem;
+        yield* stop("vm-1", "good");
+        yield* awaitCopy(isCurrent);
+        const { conversationPath } = yield* copies.get(INPUT);
+        const probe = copies.syncStorage({ kind: "probe" });
+        world.unavailable = conversationPath;
+        assert.deepStrictEqual((yield* probe).pending, [ENVIRONMENT]);
+        world.unavailable = null;
+        yield* fs.writeFileString(conversationPath, "cut");
+        yield* probe;
+        yield* copies.follow(INPUT).pipe(Stream.runHead);
+        assert.equal(yield* readText, "good");
+      }).pipe(Effect.provide(layerServer));
+    }),
+  );
+
   it.effect("takes a copy without an answer about the stop, and goes on while a VM hangs", () =>
     Effect.gen(function* () {
       const { layerServer, stop, wake, world } = yield* makeWorld;

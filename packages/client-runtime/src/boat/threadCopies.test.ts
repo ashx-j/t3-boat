@@ -298,6 +298,40 @@ it("syncs the displayed settlement on reconnect despite a newer unreadable copy 
   expect(failures).toEqual(new Set([server]));
 });
 
+it("waits for the newest copy before confirming over a starter's settlement", async () => {
+  const ref = { environmentId: vmId, threadId: ThreadId.make("thread") };
+  const origin = { owner: "account", sandboxId: "vm", address: null };
+  const older = keptAt("now", { ...ref, origin });
+  const at = "2026-02-01T10:00:00.000Z";
+  const settlement = { ...ref, copyId: "latest", settled: true, at };
+  const newer = keptAt("now", { ...ref, origin, savedAt: at, copyId: settlement.copyId });
+  const machine = { owner: origin.owner, target: server, threads: [] };
+  const requests: BoatSyncStorage[] = [];
+  const failures = await syncThreadStorage(
+    [
+      {
+        ...machine,
+        id: server,
+        threads: [ref],
+        state: { ...older, copies: [], copyCount: 0, settlements: [settlement] },
+      },
+      { ...machine, id: laptop, state: older },
+      { ...machine, id: desktop, state: newer, pending: [vmId] },
+    ],
+    {
+      async read(_, input) {
+        return { data: "YQ==", bytes: 1, sha256: input.sha256! };
+      },
+      async sync(_, input) {
+        requests.push(input);
+        return { owner: origin.owner, received: older.copies[0]!.copyId };
+      },
+    },
+  );
+  expect(requests).toEqual([]);
+  expect(failures).toEqual(new Set([server]));
+});
+
 it("retains earlier work and messages when only another keeper has them", async () => {
   const ref = { environmentId: vmId, threadId: ThreadId.make("thread") };
   const origin = { owner: "account", sandboxId: "vm", address: null };

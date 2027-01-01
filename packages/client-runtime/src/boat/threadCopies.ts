@@ -678,9 +678,10 @@ export async function syncThreadStorage(
         failed.add(target.id);
         continue;
       }
-      const keepers = entries.filter(
-        (entry) => matches(entry.copy) && entry.origin.owner === starter.owner && !entry.pending,
+      const candidates = entries.filter(
+        (entry) => matches(entry.copy) && entry.origin.owner === starter.owner,
       );
+      const keepers = candidates.filter((entry) => !entry.pending);
       const source = keepers
         .filter(({ copy }) => copy.isReadable !== false)
         .sort(
@@ -692,7 +693,15 @@ export async function syncThreadStorage(
               Number(!!a.copy.previousWork) -
               Number(!!a.copy.previousConversation),
         )[0];
-      if (!source || keepers.some((entry) => entry.origin.sandboxId !== source.origin.sandboxId)) {
+      // Confirming an older conversation can replace a settlement recorded before its copy arrived.
+      if (
+        !source ||
+        candidates.some(
+          (entry) =>
+            entry.origin.sandboxId !== source.origin.sandboxId ||
+            (entry.pending && entry.copy.savedAt >= source.copy.savedAt),
+        )
+      ) {
         if (account.some((machine) => machine.state.copies.some(matches))) failed.add(target.id);
         continue;
       }
