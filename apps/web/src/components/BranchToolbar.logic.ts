@@ -27,6 +27,7 @@ export interface EnvironmentOption {
   machine: EnvironmentMachineKind;
   /** The VM of a cloud thread, listed next to the user's machines. */
   cloud?: true;
+  startOnPick?: EnvironmentId;
   /** The draft goes here once it can. Until then it lives on another environment of the list. */
   picked?: true;
 }

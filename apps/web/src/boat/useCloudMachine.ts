@@ -25,8 +25,8 @@ export function useCloudMachine({
   readonly draft: DraftSessionState | null;
 }): ReadonlyArray<EnvironmentOption> {
   const gt = useGT();
-  const startsOnPick = useAtomValue(cloudHostsAtom, (hostsFor) => {
-    if (!project || !draft || draft.cloud) return false;
+  const startOnPick = useAtomValue(cloudHostsAtom, (hostsFor) => {
+    if (!project || !draft || draft.cloud) return null;
     const source = { environmentId: project.environmentId, projectId: project.id };
     const host = selectCloudHost(hostsFor(source), source.environmentId, {
       source,
@@ -34,7 +34,7 @@ export function useCloudMachine({
       environmentId: cloudDraftEnvironmentId(draft.threadId, project.id),
       project: describeCloudProject(project),
     });
-    return host?.vmStartup === "select";
+    return host?.vmStartup === "select" ? host.environmentId : null;
   });
   if (!project || (!draft && !project.threadMachine)) return machines;
   const cloudId = draft
@@ -45,10 +45,11 @@ export function useCloudMachine({
     {
       environmentId: cloudId,
       projectId: project.id,
-      label: startsOnPick ? gt`Cloud · Starts a VM` : gt`Cloud`,
+      label: startOnPick ? gt`Cloud · Starts a VM` : gt`Cloud`,
       isPrimary: false,
       machine: "cloud",
       cloud: true,
+      ...(startOnPick && { startOnPick }),
       ...(draft?.cloud ? { picked: true } : {}),
     },
   ];

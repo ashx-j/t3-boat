@@ -138,11 +138,14 @@ export function useCloudDraft(input: {
   const [action, setAction] = useState<{
     id: EnvironmentId;
     mode: typeof mode;
+    starterId: typeof starterId;
     intent: "pick" | "input";
   } | null>(null);
   const cloudId = cloud?.environmentId ?? null;
   const intent =
-    action?.id === cloudId && (!action.mode || action.mode === mode) ? action.intent : null;
+    action?.id === cloudId && action.starterId === starterId && action.mode === mode
+      ? action.intent
+      : null;
   const ownerWindow = useOwnerWindow();
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- restored content does not count as user input
   useEffect(() => {
@@ -155,21 +158,25 @@ export function useCloudDraft(input: {
     )
       return;
     return subscribeComposerInput(ownerWindow.document, () =>
-      setAction({ id: cloudId, mode, intent: "input" }),
+      setAction({ id: cloudId, starterId, mode, intent: "input" }),
     );
-  }, [cloudId, ownerWindow, intent, mode, cloud?.isStarted]);
+  }, [cloudId, starterId, ownerWindow, intent, mode, cloud?.isStarted]);
   const trigger = mode && blockReason === null ? draftStartTrigger(mode, intent, hasContent) : null;
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the text follows the input event, and the draft's host can connect after both
   useEffect(() => {
     if (trigger !== null) start(trigger);
   }, [trigger]);
 
-  const pickCloud = () => {
+  const pickCloud = (option: EnvironmentOption) => {
     if (draftId === null || draft === null || draft.cloud) return;
     const project = readProject(draft);
     if (!project) return;
     const picked = putDraftInCloud(draftId, project, ownLocalWork(draftId, draft));
-    setAction(picked ? { ...picked, intent: "pick" } : null);
+    setAction(
+      picked?.starterId && (picked.mode !== "select" || option.startOnPick === picked.starterId)
+        ? { ...picked, intent: "pick" }
+        : null,
+    );
     const selected = composerRef.current?.getSendContext();
     if (selected?.multipleModelSelections) {
       const { environmentId, threadId } = draft;
@@ -181,11 +188,10 @@ export function useCloudDraft(input: {
     }
   };
   const onEnvironmentChange = useStableCallback((environmentId: EnvironmentId) => {
-    if (
-      input.machines.some((machine) => machine.cloud && machine.environmentId === environmentId)
-    ) {
+    const option = input.machines.find((machine) => machine.environmentId === environmentId);
+    if (option?.cloud) {
       input.cancelPendingEnvironmentChange();
-      pickCloud();
+      pickCloud(option);
       return;
     }
     if (cloud !== null && draftId !== null) leaveCloud(draftId, cloud);

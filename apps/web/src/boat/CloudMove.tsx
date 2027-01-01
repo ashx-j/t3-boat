@@ -172,7 +172,7 @@ export function WorkingThreadNotice() {
 export function useCloudMove(
   threadRef: ScopedThreadRef,
   close: () => void,
-  selected: boolean,
+  selectedStarter: EnvironmentId | null,
   initialCard?: CloudHandoff,
 ) {
   const [card, setCard] = useState(initialCard);
@@ -245,18 +245,18 @@ export function useCloudMove(
   );
   const isIdle = thread !== null && threadCanMoveNow(thread);
   const prepared = useRef<ReturnType<typeof prepareCloudMove>>(undefined);
+  const startOnPick = host?.vmStartup === "select" && host.canDelete ? host.environmentId : null;
   const starter =
-    selected &&
-    host?.vmStartup === "select" &&
+    startOnPick &&
+    startOnPick === selectedStarter &&
     thread &&
     offersCloud(thread) &&
-    host?.canDelete &&
     step === "ready" &&
     !hasOtherMove &&
     !isStarting &&
     !cloudMovePromptTooLong(card) &&
     (isIdle || card?.id)
-      ? host.environmentId
+      ? startOnPick
       : null;
   const prepare = useEffectEvent(() =>
     thread && host
@@ -447,7 +447,8 @@ export function useCloudMove(
     </div>
   );
   return {
-    label: host?.vmStartup === "select" && host.canDelete ? gt`Cloud · Starts a VM` : gt`Cloud`,
+    startOnPick,
+    label: startOnPick ? gt`Cloud · Starts a VM` : gt`Cloud`,
     description: m(cloudDescription),
     moveLabel: retryError
       ? gt`Try again`

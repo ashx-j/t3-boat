@@ -80,16 +80,19 @@ function ThreadHandoffDialog({
   );
   const isAsking = canUseLinks && targets.data === null && targets.error === null;
   const start = useAtomCommand(threadHandoffEnvironment.start, { reportFailure: false });
-  const [picked, setPicked] = useState<EnvironmentId | typeof CLOUD | null>(
-    initialTarget ? CLOUD : null,
-  );
+  const [picked, setPicked] = useState<
+    EnvironmentId | { startOnPick: EnvironmentId | null } | null
+  >(initialTarget ? { startOnPick: null } : null);
   const options = targets.data?.options ?? [];
-  const cloudSelected = picked === CLOUD || (picked === null && !isAsking && options.length === 0);
-  const cloud = useCloudMove(threadRef, onClose, picked === CLOUD, card);
-  const toCloud = cloud !== null && cloudSelected;
+  const selection = typeof picked === "object" ? picked : null;
+  const cloud = useCloudMove(threadRef, onClose, selection?.startOnPick ?? null, card);
+  const selectCloud = () => setPicked({ startOnPick: cloud?.startOnPick ?? null });
+  const toCloud =
+    cloud !== null &&
+    (selection !== null || (picked === null && !isAsking && options.length === 0));
   const chosen = toCloud
     ? undefined
-    : defaultHandoffTarget(options, picked as EnvironmentId | null);
+    : defaultHandoffTarget(options, typeof picked === "string" ? picked : null);
   const thread = useThreadShell(threadRef);
   const blocked = chosen !== undefined && thread !== null && !threadCanMoveNow(thread);
   const needsProject = chosen?.projectSelectionRequired === true;
@@ -182,7 +185,10 @@ function ThreadHandoffDialog({
             <RadioGroup
               aria-label={gt`Machine to continue on`}
               value={toCloud ? CLOUD : (chosen?.environmentId ?? "")}
-              onValueChange={(value) => setPicked(value as EnvironmentId)}
+              onValueChange={(value) => {
+                if (value === CLOUD) selectCloud();
+                else setPicked(value as EnvironmentId);
+              }}
             >
               {options.map((option) => (
                 <label
@@ -213,7 +219,7 @@ function ThreadHandoffDialog({
               {cloud === null ? null : (
                 <label
                   className="flex items-center gap-2.5 font-medium text-sm"
-                  onClickCapture={() => setPicked(CLOUD)}
+                  onClickCapture={selectCloud}
                 >
                   <Radio value={CLOUD} />
                   <span className="flex items-center gap-1.5">

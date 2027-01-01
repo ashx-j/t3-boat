@@ -166,7 +166,7 @@ export function putDraftInCloud(
     loadBalancedEnvironmentId: null,
   });
   pickCloudModel(draftId, cloud);
-  return { id: cloud.environmentId, mode: host?.vmStartup };
+  return { id: cloud.environmentId, starterId: cloud.starterId, mode: host?.vmStartup };
 }
 
 export function startVm(
