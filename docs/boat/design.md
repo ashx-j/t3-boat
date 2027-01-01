@@ -1301,8 +1301,23 @@ Proposed:
 - Cloud settings on the starter choose a storage machine by environment id. The default is the
   starter itself. The choice is independent of the project and branch destination. Offer connected
   servers of this fork with a Boat key and the storage capability. Each reads only the stopped
-  disks its own key can see. Selecting another machine neither pairs accounts nor sends a key or
-  files between them. The user must give it access to the same VMs.
+  disks its own key can see. An explicit selection also lets a client with full access to both
+  machines relay a missing copy after the disk expires. The machines must independently prove
+  ownership of the same Boat template and access to snapshots. Never send a Boat key to another
+  machine. Without proof that a copy belongs to that account, leave it where it is. This includes
+  a pre-upgrade copy after VM loss, and a copy whose template was replaced after the VM vanished.
+  A verified listing of the original sandbox can establish ownership again.
+- Prefer the snapshot on Boat. For a missed disk, relay bounded chunks between already authenticated
+  connections. Recheck the copy identity, the account and any deletion before publishing a receipt.
+  The selected server validates the conversation and work in temporary files and commits the record
+  last. Retry from a keeper on reconnect until the target reports the matching checksums.
+- Keep the last complete conversation and work independently alongside any newer partial result.
+  Git must be able to restore a standalone bundle into an empty repository before it replaces a
+  saved version. A partial conversation or bundle is available as well as the complete version.
+  Standalone bundles for file projects and scratch can use the full 200 MiB stop budget, with
+  the same time and file-count limits. A larger checkout still needs a direct fetch while the
+  VM exists. Recover a bundle with `git fetch ./cloud-work.bundle refs/t3code/boat/head` and
+  `git branch recovered FETCH_HEAD`. A GitHub bundle needs the original base commits.
 - When the storage machine reconnects, check Boat for stopped VMs through the existing collector.
   The normal background checks and the record of an unfinished download cover failures and restarts.
   Keep a selection that goes offline, show that it is unavailable, and use other readable copies
@@ -1310,8 +1325,9 @@ Proposed:
   access still keep their own copies, because the selected one can miss the whole retention period.
 - A missing VM says nothing about a delete. Only an explicit delete adds the VM and thread ids
   to the deletion notices in the copy subscription. Clients suppress stale rows for that pair.
-  Settle and reopen on a lost thread write an override in the existing copy record. Clients use
-  it while the VM is gone. A live VM still owns its own state.
+  Reconcile a notice only against another copy of that same thread in the same account, without
+  asking Boat to delete a VM. Settle and reopen persist in the existing record while the VM sleeps
+  or is gone. A live VM still owns its own state.
 - A saved conversation and its work have separate checksums and can arrive separately. Keep the
   last readable bundle when packing or downloading fails and say when it predates the conversation.
   The copy is limited to the conversation and checkout described below. Running provider sessions,
@@ -1374,7 +1390,9 @@ Proposed:
 - Each machine with the key keeps its own copies. The app deletes a thread on every machine it is
   connected to. It also remembers the thread, because a machine that was away still lists it later. Other
   devices learn of the deletion from a connected machine with the note. An offline machine can
-  still hold a copy, so the app warns when it could not delete one.
+  still hold a copy, so the app warns when it could not delete one. A client with both machines
+  connected retries the deletion using the issuing server's notice and the original sandbox id.
+  A browser's cached list of hidden rows can never cause a deletion.
 - With copies on several machines the newest counts. Among machines with the same conversation,
   use the selected machine when available, then keep the current reader to avoid reloading the page.
 - An archived thread keeps a row with its date in the client's list of the VM, from the copy. The lists

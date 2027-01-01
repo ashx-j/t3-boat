@@ -601,14 +601,13 @@ export function createSentThreadAtoms<E>(input: {
       const removed = sends.removedAtom && get(sends.removedAtom);
       if (!isAway && thread === null && !removed?.size) return snapshot;
       const changes = sends.settlementsAtom && get(sends.settlementsAtom);
-      const gone =
+      const power =
         isAway &&
-        changes &&
-        changes.size &&
+        changes?.size &&
         AsyncResult.getOrElse(
           get(sends.connectionStateAtom(environmentId)),
           () => AVAILABLE_CONNECTION_STATE,
-        ).sleep?.power === "gone";
+        ).sleep?.power;
       const keyOf = (threadId: ThreadId) => scopedThreadKey({ environmentId, threadId });
       const threads = [
         ...(snapshot?.threads.filter(({ id }) => id !== thread?.id) ?? []),
@@ -629,7 +628,8 @@ export function createSentThreadAtoms<E>(input: {
                 const shell = isAway ? away : row;
                 const change =
                   changes &&
-                  (gone ||
+                  (power === "gone" ||
+                    power === "asleep" ||
                     (get(input.lostAtom).includes(shell.id) &&
                       !snapshot?.threads.some(({ id }) => id === shell.id))) &&
                   changes.get(keyOf(shell.id));

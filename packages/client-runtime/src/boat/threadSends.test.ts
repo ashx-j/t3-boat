@@ -448,16 +448,18 @@ describe("a finished thread with a copy", () => {
     expect(threads()[0]).toHaveProperty("lastVisitedAt");
   });
 
-  it("applies storage changes to the lost VM only and hides stale sends and copies after explicit deletion", () => {
+  it("applies storage changes while asleep and after VM loss and hides stale sends and copies after explicit deletion", () => {
     const { atoms, threads, set, pair } = setUp();
     set(atoms.sendsAtom, [sent]);
-    set(atoms.copiesAtom, copiesOf({ disk: "not-found" }));
-    pair();
-    set(atoms.listAtom, listOf(row));
+    set(atoms.copiesAtom, copiesOf());
+
     const key = `${vmId}:${threadId}`;
     const at = copy.savedAt;
     set(atoms.settlementsAtom, new Map([[key, { settled: true, at }]]));
     expect(threads()).toMatchObject([{ id: threadId, settledOverride: "settled" }]);
+    pair();
+    set(atoms.listAtom, listOf(row));
+    set(atoms.copiesAtom, copiesOf({ disk: "not-found" }));
     set(atoms.settlementsAtom, new Map([[key, { settled: false, at }]]));
     expect(threads()).toMatchObject([{ id: threadId, settledOverride: "active" }]);
     set(atoms.removedAtom, new Set([`other:${threadId}`]));

@@ -6,6 +6,8 @@ import {
 import {
   createConnectedStorageAtom,
   createThreadCopyAtoms,
+  syncThreadStorage,
+  type StorageMachine,
 } from "@t3tools/client-runtime/boat/thread-copies";
 import { isThreadMachine } from "@t3tools/client-runtime/boat/thread-machines";
 import { parseScopedThreadKey, scopedThreadKey } from "@t3tools/client-runtime/environment";
@@ -14,7 +16,11 @@ import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import { enabledEnvironmentIds } from "@t3tools/client-runtime/state/connections";
 import { type EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { BoatCloudState } from "@t3tools/contracts/boat/cloudState";
-import type { BoatThreadCopies } from "@t3tools/contracts/boat/threadCopy";
+import type {
+  BoatThreadCopies,
+  BoatSyncStorage,
+  BoatReadWorkChunk,
+} from "@t3tools/contracts/boat/threadCopy";
 import type { BoatThreadSend } from "@t3tools/contracts/boat/threadSend";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import * as Option from "effect/Option";
@@ -201,9 +207,15 @@ const storageAtom = Atom.make((get) => {
   const catalog = get(environmentCatalog.catalogValueAtom);
   for (const id of enabledEnvironmentIds(catalog)) {
     if (isThreadMachine(catalog.entries.get(id))) continue;
+    for (const copy of get(copiesOfHostAtom(id))?.copies ?? []) {
+      if (copy.storageHost && !preferred.has(copy.environmentId))
+        preferred.set(copy.environmentId, copy.storageHost);
+    }
     const cloud = get(cloudOfHostAtom(id));
+
     const host =
       get(serverEnvironment.configValueAtom(id))?.settings.boat.storageEnvironmentId ?? id;
+    for (const { environmentId } of cloud?.storageThreads ?? []) preferred.set(environmentId, host);
     for (const { environmentId } of cloud?.sources ?? []) preferred.set(environmentId, host);
     for (const { environmentId } of cloud?.sends ?? []) preferred.set(environmentId, host);
   }
@@ -350,7 +362,14 @@ export const isThreadGoneAtom = Atom.family((threadKey: string) =>
 export const settlementHostAtom = Atom.family((key: string) =>
   Atom.make((get) => {
     const ref = parseScopedThreadKey(key);
-    if (!ref || !get(isThreadGoneAtom(key))) return null;
+    if (!ref) return null;
+    if (!get(isThreadGoneAtom(key))) {
+      const state = AsyncResult.getOrElse(
+        get(threadSends.connectionStateAtom(ref.environmentId)),
+        () => AVAILABLE_CONNECTION_STATE,
+      );
+      if (state.phase === "connected" || state.sleep?.power !== "asleep") return null;
+    }
     const preferred = get(storageAtom).get(ref.environmentId);
     const hosts = get(threadKeptByAtom(ref.environmentId))
       .filter(({ copy }) => copy.threadId === ref.threadId)
@@ -367,7 +386,13 @@ export const settlementHostAtom = Atom.family((key: string) =>
         get(serverEnvironment.configValueAtom(id))?.environment.capabilities.boatThreadStorage &&
         get(boatEnvironment.setCopySettlement.permissionAtom(id)),
     );
-    return preferred && granted.includes(preferred) ? preferred : (granted[0] ?? null);
+    if (preferred && granted.includes(preferred)) return preferred;
+    const starter = granted.find((id) =>
+      get(cloudOfHostAtom(id))?.storageThreads?.some(
+        (thread) => thread.environmentId === ref.environmentId && thread.threadId === ref.threadId,
+      ),
+    );
+    return starter ?? (!preferred && granted.length === 1 ? granted[0]! : null);
   }),
 );
 
@@ -415,6 +440,7 @@ export function startSavingSentThreads({
   lostIdsAtom,
 }: Pick<ReturnType<typeof createSentThreadAtoms>, "arrivedIdsAtom" | "lostIdsAtom">): () => void {
   const stopRefresh = startStorageRefresh();
+  const stopSync = startStorageSync();
   const stopRemovals = appAtomRegistry.subscribe(
     removedAtom,
     (keys) => {
@@ -443,6 +469,7 @@ export function startSavingSentThreads({
   );
   return () => {
     stopRefresh();
+    stopSync();
     stopRemovals();
     stopArrived();
     stopLost();
@@ -466,6 +493,103 @@ const connectedStorageAtom = createConnectedStorageAtom({
     }),
   ),
 });
+
+const storageConnectionsAtom = Atom.make((get) => {
+  const catalog = get(environmentCatalog.catalogValueAtom);
+  return [...enabledEnvironmentIds(catalog)].flatMap((id) => {
+    if (isThreadMachine(catalog.entries.get(id)) || !get(isConnectedAtom(id))) return [];
+    const config = get(serverEnvironment.configValueAtom(id));
+    if (
+      !config?.environment.capabilities.boatThreadStorage ||
+      !config.settings.boat.apiKey ||
+      !get(boatEnvironment.syncThreadStorage.permissionAtom(id))
+    )
+      return [];
+    const cloud = get(cloudOfHostAtom(id));
+    const state = get(copiesOfHostAtom(id));
+    return state && cloud
+      ? [
+          {
+            id,
+            target: config.settings.boat.storageEnvironmentId ?? id,
+            state,
+            threads: cloud.storageThreads ?? cloud.sources ?? [],
+          },
+        ]
+      : [];
+  });
+});
+
+export const storageOwnersAtom = Atom.make<ReadonlyMap<EnvironmentId, string>>(new Map()).pipe(
+  Atom.keepAlive,
+);
+export const storageFailuresAtom = Atom.make<ReadonlySet<EnvironmentId>>(
+  new Set<EnvironmentId>(),
+).pipe(Atom.keepAlive);
+
+const storageClient = {
+  async sync(environmentId: EnvironmentId, input: BoatSyncStorage) {
+    const reply = await runAtomCommand(
+      appAtomRegistry,
+      boatEnvironment.syncThreadStorage,
+      { environmentId, input },
+      { reportFailure: false, reportDefect: false },
+    );
+    if (reply._tag === "Failure") throw new Error("Storage unavailable");
+    return reply.value;
+  },
+  async read(environmentId: EnvironmentId, input: BoatReadWorkChunk) {
+    const reply = await runAtomCommand(
+      appAtomRegistry,
+      boatEnvironment.readWorkChunk,
+      { environmentId, input },
+      { reportFailure: false, reportDefect: false },
+    );
+    if (reply._tag === "Failure") throw new Error("Storage unavailable");
+    return reply.value;
+  },
+};
+
+function startStorageSync() {
+  let disposed = false;
+  let running = false;
+  let pending = false;
+  const refresh = async () => {
+    if (disposed) return;
+    if (running) {
+      pending = true;
+      return;
+    }
+    running = true;
+    try {
+      const connected = appAtomRegistry.get(storageConnectionsAtom);
+      const machines: StorageMachine[] = [];
+      for (const machine of connected) {
+        const reply = await storageClient.sync(machine.id, { kind: "probe" }).catch(() => null);
+        if (disposed) return;
+        if (reply?.owner) machines.push({ ...machine, owner: reply.owner });
+      }
+      appAtomRegistry.set(storageOwnersAtom, new Map(machines.map(({ id, owner }) => [id, owner])));
+      const failed = await syncThreadStorage(machines, storageClient);
+      if (!disposed) appAtomRegistry.set(storageFailuresAtom, failed);
+    } finally {
+      running = false;
+      if (pending) {
+        pending = false;
+        void refresh();
+      }
+    }
+  };
+  const unsubscribe = appAtomRegistry.subscribe(storageConnectionsAtom, () => void refresh(), {
+    immediate: true,
+  });
+  const timer = setInterval(() => void refresh(), 60_000);
+  return () => {
+    disposed = true;
+    clearInterval(timer);
+    unsubscribe();
+  };
+}
 
 function startStorageRefresh() {
   let previous = new Set<EnvironmentId>();

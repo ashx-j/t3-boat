@@ -1042,8 +1042,13 @@ export function useThreadActions() {
       );
     }
     ThreadUndo.invalidate("settle", scopedThreadKey(target));
-    if (host)
-      return setCopySettlement({ environmentId: host, input: { ...target, settled: false } });
+    if (host) {
+      const result = await setCopySettlement({
+        environmentId: host,
+        input: { ...target, settled: false },
+      });
+      if (result._tag === "Failure" || isThreadGone(target)) return result;
+    }
     // reason "user" pins active until real activity, suppressing auto-settle.
     return unsettleThreadMutation({
       environmentId: target.environmentId,
@@ -1160,12 +1165,16 @@ export function useThreadActions() {
     ThreadUndo.invalidate("pin", scopedThreadKey(target));
     ThreadUndo.invalidate("snooze", scopedThreadKey(target));
     const action = ThreadUndo.begin("settle", scopedThreadKey(target));
-    const result = host
+    const saved = host
       ? await setCopySettlement({ environmentId: host, input: { ...target, settled: true } })
-      : await settleThreadMutation({
-          environmentId: target.environmentId,
-          input: { threadId: target.threadId },
-        });
+      : null;
+    const result =
+      saved && (saved._tag === "Failure" || isThreadGone(target))
+        ? saved
+        : await settleThreadMutation({
+            environmentId: target.environmentId,
+            input: { threadId: target.threadId },
+          });
     if (result._tag !== "Success") {
       action.finish();
       return result;

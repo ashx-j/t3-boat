@@ -46,6 +46,7 @@ const makeWorld = Effect.gen(function* () {
     forcedStops: Stream.never,
     read: notAsked(),
     setSettlement: notAsked,
+    syncStorage: notAsked,
     readWorkChunk: notAsked,
     remove: notAsked,
     forget: notAsked,

@@ -33,7 +33,6 @@ import { BUNDLE_REF, startRef, uncommittedRef, type LocalWorkStart } from "./Thr
 
 /** A VM takes no larger upload over Boat's address. */
 const MAX_BUNDLE_BYTES = PROVIDER_SEND_TURN_MAX_FILE_BYTES;
-const isEnv = (file: string) => /(^|\/)\.env(?:\.[^/]*)?(\/|$)/i.test(file);
 
 interface PackedLocalWork {
   readonly files?: boolean;
@@ -570,18 +569,7 @@ const make = Effect.gen(function* () {
       githubBranch,
       hasUnfinishedMerge: mergeHead !== null,
       remotes,
-      status: {
-        ...status,
-        changed: status.changed.filter((file) => !isEnv(file)),
-        untracked: status.untracked.filter((file) => !isEnv(file)),
-        ignoredFiles: [
-          ...new Set([
-            ...status.changed.filter(isEnv),
-            ...status.untracked.filter(isEnv),
-            ...status.ignoredFiles,
-          ]),
-        ],
-      },
+      status: CheckoutWork.withoutEnv(status),
     };
   });
 

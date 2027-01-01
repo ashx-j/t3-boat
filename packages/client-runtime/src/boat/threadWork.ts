@@ -194,7 +194,9 @@ export function shownWorkCopy(input: {
       entry.copy.work.savedAt !== null,
   );
   const shown = holder?.copy ?? copy;
-  return threadWorkAction(shown) === null ? null : shown;
+  return threadWorkAction(shown) === null && !shown.previousConversation && !shown.previousWork
+    ? null
+    : shown;
 }
 
 /** Which copy to tell of a thread's work with, for a line under its last message. */

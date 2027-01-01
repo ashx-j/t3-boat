@@ -1,5 +1,9 @@
 import { IsoDateTime, NonNegativeInt, ThreadId } from "@t3tools/contracts/baseSchemas";
-import { BoatCopySettlement, BoatThreadCopy } from "@t3tools/contracts/boat/threadCopy";
+import {
+  BoatCopySettlement,
+  BoatStoredFile,
+  BoatThreadCopy,
+} from "@t3tools/contracts/boat/threadCopy";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Schema from "effect/Schema";
@@ -14,7 +18,12 @@ const {
   freshness,
   unknownBecause,
   disk,
+  origin,
+  storageHost,
   work: _work,
+  previousWork: _previousWork,
+  workHash: _workHash,
+  diskKeptUntil: _until,
   ...CopyFields
 } = BoatThreadCopy.fields;
 
@@ -32,7 +41,10 @@ const ThreadWorkRecord = Schema.Struct({
   /** The bundle of `summary`. */
   wanted: Schema.NullOr(ThreadCopyFile),
   /** The bundle that is here, as `work-<sha256>`. It can be of an earlier copy. */
-  held: Schema.NullOr(Schema.Struct({ sha256: Schema.String, savedAt: IsoDateTime })),
+  held: Schema.NullOr(
+    Schema.Struct({ ...BoatStoredFile.fields, partial: Schema.optionalKey(Schema.Boolean) }),
+  ),
+  complete: Schema.optionalKey(BoatStoredFile),
 });
 export type ThreadWorkRecord = typeof ThreadWorkRecord.Type;
 
@@ -42,6 +54,9 @@ export const ThreadCopyRecord = Schema.Struct({
   environmentId,
   /** The VM that the rest is about. Another one that claims the same environment is ignored. */
   sandboxId: Schema.String,
+  origin,
+  storageHost,
+  diskKeptUntil: Schema.optionalKey(IsoDateTime),
   /** Where Boat serves T3 Code on the VM, as it said last. A VM cannot change that. */
   address: Schema.NullOr(Schema.String),
   /** The threads that the user deleted here, which must not come back. */
@@ -65,6 +80,8 @@ export const ThreadCopyRecord = Schema.Struct({
       ...CopyFields,
       /** In `copy-<copyId>`. The id is the checksum of this file. */
       conversationFile: Schema.String,
+      previousConversationFile: Schema.optionalKey(Schema.String),
+      checkedStandalone: Schema.optionalKey(Schema.Boolean),
       bytes: NonNegativeInt,
       /** Off once this server could not read the file. A look at the VM's disk brings it again. */
       isReadable: Schema.Boolean,

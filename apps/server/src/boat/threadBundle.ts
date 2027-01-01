@@ -2,6 +2,7 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Stream from "effect/Stream";
 
+import type * as CheckoutWork from "./CheckoutWork.ts";
 import { BUNDLE_REF } from "./ThreadVmLocalWork.ts";
 
 /** The commits that a bundle builds on come before its data. Each merge of GitHub's work adds one. */
@@ -44,3 +45,62 @@ export const readBundleHeader = Effect.fn("threadBundle.readHeader")(function* (
     bases: [...bases.matchAll(new RegExp(`^-(${OID})`, "gm"))].map(([, oid]) => oid!),
   } satisfies ThreadBundle;
 });
+
+/** A standalone bundle must restore into an empty repository without borrowing objects or running hooks. */
+export const validateBundle = Effect.fn("threadBundle.validate")(
+  function* (git: Effect.Success<typeof CheckoutWork.make>, file: string, standalone: boolean) {
+    const header = yield* readBundleHeader(file, standalone);
+    if (!header || !standalone) return header !== null;
+    const fs = yield* FileSystem.FileSystem;
+    const store = yield* fs.makeTempDirectoryScoped({ prefix: "boat-verify-" });
+    const run = (args: ReadonlyArray<string>) =>
+      git.read(
+        store,
+        [
+          "--git-dir=" + store,
+          "-c",
+          "core.hooksPath=/dev/null",
+          "-c",
+          "core.bigFileThreshold=32m",
+          ...args,
+        ],
+        {
+          env: {
+            GIT_ALLOC_LIMIT: "256m",
+            GIT_CONFIG_NOSYSTEM: "1",
+            GIT_CONFIG_GLOBAL: "/dev/null",
+            GIT_NO_LAZY_FETCH: "1",
+          },
+          raisesOomScore: true,
+        },
+      );
+    yield* run([
+      "init",
+      "--quiet",
+      "--bare",
+      "--template=",
+      "--object-format=" + (header.head.length === 64 ? "sha256" : "sha1"),
+      ".",
+    ]);
+    yield* run([
+      "-c",
+      "fetch.fsckObjects=true",
+      "-c",
+      "protocol.allow=never",
+      "-c",
+      "protocol.file.allow=always",
+      "fetch",
+      "--no-tags",
+      "--no-auto-maintenance",
+      "--no-write-fetch-head",
+      file,
+      BUNDLE_REF + ":" + BUNDLE_REF,
+    ]);
+    if ((yield* run(["rev-parse", "--verify", BUNDLE_REF + "^{commit}"])).trim() !== header.head)
+      return false;
+    yield* run(["fsck", "--strict", "--no-reflogs", "--no-dangling", header.head]);
+    return true;
+  },
+  Effect.scoped,
+  Effect.catchTags({ CheckoutWorkError: () => Effect.succeed(false) }),
+);

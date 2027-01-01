@@ -41,6 +41,19 @@ export interface CheckoutStatus {
   readonly submodules: ReadonlyArray<string>;
   readonly nestedRepositories: ReadonlyArray<string>;
 }
+const isEnv = (file: string) => /(^|\/)\.env(?:\.[^/]*)?(\/|$)/i.test(file);
+export const withoutEnv = (status: CheckoutStatus): CheckoutStatus => ({
+  ...status,
+  changed: status.changed.filter((file) => !isEnv(file)),
+  untracked: status.untracked.filter((file) => !isEnv(file)),
+  ignoredFiles: [
+    ...new Set([
+      ...status.changed.filter(isEnv),
+      ...status.untracked.filter(isEnv),
+      ...status.ignoredFiles,
+    ]),
+  ],
+});
 export const NO_STATUS: CheckoutStatus = {
   changed: [],
   untracked: [],

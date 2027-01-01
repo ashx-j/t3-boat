@@ -156,7 +156,14 @@ export class BoatThreadSends extends Context.Service<
     readonly changes: Stream.Stream<
       Pick<
         BoatCloudState,
-        "threadVms" | "sends" | "packing" | "moves" | "cancelledMoves" | "keptVms" | "sources"
+        | "threadVms"
+        | "sends"
+        | "packing"
+        | "moves"
+        | "cancelledMoves"
+        | "keptVms"
+        | "sources"
+        | "storageThreads"
       >
     >;
     /**
@@ -1801,6 +1808,11 @@ const make = Effect.gen(function* () {
             Stream.zipLatestWith(SubscriptionRef.changes(sends), ([threadVms, onBoat], all) => ({
               threadVms,
               sends: shown(all, onBoat).flatMap((send) => listed(send, threadVms) ?? []),
+              storageThreads: [...all.values()].flatMap(({ record }) =>
+                record.state.phase === "sent"
+                  ? [{ environmentId: record.environmentId, threadId: record.threadId }]
+                  : [],
+              ),
               sources: [...all.values()].flatMap((send) => {
                 const { record } = send;
                 if (record.state.phase !== "sent" || isGone(send, onBoat)) return [];

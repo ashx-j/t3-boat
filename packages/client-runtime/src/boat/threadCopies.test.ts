@@ -1,4 +1,4 @@
-import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { BoatThreadCopies, BoatThreadCopy } from "@t3tools/contracts/boat/threadCopy";
 import * as Option from "effect/Option";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
@@ -16,6 +16,8 @@ import type { EnvironmentCatalogState } from "../state/connections.ts";
 import {
   createConnectedStorageAtom,
   createThreadCopyAtoms,
+  syncThreadStorage,
+  type StorageMachine,
   deleteCopies,
   deleteLeftCopies,
 } from "./threadCopies.ts";
@@ -43,7 +45,8 @@ const keptAt = (askedAt: string, change: Partial<BoatThreadCopy> = {}): BoatThre
       savedAt: "2026-01-01T01:00:00.000Z",
       freshness: "current",
       disk: "kept",
-      work: { state: "none", savedAt: null },
+      missing: [],
+      work: { state: "none", savedAt: null, leftOut: [] },
       ...change,
     } as BoatThreadCopy,
   ],
@@ -168,4 +171,113 @@ it("keeps a thread that its VM deleted out of the list, and tells when a copy ma
     const deleted = await deleteCopies(input);
     expect(hidden > 0).toBe(deleted._tag === "Deleted");
   }
+});
+
+it("retries a missed transfer and explicit deletion only on the selected account after reconnect", async () => {
+  const ref = { environmentId: vmId, threadId: ThreadId.make("thread") };
+  const origin = { owner: "account", sandboxId: "vm", address: null };
+  const state = keptAt("now", { ...ref, origin, disk: "not-found", copyId: "history" });
+  const empty = { ...state, copies: [], copyCount: 0 };
+  const starter: StorageMachine = {
+    id: laptop,
+    owner: origin.owner,
+    target: server,
+    state: empty,
+    threads: [ref],
+  };
+  const keeper = { ...starter, id: desktop, state, threads: [] };
+  const target = { ...starter, id: server, threads: [] };
+  const requests: string[] = [];
+  let offline = true;
+  const sync = (...machines: StorageMachine[]) =>
+    syncThreadStorage(machines, {
+      async read(id, input) {
+        expect(id).toBe(desktop);
+        return { data: "YQ==", bytes: 1, sha256: input.sha256! };
+      },
+      async sync(id, input) {
+        requests.push(id + " " + input.kind);
+        if (offline) throw new Error("offline");
+        return { owner: origin.owner, received: "history" };
+      },
+    });
+  await sync(starter, keeper);
+  await sync(starter, keeper, { ...target, owner: "other" });
+  expect(requests).toEqual([]);
+  expect(await sync(starter, keeper, target)).toEqual(new Set([server]));
+  offline = false;
+  await sync(starter, keeper, target);
+  expect(requests.splice(0)).toEqual([
+    "server write",
+    "server write",
+    "server confirm",
+    "desktop adopt",
+  ]);
+  const deleted = {
+    ...target,
+    state: { ...empty, deleted: [ref], confirmedDeletions: [{ ...ref, origin }] },
+  };
+  offline = true;
+  expect(await sync(starter, keeper, deleted)).toEqual(new Set([desktop]));
+  offline = false;
+  await sync(starter, keeper, deleted);
+  expect(requests).toEqual(["desktop delete", "desktop delete"]);
+});
+
+it("retains earlier work and messages when only another keeper has them", async () => {
+  const ref = { environmentId: vmId, threadId: ThreadId.make("thread") };
+  const origin = { owner: "account", sandboxId: "vm", address: null };
+  const first = keptAt("now", { ...ref, origin, disk: "not-found", copyId: "first" });
+  const older = first.copies[0]!;
+  const latest = {
+    ...older,
+    copyId: "latest",
+    savedAt: "2026-02-01T10:00:00.000Z",
+    missing: ["earlier-turns"],
+    work: { ...older.work, state: "too-large" as const },
+  };
+  const machine = {
+    id: laptop,
+    owner: origin.owner,
+    target: server,
+    threads: [ref],
+    state: { ...first, copies: [latest] },
+  };
+  const saved = {
+    ...older,
+    workHash: "bundle",
+    work: { ...older.work, state: "saved" as const, savedAt: older.savedAt },
+  };
+  const reads: string[] = [];
+  const failed = await syncThreadStorage(
+    [
+      machine,
+      { ...machine, id: desktop, threads: [], state: { ...first, copies: [saved] } },
+      { ...machine, id: server, threads: [], state: { ...first, copies: [], copyCount: 0 } },
+    ],
+    {
+      async read(id, input) {
+        reads.push(id + " " + input.kind + " " + input.sha256);
+        return { data: "YQ==", bytes: 1, sha256: input.sha256! };
+      },
+      async sync(id, input) {
+        if (input.kind === "confirm") {
+          expect(id).toBe(server);
+          expect(input.copy).toMatchObject({
+            copyId: "latest",
+            previousConversation: { sha256: "first" },
+            workHash: "bundle",
+            work: { state: "too-large", savedAt: older.savedAt },
+          });
+        }
+        return { owner: origin.owner, received: "latest" };
+      },
+    },
+  );
+  expect(failed.size).toBe(0);
+  expect(reads).toEqual([
+    "laptop conversation latest",
+    "desktop work bundle",
+    "desktop conversation first",
+  ]);
 });

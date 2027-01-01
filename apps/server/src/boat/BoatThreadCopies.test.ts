@@ -31,6 +31,8 @@ import * as PeerClientPairing from "../peer/PeerClientPairing.ts";
 import * as PeerLinks from "../peer/PeerLinks.ts";
 import * as PeerThreadRelay from "../peer/PeerThreadRelay.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
+import * as CheckoutWork from "./CheckoutWork.ts";
 import * as BoatApi from "./BoatApi.ts";
 import * as BoatThreadCopies from "./BoatThreadCopies.ts";
 import * as BoatThreadCopyRelay from "./BoatThreadCopyRelay.ts";
@@ -46,7 +48,7 @@ import {
   MAX_LINE_BYTES,
   THREAD_COPY_FOLDER_ON_VM,
 } from "./ThreadCopyFormat.ts";
-import { freshnessOf } from "./ThreadCopyRecord.ts";
+import { freshnessOf, decodeThreadCopyRecord, encodeThreadCopyRecord } from "./ThreadCopyRecord.ts";
 import { BUNDLE_REF } from "./ThreadVmLocalWork.ts";
 
 const WRITTEN_AT = "2026-12-01T10:00:00.000Z";
@@ -143,11 +145,13 @@ const makeWorld = Effect.gen(function* () {
     answer: (bytes: Uint8Array, _name: string): Stream.Stream<Uint8Array, BoatApi.BoatApiError> =>
       Stream.make(bytes),
     isRefused: false,
+    owner: "owner",
     hidesStops: false,
     scratch: false,
     changeManifest: (text: string) => text,
     /** The file with the thread's work, which the next stops leave next to the conversation. */
-    work: null as string | null,
+    work: null as string | Uint8Array | null,
+    partial: false,
     /** What the next stops say of the work when there is no such file. */
     noWork: NO_WORK as ThreadCopyManifest["work"],
     unlinked: yield* Deferred.make<EnvironmentId>(),
@@ -169,7 +173,7 @@ const makeWorld = Effect.gen(function* () {
   ) {
     const conversation = new TextEncoder().encode(`${yield* lines}\n`);
     const writtenAt = DateTime.makeUnsafe(at.writtenAt);
-    const work = world.work === null ? null : new TextEncoder().encode(world.work);
+    const work = typeof world.work === "string" ? new TextEncoder().encode(world.work) : world.work;
     const savedWork = work === null ? world.noWork : SAVED_WORK;
     const manifest = yield* encodeThreadCopyManifest({
       format: 1,
@@ -216,8 +220,10 @@ const makeWorld = Effect.gen(function* () {
               },
             ]),
       ],
-      missing: [],
-      work: savedWork,
+      missing: world.partial ? ["earlier-turns"] : [],
+      work: world.partial
+        ? { ...savedWork, leftOut: [{ reason: "too-large", paths: ["large"], count: 1 }] }
+        : savedWork,
     });
     const folder = `snapshot-of-box-${environmentId}-${at.stoppedAt}/${THREAD_COPY_FOLDER_ON_VM}`;
     files.set(`${folder}/manifest.json`, new TextEncoder().encode(world.changeManifest(manifest)));
@@ -240,7 +246,16 @@ const makeWorld = Effect.gen(function* () {
     createSandbox: () => wakesOrChanges,
     stopSandbox: () => wakesOrChanges,
     deleteSandbox: () => wakesOrChanges,
-    listSandboxes: () => wakesOrChanges,
+    listSandboxes: () =>
+      Effect.map(SubscriptionRef.get(onBoat), (known) => [
+        {
+          ...stoppedVm("template"),
+          id: world.owner,
+          labels: { "t3.role": "template" },
+          variables: ["T3_BOAT_TEMPLATE"],
+        },
+        ...(known?.sandboxes.values() ?? []),
+      ]),
     forkSandbox: () => wakesOrChanges,
     updateSandbox: () => wakesOrChanges,
     resumeSandbox: () => wakesOrChanges,
@@ -263,6 +278,10 @@ const makeWorld = Effect.gen(function* () {
           })),
     latestSnapshot: (sandboxId) =>
       Effect.suspend(() => {
+        if (sandboxId === world.owner)
+          return Effect.succeed(
+            world.isRefused ? null : { id: "template", createdAt: SNAPSHOT_AT },
+          );
         world.reads.push(`latest ${sandboxId}`);
         if (world.isRefused) {
           return Effect.fail(
@@ -348,6 +367,7 @@ const makeWorld = Effect.gen(function* () {
         getDescriptor: notHere,
       }),
     ),
+    Layer.provideMerge(GitVcsDriver.layer),
     Layer.provideMerge(ServerConfig.layerTest(baseDir, baseDir)),
     Layer.provideMerge(ServerSettings.layerTest()),
     Layer.provideMerge(Layer.merge(NodeServices.layer, NodeCryptoLayer.layer)),
@@ -964,11 +984,124 @@ it.layer(Layer.merge(NodeServices.layer, NodeCryptoLayer.layer))("BoatThreadCopi
   );
 
   it.effect(
+    "receives another keeper’s conversation and work after VM loss, and checks ownership before deleting",
+    () =>
+      Effect.gen(function* () {
+        const sender = yield* makeWorld;
+        const receiver = yield* makeWorld;
+        sender.world.work = bundleOf("commits");
+        const { copy, conversation, work, settlement } = yield* Effect.gen(function* () {
+          const copies = yield* BoatThreadCopies.BoatThreadCopies;
+          yield* sender.stop("vm-1", "kept");
+          yield* awaitCopy(({ work }) => work.state === "saved");
+          yield* copies.setSettlement({ ...INPUT, settled: false });
+          yield* SubscriptionRef.set(sender.onBoat, {
+            at: 1,
+            environmentIds: new Set<string>(),
+            sandboxes: new Map(),
+          });
+          const copy = yield* awaitCopy((row) => row.disk === "not-found");
+          const read = { ...INPUT, savedAt: WRITTEN_AT, offset: 0 };
+          return {
+            copy,
+            conversation: yield* copies.readWorkChunk({ ...read, kind: "conversation" }),
+            work: yield* copies.readWorkChunk(read),
+            settlement: (yield* copies.read).settlements![0]!,
+          };
+        }).pipe(Effect.provide(sender.layerServer));
+        const origin = copy.origin!;
+        assert.isDefined(origin);
+        const ref = { ...INPUT, origin };
+        yield* Effect.gen(function* () {
+          const copies = yield* BoatThreadCopies.BoatThreadCopies;
+          for (const { data, sha256 } of [conversation, work]) {
+            yield* copies.syncStorage({ ...ref, kind: "write", data, sha256, offset: 0 });
+          }
+          receiver.world.owner = "another";
+          yield* Effect.flip(copies.syncStorage({ ...ref, kind: "confirm", copy }));
+          assert.equal((yield* copies.read).copyCount, 0);
+          receiver.world.owner = "owner";
+          const receipt = yield* copies.syncStorage({ ...ref, kind: "confirm", copy, settlement });
+          assert.equal(receipt.received, copy.copyId);
+        }).pipe(Effect.provide(receiver.layerServer));
+        yield* Effect.gen(function* () {
+          const copies = yield* BoatThreadCopies.BoatThreadCopies;
+          const state = yield* copies.read;
+          assert.equal(state.copies[0]?.storageHost, HOME);
+          assert.equal(state.settlements?.[0]?.settled, false);
+          assert.equal(yield* readText, "kept");
+          assert.deepStrictEqual(
+            yield* copies.readWorkChunk({ ...INPUT, savedAt: WRITTEN_AT, offset: 0 }),
+            work,
+          );
+          yield* copies.remove({ ...INPUT, keepsWork: true });
+          assert.isUndefined((yield* copies.read).confirmedDeletions);
+          receiver.world.isRefused = true;
+          yield* Effect.flip(copies.syncStorage({ ...ref, kind: "delete" }));
+          receiver.world.isRefused = false;
+          yield* Effect.flip(
+            copies.syncStorage({
+              ...ref,
+              origin: { ...origin, sandboxId: "different" },
+              kind: "delete",
+            }),
+          );
+          assert.equal((yield* copies.read).copyCount, 1);
+          yield* copies.syncStorage({ ...ref, kind: "delete" });
+          assert.deepStrictEqual((yield* copies.read).confirmedDeletions, [ref]);
+          assert.equal((yield* copies.read).copyCount, 0);
+          yield* Effect.flip(copies.syncStorage({ ...ref, kind: "confirm", copy }));
+        }).pipe(Effect.provide(receiver.layerServer));
+      }),
+  );
+
+  it.effect("keeps complete history and work alongside newer partial versions across restart", () =>
+    Effect.gen(function* () {
+      const { layerServer, stop, world } = yield* makeWorld;
+      yield* Effect.gen(function* () {
+        world.work = bundleOf("whole");
+        yield* stop("vm-1", "first");
+        yield* awaitCopy(({ work }) => work.state === "saved");
+        world.work = bundleOf("partial");
+        world.partial = true;
+        yield* stop("vm-1", "newer", NEXT_DAY, snapshotLine("newer", THREAD, "earlier"));
+        yield* awaitCopy(({ work }) => work.savedAt === NEXT_DAY.writtenAt);
+      }).pipe(Effect.provide(layerServer));
+      yield* Effect.gen(function* () {
+        const copies = yield* BoatThreadCopies.BoatThreadCopies;
+        const [copy] = (yield* copies.read).copies;
+        assert.equal(copy?.previousWork?.savedAt, WRITTEN_AT);
+        assert.equal(copy?.previousConversation?.savedAt, WRITTEN_AT);
+        const read = (kind: "previousConversation" | "previousWork" | "work", savedAt: string) =>
+          copies
+            .readWorkChunk({ ...INPUT, kind, savedAt, offset: 0 })
+            .pipe(Effect.map(({ data }) => Buffer.from(data, "base64").toString()));
+        assert.include(yield* read("previousConversation", WRITTEN_AT), "first");
+        assert.equal(yield* read("previousWork", WRITTEN_AT), bundleOf("whole"));
+        assert.equal(yield* read("work", NEXT_DAY.writtenAt), bundleOf("partial"));
+        assert.equal(yield* readText, "newer");
+      }).pipe(Effect.provide(layerServer));
+    }),
+  );
+
+  it.effect(
     "retries an interrupted folder copy after restart and keeps work and settlement when Boat loses the VM",
     () =>
       Effect.gen(function* () {
-        const { layerServer, onBoat, stop, world } = yield* makeWorld;
-        world.work = `# v2 git bundle\n${OID} ${BUNDLE_REF}\n\nfolder`;
+        const { layerServer, onBoat, stop, world, readFolder } = yield* makeWorld;
+        const bundle = yield* Effect.gen(function* () {
+          const git = yield* CheckoutWork.make;
+          const fs = yield* FileSystem.FileSystem;
+          const dir = yield* fs.makeTempDirectoryScoped();
+          yield* git.read(dir, ["init", "--quiet", "--template="]);
+          yield* git.read(dir, ["commit", "--allow-empty", "-m", "test"], {
+            env: CheckoutWork.T3_IDENTITY,
+          });
+          yield* git.read(dir, ["update-ref", BUNDLE_REF, "HEAD"]);
+          yield* git.read(dir, ["bundle", "create", "work.bundle", BUNDLE_REF]);
+          return yield* fs.readFile(dir + "/work.bundle");
+        }).pipe(Effect.scoped, Effect.provide(layerServer));
+        world.work = bundle;
         world.scratch = true;
         world.answer = (bytes, name) =>
           Stream.make(name === "work.bundle" ? bytes.slice(0, -1) : bytes);
@@ -978,8 +1111,36 @@ it.layer(Layer.merge(NodeServices.layer, NodeCryptoLayer.layer))("BoatThreadCopi
         }).pipe(Effect.provide(layerServer));
         world.answer = (bytes) => Stream.make(bytes);
         yield* Effect.gen(function* () {
+          yield* awaitCopy(({ work }) => work.state === "saved");
+          const fs = yield* FileSystem.FileSystem;
+          const file = (yield* readFolder) + "/record.json";
+          const record = yield* decodeThreadCopyRecord(yield* fs.readFileString(file));
+          const { checkedStandalone: _, work, ...copy } = record.copy!;
+          // Earlier servers classified standalone bundles as permanently unreadable.
+          yield* fs.writeFileString(
+            file,
+            yield* encodeThreadCopyRecord({
+              ...record,
+              copy: {
+                ...copy,
+                work: {
+                  summary: { ...work.summary, state: "unreadable" },
+                  wanted: null,
+                  held: null,
+                },
+              },
+            }),
+          );
+        }).pipe(Effect.provide(layerServer));
+        world.reads.length = 0;
+        yield* Effect.gen(function* () {
           const copies = yield* BoatThreadCopies.BoatThreadCopies;
           yield* awaitCopy(({ work }) => work.state === "saved");
+          assert.include(world.reads, "work.bundle");
+          world.work = `# v2 git bundle\n${OID} ${BUNDLE_REF}\n\nnot-a-pack`;
+          yield* stop("vm-1", "first", NEXT_DAY);
+          const invalid = yield* awaitCopy(({ work }) => work.state === "unreadable");
+          assert.equal(invalid.work.savedAt, WRITTEN_AT);
           yield* SubscriptionRef.set(onBoat, {
             at: 1,
             environmentIds: new Set<string>(),
@@ -995,7 +1156,7 @@ it.layer(Layer.merge(NodeServices.layer, NodeCryptoLayer.layer))("BoatThreadCopi
           assert.equal(state.settlements?.[0]?.settled, false);
           assert.equal(yield* readText, "first");
           const chunk = yield* copies.readWorkChunk({ ...INPUT, savedAt: WRITTEN_AT, offset: 0 });
-          assert.equal(Buffer.from(chunk.data, "base64").toString(), world.work);
+          assert.deepStrictEqual(Buffer.from(chunk.data, "base64"), Buffer.from(bundle));
           yield* copies.setSettlement({ ...INPUT, settled: true });
         }).pipe(Effect.provide(layerServer));
         yield* Effect.gen(function* () {

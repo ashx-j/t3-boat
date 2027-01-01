@@ -36,7 +36,7 @@ import { boatEnvironment } from "../state/boat";
 import { environmentSnapshotAtom } from "../state/shell";
 import { sentThreads } from "../state/threads";
 import { waitForAtomValue } from "../state/waitForAtomValue";
-import { SavedWork } from "./SavedWork";
+import { RecoveryDetails } from "./SavedWork";
 import { BranchButton, useBranch, useShownWork, useSource, useWorkSource } from "./ThreadWorkLine";
 import {
   arrivedThreadsAtom,
@@ -182,15 +182,17 @@ export function ThreadLosses({ threadRef }: { readonly threadRef: ScopedThreadRe
   );
   const saved =
     copy?.threadId === threadRef.threadId &&
-    copy.work.savedAt &&
-    (copy.source === "files" || copy.source === "empty")
+    (copy.work.savedAt ||
+      copy.previousWork ||
+      copy.previousConversation ||
+      copy.work.state !== "none")
       ? copy
       : null;
   const showBranch = saved !== null || amount !== null || savedIn !== null || offered !== null;
   if (!showBranch && others.length === 0 && !isUncertain && !ignored && !history) return null;
   const heading = (
     <h3 className="font-medium text-muted-foreground text-xs">
-      {saved ? (
+      {saved?.work.savedAt || saved?.previousWork ? (
         gt`Deleting this thread also deletes its saved work.`
       ) : paths !== null ||
         shown?.source === "empty" ||
@@ -206,7 +208,10 @@ export function ThreadLosses({ threadRef }: { readonly threadRef: ScopedThreadRe
   );
   return (
     <section className="flex flex-col gap-1.5 text-sm">
-      {(showBranch || (ignored && others.length === 0)) && savedIn === null ? heading : null}
+      {saved || ((showBranch || (ignored && others.length === 0)) && savedIn === null)
+        ? heading
+        : null}
+      {saved ? <RecoveryDetails copy={saved} /> : null}
       {showBranch ? (
         <div className="flex items-center gap-2">
           <span className="min-w-0 wrap-anywhere">
@@ -216,7 +221,6 @@ export function ThreadLosses({ threadRef }: { readonly threadRef: ScopedThreadRe
                 ? gt`Downloaded to ${{ place: savedIn.place }}`
                 : gt`In your branch ${{ branch: savedIn.branch }}`}
           </span>
-          {saved ? <SavedWork copy={saved} /> : null}
           {offered ? <BranchButton shown={offered} isOutlined /> : null}
         </div>
       ) : null}

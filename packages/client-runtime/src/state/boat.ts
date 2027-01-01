@@ -192,6 +192,10 @@ export function createBoatEnvironmentAtoms<R, E>(
       label: "environment-data:boat:set-copy-settlement",
       tag: BOAT_WS_METHODS.setCopySettlement,
     }),
+    syncThreadStorage: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:boat:sync-thread-storage",
+      tag: BOAT_WS_METHODS.syncThreadStorage,
+    }),
     readWorkChunk: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:boat:read-work-chunk",
       tag: BOAT_WS_METHODS.readWorkChunk,

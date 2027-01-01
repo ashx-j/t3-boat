@@ -1,3 +1,4 @@
+import { useAtomValue } from "@effect/atom-react";
 import { AuthSettingsWriteScope } from "@t3tools/contracts/auth";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { isManagedSettingPath } from "@t3tools/contracts/managedPolicy";
@@ -17,6 +18,8 @@ import { serverEnvironment } from "../state/server";
 import { useEnvironmentScope } from "../state/session";
 import { useAtomCommand } from "../state/use-atom-command";
 
+import { storageOwnersAtom, storageFailuresAtom } from "./threadSends";
+
 const MANAGED_PATHS = ["boat.storageEnvironmentId"];
 
 export function CloudStorageSettings({
@@ -27,6 +30,9 @@ export function CloudStorageSettings({
   const gt = useGT();
   const { environmentId, serverConfig } = environment;
   const { environments } = useEnvironments();
+  const owners = useAtomValue(storageOwnersAtom);
+  const failures = useAtomValue(storageFailuresAtom);
+  const owner = owners.get(environmentId);
   const canWrite = useEnvironmentScope(environmentId, AuthSettingsWriteScope);
   const update = useAtomCommand(serverEnvironment.updateSettings, { reportFailure: false });
   const [saving, setSaving] = useState<EnvironmentId | null>(null);
@@ -37,7 +43,9 @@ export function CloudStorageSettings({
     ({ environmentId: value, label, connection, serverConfig: config }) =>
       connection.phase === "connected" &&
       config?.environment.capabilities.boatThreadStorage &&
-      config.settings.boat.apiKey
+      config.settings.boat.apiKey &&
+      owner &&
+      owners.get(value) === owner
         ? [{ value, label }]
         : [],
   );
@@ -70,7 +78,7 @@ export function CloudStorageSettings({
               role="alert"
               className="text-destructive"
             >{gt`Couldn’t save this change. Check your connection and try again.`}</span>
-          ) : offline ? (
+          ) : offline || failures.has(selected) ? (
             <span
               role="status"
               className="text-warning-foreground"

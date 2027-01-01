@@ -3,12 +3,17 @@ import { sha256 } from "@noble/hashes/sha2";
 import { bytesToHex } from "@noble/hashes/utils";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
-import type { BoatThreadCopy } from "@t3tools/contracts/boat/threadCopy";
-import { PROVIDER_SEND_TURN_MAX_FILE_BYTES } from "@t3tools/contracts/chatAttachment";
+import {
+  MAX_STORED_FILE_WORK_BYTES,
+  type BoatThreadCopy,
+  type BoatReadWorkChunk,
+} from "@t3tools/contracts/boat/threadCopy";
+import { storedFile } from "@t3tools/client-runtime/boat/thread-copies";
 import * as Atom from "effect/reactivity/Atom";
 import { useGT } from "gt-react";
 import { useState } from "react";
 
+import { Popover, PopoverPopup, PopoverTrigger } from "../components/ui/popover";
 import { InlineButton } from "../components/ui/button";
 import { base64Bytes } from "../lib/base64";
 import { appAtomRegistry } from "../rpc/atomRegistry";
@@ -16,12 +21,15 @@ import { boatEnvironment } from "../state/boat";
 import { serverEnvironment } from "../state/server";
 import { threadKeptByAtom, threadSends } from "./threadSends";
 
-async function download(host: EnvironmentId, { environmentId, threadId, work }: BoatThreadCopy) {
-  const savedAt = work.savedAt;
-  if (!savedAt) return false;
+type Kind = NonNullable<BoatReadWorkChunk["kind"]>;
+async function download(host: EnvironmentId, copy: BoatThreadCopy, kind: Kind) {
+  const { environmentId, threadId } = copy;
+  const file = storedFile(copy, kind);
+  if (!file) return false;
+  const { savedAt } = file;
   const chunks: Uint8Array<ArrayBuffer>[] = [];
   const hash = sha256.create();
-  let checksum: string | undefined;
+  let checksum = file.sha256;
   let length: number | undefined;
   let offset = 0;
   do {
@@ -30,7 +38,14 @@ async function download(host: EnvironmentId, { environmentId, threadId, work }: 
       boatEnvironment.readWorkChunk,
       {
         environmentId: host,
-        input: { environmentId, threadId, savedAt, offset, ...(checksum && { sha256: checksum }) },
+        input: {
+          environmentId,
+          threadId,
+          kind,
+          savedAt,
+          offset,
+          ...(checksum && { sha256: checksum }),
+        },
       },
       { reportFailure: false },
     );
@@ -38,7 +53,7 @@ async function download(host: EnvironmentId, { environmentId, threadId, work }: 
     const { bytes, sha256: expected, data } = read.value;
     length ??= bytes;
     checksum ??= expected;
-    if (bytes !== length || bytes > PROVIDER_SEND_TURN_MAX_FILE_BYTES || expected !== checksum)
+    if (bytes !== length || bytes > MAX_STORED_FILE_WORK_BYTES || expected !== checksum)
       return false;
     const chunk = base64Bytes(data);
     if (!chunk.length || offset + chunk.length > bytes) return false;
@@ -50,7 +65,7 @@ async function download(host: EnvironmentId, { environmentId, threadId, work }: 
   const url = URL.createObjectURL(new Blob(chunks, { type: "application/octet-stream" }));
   const anchor = document.createElement("a");
   anchor.href = url;
-  anchor.download = "cloud-work.bundle";
+  anchor.download = kind === "previousConversation" ? "cloud-history.ndjson" : "cloud-work.bundle";
   anchor.click();
   window.setTimeout(() => URL.revokeObjectURL(url), 0);
   return true;
@@ -69,18 +84,21 @@ const downloadHostsAtom = Atom.family((id: EnvironmentId) =>
   }),
 );
 
-export function SavedWork({ copy }: { readonly copy: BoatThreadCopy }) {
+function Download({ copy, kind }: { readonly copy: BoatThreadCopy; readonly kind: Kind }) {
   const gt = useGT();
   const [state, setState] = useState<"idle" | "busy" | "failed">("idle");
   const candidates = useAtomValue(downloadHostsAtom(copy.environmentId));
+  const file = storedFile(copy, kind);
   const host = candidates.find(
     ({ copy: other }) =>
-      other.threadId === copy.threadId && other.work.savedAt === copy.work.savedAt,
+      other.threadId === copy.threadId &&
+      storedFile(other, kind)?.savedAt === file?.savedAt &&
+      (!file?.sha256 || storedFile(other, kind)?.sha256 === file.sha256),
   )?.hostId;
   const save = async () => {
     if (!host) return;
     setState("busy");
-    const ok = await download(host, copy).catch(() => false);
+    const ok = await download(host, copy, kind).catch(() => false);
     setState(ok ? "idle" : "failed");
   };
   return (
@@ -89,7 +107,88 @@ export function SavedWork({ copy }: { readonly copy: BoatThreadCopy }) {
         ? gt`Downloading…`
         : state === "failed"
           ? gt`Retry`
-          : gt`Download Git bundle`}
+          : kind === "previousConversation"
+            ? gt`Download earlier conversation`
+            : kind === "previousWork"
+              ? gt`Download earlier bundle`
+              : gt`Download Git bundle`}
     </InlineButton>
+  );
+}
+
+export function RecoveryDetails({ copy }: { readonly copy: BoatThreadCopy }) {
+  const gt = useGT();
+  const { work, previousConversation, previousWork, diskKeptUntil } = copy;
+  const standalone = copy.source === "files" || copy.source === "empty";
+  const incomplete =
+    copy.freshness !== "current" ||
+    copy.missing.includes("earlier-turns") ||
+    work.state !== "saved" ||
+    work.leftOut.some((entry) => entry.reason !== "ignored") ||
+    !!work.folderRepositories?.length ||
+    work.savedAt !== copy.savedAt;
+  return (
+    <div className="flex flex-col items-start gap-1 text-xs">
+      {incomplete ? (
+        <p className="text-warning-foreground">
+          {work.state === "too-large"
+            ? gt`The latest work was too large to save.`
+            : work.savedAt
+              ? gt`This copy may lack newer work or earlier messages.`
+              : gt`No work bundle was saved.`}
+        </p>
+      ) : null}
+      <span>
+        {gt`Conversation`} · {new Date(copy.savedAt).toLocaleString()}
+      </span>
+      {diskKeptUntil && copy.disk === "kept" ? (
+        <span>
+          {gt`Cloud disk retention ends`} · {new Date(diskKeptUntil).toLocaleString()}
+        </span>
+      ) : null}
+      {work.savedAt ? (
+        <span>
+          <Download copy={copy} kind="work" /> · {new Date(work.savedAt).toLocaleString()}
+        </span>
+      ) : null}
+      {previousWork ? (
+        <span>
+          <Download copy={copy} kind="previousWork" /> ·{" "}
+          {new Date(previousWork.savedAt).toLocaleString()}
+        </span>
+      ) : null}
+      {previousConversation ? (
+        <span>
+          <Download copy={copy} kind="previousConversation" /> ·{" "}
+          {new Date(previousConversation.savedAt).toLocaleString()}
+        </span>
+      ) : null}
+      {work.savedAt || previousWork ? (
+        <>
+          <p>
+            {standalone
+              ? gt`Restore in an empty Git repository.`
+              : gt`Restore in a checkout with the original base commits.`}
+          </p>
+          <code className="wrap-anywhere" dir="ltr">
+            git fetch ./cloud-work.bundle refs/t3code/boat/head
+            <br />
+            git branch recovered FETCH_HEAD
+          </code>
+        </>
+      ) : null}
+    </div>
+  );
+}
+
+export function SavedWork({ copy }: { readonly copy: BoatThreadCopy }) {
+  const gt = useGT();
+  return (
+    <Popover>
+      <PopoverTrigger render={<InlineButton />}>{gt`Recovery`}</PopoverTrigger>
+      <PopoverPopup align="end" side="top" width="md" aria-label={gt`Recovery`}>
+        <RecoveryDetails copy={copy} />
+      </PopoverPopup>
+    </Popover>
   );
 }

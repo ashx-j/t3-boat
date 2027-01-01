@@ -7,7 +7,10 @@ import type { BoatCloudState } from "@t3tools/contracts/boat/cloudState";
 import { BoatThreadBranchError } from "@t3tools/contracts/boat/threadBranch";
 import {
   BOAT_LISTED_COPIES,
+  MAX_STORED_FILE_WORK_BYTES,
   type BoatSetCopySettlement,
+  type BoatSyncStorage,
+  type BoatStorageReply,
   type BoatReadWorkChunk,
   type BoatWorkChunk,
   BoatThreadCopyError,
@@ -45,9 +48,14 @@ import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as PeerLinks from "../peer/PeerLinks.ts";
 import { forkParked } from "../serverActivation.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import { BOAT_LABEL, extraLabels } from "./boatLabels.ts";
+import { TEMPLATE_VARIABLE } from "./BoatTemplateVm.ts";
+import { THREAD_VM_REQUEST_VARIABLE } from "./ThreadVmRequest.ts";
 import * as BoatApi from "./BoatApi.ts";
 import * as BoatThreadVms from "./BoatThreadVms.ts";
-import { readBundleHeader } from "./threadBundle.ts";
+import * as CheckoutWork from "./CheckoutWork.ts";
+import { validateBundle } from "./threadBundle.ts";
+import { receive, StorageMismatch, hasOmissions } from "./ThreadCopyTransfer.ts";
 import { checkConversation } from "./ThreadCopyConversation.ts";
 import {
   decodeThreadCopyManifest,
@@ -195,6 +203,9 @@ export class BoatThreadCopies extends Context.Service<
     readonly changes: Stream.Stream<BoatThreadCopiesState>;
     /** All of them. */
     readonly read: Effect.Effect<BoatThreadCopiesState>;
+    readonly syncStorage: (
+      input: BoatSyncStorage,
+    ) => Effect.Effect<BoatStorageReply, BoatThreadCopyError>;
     readonly setSettlement: (
       input: BoatSetCopySettlement,
       sentThread?: ThreadId | null,
@@ -248,10 +259,37 @@ const shown = (text: string, maxLength: number) =>
 const unlessLarge = <A>(value: A) =>
   JSON.stringify(value ?? null).length <= MAX_VALUE_LENGTH ? value : undefined;
 
-const rowOf = ({ copy, environmentId, seen }: ThreadCopyRecord): ReadonlyArray<BoatThreadCopy> => {
+const rowOf = ({
+  copy,
+  environmentId,
+  seen,
+  diskKeptUntil,
+  origin,
+  storageHost,
+}: ThreadCopyRecord): ReadonlyArray<BoatThreadCopy> => {
   if (copy === null) return [];
-  const { conversationFile: _file, bytes: _bytes, isReadable: _isReadable, work, ...row } = copy;
-  return [{ environmentId, ...row, ...seen, work: describeWork(work) }];
+  const {
+    conversationFile: _file,
+    previousConversationFile: _previous,
+    checkedStandalone: _checked,
+    bytes: _bytes,
+    isReadable: _isReadable,
+    work,
+    ...row
+  } = copy;
+  return [
+    {
+      environmentId,
+      ...row,
+      ...seen,
+      work: describeWork(work),
+      ...(origin && { origin }),
+      ...(storageHost && { storageHost }),
+      ...(diskKeptUntil && seen.disk === "kept" && { diskKeptUntil }),
+      ...(work.complete && { previousWork: work.complete }),
+      ...(work.held && { workHash: work.held.sha256 }),
+    },
+  ];
 };
 
 const lossyStopIn = (record: ThreadCopyRecord | undefined, sandbox: BoatApi.BoatSandbox) => {
@@ -303,6 +341,7 @@ const stopsRound = ({ _tag }: { readonly _tag: string }) =>
 
 const make = Effect.gen(function* () {
   const boat = yield* BoatApi.BoatApi;
+  const git = yield* CheckoutWork.make;
   const vms = yield* BoatThreadVms.BoatThreadVms;
   const settings = yield* ServerSettings.ServerSettingsService;
   const links = yield* PeerLinks.PeerLinks;
@@ -314,6 +353,32 @@ const make = Effect.gen(function* () {
   const scope = yield* Effect.scope;
   const { stateDir } = yield* ServerConfig.ServerConfig;
   const root = path.join(stateDir, COPIES_FOLDER);
+
+  // Boat has no account id in its limits response. Both keys must own the same template.
+  const ownership = Effect.gen(function* () {
+    const extra = yield* extraLabels;
+    const listed = (yield* boat.listSandboxes(extra)).filter(
+      ({ access, labels }) =>
+        access === "owner" &&
+        Object.keys(labels).every((key) => key.startsWith("t3.") || Object.hasOwn(extra, key)),
+    );
+    const template = listed.find(
+      ({ labels, variables }) =>
+        labels[BOAT_LABEL.role] === "template" &&
+        !labels[BOAT_LABEL.building] &&
+        variables?.includes(TEMPLATE_VARIABLE) &&
+        !variables.includes(THREAD_VM_REQUEST_VARIABLE),
+    );
+    if (!template || !(yield* boat.latestSnapshot(template.id))) return null;
+    return {
+      owner: NodeCrypto.hash("sha256", template.id, "hex"),
+      ids: new Set(listed.map(({ id }) => id)),
+    };
+  }).pipe(Effect.orElseSucceed(() => null));
+  const [verified, invalidateOwnership] = yield* Effect.cachedInvalidateWithTTL(
+    ownership,
+    "1 minute",
+  );
 
   const locks = yield* KeyedLock.make<EnvironmentId>();
   const downloads = yield* Semaphore.make(CONCURRENT_DOWNLOADS);
@@ -388,6 +453,8 @@ const make = Effect.gen(function* () {
     const kept = new Set([
       `${FILES_PREFIX}${copy?.copyId}`,
       `${WORK_PREFIX}${copy?.work.held?.sha256}`,
+      `${WORK_PREFIX}${copy?.work.complete?.sha256}`,
+      `${FILES_PREFIX}${copy?.previousConversation?.sha256}`,
     ]);
     for (const name of yield* fs.readDirectory(folder)) {
       const isOurs = [FILES_PREFIX, UNFINISHED_PREFIX, WORK_PREFIX].some((prefix) =>
@@ -536,16 +603,22 @@ const make = Effect.gen(function* () {
       const folder = yield* makeNewFolder(folderOf(environmentId));
       const file = path.join(folder, wanted.name);
       yield* downloadFile(snapshotId, wanted, file);
-      if (
-        (yield* readBundleHeader(file, copy.source === "files" || copy.source === "empty")) === null
-      )
+      if (!(yield* validateBundle(git, file, copy.source === "files" || copy.source === "empty")))
         return false;
       yield* fs.rename(file, workPath(environmentId, wanted.sha256));
       return true;
     }).pipe(Effect.scoped, Effect.retry(retryOnce), Effect.provideContext(context));
     if (isAccepted) {
-      const held = { sha256: wanted.sha256, savedAt: copy.savedAt };
-      return yield* saveWork({ ...copy.work, held });
+      const partial = hasOmissions(copy.work.summary);
+      const held = { sha256: wanted.sha256, savedAt: copy.savedAt, partial };
+      const previous = copy.work.held;
+      const complete = previous && !previous.partial ? previous : copy.work.complete;
+      return yield* saveWork({
+        summary: copy.work.summary,
+        wanted,
+        held,
+        ...(partial && complete && complete.sha256 !== wanted.sha256 && { complete }),
+      });
     }
     yield* Effect.logWarning("A cloud VM's file with the work of its thread is no such file", {
       environmentId,
@@ -558,9 +631,11 @@ const make = Effect.gen(function* () {
   /** What the record has of a VM's work before its file is here. */
   const workOf = (
     { files, work, source }: ThreadCopyManifest,
-    held: ThreadWorkRecord["held"],
+    prior: ThreadWorkRecord | undefined,
     savedAt: string,
   ): ThreadWorkRecord => {
+    const held = prior?.held ?? null;
+    const complete = prior?.complete;
     const summary = {
       ...work,
       branch: work.branch && shown(work.branch, MAX_TITLE_LENGTH),
@@ -580,17 +655,34 @@ const make = Effect.gen(function* () {
         source === "empty" ||
         source === "files" ||
         work.leftOut.some(({ reason }) => reason !== "ignored");
-      return { summary, wanted: null, held: staysOnVm ? held : null };
+      return {
+        summary,
+        wanted: null,
+        held: staysOnVm ? held : null,
+        ...(staysOnVm && complete && { complete }),
+      };
     }
     const file = files.find(({ kind }) => kind === "work") ?? null;
     if (work.state === "saved" && file === null) {
-      return { summary: { ...summary, state: "unreadable" }, wanted: null, held };
+      return {
+        summary: { ...summary, state: "unreadable" },
+        wanted: null,
+        held,
+        ...(complete && { complete }),
+      };
     }
-    const isTooLarge = file !== null && file.bytes > MAX_WORK_BYTES;
+    const isTooLarge =
+      file !== null &&
+      file.bytes >
+        (source === "empty" || source === "files" ? MAX_STORED_FILE_WORK_BYTES : MAX_WORK_BYTES);
     return {
       summary: isTooLarge ? { ...summary, state: "too-large" } : summary,
       wanted: isTooLarge ? null : file,
-      held: held !== null && held.sha256 === file?.sha256 ? { ...held, savedAt } : held,
+      ...(complete && (held?.sha256 !== file?.sha256 || hasOmissions(summary)) && { complete }),
+      held:
+        held !== null && held.sha256 === file?.sha256
+          ? { ...held, savedAt, partial: held.partial === true && hasOmissions(summary) }
+          : held,
     };
   };
 
@@ -599,6 +691,13 @@ const make = Effect.gen(function* () {
     isWorkComing(work)
       ? { ...work, wanted: null, summary: { ...work.summary, state: "unreadable" } }
       : work;
+
+  const needsStandaloneCheck = (copy: ThreadCopyRecord["copy"] | undefined) =>
+    !!copy &&
+    !copy.checkedStandalone &&
+    (copy.source === "files" || copy.source === "empty") &&
+    copy.work.summary.state === "unreadable" &&
+    copy.work.wanted === null;
 
   /** Whether the disk of this VM has something that this server has not looked at. */
   const isDue = (
@@ -612,6 +711,7 @@ const make = Effect.gen(function* () {
     // Another VM can claim the environment of one that is gone.
     if (record.sandboxId !== sandbox.id) return record.copy === null;
     return (
+      needsStandaloneCheck(record.copy) ||
       record.look === null ||
       !isOfLastStop(record.look, sandbox) ||
       isWorkComing(record.copy?.work) ||
@@ -688,7 +788,17 @@ const make = Effect.gen(function* () {
       look: Pick<NonNullable<ThreadCopyRecord["look"]>, "snapshotId" | "result" | "freshness">,
       copy: ThreadCopyRecord["copy"] = known?.copy ?? null,
     ) {
+      const until = diskKeptUntilOf(sandbox);
+      const account = sandbox.access === "owner" ? yield* verified : null;
+      const origin = account?.ids.has(sandbox.id)
+        ? { owner: account.owner, sandboxId: sandbox.id, address: addressOf(sandbox) }
+        : known?.sandboxId === sandbox.id
+          ? known.origin
+          : undefined;
       const record = {
+        ...(until && { diskKeptUntil: until }),
+        ...(origin && { origin }),
+        ...(known?.storageHost && { storageHost: known.storageHost }),
         environmentId,
         sandboxId: sandbox.id,
         look: {
@@ -708,7 +818,9 @@ const make = Effect.gen(function* () {
         address: addressOf(sandbox) ?? (known?.sandboxId === sandbox.id ? known.address : null),
         deleted: known?.deleted ?? [],
         ...(known?.settlement &&
-          known.copy?.copyId === copy?.copyId && { settlement: known.settlement }),
+          (known.copy?.copyId === copy?.copyId ||
+            !known.copy ||
+            (copy && known.settlement.at > copy.savedAt)) && { settlement: known.settlement }),
         ...lossyStopIn(yield* recordOf(environmentId), sandbox),
         seen: seenOnBoat(record, latest, false),
       });
@@ -724,7 +836,11 @@ const make = Effect.gen(function* () {
     if (isSameDisk && lastLook.result === "copied" && isWorkComing(known?.copy?.work)) {
       return yield* downloadWork(snapshotId, environmentId);
     }
-    if (isSameDisk && !isWorthAnotherLook(lastLook, now, asked ? FIRST_PAUSE_MS : LOOK_AGAIN_MS)) {
+    if (
+      isSameDisk &&
+      !needsStandaloneCheck(known?.copy) &&
+      !isWorthAnotherLook(lastLook, now, asked ? FIRST_PAUSE_MS : LOOK_AGAIN_MS)
+    ) {
       return;
     }
     const found = yield* readManifest(snapshotId).pipe(
@@ -808,16 +924,29 @@ const make = Effect.gen(function* () {
     }
     const details = detailsOf(manifest, thread, savedAt);
     const isHere = isHeld && held.isReadable;
+    const previousConversation =
+      held && !held.missing.includes("earlier-turns") && held.isReadable
+        ? { sha256: held.copyId, savedAt: held.savedAt }
+        : held?.previousConversation;
+    const previousConversationFile =
+      previousConversation?.sha256 === held?.copyId
+        ? held?.conversationFile
+        : held?.previousConversationFile;
     const copy = {
       ...details,
+      checkedStandalone: true,
+      ...(details.missing.includes("earlier-turns") &&
+        previousConversation &&
+        previousConversationFile &&
+        previousConversation.sha256 !== conversation.sha256 && {
+          previousConversation,
+          previousConversationFile,
+        }),
       copyId: conversation.sha256,
       conversationFile: isHere ? held.conversationFile : conversation.name,
       bytes: conversation.bytes,
       isReadable: true,
-      work:
-        held && isOlder
-          ? heldWork(held.work)
-          : workOf(manifest, held?.work.held ?? null, details.savedAt),
+      work: held && isOlder ? heldWork(held.work) : workOf(manifest, held?.work, details.savedAt),
     };
     if (!isHere) {
       const isRead = yield* downloadConversation(
@@ -891,6 +1020,13 @@ const make = Effect.gen(function* () {
     listed: BoatThreadVms.ThreadVmsOnBoat,
   ) {
     const now = yield* Clock.currentTimeMillis;
+    const unverified = [...(yield* SubscriptionRef.get(records)).values()].some(
+      (record) =>
+        !!record.sandboxId &&
+        listed.sandboxes.get(record.environmentId)?.id === record.sandboxId &&
+        (!record.origin || (record.copy && !record.diskKeptUntil)),
+    );
+    const account = unverified ? yield* verified : null;
     const changed = yield* SubscriptionRef.modify(records, (all) => {
       const next = new Map(all);
       const ids = new Array<EnvironmentId>();
@@ -898,8 +1034,15 @@ const make = Effect.gen(function* () {
         const sandbox = listed.sandboxes.get(environmentId);
         const isSameVm = sandbox?.id === record.sandboxId;
         const hasFailed = isSameVm && pauses.get(environmentId)?.stoppedAt === sandbox.stoppedAt;
+        const until = isSameVm ? diskKeptUntilOf(sandbox) : null;
         const seen = {
           ...record,
+          ...(until && { diskKeptUntil: until }),
+          ...(isSameVm &&
+            sandbox.access === "owner" &&
+            account?.ids.has(sandbox.id) && {
+              origin: { owner: account.owner, sandboxId: sandbox.id, address: addressOf(sandbox) },
+            }),
           address: (isSameVm ? addressOf(sandbox) : null) ?? record.address,
           ...(isSameVm && lossyStopIn(record, sandbox)),
           seen: seenOnBoat(record, listed, hasFailed),
@@ -1160,6 +1303,7 @@ const make = Effect.gen(function* () {
   yield* settings.streamChanges.pipe(
     Stream.runForEach(() =>
       Effect.gen(function* () {
+        yield* invalidateOwnership;
         if ((yield* SubscriptionRef.get(halt)) === null) return;
         yield* readHalt;
         if ((yield* SubscriptionRef.get(halt)) === null) yield* Effect.ignore(vms.read);
@@ -1300,11 +1444,18 @@ const make = Effect.gen(function* () {
         const sandboxId = record?.sandboxId ?? sandbox?.id ?? "";
         const isHeld = record?.copy?.threadId === threadId;
         const work = record?.copy?.work;
-        if (keepsWork && isHeld && work && (work.held !== null || isWorkComing(work))) return;
+        if (
+          keepsWork &&
+          isHeld &&
+          work &&
+          (work.held !== null || work.complete || isWorkComing(work))
+        )
+          return;
         yield* save({
           version: 1,
           environmentId,
           sandboxId,
+          ...(record?.origin && { origin: record.origin }),
           address: record?.address ?? null,
           look: record?.look ?? null,
           seen: record?.seen ?? NOT_SEEN,
@@ -1337,6 +1488,7 @@ const make = Effect.gen(function* () {
             environmentId,
             // Nothing looks at the VM again, so it does not matter when Boat has not said which it is.
             sandboxId: record?.sandboxId ?? "",
+            ...(record?.origin && { origin: record.origin }),
             address: record?.address ?? null,
             look: null,
             seen: NOT_SEEN,
@@ -1432,12 +1584,20 @@ const make = Effect.gen(function* () {
         .filter(({ explicit }) => explicit)
         .map(({ threadId }) => ({ environmentId, threadId })),
     );
+    const confirmedDeletions = all.flatMap(({ environmentId, origin, deleted }) =>
+      origin
+        ? deleted
+            .filter((note) => note.explicit)
+            .map(({ threadId }) => ({ environmentId, threadId, origin }))
+        : [],
+    );
     const settlements = all.flatMap(({ environmentId, settlement }) =>
       settlement ? [{ environmentId, ...settlement }] : [],
     );
     const copies = own.flatMap(rowOf).toSorted((a, b) => b.savedAt.localeCompare(a.savedAt));
     return {
       ...(deleted.length && { deleted }),
+      ...(confirmedDeletions.length && { confirmedDeletions }),
       ...(settlements.length && { settlements }),
       copies: copies.slice(0, limit),
       copyCount: copies.length,
@@ -1485,10 +1645,25 @@ const make = Effect.gen(function* () {
   });
 
   const readWorkChunk = Effect.fn("BoatThreadCopies.readWorkChunk")(
-    function* ({ environmentId, threadId, savedAt, offset, sha256 }: BoatReadWorkChunk) {
+    function* ({
+      environmentId,
+      threadId,
+      savedAt,
+      offset,
+      sha256,
+      kind = "work",
+    }: BoatReadWorkChunk) {
       yield* Deferred.await(loaded);
       const copy = (yield* recordOf(environmentId))?.copy;
-      const held = copy?.work.held;
+      const conversation = kind === "conversation" || kind === "previousConversation";
+      const held =
+        kind === "previousWork"
+          ? copy?.work.complete
+          : kind === "previousConversation"
+            ? copy?.previousConversation
+            : kind === "conversation" && copy
+              ? { sha256: copy.copyId, savedAt: copy.savedAt }
+              : copy?.work.held;
       if (
         !held ||
         copy?.threadId !== threadId ||
@@ -1497,9 +1672,20 @@ const make = Effect.gen(function* () {
       ) {
         return yield* new BoatThreadBranchError({ failure: { reason: "not-here-yet" } });
       }
-      const file = yield* fs.open(workPath(environmentId, held.sha256));
+      const name =
+        kind === "previousConversation" ? copy.previousConversationFile : copy.conversationFile;
+      if (conversation && !name)
+        return yield* new BoatThreadBranchError({ failure: { reason: "not-here-yet" } });
+      const file = yield* fs.open(
+        conversation
+          ? path.join(folderOf(environmentId), FILES_PREFIX + held.sha256, name!)
+          : workPath(environmentId, held.sha256),
+      );
       const bytes = Number((yield* file.stat).size);
-      if (offset >= bytes || bytes > MAX_WORK_BYTES) {
+      if (
+        offset >= bytes ||
+        bytes > (conversation ? MAX_CONVERSATION_BYTES : MAX_STORED_FILE_WORK_BYTES)
+      ) {
         return yield* new BoatThreadBranchError({ failure: { reason: "not-accepted" } });
       }
       yield* file.seek(BigInt(offset), "start");
@@ -1515,7 +1701,104 @@ const make = Effect.gen(function* () {
     }),
   );
 
+  const syncStorage: BoatThreadCopies["Service"]["syncStorage"] = Effect.fn(
+    "BoatThreadCopies.syncStorage",
+  )(function* (input) {
+    if (input.kind === "probe") return { owner: (yield* verified)?.owner ?? null };
+    const { environmentId, threadId, origin } = input;
+    yield* Deferred.await(loaded);
+    return yield* locks
+      .withLock(
+        environmentId,
+        Effect.gen(function* () {
+          const account = yield* input.kind === "write" || input.kind === "adopt"
+            ? verified
+            : ownership;
+          const record = yield* recordOf(environmentId);
+          const folder = folderOf(environmentId);
+          const listed = yield* onBoat;
+          const sandbox = listed?.sandboxes.get(environmentId);
+          const link = (yield* links.stored).find((entry) => entry.environmentId === environmentId);
+          if (
+            !account ||
+            account.owner !== origin.owner ||
+            !origin.sandboxId ||
+            (origin.address &&
+              (!URL.canParse(origin.address) ||
+                !new URL(origin.address).hostname.endsWith(".on.boat.dev"))) ||
+            (link && !leadsTo(link, record?.address ?? origin.address)) ||
+            environmentId === ownId ||
+            foreignFolders.has(folder) ||
+            (!sandbox && listed?.environmentIds.has(environmentId)) ||
+            (sandbox && (sandbox.id !== origin.sandboxId || sandbox.access !== "owner")) ||
+            (record?.sandboxId && record.sandboxId !== origin.sandboxId) ||
+            (record?.origin && record.origin.owner !== origin.owner) ||
+            (record?.copy && record.copy.threadId !== threadId) ||
+            record?.forgotten ||
+            record?.deleted.some((note) => note.threadId === threadId)
+          )
+            return yield* new StorageMismatch();
+          const reply = { owner: account.owner };
+          if (input.kind === "adopt") {
+            if (!record?.copy || record.origin?.owner !== account.owner)
+              return yield* new StorageMismatch();
+            yield* save({ ...record, storageHost: input.storageHost });
+            return { ...reply, received: record.copy.copyId };
+          }
+          if (input.kind === "delete" || input.kind === "settle") {
+            if (!record?.copy || record.origin?.owner !== account.owner)
+              return yield* new StorageMismatch();
+            if (input.kind === "delete") {
+              const { settlement: _, ...remaining } = record;
+              yield* save({
+                ...remaining,
+                copy: null,
+                deleted: yield* withNote(record.deleted, threadId),
+              });
+              yield* removeFiles(folder, null);
+            } else {
+              if (input.settlement.threadId !== threadId) return yield* new StorageMismatch();
+              if (!record.settlement || record.settlement.at < input.settlement.at)
+                yield* save({ ...record, settlement: input.settlement });
+            }
+            return reply;
+          }
+          const copy = yield* receive(git, folder, input, record?.copy ?? null);
+          if (!copy || input.kind === "write") return reply;
+          const settlement =
+            input.settlement && (!record?.settlement || record.settlement.at < input.settlement.at)
+              ? input.settlement
+              : record?.settlement;
+          yield* save({
+            ...record,
+            version: 1,
+            environmentId,
+            origin,
+            storageHost: ownId,
+            sandboxId: origin.sandboxId,
+            address: record?.address ?? origin.address,
+            copy,
+            look: null,
+            deleted: record?.deleted ?? [],
+            ...(settlement && { settlement }),
+            ...(input.copy.diskKeptUntil && { diskKeptUntil: input.copy.diskKeptUntil }),
+            seen:
+              input.copy.disk === "kept"
+                ? NOT_SEEN
+                : { freshness: "unknown", unknownBecause: "not-found", disk: input.copy.disk },
+          });
+          yield* removeFiles(folder, copy).pipe(Effect.ignore({ log: true }));
+          return { ...reply, received: copy.copyId };
+        }),
+      )
+      .pipe(
+        Effect.provideContext(context),
+        Effect.mapError((cause) => new BoatThreadCopyError({ environmentId, cause })),
+      );
+  });
+
   return BoatThreadCopies.of({
+    syncStorage,
     setSettlement,
     readWorkChunk,
     changes: Stream.unwrap(

@@ -193,14 +193,16 @@ function ThreadWorkLine({ shown }: { readonly shown: ShownThreadWork }) {
     label = gt`Downloaded to ${{ place: branch.place }}`;
   } else if (
     "copyId" in shown &&
-    (shown.work.state === "coming" ||
+    (shown.missing.includes("earlier-turns") ||
+      shown.work.state === "coming" ||
       shown.work.state === "unreadable" ||
       shown.work.state === "too-large" ||
       (saved &&
         (saved.work.state !== "saved" ||
           namedLeftOut(saved.work).length ||
           saved.work.folderRepositories?.length ||
-          saved.freshness === "older")))
+          saved.work.savedAt !== saved.savedAt ||
+          saved.freshness !== "current")))
   ) {
     label = gt`Incomplete copy`;
   } else if (saved && noProject && saved.work.savedAt) {
@@ -230,7 +232,7 @@ function ThreadWorkLine({ shown }: { readonly shown: ShownThreadWork }) {
       label={retention && !isComplete ? `${label} · ${retention}` : label}
       action={
         <>
-          {saved && noProject ? <SavedWork copy={saved} /> : null}
+          {"copyId" in shown ? <SavedWork copy={shown} /> : null}
           {action === "branch" || action === "folder" || attempt.state !== "idle" ? (
             <BranchButton shown={shown} />
           ) : hasDetails ? (
@@ -425,13 +427,6 @@ export function BranchButton(props: {
               </p>
             </div>
           )}
-          {!targets.length &&
-          "copyId" in shown &&
-          shown.work.savedAt &&
-          shown.source !== "files" &&
-          shown.source !== "empty" ? (
-            <SavedWork copy={shown} />
-          ) : null}
           {shown.work === null ? null : (
             <LeftOut
               work={plan.fetches || isComplete ? workAfterDownload(shown.work) : shown.work}

@@ -4,6 +4,7 @@ import * as NodeCrypto from "node:crypto";
 import * as NodeFSP from "node:fs/promises";
 
 import type { ThreadId } from "@t3tools/contracts/baseSchemas";
+import { MAX_STORED_FILE_WORK_BYTES } from "@t3tools/contracts/boat/threadCopy";
 import { PROVIDER_SEND_TURN_MAX_FILE_BYTES } from "@t3tools/contracts/chatAttachment";
 import {
   plainFolderAttributes,
@@ -128,6 +129,7 @@ const makeWith = Effect.fnUntraced(function* (
   const choose = Effect.fn("ThreadWorkPack.choose")(function* (
     checkout: string,
     status: CheckoutWork.CheckoutStatus,
+    fileProject: boolean,
   ) {
     const conflicts = new Set(status.conflicts);
     const files = [...status.changed, ...status.untracked].filter((file) => !conflicts.has(file));
@@ -155,7 +157,7 @@ const makeWith = Effect.fnUntraced(function* (
       if (filter !== null) paths[filter === "lfs" ? "lfs" : "filter"].push(file);
       else {
         if (size > AT_STOP.fileBytes) large.push(file);
-        if (size > limits.fileBytes) paths["too-large"].push(file);
+        if (size > (fileProject ? limits.bytes : limits.fileBytes)) paths["too-large"].push(file);
         else bytes += size;
       }
     }
@@ -305,7 +307,7 @@ const makeWith = Effect.fnUntraced(function* (
       remotes: checkout ? REMOTES : [],
       file: packed,
     });
-    if (bytes > MAX_WORK_BYTES) {
+    if (bytes > (checkout ? MAX_WORK_BYTES : MAX_STORED_FILE_WORK_BYTES)) {
       return {
         work: {
           ...found,
@@ -348,12 +350,15 @@ const makeWith = Effect.fnUntraced(function* (
     if (checkout === null || head === null) return unreadableWork("no-checkout");
     const config = [...git.readsFiles(scratch), ...(yield* filtersOff(checkout))];
     const [{ count, parents }, status] = yield* Effect.all(
-      [git.readCommits(checkout, head, REMOTES), git.readStatus(checkout, config)],
+      [
+        git.readCommits(checkout, head, REMOTES),
+        git.readStatus(checkout, config).pipe(Effect.map(CheckoutWork.withoutEnv)),
+      ],
       { concurrency: 2 },
     );
     if (count > 0 && parents.length === 0 && !start) return unreadableWork("no-common-commit");
 
-    const chosen = yield* choose(checkout, status);
+    const chosen = yield* choose(checkout, status, input.fileProject === true);
     const store = yield* makeStore(checkout, scratch);
     const unchanged = [
       ...status.conflicts,
@@ -371,6 +376,7 @@ const makeWith = Effect.fnUntraced(function* (
             config,
             identity: hasIdentity ? {} : CheckoutWork.T3_IDENTITY,
             stableDate: true,
+            excludeEnv: true,
             leaveOut: status.nestedRepositories,
             unchanged,
           });
@@ -724,7 +730,7 @@ const makeWith = Effect.fnUntraced(function* (
       for (const file of files) {
         const size = Number((yield* fs.lstat(path.join(cwd, file))).size);
         bytes += size;
-        if (size > limits.fileBytes || bytes > limits.bytes) {
+        if (bytes > limits.bytes) {
           return { work: { ...work, state: "too-large" }, file: null };
         }
       }

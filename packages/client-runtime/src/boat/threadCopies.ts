@@ -4,7 +4,15 @@ import {
   RuntimeRequestId,
   type ThreadId,
 } from "@t3tools/contracts/baseSchemas";
-import type { BoatThreadCopies, BoatThreadCopy } from "@t3tools/contracts/boat/threadCopy";
+import {
+  MAX_STORED_FILE_WORK_BYTES,
+  type BoatThreadCopies,
+  type BoatThreadCopy,
+  type BoatReadWorkChunk,
+  type BoatSyncStorage,
+  type BoatStorageReply,
+  type BoatWorkChunk,
+} from "@t3tools/contracts/boat/threadCopy";
 import type { OrchestrationProjectShell } from "@t3tools/contracts/orchestrationProject";
 import type { OrchestrationV2ThreadShell } from "@t3tools/contracts/orchestrationV2";
 import * as DateTime from "effect/DateTime";
@@ -417,4 +425,233 @@ export async function deleteCopies<F>({
 export async function deleteLeftCopies<F>(input: DeletesCopies<F>): Promise<boolean> {
   input.hideThread();
   return (await deleteCopies(input))._tag === "Deleted";
+}
+
+export interface StorageMachine {
+  readonly id: EnvironmentId;
+  readonly target: EnvironmentId;
+  readonly owner: string;
+  readonly threads: ReadonlyArray<{
+    readonly threadId: ThreadId;
+    readonly environmentId: EnvironmentId;
+  }>;
+  readonly state: BoatThreadCopies;
+}
+
+interface StorageClient {
+  readonly sync: (id: EnvironmentId, input: BoatSyncStorage) => Promise<BoatStorageReply>;
+  readonly read: (id: EnvironmentId, input: BoatReadWorkChunk) => Promise<BoatWorkChunk>;
+}
+
+export function storedFile(copy: BoatThreadCopy, kind: NonNullable<BoatReadWorkChunk["kind"]>) {
+  if (kind === "conversation") return { sha256: copy.copyId, savedAt: copy.savedAt };
+  if (kind === "work")
+    return copy.work.savedAt ? { sha256: copy.workHash, savedAt: copy.work.savedAt } : undefined;
+  return copy[kind];
+}
+
+async function relay(
+  client: StorageClient,
+  keepers: ReadonlyArray<CloudThreadCopy>,
+  target: EnvironmentId,
+  input: Extract<BoatSyncStorage, { kind: "confirm" }>,
+) {
+  const { environmentId, threadId, origin, copy } = input;
+  for (const kind of ["conversation", "work", "previousConversation", "previousWork"] as const) {
+    const file = storedFile(copy, kind);
+    if (!file) continue;
+    if (!file.sha256) throw new Error("Missing file checksum");
+    const { sha256, savedAt } = file;
+    const original =
+      kind === "previousConversation" ? "conversation" : kind === "previousWork" ? "work" : kind;
+    const [source] = keepers.flatMap(({ hostId, copy: other }) =>
+      [kind, original].flatMap((candidate) => {
+        const stored = storedFile(other, candidate);
+        return stored?.sha256 === sha256 && stored.savedAt === savedAt
+          ? [{ hostId, kind: candidate }]
+          : [];
+      }),
+    );
+    if (!source) throw new Error("Missing file source");
+    let offset = 0;
+    let total: number | undefined;
+    do {
+      const chunk = await client.read(source.hostId, {
+        environmentId,
+        threadId,
+        kind: source.kind,
+        offset,
+        sha256,
+        savedAt,
+      });
+      total ??= chunk.bytes;
+      const length =
+        (chunk.data.length * 3) / 4 -
+        (chunk.data.endsWith("==") ? 2 : chunk.data.endsWith("=") ? 1 : 0);
+      if (
+        length <= 0 ||
+        offset + length > total ||
+        total > MAX_STORED_FILE_WORK_BYTES ||
+        total !== chunk.bytes ||
+        chunk.sha256 !== sha256
+      )
+        throw new Error("Copy changed during transfer");
+      await client.sync(target, {
+        kind: "write",
+        environmentId,
+        threadId,
+        origin,
+        offset,
+        sha256,
+        data: chunk.data,
+      });
+      offset += length;
+    } while (offset < total);
+  }
+  const receipt = await client.sync(target, input);
+  if (receipt.owner !== origin.owner || receipt.received !== copy.copyId)
+    throw new Error("Missing storage receipt");
+}
+
+// Retry from the keepers' durable state. The browser never has to store a conversation or bundle.
+export async function syncThreadStorage(
+  machines: ReadonlyArray<StorageMachine>,
+  client: StorageClient,
+) {
+  const failed = new Set<EnvironmentId>();
+  const entries = machines.flatMap(({ id, owner, state }) =>
+    state.copies.flatMap((copy) =>
+      copy.origin?.owner === owner ? [{ id, copy, origin: copy.origin }] : [],
+    ),
+  );
+  const notices = machines.flatMap(({ owner, state }) =>
+    (state.confirmedDeletions ?? []).filter((note) => note.origin.owner === owner),
+  );
+  for (const { id, copy, origin } of entries) {
+    const { environmentId, threadId } = copy;
+    if (
+      notices.some(
+        (note) =>
+          note.environmentId === environmentId &&
+          note.threadId === threadId &&
+          note.origin.owner === origin.owner &&
+          note.origin.sandboxId === origin.sandboxId,
+      )
+    ) {
+      await client
+        .sync(id, { kind: "delete", origin, environmentId, threadId })
+        .catch(() => failed.add(id));
+    }
+  }
+  for (const starter of machines) {
+    const target = machines.find((m) => m.id === starter.target && m.owner === starter.owner);
+    if (!target) continue;
+    for (const { environmentId, threadId } of starter.threads) {
+      const matches = (ref: {
+        readonly environmentId: EnvironmentId;
+        readonly threadId: ThreadId;
+      }) => ref.environmentId === environmentId && ref.threadId === threadId;
+      const account = machines.filter((m) => m.owner === starter.owner);
+      if (account.some((m) => m.state.deleted?.some(matches))) continue;
+      const keepers = entries.filter(
+        (entry) => matches(entry.copy) && entry.origin.owner === starter.owner,
+      );
+      const source = keepers.sort(
+        (a, b) =>
+          b.copy.savedAt.localeCompare(a.copy.savedAt) ||
+          (b.copy.work.savedAt ?? "").localeCompare(a.copy.work.savedAt ?? "") ||
+          Number(!!b.copy.previousWork) +
+            Number(!!b.copy.previousConversation) -
+            Number(!!a.copy.previousWork) -
+            Number(!!a.copy.previousConversation),
+      )[0];
+      if (!source || keepers.some((entry) => entry.origin.sandboxId !== source.origin.sandboxId)) {
+        if (account.some((machine) => machine.state.copies.some(matches))) failed.add(target.id);
+        continue;
+      }
+      const { origin } = source;
+      const latest = source.copy;
+      const priorHistory =
+        latest.missing.includes("earlier-turns") && !latest.previousConversation
+          ? keepers.find(
+              ({ copy }) =>
+                copy.copyId !== latest.copyId && !copy.missing.includes("earlier-turns"),
+            )?.copy
+          : undefined;
+      const priorWork = keepers.find(
+        ({ copy }) =>
+          copy.workHash &&
+          copy.work.savedAt &&
+          copy.work.state === "saved" &&
+          !copy.work.leftOut.some((entry) => entry.reason !== "ignored") &&
+          !copy.work.folderRepositories?.length,
+      )?.copy;
+      const complete =
+        priorWork?.workHash && priorWork.work.savedAt
+          ? { sha256: priorWork.workHash, savedAt: priorWork.work.savedAt }
+          : undefined;
+      const copy = {
+        ...latest,
+        ...(priorHistory && {
+          previousConversation: { sha256: priorHistory.copyId, savedAt: priorHistory.savedAt },
+        }),
+        ...(complete &&
+          !latest.workHash &&
+          latest.work.state !== "none" && {
+            workHash: complete.sha256,
+            work: { ...latest.work, savedAt: complete.savedAt },
+          }),
+        ...(complete &&
+          latest.workHash &&
+          latest.workHash !== complete.sha256 &&
+          !latest.previousWork &&
+          latest.work.leftOut.some((entry) => entry.reason !== "ignored") && {
+            previousWork: complete,
+          }),
+      };
+      const held = keepers.find((entry) => entry.id === target.id)?.copy;
+      const ref = { origin, environmentId, threadId };
+      const settlement = account
+        .flatMap((m) => m.state.settlements?.filter(matches) ?? [])
+        .sort((a, b) => b.at.localeCompare(a.at))[0];
+      try {
+        if (
+          !held ||
+          held.copyId !== copy.copyId ||
+          held.savedAt !== copy.savedAt ||
+          (copy.workHash && held.workHash !== copy.workHash) ||
+          (copy.previousWork && !held.previousWork) ||
+          (copy.previousConversation && !held.previousConversation)
+        ) {
+          await relay(
+            client,
+            keepers.map(({ id, copy }) => ({ hostId: id, copy })),
+            target.id,
+            {
+              kind: "confirm",
+              ...ref,
+              copy,
+              ...(settlement && { settlement }),
+            },
+          );
+        }
+      } catch {
+        failed.add(target.id);
+        continue;
+      }
+      for (const keeper of keepers) {
+        const id = keeper.id;
+        const state = account.find((machine) => machine.id === id)!.state;
+        try {
+          if (keeper.copy.storageHost !== target.id)
+            await client.sync(id, { kind: "adopt", ...ref, storageHost: target.id });
+          if (settlement && settlement.at > (state.settlements?.find(matches)?.at ?? ""))
+            await client.sync(id, { kind: "settle", ...ref, settlement });
+        } catch {
+          failed.add(id);
+        }
+      }
+    }
+  }
+  return failed;
 }

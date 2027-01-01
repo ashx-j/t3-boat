@@ -224,6 +224,7 @@ it.effect(
       yield* fs.writeFileString(path.join(worktreePath, "notes", "result.txt"), "hello");
       yield* fs.writeFileString(path.join(root, "another.txt"), "other");
       yield* fs.writeFileString(path.join(worktreePath, ".env"), "excluded");
+      yield* fs.writeFileString(path.join(worktreePath, "notes", ".env.local"), "excluded");
       const sink = yield* EventSink.EventSinkV2;
       yield* sink.write({
         events: [threadCreatedEvent("event:scratch", { ...thread, worktreePath })],
@@ -245,7 +246,7 @@ it.effect(
       assert.equal(manifest?.repository, "");
       assert.equal(manifest?.work.state, "saved");
       assert.deepStrictEqual(manifest?.work.leftOut, [
-        { reason: "ignored", count: 1, paths: [".env"] },
+        { reason: "ignored", count: 2, paths: [".env", "notes/.env.local"] },
       ]);
       const { git } = yield* makeCheckouts;
       const bundle = path.join((yield* readDisk).folder, manifest!.files[1]!.name);
@@ -266,9 +267,16 @@ it.effect(
       const { mine, git, home, commit, write } = yield* makeCheckouts;
       yield* git(mine, "remote", "remove", "origin");
       yield* git(mine, "update-ref", startRef(THREAD), "HEAD");
+      yield* write(mine, { ".env": "original" });
+      yield* git(mine, "add", "-f", ".env");
       yield* commit(mine, { committed: "one" });
       const head = yield* git(mine, "rev-parse", "HEAD");
-      yield* write(mine, { edited: "two", new: "three", ".env": "excluded" });
+      yield* write(mine, {
+        edited: "two",
+        new: "three",
+        ".env": "excluded",
+        "sub/.env.local": "excluded",
+      });
       yield* (yield* EventSink.EventSinkV2).write({
         events: [
           threadCreatedEvent("event:files", { ...thread, projectId: PROJECT, worktreePath: mine }),
@@ -290,7 +298,9 @@ it.effect(
       assert.equal(yield* git(restored, "rev-parse", "FETCH_HEAD^"), head);
       assert.equal(yield* git(restored, "show", "FETCH_HEAD:edited"), "two");
       assert.equal(yield* git(restored, "show", "FETCH_HEAD:new"), "three");
-      assert.equal(yield* git(restored, "ls-tree", "FETCH_HEAD", ".env"), "");
+      assert.equal(yield* git(restored, "show", "FETCH_HEAD:.env"), "original");
+      assert.equal(yield* git(restored, "ls-tree", "FETCH_HEAD", "sub/.env.local"), "");
+      assert.equal(manifest?.work.leftOut.find((entry) => entry.reason === "ignored")?.count, 2);
     }).pipe(
       Effect.scoped,
       Effect.provide(ProcessRunner.layer.pipe(Layer.provideMerge(makeMcpTestBaseLayer()))),

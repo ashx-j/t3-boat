@@ -103,6 +103,7 @@ export const makeBoatRpcLayer = Effect.gen(function* () {
         Effect.flatMap(sends.threadOf(input.environmentId), (sent) =>
           copies.setSettlement(input, sent),
         ),
+      [BOAT_WS_METHODS.syncThreadStorage]: (input) => copies.syncStorage(input),
       [BOAT_WS_METHODS.readWorkChunk]: (input) => copies.readWorkChunk(input),
       [BOAT_WS_METHODS.deleteThreadCopy]: (input) => deletes.forget(input),
       [BOAT_WS_METHODS.deleteThread]: (input) => deletes.remove(input),
