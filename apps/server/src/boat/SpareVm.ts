@@ -208,7 +208,7 @@ export const makeSpareVm = Effect.gen(function* () {
     });
   };
 
-  const discard = Effect.fn("SpareVm.discard")(function* () {
+  const discard = Effect.fn("SpareVm.discard")(function* (retryMarker?: string) {
     const owner = spare?.owner ?? (yield* read);
     spare = undefined;
     if (owner) {
@@ -250,13 +250,15 @@ export const makeSpareVm = Effect.gen(function* () {
       )
         return false;
       if (pending.length) {
+        // After a refused claim only the replacement owns the fork key. Cleanup can finish the archived spare later.
+        const required = retryMarker ? pending.filter((vm) => vm.marker === retryMarker) : pending;
         const released = yield* waitForRelease(
-          Effect.forEach(pending, locate).pipe(
+          Effect.forEach(required, locate).pipe(
             Effect.map((vms) => (vms.some(Boolean) ? undefined : true)),
           ),
         );
         lastDeletion = { released };
-        if (!released) return false;
+        if (!released || required.length !== pending.length) return released;
       }
       yield* clear;
     }
@@ -408,9 +410,9 @@ export const makeSpareVm = Effect.gen(function* () {
     yield* Fiber.join(yield* Effect.forkIn(reconcile(), scope));
   });
 
-  const makeRoom = Effect.gen(function* () {
+  const makeRoom = Effect.fn("SpareVm.makeRoom")(function* (retryMarker?: string) {
     nextCheck = (yield* Clock.currentTimeMillis) + 60_000;
-    return yield* discard().pipe(Effect.orElseSucceed(() => false));
+    return yield* discard(retryMarker).pipe(Effect.orElseSucceed(() => false));
   });
 
   const releaseForThread = Effect.fn("SpareVm.releaseForThread")(
@@ -420,14 +422,14 @@ export const makeSpareVm = Effect.gen(function* () {
       if (!spare) {
         if (!needsCleanup) return false;
         const claim = (yield* read)?.claim;
-        if (!claim?.resume) return yield* makeRoom;
+        if (!claim?.resume) return yield* makeRoom();
         return yield* waitForRelease(
           stopReservation({ marker: claim.marker, id: claim.resume.replacementId }),
         );
       }
       const current = yield* locate(spare.owner);
       if (!current || !unassigned(current, spare.owner)) return false;
-      return current.state === "archived" || (yield* makeRoom);
+      return current.state === "archived" || (yield* makeRoom());
     },
     lock.withPermit,
     Effect.orElseSucceed(() => false),
@@ -559,7 +561,7 @@ export const makeSpareVm = Effect.gen(function* () {
         if (
           resumed.failure._tag === "BoatLimitReachedError" &&
           resumed.failure.code === "limit_reached" &&
-          (yield* makeRoom)
+          (yield* makeRoom(replacement.marker))
         )
           return;
         return yield* resumed.failure;

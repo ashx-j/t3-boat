@@ -137,6 +137,7 @@ const fakeBoat = (options: {
     slots: 10,
     otherRunning: 0,
     deleteAfterMs: 0,
+    archivedDeleteAfterMs: 0,
     limitCode: "limit_reached",
   };
   const deleting = new Map<string, number>();
@@ -220,8 +221,12 @@ const fakeBoat = (options: {
           )
         : Effect.gen(function* () {
             if (account.deleteAfterMs) {
-              deleting.set(id, (yield* Clock.currentTimeMillis) + account.deleteAfterMs);
               const vm = sandboxes.get(id)!;
+              const delay =
+                vm.state === "archived" && account.archivedDeleteAfterMs
+                  ? account.archivedDeleteAfterMs
+                  : account.deleteAfterMs;
+              deleting.set(id, (yield* Clock.currentTimeMillis) + delay);
               if (vm.state !== "archived") vm.state = "deleting";
             } else sandboxes.delete(id);
           }),
@@ -636,15 +641,18 @@ it.layer(layerProject)("BoatThreadVms", (it) => {
         const vms = yield* BoatThreadVms.BoatThreadVms;
         account.slots = 2;
         yield* vms.noteActivity;
-        account.deleteAfterMs = 6_000;
+        account.deleteAfterMs = 3_000;
+        account.archivedDeleteAfterMs = 12_000;
         yield* vms.start(input("concurrent"));
         yield* awaitDeletion;
-        yield* within(1, awaitPhase("concurrent", "ready"));
+        yield* TestClock.adjust("4 seconds");
+        yield* awaitPhase("concurrent", "ready");
         assert.deepStrictEqual(
           calls.resumes.map(({ sandboxId }) => sandboxId),
           ["box-1"],
         );
-        assert.strictEqual(sandboxes.size, 1);
+        assert.strictEqual(sandboxes.get("box-1")?.state, "archived");
+        assert.isFalse(sandboxes.has("box-2"));
         assert.strictEqual(sandboxes.get("box-3")?.fork.idempotencyKey, "concurrent:default");
         assert.strictEqual(sandboxes.get("box-3")?.handOvers, 1);
         assert.strictEqual(calls.conflicts, 0);
