@@ -155,6 +155,7 @@ const BoatReadTransferRpc = Rpc.make(BOAT_WS_METHODS.readTransfer, {
     claim: Schema.optionalKey(Schema.Boolean),
     source: Schema.optionalKey(ScopedProjectRef),
     acceptsFolder: Schema.optionalKey(Schema.Boolean),
+    acceptsGitHubBranch: Schema.optionalKey(Schema.Boolean),
     recoverTryId: Schema.optionalKey(Schema.String),
     startedTryId: Schema.optionalKey(Schema.String),
   }),

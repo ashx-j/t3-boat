@@ -53,19 +53,21 @@ export function sendProjectFiles(
   const thread = original && readThreadShell(original);
   const host = readEnvironment(source);
   const session = appAtomRegistry.get(environmentSession.sessionStateAtom(source));
-  const machine = projectMachine(
-    // The project's own folder can have the files of another thread.
-    project &&
-      thread !== null &&
-      (!send.repositoryUrl || matchesSendRepository(project, send.repositoryUrl))
-      ? project.isScratch
-        ? project
-        : { ...project, workspaceRoot: thread?.worktreePath ?? project.workspaceRoot }
-      : null,
-    host?.connection.phase === "connected" ? host.serverConfig?.environment : undefined,
-    AsyncResult.isSuccess(session) ? session.value : null,
-    project?.isScratch ? thread?.worktreePath : undefined,
-  );
+  const connected = host?.connection.phase === "connected";
+  const machine =
+    connected && (!project || thread === null)
+      ? "missing-checkout"
+      : project && send.repositoryUrl && !matchesSendRepository(project, send.repositoryUrl)
+        ? "other-repository"
+        : projectMachine(
+            // The project's own folder can have the files of another thread.
+            project && !project.isScratch
+              ? { ...project, workspaceRoot: thread?.worktreePath ?? project.workspaceRoot }
+              : project,
+            connected ? host.serverConfig?.environment : undefined,
+            AsyncResult.isSuccess(session) ? session.value : null,
+            project?.isScratch ? thread?.worktreePath : undefined,
+          );
   void runAtomCommand(appAtomRegistry, boatEnvironment.sendProjectFiles, {
     starter: hostId,
     source,
@@ -78,6 +80,30 @@ export function sendProjectFiles(
 
 /** A window can close after it claimed a transfer but before it started the terminal. */
 export function startRecoveringTransfers(): () => void {
+  // A clean checkout had no transfer when the user sent. The starter can ask for one after cloning.
+  let seen = new Set<string>();
+  const stop = appAtomRegistry.subscribe(
+    threadSends.sendsAtom,
+    (sends) => {
+      const waiting = new Set<string>();
+      for (const entry of sends.values()) {
+        const { source, repositoryUrl, state, transfer } = entry.send;
+        if (
+          source !== "github" ||
+          !repositoryUrl ||
+          state.phase !== "waiting" ||
+          !transfer?.from ||
+          transfer.started ||
+          transfer.phase !== "waiting"
+        )
+          continue;
+        waiting.add(transfer.tryId);
+        if (!seen.has(transfer.tryId)) sendProjectFiles(entry);
+      }
+      seen = waiting;
+    },
+    { immediate: true },
+  );
   const timer = window.setInterval(() => {
     for (const entry of appAtomRegistry.get(threadSends.sendsAtom).values()) {
       const { state, transfer } = entry.send;
@@ -86,7 +112,10 @@ export function startRecoveringTransfers(): () => void {
         sendProjectFiles(entry, transfer.tryId);
     }
   }, 60_000);
-  return () => window.clearInterval(timer);
+  return () => {
+    stop();
+    window.clearInterval(timer);
+  };
 }
 
 /** How long a send waits for a read of the checkout. */

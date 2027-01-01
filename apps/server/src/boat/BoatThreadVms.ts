@@ -134,7 +134,7 @@ export interface BoatVmSession {
 
 export interface TransferVm {
   readonly address: string;
-  readonly ready: Effect.Effect<void, BoatThreadVmError>;
+  readonly ready: Effect.Effect<void | GitHubCheckout, BoatThreadVmError>;
   /** Null after a wake. The caller registers again before continuing. */
   readonly run: (
     command: string,
@@ -150,7 +150,7 @@ export interface ThreadVmsOnBoat {
   readonly sandboxes: ReadonlyMap<string, BoatApi.BoatSandbox>;
 }
 
-type VmRequest = BoatStartThreadVmInput & { readonly files?: boolean };
+type VmRequest = BoatStartThreadVmInput & { readonly files?: boolean; readonly fallback?: boolean };
 
 /** The VMs this server starts for threads. `ThreadVm.ts` is the other side, on such a VM. */
 export class BoatThreadVms extends Context.Service<
@@ -171,7 +171,7 @@ export class BoatThreadVms extends Context.Service<
       input: BoatPairThreadVmInput,
     ) => Effect.Effect<BoatPairThreadVmResult, BoatThreadVmError>;
     /** Like `start`, but waits until the VM has the project. */
-    readonly ready: (input: VmRequest) => Effect.Effect<void, BoatThreadVmError>;
+    readonly ready: (input: VmRequest) => Effect.Effect<void | GitHubCheckout, BoatThreadVmError>;
     readonly transferVm: (input: VmRequest) => Effect.Effect<TransferVm, BoatThreadVmError>;
     readonly clearTransfer: (
       environmentId: EnvironmentId,
@@ -423,7 +423,7 @@ const make = Effect.gen(function* () {
   type StartedVm = BoatThreadVm & {
     readonly sourceKey: string | undefined;
     readonly sandboxId?: string;
-    readonly canReceive?: "files" | "empty" | undefined;
+    readonly canReceive?: "files" | "empty" | GitHubCheckout | undefined;
   };
   const vms = yield* SubscriptionRef.make<ReadonlyMap<EnvironmentId, StartedVm>>(new Map());
   /** Apart for a wake that may repair, which must not get the failure of one that may not. */
@@ -684,6 +684,7 @@ const make = Effect.gen(function* () {
                 ? { source: "files" as const }
                 : {
                     source: "github" as const,
+                    ...(environmentId && { allowFileFallback: true as const }),
                     repositoryUrl: `https://github.com/${repository}`,
                   }),
               subdirectory: local
@@ -911,6 +912,7 @@ const make = Effect.gen(function* () {
     function* (
       { sandboxId, environmentId, earlier }: Effect.Success<ReturnType<typeof reach>>,
       projectId: ProjectId,
+      repository?: string | null,
     ) {
       let restarted = false;
       while (true) {
@@ -919,6 +921,22 @@ const make = Effect.gen(function* () {
           return yield* projectFailed(
             "This cloud VM was started for another project. Start a new cloud thread for this one.",
           );
+        }
+        if (
+          repository &&
+          record?.source === "files" &&
+          record.phase !== "failed" &&
+          record.checkout
+        ) {
+          const repositoryUrl = `https://github.com/${repository}`;
+          if (
+            record.checkout.repositoryUrl.toLowerCase().replace(/\.git$/, "") !==
+            repositoryUrl.toLowerCase()
+          )
+            return yield* projectFailed(
+              "The cloud VM is waiting for another repository. Start a new cloud thread.",
+            );
+          return { ...record.checkout, repositoryUrl };
         }
         if (record?.phase === "ready") return;
         if (record === undefined) {
@@ -952,7 +970,7 @@ const make = Effect.gen(function* () {
     { environmentId, projectId, sourceKey }: Omit<StartedVm, "state">,
     state: BoatThreadVm["state"],
     sandboxId?: string,
-    canReceive?: "files" | "empty",
+    canReceive?: StartedVm["canReceive"],
   ) =>
     Effect.flatMap(isForgotten(environmentId), (isGone) =>
       isGone
@@ -973,8 +991,9 @@ const make = Effect.gen(function* () {
   const prepare = Effect.fn("BoatThreadVms.prepare")(
     function* (input: VmRequest & Pick<StartedVm, "sourceKey">) {
       const { environmentId } = input;
-      const source = yield* readProject(input);
+      const source = yield* readProject(input.fallback ? { ...input, files: false } : input);
       const existing = yield* find(environmentId);
+      if (input.fallback && !existing) return yield* failed("vm-failed");
       if (existing !== undefined) {
         yield* assertStartedFor(existing.labels, source.repository ?? "empty");
         yield* confirmProject(existing, input);
@@ -984,7 +1003,7 @@ const make = Effect.gen(function* () {
       const sandboxId = existing?.id ?? (yield* fork(input, source));
       yield* report(input, { phase: "booting" }, sandboxId);
       const existed = existing !== undefined;
-      yield* unlessForgotten(
+      const fallback = yield* unlessForgotten(
         environmentId,
         Effect.gen(function* () {
           const files = source.repository === "files";
@@ -992,15 +1011,17 @@ const make = Effect.gen(function* () {
           if (source.repository !== null && !files) yield* report(input, { phase: "cloning" });
           else yield* report(input, { phase: "booting" }, sandboxId, files ? "files" : "empty");
           // An agent reads its instructions when it starts, so they have to be there before a thread is.
-          yield* Effect.all(
+          const [checkout] = yield* Effect.all(
             [
-              files ? Effect.void : awaitProject(vm, input.projectId),
+              files ? Effect.void : awaitProject(vm, input.projectId, source.repository),
               agentFiles.handOver({ sandboxId, environmentId, isNew: !existed }),
             ],
             { concurrency: "unbounded" },
           );
+          return checkout;
         }),
       );
+      if (fallback) return yield* report(input, { phase: "cloning" }, sandboxId, fallback);
       if (source.repository !== "files") yield* report(input, { phase: "ready" });
     },
     (effect, input) =>
@@ -1225,15 +1246,22 @@ const make = Effect.gen(function* () {
     const ended = yield* SubscriptionRef.changes(vms).pipe(
       Stream.map((current) => {
         const vm = current.get(input.environmentId);
+        if (typeof vm?.canReceive === "object")
+          return { phase: "fallback" as const, checkout: vm.canReceive };
         return vm?.canReceive === "files" ? undefined : vm?.state;
       }),
       // `start` has put it there, so without one the thread is deleted.
       Stream.filter(
-        (state) => state === undefined || state.phase === "ready" || state.phase === "failed",
+        (state) =>
+          state === undefined ||
+          state.phase === "ready" ||
+          state.phase === "failed" ||
+          state.phase === "fallback",
       ),
       Stream.runHead,
     );
     if (Option.contains(ended, undefined)) return yield* failed("vm-failed");
+    if (Option.isSome(ended) && ended.value?.phase === "fallback") return ended.value.checkout;
     if (Option.isSome(ended) && ended.value?.phase === "failed") {
       return yield* new BoatThreadVmError({ failure: ended.value.failure });
     }
@@ -1265,10 +1293,13 @@ const make = Effect.gen(function* () {
             return Effect.fail(new BoatThreadVmError({ failure: vm.state.failure }));
           }
           if (!vm.sandboxId) return Effect.fail(failed("vm-failed"));
-          return Effect.succeed(vm.sandboxId);
+          return Effect.succeed({
+            sandboxId: vm.sandboxId,
+            fallback: typeof vm.canReceive === "object" ? vm.canReceive : undefined,
+          });
         }),
       );
-    const sandboxId = yield* wait(true);
+    const { sandboxId } = yield* wait(true);
     const wake = reach({ sandboxId, environmentId, existed: true, repairs: false });
     // Boat can assign the address a second after the fork, well before T3 answers.
     const address = yield* boat.getSandbox(sandboxId).pipe(
@@ -1286,7 +1317,7 @@ const make = Effect.gen(function* () {
     if (!address) return yield* failed("timed-out");
     return {
       address,
-      ready: Effect.asVoid(wait(false)),
+      ready: Effect.map(wait(false), ({ fallback }) => fallback),
       run: (command: string, timeoutSeconds?: number) =>
         run(sandboxId, command, timeoutSeconds).pipe(
           Effect.catchTags({ BoatConflictError: () => Effect.as(wake, null) }),

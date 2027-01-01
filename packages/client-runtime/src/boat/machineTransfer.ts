@@ -137,7 +137,12 @@ export const sendProjectFiles = Effect.fn("Boat.sendProjectFiles")(function* (in
   readonly source: EnvironmentId;
   readonly projectId: ProjectId;
   readonly threadId: ThreadId;
-  readonly machine: ProjectMachine | "disconnected" | "permission";
+  readonly machine:
+    | ProjectMachine
+    | "disconnected"
+    | "permission"
+    | "other-repository"
+    | "missing-checkout";
   readonly recoverTryId?: string;
 }) {
   const { starter, source, threadId, machine } = input;
@@ -147,6 +152,7 @@ export const sendProjectFiles = Effect.fn("Boat.sendProjectFiles")(function* (in
     threadId,
     claim: true,
     source: { environmentId: source, projectId: input.projectId },
+    acceptsGitHubBranch: true,
     acceptsFolder: typeof machine === "string" || machine.folder !== undefined,
     ...(input.recoverTryId && { recoverTryId: input.recoverTryId }),
   });
@@ -178,6 +184,8 @@ export const sendProjectFiles = Effect.fn("Boat.sendProjectFiles")(function* (in
         remoteName: machine.remoteName,
         includeUncommitted: includeUncommitted === true,
         ...(canUseGitHub && { canUseGitHub }),
+        ...(ticket.githubBranchOnly && { githubBranchOnly: true }),
+        ...(ticket.repositoryUrl && { repositoryUrl: ticket.repositoryUrl }),
       },
     },
     started.pipe(Effect.provideContext(context), Effect.timeout("5 seconds"), Effect.ignore),

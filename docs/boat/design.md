@@ -356,28 +356,23 @@ Proposed:
   checked out, and the thread's worktree starts from its own.
 - The VM clones the repository that the checkout has as `origin`. In a checkout of a fork that is the
   fork, where the user can push, although T3 shows such a project under the repository it came from.
-- A failed clone is tried 3 more times within about 15 seconds, also when GitHub refuses the VM. Boat
-  writes the VM's GitHub sign-in about a second after it starts T3, so the first try of a private
-  repository can come too early.
-- The user chooses in Boat which private repositories a VM may read. When it may not read one, the failure
-  offers the link that gives Boat access, and to send the code from the machine that has it. T3 never does
-  the second by itself, because it goes past the user's choice in Boat. It takes a new VM, because a VM
-  keeps its first way to the code. GitHub also answers “repository not found” when a private
-  repository is hidden. T3 offers both choices for that answer and a refusal of access. A connection
-  failure alone gets the ordinary retry.
-- “Give Boat access” opens [Environment](https://boat.dev/dashboard?tab=environment) in Boat.
-  “Try again” starts another GitHub VM. Sending the branch from a machine uses the saved message
-  or conversation and the same base and uncommitted work choice. The machine packs the branch at
-  retry time unless the starter already saved a complete push for that checkout. If an agent
-  asked from a worktree without naming a branch, a files retry uses the branch of that worktree
-  at the time of the request.
-- A move needs the original checkout. A new thread can use any connected checkout that identifies
-  itself as the same GitHub repository. A missing identity cannot establish that match. The starter
-  checks its own repository again when packing. Another machine needs permission to read and operate
-  terminals. If several copies share a machine, the buttons name their folders. Without an eligible
-  checkout the app says why.
-- Two windows can choose different checkouts and still name the same replacement VM. The first
-  choice the starter saves wins. Only that machine and project can claim the transfer.
+- Boat writes the GitHub sign-in about a second after T3 starts. On an access refusal, including
+  GitHub hiding a private repository behind “repository not found”, try once more after 2 seconds.
+  Another refusal lets the same VM wait for files. Connection and other clone errors keep the
+  ordinary retries and never trigger a file transfer.
+- Only a saved send or confirmed move starts that transfer. The VM remembers across restarts that
+  it needs files. The starter keeps the VM's original GitHub identity for verification, and the same
+  message, conversation, project, checkout and delivery ids. It uses the project machine the user
+  chose, even when another connected machine has the same repository. No sign-in goes with the code.
+- A push or bundle already saved by the starter supplies the selected work. A bundle needs the
+  checkout's objects to complete its history. A script already packing on another machine keeps its
+  snapshot and ticket. If GitHub would have supplied the branch, use that remote's last fetched
+  version. This keeps local commits and edits out when the user excluded them, also for an agent
+  that did not ask for local work. A missing branch needs a fetch on the project machine.
+- A missing checkout, mismatched repository or missing terminal permission leaves the send available
+  for retry or take back. An agent starting from just an address has no project machine. For that
+  case and older VMs without this support, the user can still give Boat access in
+  [Environment](https://boat.dev/dashboard?tab=environment) or choose a matching checkout.
 - A GitHub project sent as files has the branch history and a working Git checkout. The agent can
   edit, test and commit. There is no GitHub remote in that checkout. A link to an existing pull
   request gives no access to it. Without access the agent cannot push, open a pull request or
@@ -464,8 +459,10 @@ Proposed:
   transfer that works. The starter keeps the claim on its disk, so a restart changes none of this.
   The user can retry with a fresh snapshot or explicitly switch the failed send to the GitHub branch.
   The starter refuses that switch for a move and when the app knew that GitHub has no such branch.
-  The script runs `git ls-remote "$T3B_URL/limit" 'refs/t3b-limit/*'`
-  until it sees the limit in bytes. This lists a single name without granting access to fetch files.
+  The script runs `git ls-remote "$T3B_URL/limit" 'refs/t3b-limit/*' refs/t3b-full-history`
+  until it sees the limit in bytes. The VM also advertises `refs/t3b-full-history` on fallback.
+  A script that would answer `nothing` then pushes the fetched branch instead. Neither name grants
+  access to fetch files.
 - The script pushes `refs/t3b/start` first and `refs/t3b/head` second. The blob at `refs/t3b/answer`
   says `done` and must arrive before or together with `refs/t3b/report`, even for a shallow clone.
   The report names the branch, start and head. A refusal sends only the answer, with `refused=<reason>`
@@ -783,8 +780,8 @@ Proposed:
   arrived. A lost reply from Boat leaves the push running. The send fails after 10 minutes without
   progress and keeps the message. Before launch, "Try again" checks for the pinned commit on the VM.
   Before the first transfer ticket is available, a move can try again on the same VM or another.
-  A GitHub access refusal can also take a new VM after a ticket was issued, because the VM
-  cannot register it before the clone succeeds. Otherwise a move with a ticket stays on that VM.
+  An older VM that failed the clone could not register its ticket and may be replaced. A move
+  with a ticket otherwise stays on that VM, including during automatic fallback.
   If its files are gone, it reports `snapshot-lost`, and "Move again" cancels it and asks once more what to take along. A new thread can
   take a fresh snapshot.
 - A VM that sleeps cannot take a push, and Boat does not wake it for one. So the user's machine wakes it
@@ -924,7 +921,7 @@ Proposed:
   For other Git projects it takes the selected branch's commits by default. In both cases the agent
   asks for `localWork: "all"` to include uncommitted files, including a repository's first files.
   A plain folder always sends its eligible files. With the user’s agreement the agent can ask
-  for `source: "files"` for a project on its machine, also on the same request after a refusal.
+  for `source: "files"` up front for a project on its machine.
 
 ### Moving a started thread
 
@@ -1052,7 +1049,7 @@ Every path that starts a VM:
 | Typing, pasting or adding a file in a new cloud draft, or picking Cloud | 1 for each draft, also after a reload                                                    |
 | The last missing setup step of an open cloud draft                      | 1                                                                                        |
 | Send, "Try again", moving a thread to Cloud or `t3_cloud_thread_start`  | 1 if none runs. Retries for 10 minutes use the same VM                                   |
-| Sending the code of a repository that Boat may not read                 | 1, always a new one                                                                      |
+| Sending the code of a repository that Boat may not read                 | 0 additional starts                                                                      |
 | Fetching results to the machine the code came from                      | 1 if it sleeps                                                                           |
 | An unfinished send after a restart of the server                        | 0 or 1, on the same VM                                                                   |
 | "Set up Cloud"                                                          | 1                                                                                        |
@@ -1598,7 +1595,7 @@ These cases could cost a message, work or the original of a thread.
 | The app closes before the script runs, or the terminal ends | The message on the starter, or the original of a move. The send fails after some minutes                     |
 | The connection breaks during a push                         | The files at home. If the push arrived after all, T3 uses it. Otherwise the next try starts the push over    |
 | A second window or a late repeat pushes again               | The files of the first push. The VM refuses a transfer that is closed                                        |
-| Boat may not read the repository                            | The message. The user gives Boat access or sends the code from the machine                                   |
+| Boat may not read the repository                            | The same VM takes files from the original checkout. If unavailable, the starter keeps the send.              |
 | The conversation of a move gets lost on its way             | The original, unchanged. The send was never accepted                                                         |
 | The files do not fit on the VM                              | Everything at home. The VM keeps space for the checkout and for a later wake                                 |
 | The snapshot does not fit on the user's machine             | Everything as before. The script checks that first and says so                                               |

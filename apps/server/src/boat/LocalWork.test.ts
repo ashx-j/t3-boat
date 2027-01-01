@@ -725,3 +725,42 @@ it.effect("refuses a disk root, home and its parent before listing any files", (
     }
   }).pipe(Effect.provide(layerTest)),
 );
+
+it.effect("completes the saved bundle or just the fetched branch after a GitHub refusal", () =>
+  Effect.gen(function* () {
+    const { mine, git, commit, write, pack } = yield* makeTravel;
+    const { completeSnapshot } = yield* LocalWork.LocalWork;
+    const fetched = yield* git(mine, "rev-parse", "origin/main");
+    yield* commit(mine, { committed: "selected" });
+    yield* write(mine, { edited: "saved", ".env": "private", ".env.local": "private" });
+    const saved = yield* pack("main");
+    const commits = yield* pack("main", false);
+    yield* commit(mine, { edited: "later" });
+    const project = {
+      projectId: PROJECT,
+      repositoryUrl: "https://github.com/me/app",
+      baseRef: "main",
+    };
+    for (const packed of [saved, commits]) {
+      const { push } = yield* completeSnapshot({ ...project, ...packed });
+      assert.equal(yield* git(push.repository, "rev-parse", "refs/t3b/start"), saved.start?.commit);
+      assert.equal(yield* git(push.repository, "show", push.head + ":committed"), "selected");
+      assert.equal(
+        yield* git(push.repository, "show", push.head + ":edited"),
+        packed === saved ? "saved" : "1",
+      );
+      assert.notInclude(
+        yield* git(push.repository, "ls-tree", "-r", "--name-only", push.head),
+        ".env",
+      );
+      assert.equal(yield* git(push.repository, "remote"), "");
+    }
+    const clean = { ...project, start: null, branch: null, bundlePath: "" };
+    assert.equal((yield* completeSnapshot(clean)).push.head, fetched);
+    assert.equal((yield* completeSnapshot({ ...clean, baseRef: null })).push.head, fetched);
+    const missing = yield* Effect.flip(completeSnapshot({ ...clean, baseRef: "missing" }));
+    assert.include(missing.failure, { transferProblem: "github-base" });
+    yield* git(mine, "remote", "set-url", "origin", "git@github.com:other/app.git");
+    assert.equal((yield* Effect.flip(completeSnapshot(clean))).failure.reason, "invalid-workspace");
+  }).pipe(Effect.provide(layerTest)),
+);

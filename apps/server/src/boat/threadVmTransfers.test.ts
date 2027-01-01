@@ -16,6 +16,7 @@ import * as HttpRouter from "effect/http/HttpRouter";
 import * as HttpServer from "effect/http/HttpServer";
 
 import { ThreadId } from "@t3tools/contracts/baseSchemas";
+import { transferEnvironment } from "@t3tools/shared/boat/transfer";
 import { makeMcpTestBaseLayer } from "../../testkit/McpToolkitSupport.ts";
 import { makeCheckouts } from "./checkouts.testkit.ts";
 import { takeLocalWork } from "./LocalWork.ts";
@@ -716,6 +717,80 @@ it.live("keeps the checkout's own HTTP header, and cleans up when it is stopped"
     yield* Fiber.interrupt(running);
     assert.isFalse(yield* fs.exists(mine + "/../unfinished"));
     assert.isFalse((yield* fs.readDirectory(stateDir)).some(isScriptFolder));
+  }).pipe(
+    Effect.scoped,
+    Effect.provide(ProcessRunner.layer.pipe(Layer.provideMerge(makeMcpTestBaseLayer()))),
+  ),
+);
+
+it.live("the official machine uses the fetched branch when the VM cannot clone it", () =>
+  Effect.gen(function* () {
+    const { fs, origin, folder, hash } = yield* openRoute;
+    const { git, mine, commit, write } = yield* makeCheckouts;
+    const runner = yield* ProcessRunner.ProcessRunner;
+    const fetched = yield* git(mine, "rev-parse", "origin/main");
+    const run = Effect.fnUntraced(function* (
+      id: string,
+      branchOnly: boolean,
+      base: string | null,
+      fullHistory = true,
+      refusal?: string,
+    ) {
+      yield* fs.writeFileString(
+        folder + "/" + id + ".json",
+        JSON.stringify({
+          hash,
+          direction: "receive",
+          maxBytes: 123456,
+          fullHistory,
+        }),
+      );
+      const env = transferEnvironment(
+        {
+          mode: "send",
+          url: origin + "/" + id,
+          token: "test-token",
+          base,
+          repositoryUrl: "https://github.com/Me/App",
+          includeUncommitted: !branchOnly,
+          githubBranchOnly: branchOnly,
+          canUseGitHub: !branchOnly,
+        },
+        false,
+      );
+      assert(env);
+      const result = yield* runner.run({ command: "git", args: ["t3b"], cwd: mine, env });
+      const repository = folder + "/" + id + ".git";
+      assert.equal(result.code, refusal ? 1 : 0, result.stderr);
+      if (refusal) {
+        assert.include(
+          yield* git(repository, "cat-file", "blob", "refs/t3b/answer"),
+          "refused=" + refusal,
+        );
+        assert.equal(
+          yield* git(repository, "for-each-ref", "--format=%(refname)"),
+          "refs/t3b/answer",
+        );
+      }
+      return repository;
+    });
+    const normal = yield* run("normal", false, "main", false);
+    assert.include(yield* git(normal, "cat-file", "blob", "refs/t3b/answer"), "nothing");
+    const early = yield* run("early", false, "main");
+    assert.equal(yield* git(early, "rev-parse", "refs/t3b/head"), fetched);
+    yield* commit(mine, { private: "excluded commit" });
+    yield* write(mine, { edited: "edit", ".env.local": "private", ".env": "private" });
+    const clean = yield* run("clean", true, null);
+    assert.equal(yield* git(clean, "rev-parse", "refs/t3b/head"), fetched);
+    const selected = yield* run("selected", false, "main");
+    assert.equal(yield* git(selected, "show", "refs/t3b/head:edited"), "edit");
+    assert.notInclude(
+      yield* git(selected, "ls-tree", "-r", "--name-only", "refs/t3b/head"),
+      ".env",
+    );
+    yield* run("missing", true, "not-fetched", true, "github-base");
+    yield* git(mine, "remote", "set-url", "origin", "git@github.com:someone/else.git");
+    yield* run("mismatch", true, "main", true, "other-repository");
   }).pipe(
     Effect.scoped,
     Effect.provide(ProcessRunner.layer.pipe(Layer.provideMerge(makeMcpTestBaseLayer()))),

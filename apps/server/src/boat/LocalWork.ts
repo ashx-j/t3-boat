@@ -58,6 +58,21 @@ export class LocalWork extends Context.Service<
     readonly read: (
       input: BoatReadLocalWorkInput,
     ) => Effect.Effect<BoatLocalWork, BoatThreadSendError>;
+    readonly completeSnapshot: (input: {
+      readonly projectId: ProjectId;
+      readonly repositoryUrl: string;
+      readonly baseRef: string | null;
+      readonly start: LocalWorkStart | null;
+      readonly branch: string | null;
+      readonly bundlePath: string;
+    }) => Effect.Effect<
+      {
+        readonly branch: string | null;
+        readonly push: NonNullable<PackedLocalWork["push"]>;
+      },
+      BoatThreadSendError,
+      Scope.Scope
+    >;
     readonly pack: (
       input: BoatReadLocalWorkInput & {
         readonly includeUncommitted: boolean;
@@ -750,6 +765,58 @@ const make = Effect.gen(function* () {
     };
   });
 
+  // Complete the saved snapshot with Git objects only. The checkout may have changed since Send.
+  const completeSnapshot: LocalWork["Service"]["completeSnapshot"] = Effect.fn(
+    "BoatLocalWork.completeSnapshot",
+  )(function* ({ projectId, repositoryUrl, baseRef, start, branch, bundlePath }) {
+    const { cwd, remotes, repository } = yield* readProject(projectId, true);
+    if (
+      !repository ||
+      normalizeGitHubUrl(repositoryUrl) !== normalizeGitHubUrl(`https://github.com/${repository}`)
+    )
+      return yield* failed({ reason: "invalid-workspace" });
+    const store = yield* makeStore(cwd, yield* makeFolder);
+    let commit = start?.commit;
+    if (!start) {
+      for (const remote of remotes) {
+        const prefix = `refs/remotes/${remote}/`;
+        const ref = baseRef
+          ? prefix + baseRef.replace(/^origin\//, "")
+          : yield* find(cwd, ["symbolic-ref", "--quiet", prefix + "HEAD"]);
+        if (
+          !ref?.startsWith(prefix) ||
+          !(yield* find(cwd, ["check-ref-format", "--normalize", ref]))
+        )
+          continue;
+        commit =
+          (yield* find(cwd, ["rev-parse", "--verify", "--quiet", ref + "^{commit}"])) ?? undefined;
+        if (commit) {
+          branch = ref.slice(prefix.length);
+          break;
+        }
+      }
+    }
+    if (!commit)
+      return yield* unreadable(
+        "Fetch the selected GitHub branch on the project machine, then try again.",
+        "github-base",
+      );
+    const head = start?.hasBundle
+      ? (yield* read(store, [
+          `--git-dir=${store}`,
+          "bundle",
+          "unbundle",
+          bundlePath,
+          BUNDLE_REF,
+        ])).split(" ")[0]
+      : commit;
+    if (!head || !/^[0-9a-f]{40}$/.test(head))
+      return yield* unreadable("The saved bundle is missing.");
+    const bytes = yield* requireObjects(store, head, !!start?.hasUncommitted);
+    yield* work.preparePush(store, branch, commit, head);
+    return { branch, push: { repository: store, head, bytes } };
+  }, asSendError);
+
   const pack: LocalWork["Service"]["pack"] = Effect.fn("BoatLocalWork.pack")(function* (input) {
     if (input.plain) {
       if (!input.original || input.original.environmentId !== (yield* environment.getEnvironmentId))
@@ -777,6 +844,7 @@ const make = Effect.gen(function* () {
   });
 
   return LocalWork.of({
+    completeSnapshot,
     needsFiles: Effect.fn("BoatLocalWork.needsFiles")((projectId) =>
       readProject(projectId).pipe(Effect.map(({ remotes }) => !remotes.length)),
     ),

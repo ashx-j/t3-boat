@@ -82,6 +82,7 @@ import * as ThreadTransfer from "./ThreadTransfer.ts";
 import { TRANSFER_PATH } from "./transfer.ts";
 import * as ThreadDelivery from "./ThreadDelivery.ts";
 import { isPassing, ThreadDeliveryError } from "./VmClient.ts";
+import type { GitHubCheckout } from "./ThreadVmRecord.ts";
 import {
   decodeThreadSendRecord,
   decodeTransferClaim,
@@ -173,6 +174,7 @@ export class BoatThreadSends extends Context.Service<
         claim?: boolean;
         source?: ScopedProjectRef;
         acceptsFolder?: boolean;
+        acceptsGitHubBranch?: boolean;
         recoverTryId?: string;
         startedTryId?: string;
       },
@@ -245,19 +247,22 @@ export const withoutFileNames = (sends: ReadonlyArray<BoatThreadSend>) =>
     },
   }));
 
-function askedLocalWork({ localWork, localWorkChoice }: Payload) {
+function askedLocalWork({ localWork, localWorkChoice, fileFallback }: Payload) {
   const preference = localWorkChoice ? { localWorkChoice } : {};
-  if (localWork === undefined) return preference;
+  if (localWork === undefined || fileFallback === "github-branch") return preference;
   const { branch: _branch, start: _start, ...asked } = localWork;
   return { ...preference, localWork: asked };
 }
 
 /** A move continues from the very commit that its conversation is about. */
 const startsFromGitHub = ({ original, payload }: ThreadSendRecord) =>
-  payload?.project?.source === "github" && !original;
+  payload?.project?.source === "github" && payload.fileFallback !== "github-branch" && !original;
 
 const canUseGitHub = (record: ThreadSendRecord) =>
-  startsFromGitHub(record) && !!record.transfer?.from && !record.payload?.localWork?.notOnGitHub;
+  startsFromGitHub(record) &&
+  !record.payload?.fileFallback &&
+  !!record.transfer?.from &&
+  !record.payload?.localWork?.notOnGitHub;
 
 /** Starts from GitHub instead. `localWork` is what the user gets to read about it. */
 function withoutTransfer(
@@ -556,20 +561,106 @@ const make = Effect.gen(function* () {
     };
   });
 
+  const persist = (next: ThreadSendRecord) =>
+    save(next).pipe(
+      Effect.tapError((cause) =>
+        Effect.logError("Could not save transfer progress", { error: cause._tag }),
+      ),
+      Effect.mapError(() => new ThreadDeliveryError({ failure: { reason: "no-answer" } })),
+    );
+
+  const vmRequest = (record: ThreadSendRecord, payload: Payload) => ({
+    environmentId: record.environmentId,
+    projectId: record.projectId,
+    files: record.source === "files" || !!payload.fileFallback,
+    ...(payload.fileFallback && { fallback: true }),
+    ...(payload.project && { project: payload.project }),
+  });
+
+  const useFiles = Effect.fn("BoatThreadSends.useFiles")(function* (
+    record: ThreadSendRecord,
+    payload: Payload,
+    checkout: GitHubCheckout,
+  ) {
+    const { project, launch, localWork: asked } = payload;
+    const strategy = launch.workspaceStrategy;
+    const from = project?.environmentId;
+    if (
+      strategy.type !== "worktree" ||
+      (project && (!from || project.source !== "github")) ||
+      (asked && asked.transferFrom !== from)
+    )
+      return yield* ThreadTransfer.failure("other-repository");
+    if (record.original && !asked) return yield* ThreadTransfer.failure("snapshot-lost");
+    let next: Payload = { ...payload, fileFallback: asked ? "snapshot" : "github-branch" };
+    let transfer = record.transfer;
+    if (!transfer) {
+      const pending = yield* newTransfer(from);
+      transfer = pending.transfer;
+      let branch = asked?.branch ?? null;
+      let local;
+      if (!from) {
+        const folder = path.join(yield* folderOf(record.threadId), ATTACHMENTS);
+        const snapshot = yield* localWork
+          .completeSnapshot({
+            projectId: record.projectId,
+            repositoryUrl: checkout.repositoryUrl,
+            baseRef: strategy.baseRef ?? payload.localBase ?? branch,
+            start: asked?.start ?? null,
+            branch,
+            bundlePath: path.join(folder, BUNDLE_FILE),
+          })
+          .pipe(
+            Effect.mapError(({ failure }) => {
+              if (failure.reason === "project-not-found")
+                return new ThreadDeliveryError({ failure: { reason: "project-not-found" } });
+              if (failure.reason === "local-work-too-large")
+                return ThreadTransfer.failure("too-large", failure.bytes, failure.maxBytes);
+              if (failure.reason === "local-work-unreadable")
+                return ThreadTransfer.failure(failure.transferProblem ?? "missing-object");
+              return ThreadTransfer.failure("other-repository");
+            }),
+          );
+        const target = path.join(folder, PUSH_FOLDER);
+        yield* fs.remove(target, { recursive: true, force: true }).pipe(
+          Effect.andThen(fs.rename(snapshot.push.repository, target)),
+          Effect.mapError(() => ThreadTransfer.failure("no-space")),
+        );
+        branch = snapshot.branch;
+        local = { head: snapshot.push.head, bytes: snapshot.push.bytes };
+      }
+      next = {
+        ...next,
+        transfer: { token: pending.token, ...(local && { local }) },
+        localWork: {
+          includeUncommitted: false,
+          ...(asked ?? { start: null }),
+          ...(from && { transferFrom: from }),
+          branch,
+        },
+      };
+    }
+    const updated = {
+      ...record,
+      version: record.original ? 3 : 2,
+      checkout: record.checkout ?? checkout,
+      repositoryUrl: checkout.repositoryUrl,
+      transfer,
+      payload: next,
+    } satisfies ThreadSendRecord;
+    yield* persist(updated);
+    return { record: updated, payload: next };
+  }, Effect.scoped);
+
   const receive = Effect.fn("BoatThreadSends.receive")(function* (
     record: ThreadSendRecord,
     payload: Payload,
   ) {
-    const { threadId, environmentId, projectId, transfer } = record;
+    const { threadId, transfer } = record;
     const saved = payload.transfer;
-    if (!transfer || !saved || !payload.localWork || transfer.phase === "arrived")
-      return { record, payload };
-    const vm = yield* vms.transferVm({
-      files: record.source === "files",
-      environmentId,
-      projectId,
-      ...(payload.project && { project: payload.project }),
-    });
+    const asked = payload.localWork;
+    if (!transfer || !saved || !asked || transfer.phase === "arrived") return { record, payload };
+    const vm = yield* vms.transferVm(vmRequest(record, payload));
     const ticket = {
       url: `${vm.address}${TRANSFER_PATH}/${transfer.tryId}`,
       token: saved.token,
@@ -578,29 +669,30 @@ const make = Effect.gen(function* () {
         payload.launch.workspaceStrategy.baseRef && {
           baseRef: payload.launch.workspaceStrategy.baseRef,
         }),
-      includeUncommitted: payload.localWork.includeUncommitted,
+      includeUncommitted: asked.includeUncommitted,
+      ...(payload.fileFallback === "github-branch" && { githubBranchOnly: true }),
+      ...(payload.project?.source === "github" && { repositoryUrl: payload.project.repositoryUrl }),
       ...(startsFromGitHub(record) && { canUseGitHub: true }),
       ready: false,
       maxBytes: null,
     };
     const { previous, ...rest } = saved;
-    const pinned = payload.localWork.start?.transfer;
+    const pinned = asked.start?.transfer;
     const folder = yield* folderOf(threadId);
-    const persist = (next: ThreadSendRecord) =>
-      save(next).pipe(
-        Effect.tapError((cause) =>
-          Effect.logError("Could not save transfer progress", { error: cause._tag }),
-        ),
-        Effect.mapError(() => new ThreadDeliveryError({ failure: { reason: "no-answer" } })),
-      );
     if (!previous) {
       if (record.original && transfer.from && !rest.issued) {
         rest.issued = true;
-        yield* persist({ ...record, payload: { ...payload, transfer: rest } });
+        payload = { ...payload, transfer: rest };
+        yield* persist({ ...record, payload });
       }
       yield* put(threadId, (send) => ({ ...send, ticket }));
     }
+    const fallback = yield* vm.ready;
+    if (fallback && !payload.fileFallback) {
+      ({ record, payload } = yield* useFiles(record, payload, fallback));
+    }
     const received = yield* ThreadTransfer.receive({
+      fullHistory: !!payload.fileFallback,
       vm,
       ticket,
       hash: yield* hash(ticket.token),
@@ -622,6 +714,7 @@ const make = Effect.gen(function* () {
         }).pipe(Effect.andThen(put(threadId, (send) => ({ ...send, ticket: ready })))),
     });
     if (received.onGitHub) {
+      if (payload.fileFallback) return yield* ThreadTransfer.failure("github-base");
       const { launch } = payload;
       const { workspaceStrategy } = launch;
       const next = withoutTransfer(
@@ -649,8 +742,8 @@ const make = Effect.gen(function* () {
       ...payload,
       transfer: rest,
       localWork: {
-        ...payload.localWork,
-        branch: saved.local ? payload.localWork.branch : branch,
+        ...asked,
+        branch: saved.local ? asked.branch : branch,
         start: {
           commit: start,
           parents: [],
@@ -686,25 +779,26 @@ const make = Effect.gen(function* () {
     payload: Payload,
     asked: boolean,
   ) {
+    let ready = false;
+    if (!payload.launched && !record.transfer) {
+      const fallback = yield* vms.ready(vmRequest(record, payload));
+      if (fallback) ({ record, payload } = yield* useFiles(record, payload, fallback));
+      else ready = true;
+    }
     ({ record, payload } = yield* receive(record, payload));
     const { environmentId, projectId, threadId } = record;
     const { driver, launch, launched } = payload;
     // A VM that may have the message is only woken. A start could fork a second one.
-    if (!launched) {
-      const request = {
-        files: record.source === "files",
-        environmentId,
-        projectId,
-        ...(payload.project && { project: payload.project }),
-      };
-      if (record.source === "files") {
+    if (!launched && !ready) {
+      const request = vmRequest(record, payload);
+      if (request.files) {
         const { start, branch } = payload.localWork ?? {};
-        if (!start?.transfer || !record.files)
-          return yield* ThreadTransfer.failure("snapshot-lost");
+        const files = payload.fileFallback ? { plain: false } : record.files;
+        if (!start?.transfer || !files) return yield* ThreadTransfer.failure("snapshot-lost");
         const vm = yield* vms.transferVm(request);
         yield* vm.ready;
         yield* ThreadDelivery.takeOnVm(vm, {
-          projectFiles: { ...record.files, environmentId },
+          projectFiles: { ...files, environmentId },
           unborn: !!record.localWork?.unborn,
           threadId,
           start,
@@ -753,7 +847,7 @@ const make = Effect.gen(function* () {
         read: fs.readFile(path.join(folder, ATTACHMENTS, String(index))),
       })),
       localWork: {
-        prepared: record.source === "files",
+        prepared: record.source === "files" || !!payload.fileFallback,
         unborn: !!record.localWork?.unborn,
         branch: payload.localWork?.branch ?? null,
         start: payload.localWork?.start ?? null,
@@ -1412,6 +1506,11 @@ const make = Effect.gen(function* () {
           }
         }
         const original = record;
+        const { fileFallback, ...fresh } = payload;
+        // A replacement for a broken VM gets its own chance to clone.
+        if (isMoved && fileFallback === "github-branch") {
+          record = withoutTransfer({ ...record, payload: fresh }, null);
+        }
         const currentTry = record.transfer;
         if (input.filesFrom) {
           record = yield* retryWithFiles(record, payload, input.filesFrom);
@@ -1444,7 +1543,7 @@ const make = Effect.gen(function* () {
             currentTry && {
               transfer: next.transfer,
               payload: {
-                ...payload,
+                ...(isMoved ? fresh : payload),
                 transfer: {
                   token: next.token,
                   ...(payload.transfer?.local && { local: payload.transfer.local }),
@@ -1887,6 +1986,9 @@ const make = Effect.gen(function* () {
               (source?.environmentId !== send.record.transfer.from ||
                 source.projectId !== send.record.projectId)) ||
             (send.record.source === "empty" && !options?.acceptsFolder) ||
+            (claim &&
+              send.record.payload?.fileFallback === "github-branch" &&
+              !options?.acceptsGitHubBranch) ||
             (recoverTryId !== undefined && recoverTryId !== send.record.transfer.tryId) ||
             send.record.state.phase !== "pending" ||
             send.record.transfer.phase === "arrived"

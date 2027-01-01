@@ -669,8 +669,9 @@ export const needsNewVm = ({ reason }: BoatThreadSendFailure) =>
   reason === "vm-failed" || reason === "project-failed" || needsAgentSignIn({ reason });
 
 // A file checkout belongs to the discarded thread id. Other VMs can still have a usable agent.
-export const canReuseVmAfterEdit = ({ source, state }: BoatThreadSend) =>
+export const canReuseVmAfterEdit = ({ source, state, repositoryUrl, transfer }: BoatThreadSend) =>
   source !== "files" &&
+  !(repositoryUrl && transfer) &&
   (state.phase !== "failed" || !needsNewVm(state.failure) || needsAgentSignIn(state.failure));
 
 /** Whether the user can only solve it where Boat has the agents' sign-ins. */

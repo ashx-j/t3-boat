@@ -429,6 +429,7 @@ it.layer(layerProject)("BoatThreadVms", (it) => {
             title: "Web app",
             environmentId: vm("env-local"),
             source: "github",
+            allowFileFallback: true,
             repositoryUrl: "https://github.com/Me/App",
             subdirectory: "packages/web",
             scripts: [],
@@ -474,7 +475,11 @@ it.layer(layerProject)("BoatThreadVms", (it) => {
       yield* within(1, ready(external));
       const sandbox = sandboxes.get("box-1")!;
       const request = yield* decodeThreadVmRequest(sandbox.fork.env!.T3_BOAT_VM!);
-      assert.deepStrictEqual(request.project, { id: projectId, ...project });
+      assert.deepStrictEqual(request.project, {
+        id: projectId,
+        ...project,
+        allowFileFallback: true,
+      });
       assert.notDeepEqual(request.author, AUTHOR);
       const refused = yield* signIn({
         ...external,
@@ -489,6 +494,40 @@ it.layer(layerProject)("BoatThreadVms", (it) => {
       assert.deepStrictEqual(sandbox.settings, ["external"]);
     }).pipe(Effect.provide(layer));
   });
+
+  it.effect(
+    "a refused prewarm accepts files on its original VM without restarting the service",
+    () => {
+      const checkout = { repositoryUrl: "https://github.com/Me/App", subdirectory: "packages/web" };
+      const { sandboxes, calls, layer } = fakeBoat({
+        onServerStart: (box) => {
+          box.serving = true;
+          box.record = { phase: "cloning", source: "files", checkout };
+        },
+      });
+      return Effect.gen(function* () {
+        const vms = yield* BoatThreadVms.BoatThreadVms;
+        const request = input("vm-1");
+        yield* vms.start(request);
+        yield* awaitProjectRead("vm-1");
+        assert.deepEqual(yield* within(1, vms.ready(request)), checkout);
+        const box = sandboxes.get("box-1")!;
+        const files = { ...request, files: true, fallback: true };
+        const transfer = yield* vms.transferVm(files);
+        assert.equal(transfer.address, "https://box-1-3773.on.boat.dev");
+        assert.deepEqual(yield* transfer.ready, checkout);
+        box.record = {
+          ...box.record,
+          phase: "ready",
+          workspacePath: "/projects/project/packages/web",
+        };
+        yield* within(1, vms.ready(files));
+        assert.equal(sandboxes.size, 1);
+        assert.deepEqual(calls.resumes, []);
+        assert.isFalse(box.commands.some((command) => command.endsWith("service restart")));
+      }).pipe(Effect.provide(layer));
+    },
+  );
 
   it.effect("tries again on the same VM after a failure, while another VM hangs", () => {
     const { sandboxes, layer } = fakeBoat({
