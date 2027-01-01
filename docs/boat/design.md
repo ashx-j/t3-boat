@@ -385,7 +385,11 @@ Proposed:
   remote's last fetched version. An agent that asked for neither a branch nor local work gets the
   repository default. A missing branch needs a fetch on the project machine.
 - Only a window with access to the project can pick up an automatic fallback. If no window claims
-  the request, the starter explains how to reconnect before the ordinary upload timeout.
+  the request, the starter explains how to reconnect before the ordinary upload timeout. A window
+  reconnecting in that time can claim once the project and session are available.
+- When a user replaces a VM after a failure, the starter checks the saved repository and folder
+  before using the replacement, even if it is already running. A different remote on the same
+  project must never receive the saved files.
 - A missing checkout, mismatched repository or missing terminal permission leaves the send available
   for retry or take back. An agent starting from just an address has no project machine. For that
   case and older VMs without this support, the user can still give Boat access in
@@ -479,7 +483,9 @@ Proposed:
   The script runs `git ls-remote "$T3B_URL/limit" 'refs/t3b-limit/*' refs/t3b-full-history`
   until it sees the limit in bytes. The VM also advertises `refs/t3b-full-history` on fallback.
   A script that would answer `nothing` then pushes the fetched branch instead. Neither name grants
-  access to fetch files.
+  access to fetch files. If an older script already answered `nothing` for a new thread, the
+  starter asks a compatible window for just that branch on the original machine. It keeps the
+  exclusions the script reported. A move still requires its original snapshot.
 - The starter reports that Cloud is starting until registration on the VM succeeds. A sender can
   already have the address by then. The app reports file preparation only when the sending
   terminal has also started. After registration the starter checks the push once a second and
@@ -1501,6 +1507,8 @@ Proposed:
   first entry of the branch's log says what it was made of. Any other work gets another branch, also work that an earlier
   branch contains.
 - Newer work is never replaced by older, so a VM that goes back to an older disk changes nothing here.
+- When GitHub denied access, the VM has no remote branches. Its saved bundle starts above the
+  commit supplied by the project machine, so that machine can verify and import the work after stop.
 - The bundle comes from a VM, so Git reads it next to the checkout first. T3 accepts one ref with a fixed
   name, checks the objects as strictly as a Git server checks a push, and refuses more than 1 GB or
   200,000 objects after unpacking. The same limits hold for the files that a checkout would add. Only

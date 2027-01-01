@@ -78,6 +78,7 @@ interface PackInput {
   /** A folder in the thread's checkout. */
   readonly cwd: string;
   readonly plain?: boolean;
+  readonly allowFileFallback?: boolean;
   readonly threadId: ThreadId;
   /** Gets the bundle. Null for no bundle, only a look at what there is. */
   readonly folder: string | null;
@@ -337,8 +338,10 @@ const makeWith = Effect.fnUntraced(function* (
 
     // The user has everything up to here at home.
     const startsHere = start !== null && start === head;
-    const isAfterStart =
-      start !== null && (yield* find(checkout, ["merge-base", start, head])) === start;
+    const common = start && (yield* find(checkout, ["merge-base", start, head]));
+    const isAfterStart = start !== null && common === start;
+    if (input.allowFileFallback && parents.length === 0 && !common)
+      return unreadableWork("no-common-commit");
     const commits =
       start === null
         ? count
@@ -486,9 +489,16 @@ const makeWith = Effect.fnUntraced(function* (
       ),
       hasChanges ? measure(store, before, last) : Effect.succeed({ paths: [] }),
     ]);
+    // A GitHub checkout supplied by the project machine has no origin refs for bundle prerequisites.
+    const bundleStart = input.allowFileFallback && parents.length === 0 ? start : null;
     const fingerprint = NodeCrypto.hash(
       "sha256",
-      [head, hasChanges ? yield* treeOf(last) : "", String(count)].join("\n"),
+      [
+        head,
+        hasChanges ? yield* treeOf(last) : "",
+        String(count),
+        ...(bundleStart ? [bundleStart] : []),
+      ].join("\n"),
       "hex",
     );
     // Until the agent commits them, the changes that came along are uncommitted here as well.
@@ -543,6 +553,7 @@ const makeWith = Effect.fnUntraced(function* (
       head: last,
       remotes: REMOTES,
       file: packed,
+      ...(bundleStart && { start: bundleStart }),
     });
     if (bytes > MAX_WORK_BYTES) {
       return { work: tooLarge, file: null };

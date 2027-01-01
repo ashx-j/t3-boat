@@ -11,7 +11,7 @@ import * as BoatThreadBranches from "./BoatThreadBranches.ts";
 import * as BoatThreadCopies from "./BoatThreadCopies.ts";
 import { makeCheckouts, PROJECT } from "./checkouts.testkit.ts";
 import * as ThreadWorkPack from "./ThreadWorkPack.ts";
-import { BUNDLE_REF } from "./ThreadVmLocalWork.ts";
+import { BUNDLE_REF, startRef } from "./ThreadVmLocalWork.ts";
 
 const INPUT = {
   environmentId: EnvironmentId.make("vm-1"),
@@ -36,7 +36,13 @@ const makeWorld = Effect.gen(function* () {
   let previous: ThreadWorkPack.PackedWork | null = null;
   /** The VM stops, and its work arrives here. */
   const stop = Effect.gen(function* () {
-    previous = yield* pack({ cwd: vm, threadId: INPUT.threadId, folder, previous });
+    previous = yield* pack({
+      cwd: vm,
+      threadId: INPUT.threadId,
+      folder,
+      previous,
+      allowFileFallback: true,
+    });
     held.file = `${folder}/${previous.file?.name}`;
     return previous;
   });
@@ -79,6 +85,27 @@ const makeWorld = Effect.gen(function* () {
     stop,
   };
 });
+
+it.effect("retrieves saved work after a GitHub fallback VM stops without an origin", () =>
+  Effect.gen(function* () {
+    const { commit, create, git, mine, stop, vm, write } = yield* makeWorld;
+    yield* commit(mine, { local: "only on the project machine" });
+    yield* git(vm, "remote", "remove", "origin");
+    yield* git(vm, "fetch", "--quiet", mine, "main");
+    yield* git(vm, "reset", "--hard", "FETCH_HEAD");
+    yield* git(vm, "update-ref", startRef(INPUT.threadId), "HEAD");
+    yield* commit(vm, { committed: "on the VM" });
+    yield* write(vm, { edited: "also on the VM" });
+    assert.deepInclude((yield* stop).work, { state: "saved", commits: 1 });
+    const { branch } = yield* create;
+    assert.equal(
+      yield* git(mine, "rev-parse", branch + "~2"),
+      yield* git(mine, "rev-parse", "HEAD"),
+    );
+    assert.equal(yield* git(mine, "show", branch + ":committed"), "on the VM");
+    assert.equal(yield* git(mine, "show", branch + ":edited"), "also on the VM");
+  }).pipe(Effect.provide(layerTest)),
+);
 
 it.effect("brings a VM's work as a branch, and leaves both checkouts and every branch alone", () =>
   Effect.gen(function* () {

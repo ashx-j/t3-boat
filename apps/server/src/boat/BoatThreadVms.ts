@@ -153,6 +153,7 @@ export interface ThreadVmsOnBoat {
 type VmRequest = BoatStartThreadVmInput & {
   readonly files?: boolean;
   readonly fallback?: GitHubCheckout;
+  readonly expectedCheckout?: GitHubCheckout;
 };
 
 /** The VMs this server starts for threads. `ThreadVm.ts` is the other side, on such a VM. */
@@ -426,6 +427,7 @@ const make = Effect.gen(function* () {
   type StartedVm = BoatThreadVm & {
     readonly sourceKey: string | undefined;
     readonly sandboxId?: string;
+    readonly checkout?: GitHubCheckout;
     readonly canReceive?: "files" | "empty" | GitHubCheckout | undefined;
   };
   const vms = yield* SubscriptionRef.make<ReadonlyMap<EnvironmentId, StartedVm>>(new Map());
@@ -588,6 +590,20 @@ const make = Effect.gen(function* () {
   const repositoryName = (url: string) =>
     url.slice("https://github.com/".length).replace(/\.git$/, "");
 
+  const wrongCheckout = (
+    expected: GitHubCheckout | undefined,
+    actual: GitHubCheckout | undefined,
+  ) =>
+    expected &&
+    (!actual ||
+      repositoryName(expected.repositoryUrl).toLowerCase() !==
+        repositoryName(actual.repositoryUrl).toLowerCase() ||
+      expected.subdirectory !== actual.subdirectory)
+      ? projectFailed(
+          "The project no longer matches the saved checkout. Restore its original GitHub remote and project folder, then retry.",
+        )
+      : undefined;
+
   const readProject = Effect.fn("BoatThreadVms.readProject")(function* ({
     projectId,
     project: description,
@@ -609,9 +625,8 @@ const make = Effect.gen(function* () {
           title: description.title,
           environmentId: description.environmentId,
           scripts: description.scripts ?? [],
-          subdirectory: description.source === "empty" ? null : (description.subdirectory ?? null),
         },
-        rootPath: undefined,
+        subdirectory: description.source === "empty" ? null : (description.subdirectory ?? null),
         repository:
           description.source === "empty"
             ? null
@@ -637,9 +652,17 @@ const make = Effect.gen(function* () {
             Effect.map(({ stdout }) => stdout.trimEnd()),
             Effect.orElseSucceed(() => undefined),
           ));
-      return { project, repository: "files", rootPath };
+      return {
+        project,
+        repository: "files",
+        subdirectory: yield* subdirectoryOf(project.workspaceRoot, rootPath),
+      };
     }
-    return { project, repository, rootPath: identity?.rootPath };
+    return {
+      project,
+      repository,
+      subdirectory: yield* subdirectoryOf(project.workspaceRoot, identity?.rootPath),
+    };
   });
 
   /** Use global Git settings alone when this machine has no checkout. */
@@ -662,7 +685,7 @@ const make = Effect.gen(function* () {
 
   const fork = Effect.fn("BoatThreadVms.fork")(function* (
     input: VmRequest & Pick<StartedVm, "sourceKey">,
-    { project, repository, rootPath }: Effect.Success<ReturnType<typeof readProject>>,
+    { project, repository, subdirectory }: Effect.Success<ReturnType<typeof readProject>>,
   ) {
     const template = yield* templates.find;
     const serverSettings = yield* settings.getSettings.pipe(Effect.orDie);
@@ -693,9 +716,7 @@ const make = Effect.gen(function* () {
                     ...(environmentId && { allowFileFallback: true as const }),
                     repositoryUrl: `https://github.com/${repository}`,
                   }),
-              subdirectory: local
-                ? yield* subdirectoryOf(project.workspaceRoot, rootPath)
-                : project.subdirectory,
+              subdirectory,
             },
       ...(repository !== null && {
         author: yield* readAuthor(local ? project.workspaceRoot : undefined),
@@ -995,7 +1016,7 @@ const make = Effect.gen(function* () {
   );
 
   const report = (
-    { environmentId, projectId, sourceKey }: Omit<StartedVm, "state">,
+    { environmentId, projectId, sourceKey, checkout }: Omit<StartedVm, "state">,
     state: BoatThreadVm["state"],
     sandboxId?: string,
     canReceive?: StartedVm["canReceive"],
@@ -1010,6 +1031,7 @@ const make = Effect.gen(function* () {
               projectId,
               sourceKey,
               canReceive,
+              ...(checkout && { checkout }),
               state,
               ...(sandboxId && { sandboxId }),
             }),
@@ -1023,6 +1045,13 @@ const make = Effect.gen(function* () {
       const repository = input.fallback
         ? repositoryName(input.fallback.repositoryUrl)
         : (source?.repository ?? null);
+      const checkout =
+        input.fallback ??
+        (source && repository && repository !== "files"
+          ? { repositoryUrl: `https://github.com/${repository}`, subdirectory: source.subdirectory }
+          : undefined);
+      const mismatch = wrongCheckout(input.expectedCheckout, checkout);
+      if (mismatch) return yield* mismatch;
       const existing = yield* find(environmentId);
       if (existing !== undefined) {
         yield* assertStartedFor(existing.labels, repository ?? "empty");
@@ -1032,7 +1061,7 @@ const make = Effect.gen(function* () {
       // Goes on when the thread is deleted meanwhile, so that `remove` finds the new VM.
       const sandboxId = existing?.id ?? (source && (yield* fork(input, source)));
       if (!sandboxId) return yield* failed("vm-failed");
-      yield* report(input, { phase: "booting" }, sandboxId);
+      yield* report({ ...input, ...(checkout && { checkout }) }, { phase: "booting" }, sandboxId);
       const existed = existing !== undefined;
       const fallback = yield* unlessForgotten(
         environmentId,
@@ -1302,6 +1331,10 @@ const make = Effect.gen(function* () {
     const ended = yield* SubscriptionRef.changes(vms).pipe(
       Stream.map((current) => {
         const vm = current.get(input.environmentId);
+        if (vm && vm.state.phase !== "starting" && vm.state.phase !== "failed") {
+          const mismatch = wrongCheckout(input.expectedCheckout, vm.checkout);
+          if (mismatch) return { phase: "failed" as const, failure: mismatch.failure };
+        }
         if (typeof vm?.canReceive === "object")
           return { phase: "fallback" as const, checkout: vm.canReceive };
         return vm?.canReceive === "files" ? undefined : vm?.state;
@@ -1348,6 +1381,8 @@ const make = Effect.gen(function* () {
           if (vm.state.phase === "failed") {
             return Effect.fail(new BoatThreadVmError({ failure: vm.state.failure }));
           }
+          const mismatch = wrongCheckout(input.expectedCheckout ?? input.fallback, vm.checkout);
+          if (mismatch) return Effect.fail(mismatch);
           if (!vm.sandboxId) return Effect.fail(failed("vm-failed"));
           return Effect.succeed({
             sandboxId: vm.sandboxId,
@@ -1485,9 +1520,11 @@ const make = Effect.gen(function* () {
   return BoatThreadVms.of({
     changes: SubscriptionRef.changes(vms).pipe(
       Stream.map((current) =>
-        [...current.values()].map(
-          ({ sourceKey: _sourceKey, sandboxId: _sandboxId, canReceive: _canReceive, ...vm }) => vm,
-        ),
+        [...current.values()].map(({ environmentId, projectId, state }) => ({
+          environmentId,
+          projectId,
+          state,
+        })),
       ),
     ),
     start,

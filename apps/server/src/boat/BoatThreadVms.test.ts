@@ -508,6 +508,37 @@ it.layer(layerProject)("BoatThreadVms", (it) => {
     }).pipe(Effect.provide(layer));
   });
 
+  it.effect("rejects a saved snapshot for another repository or folder before transfer", () => {
+    const { sandboxes, layer } = fakeBoat({ onServerStart: becomesReady });
+    return Effect.gen(function* () {
+      const vms = yield* BoatThreadVms.BoatThreadVms;
+      const request = input("vm-1");
+      const original = {
+        repositoryUrl: "https://github.com/Me/Original",
+        subdirectory: "packages/web",
+      };
+      const replacement = { ...request, expectedCheckout: original };
+      const fresh = yield* Effect.flip(vms.transferVm(replacement));
+      assert.equal(fresh.failure.reason, "project-failed");
+      assert.equal(sandboxes.size, 0);
+      yield* within(1, vms.ready(request));
+      const cached = yield* Effect.flip(vms.transferVm(replacement));
+      assert.equal(cached.failure.reason, "project-failed");
+      const folder = yield* Effect.flip(
+        vms.ready({
+          ...request,
+          expectedCheckout: { repositoryUrl: "https://github.com/Me/App", subdirectory: null },
+        }),
+      );
+      assert.equal(folder.failure.reason, "project-failed");
+      yield* vms.transferVm({
+        ...request,
+        expectedCheckout: { ...original, repositoryUrl: "https://github.com/me/app.git" },
+      });
+      assert.equal(sandboxes.size, 1);
+    }).pipe(Effect.provide(layer));
+  });
+
   it.effect(
     "a refused prewarm accepts files on its original VM without restarting the service",
     () => {

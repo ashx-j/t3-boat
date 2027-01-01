@@ -582,6 +582,11 @@ const make = Effect.gen(function* () {
     projectId: record.projectId,
     files: record.source === "files" || !!payload.fileFallback,
     ...(payload.fileFallback && record.checkout && { fallback: record.checkout }),
+    ...(!payload.fileFallback &&
+      record.checkout &&
+      record.replacedVms?.length && {
+        expectedCheckout: record.checkout,
+      }),
     ...(payload.project && { project: payload.project }),
   });
 
@@ -728,7 +733,6 @@ const make = Effect.gen(function* () {
         }).pipe(Effect.andThen(put(threadId, (send) => ({ ...send, ticket: ready })))),
     });
     if (received.onGitHub) {
-      if (payload.fileFallback) return yield* ThreadTransfer.failure("github-base");
       const { launch } = payload;
       const { workspaceStrategy } = launch;
       const next = withoutTransfer(
@@ -747,6 +751,22 @@ const make = Effect.gen(function* () {
         },
         received.work,
       );
+      // An older script can answer before learning that this VM needs the branch history too.
+      if (payload.fileFallback) {
+        if (!record.checkout || !transfer.from || record.original || asked.notOnGitHub)
+          return yield* ThreadTransfer.failure("github-base");
+        const branch = yield* useFiles(
+          next,
+          {
+            ...next.payload,
+            localWorkChoice:
+              payload.localWorkChoice ?? (asked.includeUncommitted ? "all" : "commits"),
+          },
+          record.checkout,
+        );
+        yield* cleanTransfer(record);
+        return branch;
+      }
       yield* persist(next);
       yield* cleanTransfer(record);
       return { record: next, payload: next.payload };
@@ -780,7 +800,9 @@ const make = Effect.gen(function* () {
           ...(received.subdirectory && { subdirectory: received.subdirectory }),
         },
       }),
-      ...(transfer.from && { localWork: work }),
+      ...(transfer.from && {
+        localWork: ticket.githubBranchOnly ? (record.localWork ?? work) : work,
+      }),
       transfer: { ...transfer, tryId, phase: "arrived" as const, bytes },
       payload: updated,
     };
@@ -800,6 +822,8 @@ const make = Effect.gen(function* () {
       else ready = true;
     }
     ({ record, payload } = yield* receive(record, payload));
+    if (payload.fileFallback === "github-branch" && record.transfer?.phase === "waiting")
+      ({ record, payload } = yield* receive(record, payload));
     const { environmentId, projectId, threadId } = record;
     const { driver, launch, launched } = payload;
     // A VM that may have the message is only woken. A start could fork a second one.
@@ -1564,7 +1588,7 @@ const make = Effect.gen(function* () {
         const { fileFallback, ...fresh } = payload;
         // A replacement for a broken VM gets its own chance to clone.
         if (isMoved && fileFallback === "github-branch") {
-          record = withoutTransfer({ ...record, payload: fresh }, null);
+          record = withoutTransfer({ ...record, payload: fresh }, record.localWork);
         }
         const currentTry = record.transfer;
         if (input.filesFrom) {
@@ -2051,7 +2075,7 @@ const make = Effect.gen(function* () {
             send.record.transfer.phase === "arrived"
           )
             return null;
-          return send.ticket ?? undefined;
+          return send.ticket?.tryId === send.record.transfer.tryId ? send.ticket : undefined;
         }),
         Stream.filter((value) => value !== undefined),
         Stream.runHead,
@@ -2070,6 +2094,7 @@ const make = Effect.gen(function* () {
           !send ||
           send.record.state.phase !== "pending" ||
           send.record.transfer?.phase === "arrived" ||
+          send.record.transfer?.tryId !== found.tryId ||
           send.ticket?.tryId !== found.tryId ||
           (send.claimed?.tryId === found.tryId &&
             (send.claimed.started ||
