@@ -136,6 +136,14 @@ it.effect("recovers an unborn GitHub fallback without requiring its synthetic ba
     assert.equal(yield* git(mine, "show", branch + ":original"), "what was sent");
     assert.equal(yield* git(mine, "show", branch + ":added"), "on VM");
     assert.equal(yield* git(mine, "status", "--porcelain"), "?? original");
+
+    yield* git(vm, "reset", "--soft", start);
+    yield* git(vm, "commit", "--amend", "--quiet", "-m", "First commit");
+    const amended = yield* git(vm, "rev-parse", "HEAD");
+    assert.equal((yield* stop).work.state, "saved");
+    assert.isTrue(yield* validateBundle(yield* CheckoutWork.make, held.file, false));
+    const recovered = yield* create;
+    assert.equal(yield* git(mine, "rev-parse", recovered.branch), amended);
   }).pipe(Effect.provide(layerTest)),
 );
 

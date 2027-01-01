@@ -52,7 +52,7 @@ export const BoatThreadWork = Schema.Struct({
   changedFiles: NonNegativeInt,
   additions: NonNegativeInt,
   deletions: NonNegativeInt,
-  /** In a plain folder, the first few repositories whose files travel without their history. */
+  /** The first few repositories saved without history, including a shallow checkout at the root. */
   folderRepositories: Schema.optionalKey(Schema.Array(Schema.String)),
   /** What only the VM has. */
   leftOut: Schema.Array(

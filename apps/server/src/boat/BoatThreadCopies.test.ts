@@ -50,7 +50,7 @@ import {
   THREAD_COPY_FOLDER_ON_VM,
 } from "./ThreadCopyFormat.ts";
 import { freshnessOf, decodeThreadCopyRecord, encodeThreadCopyRecord } from "./ThreadCopyRecord.ts";
-import { BUNDLE_REF } from "./ThreadVmLocalWork.ts";
+import { BUNDLE_REF, UNBORN_BUNDLE_REF } from "./ThreadVmLocalWork.ts";
 
 const WRITTEN_AT = "2026-12-01T10:00:00.000Z";
 const REQUESTED_AT = "2026-12-01T10:00:10.000Z";
@@ -1405,9 +1405,9 @@ it.layer(Layer.merge(NodeServices.layer, NodeCryptoLayer.layer))("BoatThreadCopi
     }),
   );
 
-  it.effect(
-    "retries an interrupted folder copy after restart and keeps work and settlement when Boat loses the VM",
-    () =>
+  it.effect.each([BUNDLE_REF, UNBORN_BUNDLE_REF])(
+    "retries an interrupted copy of %s after restart and keeps work and settlement when Boat loses the VM",
+    (ref) =>
       Effect.gen(function* () {
         const { layerServer, onBoat, stop, world, readFolder } = yield* makeWorld;
         const bundle = yield* Effect.gen(function* () {
@@ -1418,12 +1418,12 @@ it.layer(Layer.merge(NodeServices.layer, NodeCryptoLayer.layer))("BoatThreadCopi
           yield* git.read(dir, ["commit", "--allow-empty", "-m", "test"], {
             env: CheckoutWork.T3_IDENTITY,
           });
-          yield* git.read(dir, ["update-ref", BUNDLE_REF, "HEAD"]);
-          yield* git.read(dir, ["bundle", "create", "work.bundle", BUNDLE_REF]);
+          yield* git.read(dir, ["update-ref", ref, "HEAD"]);
+          yield* git.read(dir, ["bundle", "create", "work.bundle", ref]);
           return yield* fs.readFile(dir + "/work.bundle");
         }).pipe(Effect.scoped, Effect.provide(layerServer));
         world.work = bundle;
-        world.scratch = true;
+        world.scratch = ref === BUNDLE_REF;
         world.answer = (bytes, name) =>
           Stream.make(name === "work.bundle" ? bytes.slice(0, -1) : bytes);
         yield* Effect.gen(function* () {

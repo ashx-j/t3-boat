@@ -1730,7 +1730,9 @@ Proposed:
 - File projects and scratch folders use the same stop budget and mirror as GitHub projects.
   A plain folder gets a bundle with a single commit of the same files that a direct download
   would include, without Git history. A Git project sent as files keeps its commits and a commit
-  of the working tree. A saved bundle can be downloaded even after the project or VM disappears.
+  of the working tree. Git bundles cannot carry shallow boundaries, so a shallow checkout
+  saves the filtered tree as a single commit and reports the missing history. A saved bundle
+  can be downloaded even after the project or VM disappears.
   Direct retrieval from a live VM still works for newer or larger results.
 - The files come through the same route as on the way out. On a machine with the official server a script
   fetches them, and the machine that started the VM does it itself, under the same rules. The VM can

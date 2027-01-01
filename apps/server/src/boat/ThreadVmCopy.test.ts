@@ -13,6 +13,9 @@ import * as ServerConfig from "../config.ts";
 import { idleThreadProjection, liveThreadShell } from "../mcp/McpToolAccess.testkit.ts";
 import * as EventSink from "../orchestration-v2/EventSink.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
+import * as CheckoutWork from "./CheckoutWork.ts";
+import * as ThreadWorkPack from "./ThreadWorkPack.ts";
+import { validateBundle } from "./threadBundle.ts";
 import { checkConversation } from "./ThreadCopyConversation.ts";
 import {
   decodeThreadCopyManifest,
@@ -301,6 +304,27 @@ it.effect(
       assert.equal(yield* git(restored, "show", "FETCH_HEAD:.env"), "original");
       assert.equal(yield* git(restored, "ls-tree", "FETCH_HEAD", "sub/.env.local"), "");
       assert.equal(manifest?.work.leftOut.find((entry) => entry.reason === "ignored")?.count, 2);
+
+      const shallow = home + "/shallow";
+      yield* git(home, "clone", "--no-local", "--depth=1", mine, shallow);
+      yield* git(shallow, "remote", "remove", "origin");
+      yield* git(shallow, "update-ref", startRef(THREAD), "HEAD");
+      yield* write(shallow, { edited: "shallow result", ".env": "excluded" });
+      const pack = yield* ThreadWorkPack.make;
+      const snapshot = yield* pack({
+        cwd: shallow,
+        fileProject: true,
+        threadId: THREAD,
+        folder,
+        previous: null,
+      });
+      assert.deepEqual(snapshot.work.folderRepositories, ["."]);
+      assert(snapshot.file);
+      const file = folder + "/" + snapshot.file.name;
+      assert.isTrue(yield* validateBundle(yield* CheckoutWork.make, file, true));
+      yield* git(restored, "fetch", file, BUNDLE_REF);
+      assert.equal(yield* git(restored, "show", "FETCH_HEAD:edited"), "shallow result");
+      assert.equal(yield* git(restored, "show", "FETCH_HEAD:.env"), "original");
     }).pipe(
       Effect.scoped,
       Effect.provide(ProcessRunner.layer.pipe(Layer.provideMerge(makeMcpTestBaseLayer()))),

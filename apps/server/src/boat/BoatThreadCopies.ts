@@ -705,7 +705,6 @@ const make = Effect.gen(function* () {
   const needsStandaloneCheck = (copy: ThreadCopyRecord["copy"] | undefined) =>
     !!copy &&
     !copy.checkedStandalone &&
-    (copy.source === "files" || copy.source === "empty") &&
     copy.work.summary.state === "unreadable" &&
     copy.work.wanted === null;
 

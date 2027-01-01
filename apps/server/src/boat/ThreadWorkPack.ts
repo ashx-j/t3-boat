@@ -360,6 +360,11 @@ const makeWith = Effect.fnUntraced(function* (
       { concurrency: 2 },
     );
     if (count > 0 && parents.length === 0 && !start) return unreadableWork("no-common-commit");
+    // A GitHub checkout supplied by the project machine has no origin refs for bundle prerequisites.
+    const fallback = input.allowFileFallback && parents.length === 0;
+    const unborn =
+      !!(fallback || input.result) &&
+      (yield* find(checkout, ["config", "--local", "--bool", "t3boat.unborn"])) === "true";
 
     const chosen = yield* choose(checkout, status, input.fileProject === true);
     const store = yield* makeStore(checkout, scratch);
@@ -388,8 +393,7 @@ const makeWith = Effect.fnUntraced(function* (
     const startsHere = start !== null && start === head;
     const common = start && (yield* find(checkout, ["merge-base", start, head]));
     const isAfterStart = start !== null && common === start;
-    if (input.allowFileFallback && parents.length === 0 && !common)
-      return unreadableWork("no-common-commit");
+    if (fallback && !unborn && !common) return unreadableWork("no-common-commit");
     const commits =
       start === null
         ? count
@@ -526,7 +530,7 @@ const makeWith = Effect.fnUntraced(function* (
       (yield* find(checkout, [
         "merge-base",
         "--independent",
-        ...(isAfterStart ? [start] : []),
+        ...(start && (isAfterStart || unborn) ? [start] : []),
         ...parents,
       ]))?.split("\n") ?? [];
     const [all, own] = yield* Effect.all([
@@ -537,11 +541,6 @@ const makeWith = Effect.fnUntraced(function* (
       ),
       hasChanges ? measure(store, before, last) : Effect.succeed({ paths: [] }),
     ]);
-    // A GitHub checkout supplied by the project machine has no origin refs for bundle prerequisites.
-    const fallback = input.allowFileFallback && parents.length === 0;
-    const unborn =
-      !!(fallback || input.result) &&
-      (yield* find(checkout, ["config", "--local", "--bool", "t3boat.unborn"])) === "true";
     const bundleStart = fallback && !unborn ? start : null;
     const fingerprint = NodeCrypto.hash(
       "sha256",
@@ -555,8 +554,14 @@ const makeWith = Effect.fnUntraced(function* (
     );
     // Until the agent commits them, the changes that came along are uncommitted here as well.
     const changed = new Set(all.paths);
+    const shallow =
+      input.fileProject === true &&
+      !input.result &&
+      folder !== null &&
+      (yield* fs.exists(path.join(store, "shallow")));
     const found = {
       ...summary,
+      ...(shallow && { folderRepositories: ["."] }),
       commits,
       uncommittedFiles:
         isAfterStart && sentChanges !== null
@@ -584,7 +589,10 @@ const makeWith = Effect.fnUntraced(function* (
       state: "too-large" as const,
       resultFingerprint: resultFingerprint ?? fingerprint,
     };
-    if (previous?.work.fingerprint === fingerprint) {
+    if (
+      previous?.work.fingerprint === fingerprint &&
+      !!previous.work.folderRepositories?.length === shallow
+    ) {
       const { file, work } = previous;
       if (work.state === "too-large") return { work: tooLarge, file: null };
       const size =
@@ -596,6 +604,15 @@ const makeWith = Effect.fnUntraced(function* (
       if (file && size === file.bytes) return { work: { ...found, state: "saved" as const }, file };
     }
 
+    // Bundles cannot encode shallow boundaries. Save the filtered tree without missing parents.
+    if (shallow) {
+      const snapshot = (yield* read(
+        store,
+        ["--git-dir=" + store, "commit-tree", last + "^{tree}", "-m", "Thread files"],
+        { env: CheckoutWork.T3_IDENTITY },
+      )).trim();
+      return yield* bundle(store, scratch, folder, snapshot, found, null);
+    }
     return yield* bundle(
       store,
       scratch,
