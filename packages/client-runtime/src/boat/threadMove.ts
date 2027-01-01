@@ -413,10 +413,17 @@ export function createMoveIndex(input: MoveSources) {
     Atom.make((get) => get(movesAtom).get(threadKey) ?? null).pipe(Atom.withEquality(sameData)),
   );
 
+  const pending = Atom.family((key: string) =>
+    Atom.make((get) => isMovingToCloud(get(moveAtom(key)))),
+  );
+  const none = Atom.make(false);
+  const pendingMoveAtom = (environmentId: EnvironmentId | null, threadId: ThreadId | null) =>
+    environmentId && threadId ? pending(scopedThreadKey({ environmentId, threadId })) : none;
+
   /** The moves that went on after the snapshot, as far as this client looked. */
   const wentOnAtom = Atom.make<ReadonlySet<string>>(new Set<string>()).pipe(Atom.keepAlive);
 
-  return { movesAtom, originalsAtom, moveAtom, uncertainAtom, wentOnAtom };
+  return { movesAtom, originalsAtom, moveAtom, pendingMoveAtom, uncertainAtom, wentOnAtom };
 }
 
 export function createThreadMoveAtoms(

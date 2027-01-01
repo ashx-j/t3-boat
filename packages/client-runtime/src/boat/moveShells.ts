@@ -245,5 +245,6 @@ export function createMobileMoveSnapshots<R, E>(
   return {
     snapshotAtom: createMoveSnapshots(runtime, { ...input, moves, goneAtom }),
     groupOriginsAtom: moves.originalsAtom,
+    pendingMoveAtom: moves.pendingMoveAtom,
   };
 }

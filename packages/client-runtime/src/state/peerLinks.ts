@@ -1,4 +1,4 @@
-import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import {
   isMovedThreadId,
@@ -28,7 +28,7 @@ import {
   keepLinkedThreadView,
   type LinkedThreadView,
 } from "../linkedThread.ts";
-import { request, subscribe } from "../rpc/client.ts";
+import { request, requestGuarded, subscribe } from "../rpc/client.ts";
 import { type EnvironmentCatalogState, environmentTurnedOff } from "./connections.ts";
 import { type EnvironmentThreadShell, threadRuntimeIsActive } from "./models.ts";
 import {
@@ -194,6 +194,7 @@ export function createPeerLinkEnvironmentAtoms<R, E>(
 /** Moving threads to linked environments, as one environment's server does it. */
 export function createThreadHandoffEnvironmentAtoms<R, E>(
   runtime: Atom.AtomRuntime<EnvironmentRegistry | R, E>,
+  pendingMoveAtom?: (environmentId: EnvironmentId, threadId: ThreadId) => Atom.Atom<boolean>,
 ) {
   const sameThread = {
     mode: "singleFlight" as const,
@@ -219,6 +220,11 @@ export function createThreadHandoffEnvironmentAtoms<R, E>(
       label: "environment-data:thread-handoff:start",
       tag: WS_METHODS.threadHandoffStart,
       concurrency: sameThread,
+      // A move may start on another device while the picker is open or a project is cloning.
+      execute: (input, registry, environmentId) =>
+        pendingMoveAtom && registry.get(pendingMoveAtom(environmentId, input.threadId))
+          ? Effect.interrupt
+          : requestGuarded(WS_METHODS.threadHandoffStart, input),
       // The user who moved the thread makes it theirs where it landed, when this client has
       // its own connection there. Otherwise the thread offers that itself once they open it.
       onSuccess: (_target, registry, moved) =>

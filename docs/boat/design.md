@@ -957,7 +957,8 @@ Decided:
 
 - Only an idle thread moves. While the starter sends it, the original shows progress and still
   accepts messages. If the starter disconnects, the client remembers the pending move so the user
-  cannot start a second one. A failure or cancellation leaves the original usable.
+  cannot start a second one. Both mobile clients also check before starting a move to a linked
+  machine, including from an open picker. A failure or cancellation leaves the original usable.
 - A starter with `boatThreadMoves` accepts a `conversation` in place of `launch` in `boat.sendThread`.
   It saves the snapshot before answering. For local work the starter looks up the original thread's
   checkout, including a detached one. On another machine the transfer packs the thread's folder as
@@ -1035,8 +1036,9 @@ Decided:
   another move. It lists these cancellations separately so an older app cannot treat them as deliveries.
 - Each device remembers the original while the move is pending. Even if another device cancels
   while this one is closed, its draft returns to the original below any text already there.
-  The browser saves draft files on both sides of a move in IndexedDB, even when neither thread
-  is open. Each machine can only use its own uploads. Sending or discarding a file releases it.
+  The browser saves files in IndexedDB when they join the draft, so a reload before the move
+  still leaves the new machine the bytes to upload. For older drafts with only an upload id, the
+  browser asks the original machine for the file if connected. Sending or discarding releases it.
   The draft returns on a deletion reported by the VM, even after the starter drops the send.
   If a removal could mean archive or settlement, the client asks the VM before restoring anything.
   If the original composer is occupied and the pending message has attachments, it gets a separate draft.

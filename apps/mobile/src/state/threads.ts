@@ -53,6 +53,7 @@ const movedThreads = createMobileMoveSnapshots(connectionAtomRuntime, {
   configValueAtom: serverEnvironment.configValueAtom,
   hiddenThreadTagsAtom: serverEnvironment.hiddenThreadTagsAtom,
 });
+export const pendingCloudMoveAtom = movedThreads.pendingMoveAtom;
 
 export const environmentThreadShells = createEnvironmentThreadShellAtoms({
   catalogValueAtom: environmentCatalog.catalogValueAtom,

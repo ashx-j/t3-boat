@@ -125,6 +125,7 @@ const movedThreads = createMobileMoveSnapshots(connectionAtomRuntime, {
   configValueAtom: serverEnvironment.configValueAtom,
   hiddenThreadTagsAtom: () => NO_HIDDEN_TAGS,
 });
+export const pendingCloudMoveAtom = movedThreads.pendingMoveAtom;
 
 /** Threads across every connected environment, with run and request state for list rows. */
 export const environmentThreadShells = createEnvironmentThreadShellAtoms({

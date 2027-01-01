@@ -24,6 +24,7 @@ import {
   useCanMoveThreads,
   useConnectLinkedEnvironment,
 } from "../../state/peerLinks.ts";
+import { pendingCloudMoveAtom } from "../../state/threads.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
 import { Button } from "../../ui/Button.tsx";
 import { useTheme } from "../../ui/theme.ts";
@@ -101,6 +102,7 @@ function ThreadHandoffCardContent(props: { readonly thread: EnvironmentThreadShe
   const navigation = useNavigation<StackNavigationProp<DetailRoutes>>();
   const screenFocused = useIsFocused();
   const canMove = useCanMoveThreads(thread.environmentId);
+  const pending = useAtomValue(pendingCloudMoveAtom(thread.environmentId, thread.id));
   const canAdopt = useAtomValue(
     threadHandoffEnvironment.adopt.permissionAtom(thread.environmentId),
   );
@@ -251,7 +253,7 @@ function ThreadHandoffCardContent(props: { readonly thread: EnvironmentThreadShe
         />
       ) : handoff.state === "failed" ? (
         <View layout={{ flexDirection: "row", gap: 8 }}>
-          {canMove ? (
+          {canMove && !pending ? (
             <Button
               label={m(msg("Try again"))}
               compact

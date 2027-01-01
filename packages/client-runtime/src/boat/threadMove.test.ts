@@ -465,12 +465,18 @@ describe("moves on the starter", () => {
       rows,
     } = setupShells();
     const move = moves.moveAtom(scopedThreadKey(original));
+    const pending = moves.pendingMoveAtom(original.environmentId, original.threadId);
     const thread = scopeThreadShell(original.environmentId, source);
     registry.set(cloudAtom, cloudOf({ sends: [moveSend({ phase: "waiting", vm: "starting" })] }));
     expect(threadHandoffClosesComposer(handoff())).toBe(false);
+    expect(registry.get(pending)).toBe(true);
+    expect(registry.get(moves.pendingMoveAtom(inCloud.environmentId, original.threadId))).toBe(
+      false,
+    );
     expect(canContinueElsewhere(thread, registry.get(move), true)).toBe(false);
     registry.set(cloudAtom, null);
     expect(handoff()).toBeNull();
+    expect(registry.get(pending)).toBe(true);
     expect(canContinueElsewhere(thread, registry.get(move), true)).toBe(false);
     const enabled = registry.get(starters);
     registry.set(starters, {
@@ -490,6 +496,7 @@ describe("moves on the starter", () => {
     expect(handoff()).toBeNull();
     registry.set(ordinal, 3);
     expect(rows()).toEqual([original.threadId, inCloud.threadId]);
+    expect(registry.get(pending)).toBe(false);
     expect(canContinueElsewhere(thread, registry.get(move), true)).toBe(true);
   });
 

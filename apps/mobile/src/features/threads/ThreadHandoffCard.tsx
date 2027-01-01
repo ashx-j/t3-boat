@@ -23,6 +23,7 @@ import { useEnvironments } from "../../state/environments";
 import { useConnectLinkedEnvironment } from "../../state/linkedThread";
 import { threadHandoffEnvironment, useCanMoveThreads } from "../../state/threadHandoff";
 import { useAtomCommand } from "../../state/use-atom-command";
+import { pendingCloudMoveAtom } from "../../state/threads";
 import { useOpenLinkedThread, useOpenLinkedThreadRead } from "./useOpenLinkedThread";
 
 /** Machines an unasked connect was tried for; a failed one leaves the card's button after that. */
@@ -86,6 +87,7 @@ export function ThreadHandoffCard({ thread }: { readonly thread: EnvironmentThre
   const openLinkedRead = useOpenLinkedThreadRead();
   const cancel = useAtomCommand(threadHandoffEnvironment.cancel, { reportFailure: false });
   const canMove = useCanMoveThreads(thread.environmentId);
+  const pending = useAtomValue(pendingCloudMoveAtom(thread.environmentId, thread.id));
   // Adopting is local to this machine, so it does not need linked environments switched on.
   const canAdopt = useAtomValue(
     threadHandoffEnvironment.adopt.permissionAtom(thread.environmentId),
@@ -218,7 +220,7 @@ export function ThreadHandoffCard({ thread }: { readonly thread: EnvironmentThre
         />
       ) : handoff.state === "failed" ? (
         <View className="flex-row gap-2">
-          {canMove ? (
+          {canMove && !pending ? (
             <Button
               label={gt`Try again`}
               size="compact"

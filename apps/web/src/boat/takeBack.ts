@@ -51,7 +51,6 @@ import {
 import { getLocalStorageItem, setLocalStorageItem } from "../hooks/useLocalStorage";
 import { getClientSettings } from "../hooks/useSettings";
 import { readArchivedThreadShell } from "../lib/archivedThreadsState";
-import { saveDraftFile } from "../lib/voiceRecordingStore";
 import { newDraftId, newThreadId } from "../lib/utils";
 import type { AppRouter } from "../router";
 import { appAtomRegistry } from "../rpc/atomRegistry";
@@ -63,7 +62,6 @@ import { threadMoves } from "../state/threads";
 import { environmentPresentations } from "../state/presentation";
 import { buildThreadRouteParams, isThreadRoutePathname } from "../threadRoutes";
 import { notifyKeptVms } from "./keptVm";
-import { startingCloudMovesAtom } from "./cloudMoveActions";
 import { cloudStateAtom } from "./cloudState";
 import { endVm, isUnlisted } from "./draftVms";
 import {
@@ -533,51 +531,6 @@ async function leaveTakenBackThread(
   if (isOpen) await leaveThread(threadRef, () => openDraft(router, draftId));
 }
 
-// Upload IDs belong to one machine. Either end can lose its upload before its composer opens.
-function followMoveFiles() {
-  const saved = new WeakMap<File, string>();
-  const moving = Atom.make((get) => {
-    const keys = new Set(get(startingCloudMovesAtom));
-    for (const [source, move] of get(threadMoves.movesAtom)) {
-      if (!move.delivered) {
-        keys.add(source);
-        keys.add(scopedThreadKey(move));
-      }
-    }
-    for (const [key, original] of get(threadMoves.originalsAtom)) {
-      keys.add(key);
-      keys.add(scopedThreadKey(original));
-    }
-    return keys;
-  });
-  const save = (
-    keys: ReadonlySet<string>,
-    previous?: ReturnType<typeof useComposerDraftStore.getState>["draftsByThreadKey"],
-  ) => {
-    if (!keys.size) return;
-    const { draftsByThreadKey } = useComposerDraftStore.getState();
-    for (const key in draftsByThreadKey) {
-      const files = draftsByThreadKey[key]?.files;
-      if (!files?.length || files === previous?.[key]?.files || !keys.has(key)) continue;
-      for (const { id, file } of files) {
-        if (!file || saved.get(file) === id) continue;
-        saved.set(file, id);
-        saveDraftFile(id, file);
-      }
-    }
-  };
-  const stopMoves = appAtomRegistry.subscribe(moving, save, { immediate: true });
-  const stopFiles = useComposerDraftStore.subscribe((state, previous) => {
-    if (state.draftsByThreadKey !== previous.draftsByThreadKey) {
-      save(appAtomRegistry.get(moving), previous.draftsByThreadKey);
-    }
-  });
-  return () => {
-    stopFiles();
-    stopMoves();
-  };
-}
-
 /** Keeps what the user typed when a thread that still starts moves to another VM or goes away. */
 export function startFollowingSends(router: AppRouter): () => void {
   const saved = readSaved(MOVES_KEY, PendingMoves);
@@ -592,8 +545,7 @@ export function startFollowingSends(router: AppRouter): () => void {
     );
     return { sends: get(threadSends.sendsAtom), hosts, originals: get(threadMoves.originalsAtom) };
   });
-  const stopFiles = followMoveFiles();
-  const stopFollowing = appAtomRegistry.subscribe(
+  return appAtomRegistry.subscribe(
     following,
     ({ sends, hosts, originals }) => {
       rememberOrigins(originals);
@@ -643,8 +595,4 @@ export function startFollowingSends(router: AppRouter): () => void {
     },
     { immediate: true },
   );
-  return () => {
-    stopFollowing();
-    stopFiles();
-  };
 }
