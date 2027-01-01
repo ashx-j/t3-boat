@@ -17,6 +17,7 @@ import * as HttpServer from "effect/http/HttpServer";
 
 import { ThreadId } from "@t3tools/contracts/baseSchemas";
 import { transferEnvironment } from "@t3tools/shared/boat/transfer";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import { makeMcpTestBaseLayer } from "../../testkit/McpToolkitSupport.ts";
 import { makeCheckouts } from "./checkouts.testkit.ts";
 import { takeLocalWork } from "./LocalWork.ts";
@@ -726,7 +727,15 @@ it.live("keeps the checkout's own HTTP header, and cleans up when it is stopped"
 it.live("the official machine uses the fetched branch when the VM cannot clone it", () =>
   Effect.gen(function* () {
     const { fs, origin, folder, hash } = yield* openRoute;
-    const { git, mine, commit, write } = yield* makeCheckouts;
+    const { git, home, mine, commit, write } = yield* makeCheckouts;
+    const { PATH } = yield* HostProcess.Environment;
+    yield* write(home, {
+      ssh: `#!/bin/sh
+[ "$1" = -G ] && [ "$2" = git@github.com-personal ] || exit 1
+printf 'hostname github.com\\r\\n'
+`,
+    });
+    yield* fs.chmod(home + "/ssh", 0o700);
     const runner = yield* ProcessRunner.ProcessRunner;
     const fetched = yield* git(mine, "rev-parse", "origin/main");
     const run = Effect.fnUntraced(function* (
@@ -759,7 +768,12 @@ it.live("the official machine uses the fetched branch when the VM cannot clone i
         false,
       );
       assert(env);
-      const result = yield* runner.run({ command: "git", args: ["t3b"], cwd: mine, env });
+      const result = yield* runner.run({
+        command: "git",
+        args: ["t3b"],
+        cwd: mine,
+        env: { ...env, PATH: home + ":" + PATH },
+      });
       const repository = folder + "/" + id + ".git";
       assert.equal(result.code, refusal ? 1 : 0, result.stderr);
       if (refusal) {
@@ -782,6 +796,7 @@ it.live("the official machine uses the fetched branch when the VM cannot clone i
     yield* write(mine, { edited: "edit", ".env.local": "private", ".env": "private" });
     const clean = yield* run("clean", true, null);
     assert.equal(yield* git(clean, "rev-parse", "refs/t3b/head"), fetched);
+    yield* git(mine, "remote", "set-url", "origin", "git@github.com-personal:Me/App.git");
     const selected = yield* run("selected", false, "main");
     assert.equal(yield* git(selected, "show", "refs/t3b/head:edited"), "edit");
     assert.notInclude(
@@ -789,6 +804,11 @@ it.live("the official machine uses the fetched branch when the VM cannot clone i
       ".env",
     );
     yield* run("missing", true, "not-fetched", true, "github-base");
+    yield* git(mine, "remote", "set-url", "origin", "ssh://git@github.com-personal:443/Me/App.git");
+    const alias = yield* run("alias", false, "main", false);
+    assert.equal(yield* git(alias, "show", "refs/t3b/head:edited"), "edit");
+    yield* git(mine, "remote", "set-url", "origin", "git@other-host:Me/App.git");
+    yield* run("wrong-host", true, "main", true, "other-repository");
     yield* git(mine, "remote", "set-url", "origin", "git@github.com:someone/else.git");
     yield* run("mismatch", true, "main", true, "other-repository");
   }).pipe(

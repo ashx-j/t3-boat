@@ -525,7 +525,7 @@ it.layer(layerProject)("BoatThreadVms", (it) => {
         yield* awaitProjectRead("vm-1");
         assert.deepEqual(yield* within(1, vms.ready(request)), checkout);
         const box = sandboxes.get("box-1")!;
-        const files = { ...request, files: true, fallback: true };
+        const files = { ...request, files: true, fallback: checkout };
         const transfer = yield* vms.transferVm(files);
         assert.equal(transfer.address, "https://box-1-3773.on.boat.dev");
         assert.deepEqual(yield* transfer.ready, checkout);
@@ -539,6 +539,50 @@ it.layer(layerProject)("BoatThreadVms", (it) => {
         assert.deepEqual(calls.resumes, []);
         assert.isFalse(box.commands.some((command) => command.endsWith("service restart")));
       }).pipe(Effect.provide(layer));
+    },
+  );
+
+  it.effect(
+    "a restarted starter verifies the saved GitHub checkout without reading the project again",
+    () => {
+      const checkout = { repositoryUrl: "https://github.com/Me/App", subdirectory: "packages/web" };
+      const { sandboxes, layer } = fakeBoat({
+        onServerStart: (box) => {
+          box.serving = true;
+          box.record = { phase: "cloning", source: "files", checkout };
+        },
+      });
+      const request = input("vm-1");
+      return Effect.gen(function* () {
+        const projects = yield* ProjectService.ProjectService;
+        yield* BoatThreadVms.BoatThreadVms.use((vms) =>
+          vms
+            .start(request)
+            .pipe(
+              Effect.andThen(awaitProjectRead("vm-1")),
+              Effect.andThen(within(1, vms.ready(request))),
+            ),
+        ).pipe(Effect.provide(layer));
+        const resume = BoatThreadVms.BoatThreadVms.use((vms) =>
+          within(
+            1,
+            vms
+              .transferVm({ ...request, files: true, fallback: checkout })
+              .pipe(Effect.flatMap((vm) => vm.ready)),
+          ),
+        ).pipe(
+          Effect.provide(layer),
+          Effect.provideService(ProjectService.ProjectService, {
+            ...projects,
+            getById: () => Effect.succeedNone,
+          }),
+        );
+        assert.deepEqual(yield* resume, checkout);
+        sandboxes.get("box-1")!.labels = { "t3.repository": "Me/Other" };
+        const refused = yield* Effect.flip(resume);
+        assert.equal("failure" in refused && refused.failure.reason, "project-failed");
+        assert.equal(sandboxes.size, 1);
+      });
     },
   );
 

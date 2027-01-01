@@ -98,7 +98,8 @@ export function startRecoveringTransfers(): () => void {
         )
           continue;
         waiting.add(transfer.tryId);
-        if (!seen.has(transfer.tryId)) sendProjectFiles(entry);
+        // An observing window without access to the project must not claim and fail the transfer.
+        if (!seen.has(transfer.tryId)) sendProjectFiles(entry, transfer.tryId);
       }
       seen = waiting;
     },

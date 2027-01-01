@@ -581,7 +581,7 @@ const make = Effect.gen(function* () {
     environmentId: record.environmentId,
     projectId: record.projectId,
     files: record.source === "files" || !!payload.fileFallback,
-    ...(payload.fileFallback && { fallback: true }),
+    ...(payload.fileFallback && record.checkout && { fallback: record.checkout }),
     ...(payload.project && { project: payload.project }),
   });
 
@@ -613,7 +613,7 @@ const make = Effect.gen(function* () {
           .completeSnapshot({
             projectId: record.projectId,
             repositoryUrl: checkout.repositoryUrl,
-            baseRef: strategy.baseRef ?? payload.localBase ?? branch,
+            baseRef: strategy.baseRef ?? (asked && payload.localBase) ?? branch,
             start: asked?.start ?? null,
             branch,
             bundlePath: path.join(folder, BUNDLE_FILE),
@@ -701,6 +701,12 @@ const make = Effect.gen(function* () {
     }
     const received = yield* ThreadTransfer.receive({
       fullHistory: !!payload.fileFallback,
+      ...(transfer.from &&
+        ticket.githubBranchOnly && {
+          claimed: SubscriptionRef.get(sends).pipe(
+            Effect.map((all) => all.get(threadId)?.claimed?.tryId === transfer.tryId),
+          ),
+        }),
       vm,
       ticket,
       hash: yield* hash(ticket.token),

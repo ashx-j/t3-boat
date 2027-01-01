@@ -109,9 +109,22 @@ limit() {
 }
 check_repository() {
   [ -n "$T3B_REPOSITORY" ] || return 0
-  repo=$(git remote get-url -- "$T3B_REMOTE" 2>/dev/null | tr '[:upper:]' '[:lower:]' |
-    sed -nE 's#^((https?|ssh|git)://([^/@]+@)?|git@)(ssh\.)?github\.com(:[0-9]+)?[:/]([^/]+/[^/]+)/?$#\6#p' |
-    sed 's/\.git$//')
+  remote=$(git remote get-url -- "$T3B_REMOTE" 2>/dev/null) || refuse other-repository
+  case "$remote" in *'
+'*) refuse other-repository ;; esac
+  repo=$(printf '%s\n' "$remote" | tr '[:upper:]' '[:lower:]' |
+    sed -nE 's#^((https?|ssh|git)://([^/@]+@)?|git@)(ssh\.)?github\.com(:[0-9]+)?[:/]([^/]+/[^/]+)/?$#\6#p')
+  if [ -z "$repo" ]; then
+    # Match the project resolver's SSH aliases without opening a connection.
+    resolved=$(printf '%s\n' "$remote" |
+      sed -nE 's#^(ssh://)?(([[:alnum:]_][[:alnum:]_.-]*@)?[[:alnum:]][[:alnum:]._-]*)(:[0-9]+)?[:/]([^/]+/[^/]+)/?$#\2/\5#p')
+    [ -n "$resolved" ] || refuse other-repository
+    target=$(printf '%s\n' "$resolved" | cut -d/ -f1)
+    host=$(ssh -G "$target" 2>/dev/null | tr -d '\r' | awk '$1=="hostname" {print tolower($2); exit}')
+    case "$host" in github.com|ssh.github.com) ;; *) refuse other-repository ;; esac
+    repo=$(printf '%s\n' "$resolved" | cut -d/ -f2- | tr '[:upper:]' '[:lower:]')
+  fi
+  repo=$(printf '%s\n' "$repo" | sed 's/\.git$//')
   [ "$repo" = "$T3B_REPOSITORY" ] || refuse other-repository
 }
 github_branch() {

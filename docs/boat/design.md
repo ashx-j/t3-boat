@@ -379,10 +379,13 @@ Proposed:
   message, conversation, project, checkout and delivery ids. It uses the project machine the user
   chose, even when another connected machine has the same repository. No sign-in goes with the code.
 - A push or bundle already saved by the starter supplies the selected work. A bundle needs the
-  checkout's objects to complete its history. A script already packing on another machine keeps its
-  snapshot and ticket. If GitHub would have supplied the branch, use that remote's last fetched
-  version. This keeps local commits and edits out when the user excluded them, also for an agent
-  that did not ask for local work. A missing branch needs a fetch on the project machine.
+  checkout's objects to complete its history. Once the push is complete, a restarted starter verifies
+  the VM against the saved repository even if the checkout has moved. A script already packing on
+  another machine keeps its snapshot and ticket. If GitHub would have supplied the branch, use that
+  remote's last fetched version. An agent that asked for neither a branch nor local work gets the
+  repository default. A missing branch needs a fetch on the project machine.
+- Only a window with access to the project can pick up an automatic fallback. If no window claims
+  the request, the starter explains how to reconnect before the ordinary upload timeout.
 - A missing checkout, mismatched repository or missing terminal permission leaves the send available
   for retry or take back. An agent starting from just an address has no project machine. For that
   case and older VMs without this support, the user can still give Boat access in

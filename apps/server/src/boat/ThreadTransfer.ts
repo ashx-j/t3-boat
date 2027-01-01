@@ -14,15 +14,27 @@ import { TRANSFER_IDLE_MS, TRANSFERS_FOLDER, TransferIdPattern } from "./transfe
 import { isPassing, ThreadDeliveryError } from "./VmClient.ts";
 
 type Ticket = NonNullable<BoatReadTransferResult>;
+const recovery = new Map([
+  [
+    "unclaimed",
+    "No window could send the checkout. Open the project and connect to both machines in one window with terminal access, then try again.",
+  ],
+  [
+    "github-base",
+    "Boat cannot read GitHub. Fetch the selected branch on the project machine, then try again.",
+  ],
+  [
+    "other-repository",
+    "The original checkout no longer matches this GitHub repository. Restore its remote and try again.",
+  ],
+  [
+    "missing-checkout",
+    "The project machine is connected but the original checkout is missing. Reopen it and try again.",
+  ],
+]);
+
 export const failure = (transferProblem: string, bytes?: number, maxBytes?: number) => {
-  const message =
-    transferProblem === "github-base"
-      ? "Boat cannot read GitHub. Fetch the selected branch on the project machine, then try again."
-      : transferProblem === "other-repository"
-        ? "The original checkout no longer matches this GitHub repository. Restore its remote and try again."
-        : transferProblem === "missing-checkout"
-          ? "The project machine is connected but the original checkout is missing. Reopen it and try again."
-          : null;
+  const message = recovery.get(transferProblem);
   if (message) return new ThreadDeliveryError({ failure: { reason: "refused", message } });
   return new ThreadDeliveryError({
     failure: {
@@ -226,6 +238,7 @@ const push = Effect.fn("ThreadTransfer.push")(
 export const receive = Effect.fn("ThreadTransfer.receive")(function* (input: {
   readonly vm: TransferVm;
   readonly fullHistory: boolean;
+  readonly claimed?: Effect.Effect<boolean>;
   readonly ticket: Ticket;
   readonly hash: string;
   readonly previous?: string;
@@ -245,6 +258,7 @@ export const receive = Effect.fn("ThreadTransfer.receive")(function* (input: {
   let lastActivity = input.lastActivity;
   let bytes = input.bytes;
   let open: Ticket | undefined;
+  let openedAt: number | undefined;
   let pushing = false;
   let waking = false;
   for (;;) {
@@ -289,7 +303,12 @@ export const receive = Effect.fn("ThreadTransfer.receive")(function* (input: {
       open = undefined;
       continue;
     }
+    if (input.claimed && openedAt !== undefined && status.bytes === 0 && now - openedAt >= 15_000) {
+      if (!(yield* input.claimed)) return yield* failure("unclaimed");
+      openedAt = undefined;
+    }
     if (!open) {
+      openedAt = now;
       if (status.limit === undefined) return yield* failure("invalid-limit");
       open = { ...ticket, ready: true, maxBytes: status.limit };
       if (local && local.bytes > status.limit)

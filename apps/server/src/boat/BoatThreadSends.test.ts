@@ -1534,7 +1534,7 @@ it.effect.each(["agent", "remote", "move"] as const)(
           : kind === "agent"
             ? {
                 ...input(),
-                localBase: "feature",
+                localBase: "caller-worktree",
                 launch: { ...launch, creationSource: "mcp" as const },
               }
             : {
@@ -1553,6 +1553,7 @@ it.effect.each(["agent", "remote", "move"] as const)(
         transferVm: (target) => {
           assert.equal(target.environmentId, ENVIRONMENT);
           assert.deepEqual(target.project, kind === "agent" ? undefined : project);
+          if (target.files) assert.deepEqual(target.fallback, fallback);
           return Effect.succeed({
             address: "https://vm.example",
             ready: Effect.succeed(fallback),
@@ -1594,10 +1595,11 @@ it.effect.each(["agent", "remote", "move"] as const)(
           assert.equal(ticket?.baseRef, kind === "move" ? undefined : "feature");
           assert.equal(ticket?.repositoryUrl, project.repositoryUrl);
         }
+        const branch = kind === "agent" ? "main" : "feature";
         const head = "a".repeat(40);
         yield* Queue.offer(
           replies,
-          `complete\n${head}\n${head}\nnone\nbranch=feature\nstart=${head}\nhead=${head}\ndone`,
+          `complete\n${head}\n${head}\nnone\nbranch=${branch}\nstart=${head}\nhead=${head}\ndone`,
         );
         assert.equal((yield* awaitSend("sent"))?.environmentId, ENVIRONMENT);
         yield* sends.send(request);
@@ -1605,7 +1607,7 @@ it.effect.each(["agent", "remote", "move"] as const)(
         assert.lengthOf(published, 1);
         const delivery = delivered.mock.calls[0]![0];
         assert.isTrue(delivery.localWork.prepared);
-        assert.equal(delivery.localWork.branch, "feature");
+        assert.equal(delivery.localWork.branch, branch);
         assert.deepEqual(delivery.conversation, kind === "move" ? conversation : undefined);
         assert.deepEqual(yield* sends.sourceOf(ENVIRONMENT, threadId), {
           environmentId: ENVIRONMENT,
@@ -1643,7 +1645,23 @@ it.effect("retries a missing project machine and returns the original draft on c
         acceptsGitHubBranch: true,
       };
       assert.isNull(yield* sends.readTransfer(THREAD, { ...claim, acceptsGitHubBranch: false }));
+      yield* sends.changes.pipe(
+        Stream.filter(({ sends }) => sends[0]?.transfer?.ready === true),
+        Stream.runHead,
+      );
+      yield* TestClock.adjust("20 seconds");
+      const unavailable = (yield* awaitSend("failed"))!;
+      assert.equal(unavailable.textStart, input().launch.initialMessage.text);
+      assert.match(
+        unavailable.state.phase === "failed" && unavailable.state.failure.reason === "refused"
+          ? unavailable.state.failure.message
+          : "",
+        /connect to both machines/,
+      );
+      yield* sends.retry({ environmentId: ENVIRONMENT });
       const ticket = yield* sends.readTransfer(THREAD, claim);
+      yield* TestClock.adjust("20 seconds");
+      assert.equal((yield* transferProgress("waiting"))?.transfer?.tryId, ticket?.tryId);
       yield* sends.failTransfer({
         threadId: THREAD,
         claimId: ticket!.claimId!,

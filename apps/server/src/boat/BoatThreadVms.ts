@@ -150,7 +150,10 @@ export interface ThreadVmsOnBoat {
   readonly sandboxes: ReadonlyMap<string, BoatApi.BoatSandbox>;
 }
 
-type VmRequest = BoatStartThreadVmInput & { readonly files?: boolean; readonly fallback?: boolean };
+type VmRequest = BoatStartThreadVmInput & {
+  readonly files?: boolean;
+  readonly fallback?: GitHubCheckout;
+};
 
 /** The VMs this server starts for threads. `ThreadVm.ts` is the other side, on such a VM. */
 export class BoatThreadVms extends Context.Service<
@@ -582,6 +585,9 @@ const make = Effect.gen(function* () {
         );
   });
 
+  const repositoryName = (url: string) =>
+    url.slice("https://github.com/".length).replace(/\.git$/, "");
+
   const readProject = Effect.fn("BoatThreadVms.readProject")(function* ({
     projectId,
     project: description,
@@ -611,7 +617,7 @@ const make = Effect.gen(function* () {
             ? null
             : description.source === "files"
               ? "files"
-              : description.repositoryUrl.slice("https://github.com/".length).replace(/\.git$/, ""),
+              : repositoryName(description.repositoryUrl),
       };
     }
     if (Option.isNone(found)) return yield* failed("project-not-found");
@@ -1013,40 +1019,47 @@ const make = Effect.gen(function* () {
   const prepare = Effect.fn("BoatThreadVms.prepare")(
     function* (input: VmRequest & Pick<StartedVm, "sourceKey">) {
       const { environmentId } = input;
-      const source = yield* readProject(input.fallback ? { ...input, files: false } : input);
+      const source = input.fallback ? undefined : yield* readProject(input);
+      const repository = input.fallback
+        ? repositoryName(input.fallback.repositoryUrl)
+        : (source?.repository ?? null);
       const existing = yield* find(environmentId);
-      if (input.fallback && !existing) return yield* failed("vm-failed");
       if (existing !== undefined) {
-        yield* assertStartedFor(existing.labels, source.repository ?? "empty");
+        yield* assertStartedFor(existing.labels, repository ?? "empty");
         yield* confirmProject(existing, input);
       }
       if (yield* isForgotten(environmentId)) return;
       // Goes on when the thread is deleted meanwhile, so that `remove` finds the new VM.
-      const sandboxId = existing?.id ?? (yield* fork(input, source));
+      const sandboxId = existing?.id ?? (source && (yield* fork(input, source)));
+      if (!sandboxId) return yield* failed("vm-failed");
       yield* report(input, { phase: "booting" }, sandboxId);
       const existed = existing !== undefined;
       const fallback = yield* unlessForgotten(
         environmentId,
         Effect.gen(function* () {
-          const files = source.repository === "files";
+          const files = repository === "files";
           const vm = yield* reach({ sandboxId, environmentId, existed, repairs: true, files });
-          if (source.repository !== null && !files) yield* report(input, { phase: "cloning" });
+          if (repository !== null && !files) yield* report(input, { phase: "cloning" });
           else yield* report(input, { phase: "booting" }, sandboxId, files ? "files" : "empty");
           // An agent reads its instructions when it starts, so they have to be there before a thread is.
           const [checkout] = yield* Effect.all(
             [
-              files ? Effect.void : awaitProject(vm, input.projectId, source.repository),
+              files ? Effect.void : awaitProject(vm, input.projectId, repository),
               agentFiles
                 .handOver({ sandboxId, environmentId, isNew: !existed })
                 .pipe(Effect.andThen(prepareSettings(vm, input))),
             ],
             { concurrency: "unbounded" },
           );
+          if (input.fallback && checkout?.subdirectory !== input.fallback.subdirectory)
+            return yield* projectFailed(
+              "The cloud VM no longer has the saved checkout. Start a new cloud thread.",
+            );
           return checkout;
         }),
       );
       if (fallback) return yield* report(input, { phase: "cloning" }, sandboxId, fallback);
-      if (source.repository !== "files") yield* report(input, { phase: "ready" });
+      if (repository !== "files") yield* report(input, { phase: "ready" });
     },
     (effect, input) =>
       effect.pipe(
