@@ -91,7 +91,7 @@ const layerLocalWork = (beforePack: Effect.Effect<void>) =>
   Layer.effect(
     LocalWork.LocalWork,
     Effect.map(FileSystem.FileSystem, (fs) => ({
-      needsFiles: () => Effect.succeed(false),
+      githubCheckout: () => Effect.succeed(fallback),
       completeSnapshot: ({ baseRef }) =>
         Effect.gen(function* () {
           yield* beforePack;
@@ -112,6 +112,7 @@ const layerLocalWork = (beforePack: Effect.Effect<void>) =>
           yield* fs.writeFileString(bundlePath, "bundle");
           return {
             sent: LOCAL_WORK,
+            ...(!files && { checkout: fallback }),
             branch: baseRef ?? "main",
             ...(files && {
               files,
@@ -1645,6 +1646,30 @@ it.effect.each(["agent", "remote", "move", "legacy"] as const)(
           ...(kind !== "agent" && { project: { ...project, subdirectory: null } }),
         });
       }).pipe(Effect.provide(vm));
+    }).pipe(Effect.provide(layerServerDisk)),
+);
+
+it.effect.each([true, false])(
+  "pins the local checkout before a first VM failure, with local work %s",
+  (includeWork) =>
+    Effect.gen(function* () {
+      yield* saveNotes;
+      const { server } = yield* fakeVms;
+      const fs = yield* FileSystem.FileSystem;
+      yield* Effect.gen(function* () {
+        const sends = yield* BoatThreadSends.BoatThreadSends;
+        yield* sends.send({
+          ...input(),
+          ...(includeWork && { localWork: { includeUncommitted: true } }),
+        });
+        yield* awaitSend("failed");
+        const record = yield* decodeThreadSendRecord(
+          yield* fs.readFileString((yield* folder) + "/send.json"),
+        );
+        assert.deepEqual(record.checkout, fallback);
+        assert.isUndefined(record.payload?.fileFallback);
+        assert.equal(record.payload?.localWork?.start?.hasBundle, includeWork ? true : undefined);
+      }).pipe(Effect.provide(server(templateMissing)));
     }).pipe(Effect.provide(layerServerDisk)),
 );
 

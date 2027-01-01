@@ -739,6 +739,7 @@ it.effect("completes the saved bundle or just the fetched branch after a GitHub 
     const project = {
       projectId: PROJECT,
       repositoryUrl: "https://github.com/me/app",
+      subdirectory: null,
       baseRef: "main",
     };
     for (const packed of [saved, commits]) {
@@ -756,6 +757,14 @@ it.effect("completes the saved bundle or just the fetched branch after a GitHub 
       assert.equal(yield* git(push.repository, "remote"), "");
     }
     const clean = { ...project, start: null, branch: null, bundlePath: "" };
+    assert.deepEqual(saved.checkout, {
+      repositoryUrl: "https://github.com/Me/App",
+      subdirectory: null,
+    });
+    assert.equal(
+      (yield* Effect.flip(completeSnapshot({ ...clean, subdirectory: "other" }))).failure.reason,
+      "invalid-workspace",
+    );
     assert.equal((yield* completeSnapshot(clean)).push.head, fetched);
     assert.equal((yield* completeSnapshot({ ...clean, baseRef: null })).push.head, fetched);
     const missing = yield* Effect.flip(completeSnapshot({ ...clean, baseRef: "missing" }));
@@ -763,4 +772,44 @@ it.effect("completes the saved bundle or just the fetched branch after a GitHub 
     yield* git(mine, "remote", "set-url", "origin", "git@github.com:other/app.git");
     assert.equal((yield* Effect.flip(completeSnapshot(clean))).failure.reason, "invalid-workspace");
   }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect(
+  "uses the selected remote branch and preserves a literal worktree branch on fallback",
+  () =>
+    Effect.gen(function* () {
+      const { git, mine, home, commit, pack } = yield* makeTravel;
+      const { completeSnapshot } = yield* LocalWork.LocalWork;
+      yield* git(mine, "remote", "rename", "origin", "upstream");
+      const release = yield* git(mine, "rev-parse", "HEAD");
+      yield* git(mine, "update-ref", "refs/remotes/upstream/release", release);
+      const baseRef = "upstream/release";
+      const clean = {
+        projectId: PROJECT,
+        repositoryUrl: "https://github.com/me/app",
+        subdirectory: null,
+        baseRef,
+        start: null,
+        branch: null,
+        bundlePath: "",
+      };
+      const remote = yield* pack(baseRef);
+      assert.equal(remote.branch, "release");
+      for (const input of [clean, { ...clean, ...remote }]) {
+        const result = yield* completeSnapshot(input);
+        assert.equal(result.branch, "release");
+        assert.equal(result.push.head, release);
+      }
+      yield* commit(mine, { feature: "worktree" });
+      const literal = yield* git(mine, "rev-parse", "HEAD");
+      yield* git(mine, "worktree", "add", "--quiet", "-b", baseRef, home + "/release", "HEAD");
+      yield* git(mine, "update-ref", "refs/remotes/upstream/upstream/release", literal);
+      const local = yield* pack(baseRef);
+      assert.equal(local.branch, baseRef);
+      for (const input of [clean, { ...clean, ...local }]) {
+        const result = yield* completeSnapshot(input);
+        assert.equal(result.branch, baseRef);
+        assert.equal(result.push.head, literal);
+      }
+    }).pipe(Effect.provide(layerTest)),
 );

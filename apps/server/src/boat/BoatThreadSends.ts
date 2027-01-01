@@ -583,8 +583,7 @@ const make = Effect.gen(function* () {
     files: record.source === "files" || !!payload.fileFallback,
     ...(payload.fileFallback && record.checkout && { fallback: record.checkout }),
     ...(!payload.fileFallback &&
-      record.checkout &&
-      record.replacedVms?.length && {
+      record.checkout && {
         expectedCheckout: record.checkout,
       }),
     ...(payload.project && { project: payload.project }),
@@ -617,8 +616,8 @@ const make = Effect.gen(function* () {
         const snapshot = yield* localWork
           .completeSnapshot({
             projectId: record.projectId,
-            repositoryUrl: checkout.repositoryUrl,
-            baseRef: strategy.baseRef ?? (asked && payload.localBase) ?? branch,
+            ...checkout,
+            baseRef: branch ?? strategy.baseRef ?? (asked && payload.localBase) ?? null,
             start: asked?.start ?? null,
             branch,
             bundlePath: path.join(folder, BUNDLE_FILE),
@@ -1263,12 +1262,12 @@ const make = Effect.gen(function* () {
       return yield* failed("invalid-workspace");
     }
     if (input.project?.source === "files" && !from) return yield* failed("invalid-workspace");
-    if (
-      input.launch.creationSource === "mcp" &&
-      !scratch &&
-      !input.project &&
-      (input.files || (yield* localWork.needsFiles(projectId)))
-    ) {
+    const agent = input.launch.creationSource === "mcp";
+    const localCheckout =
+      !scratch && !input.project && !input.files && (agent || !input.localWork)
+        ? yield* localWork.githubCheckout(projectId)
+        : null;
+    if (agent && !scratch && !input.project && !localCheckout) {
       const vm = EnvironmentId.make(`cloud-${yield* random.uuidV4()}`);
       yield* startForPacking(vm, projectId);
       input = {
@@ -1280,13 +1279,23 @@ const make = Effect.gen(function* () {
     // Can take a minute, so other threads' sends do not wait for it.
     const packed =
       input.localWork === undefined || from ? null : yield* pack(input, input.localWork);
-    yield* accepting.withPermit(finishAccept(input, fingerprint, packed));
+    const checkout =
+      input.project?.source === "github"
+        ? {
+            repositoryUrl: input.project.repositoryUrl,
+            subdirectory: input.project.subdirectory ?? null,
+          }
+        : packed
+          ? packed.checkout
+          : localCheckout;
+    yield* accepting.withPermit(finishAccept(input, fingerprint, packed, checkout));
   }, Effect.scoped);
 
   const finishAccept = Effect.fn("BoatThreadSends.finishAccept")(function* (
     input: SendInput,
     fingerprint: string,
     packed: PackedLocalWork | null,
+    checkout: GitHubCheckout | null | undefined,
   ) {
     if (yield* isAccepted(input, fingerprint)) return;
     const { environmentId, projectId } = input;
@@ -1330,12 +1339,7 @@ const make = Effect.gen(function* () {
       fingerprint,
       environmentId,
       projectId,
-      ...(input.project?.source === "github" && {
-        checkout: {
-          repositoryUrl: input.project.repositoryUrl,
-          subdirectory: input.project.subdirectory ?? null,
-        },
-      }),
+      ...(checkout && { checkout }),
       ...(input.project?.environmentId && { projectEnvironmentId: input.project.environmentId }),
       ...(input.project && { projectTitle: input.project.title, source: input.project.source }),
       ...(packed?.files && { source: "files" }),

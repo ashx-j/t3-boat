@@ -23,8 +23,9 @@ import * as ProcessRunner from "../processRunner.ts";
 import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
 import * as ProjectEnrichmentService from "../project/ProjectEnrichmentService.ts";
 import * as ProjectService from "../project/ProjectService.ts";
-import { gitHubRepository, quote } from "./BoatThreadVms.ts";
+import { gitHubRepository, makeSubdirectoryOf, quote } from "./BoatThreadVms.ts";
 import * as CheckoutWork from "./CheckoutWork.ts";
+import type { GitHubCheckout } from "./ThreadVmRecord.ts";
 import { normalizeGitHubUrl } from "./ThreadVmRequest.ts";
 import { SENDS_FOLDER, UNFINISHED_PREFIX } from "./ThreadSendRecord.ts";
 import * as ThreadTransfer from "./ThreadTransfer.ts";
@@ -36,6 +37,7 @@ const MAX_BUNDLE_BYTES = PROVIDER_SEND_TURN_MAX_FILE_BYTES;
 const isEnv = (file: string) => /(^|\/)\.env(?:\.[^/]*)?(\/|$)/i.test(file);
 
 interface PackedLocalWork {
+  readonly checkout?: GitHubCheckout;
   readonly files?: boolean;
   readonly sent: BoatLocalWork;
   /** The base as GitHub names it, or would. Null for a detached checkout. */
@@ -54,18 +56,21 @@ interface PackedLocalWork {
 export class LocalWork extends Context.Service<
   LocalWork,
   {
-    readonly needsFiles: (projectId: ProjectId) => Effect.Effect<boolean, BoatThreadSendError>;
+    readonly githubCheckout: (
+      projectId: ProjectId,
+    ) => Effect.Effect<GitHubCheckout | null, BoatThreadSendError>;
     readonly read: (
       input: BoatReadLocalWorkInput,
     ) => Effect.Effect<BoatLocalWork, BoatThreadSendError>;
-    readonly completeSnapshot: (input: {
-      readonly projectId: ProjectId;
-      readonly repositoryUrl: string;
-      readonly baseRef: string | null;
-      readonly start: LocalWorkStart | null;
-      readonly branch: string | null;
-      readonly bundlePath: string;
-    }) => Effect.Effect<
+    readonly completeSnapshot: (
+      input: GitHubCheckout & {
+        readonly projectId: ProjectId;
+        readonly baseRef: string | null;
+        readonly start: LocalWorkStart | null;
+        readonly branch: string | null;
+        readonly bundlePath: string;
+      },
+    ) => Effect.Effect<
       {
         readonly branch: string | null;
         readonly push: NonNullable<PackedLocalWork["push"]>;
@@ -294,7 +299,13 @@ export const cloneRemotes = ({ locator, origin }: RepositoryIdentity) => [
   ...new Set(origin === undefined ? [locator.remoteName, "origin"] : ["origin"]),
 ];
 
+function remoteBranch(remotes: ReadonlyArray<string>, base: string) {
+  const remote = remotes.find((name) => base.startsWith(`${name}/`));
+  return remote === undefined ? base : base.slice(remote.length + 1);
+}
+
 const make = Effect.gen(function* () {
+  const subdirectoryOf = yield* makeSubdirectoryOf;
   const { execute, find, makeStore, read, ...work } = yield* CheckoutWork.make;
   const home = yield* HostProcess.HomeDirectory;
   const projects = yield* ProjectService.ProjectService;
@@ -334,7 +345,14 @@ const make = Effect.gen(function* () {
     const identity = yield* enrichment.readRepositoryIdentity(workspaceRoot);
     const repository = gitHubRepository(identity);
     const remotes = identity && repository ? cloneRemotes(identity) : [];
-    return { cwd: workspaceRoot, remotes, repository };
+    const checkout =
+      repository && isFresh
+        ? {
+            repositoryUrl: `https://github.com/${repository}`,
+            subdirectory: yield* subdirectoryOf(workspaceRoot, identity?.rootPath),
+          }
+        : null;
+    return { cwd: workspaceRoot, remotes, repository, checkout };
   });
 
   const findBase = Effect.fn("BoatLocalWork.findBase")(function* (
@@ -474,23 +492,27 @@ const make = Effect.gen(function* () {
     };
   });
 
-  const inspect = Effect.fn("BoatLocalWork.inspect")(function* ({
-    projectId,
-    baseRef,
-    original,
-    threadId,
-    files,
-    repositoryUrl,
-  }: BoatReadLocalWorkInput & {
-    readonly repositoryUrl?: string;
-    readonly original?: BoatConversation["source"];
-    readonly files?: boolean;
-  }) {
+  const inspect = Effect.fn("BoatLocalWork.inspect")(function* (
+    {
+      projectId,
+      baseRef,
+      original,
+      threadId,
+      files,
+      repositoryUrl,
+    }: BoatReadLocalWorkInput & {
+      readonly repositoryUrl?: string;
+      readonly original?: BoatConversation["source"];
+      readonly files?: boolean;
+    },
+    packing = false,
+  ) {
     const {
       cwd: root,
       remotes: github,
       repository,
-    } = yield* readProject(projectId, repositoryUrl !== undefined);
+      checkout,
+    } = yield* readProject(projectId, packing || repositoryUrl !== undefined);
     if (
       repositoryUrl &&
       (!repository ||
@@ -530,7 +552,7 @@ const make = Effect.gen(function* () {
     let base = yield* findBase(cwd, baseRef);
     if (files && !base && baseRef) {
       for (const remote of github) {
-        const branch = baseRef.replace(/^origin\//, "");
+        const branch = remoteBranch(github, baseRef);
         const commit = yield* find(cwd, [
           "rev-parse",
           "--verify",
@@ -547,16 +569,15 @@ const make = Effect.gen(function* () {
       !base &&
       (!baseRef || (yield* find(cwd, ["symbolic-ref", "--short", "HEAD"])) === baseRef)
     ) {
-      return { snapshot: cwd, unborn: true, files: remotes.length === 0 };
+      return { snapshot: cwd, unborn: true, files: remotes.length === 0, checkout };
     }
     if (base === null && remotes.length === 0)
       return yield* unreadable("This branch has no local checkout or commits.", "base");
     if (base === null) {
-      const remote = remotes.find((name) => baseRef?.startsWith(`${name}/`));
-      const branch = remote === undefined ? baseRef : baseRef!.slice(remote.length + 1);
       return {
         base,
-        branch,
+        checkout,
+        branch: baseRef && remoteBranch(remotes, baseRef),
         folder,
         githubBranch: null,
         hasUnfinishedMerge: false,
@@ -579,6 +600,7 @@ const make = Effect.gen(function* () {
     return {
       base,
       branch: base.branch,
+      checkout,
       commits,
       cwd,
       folder,
@@ -768,20 +790,25 @@ const make = Effect.gen(function* () {
   // Complete the saved snapshot with Git objects only. The checkout may have changed since Send.
   const completeSnapshot: LocalWork["Service"]["completeSnapshot"] = Effect.fn(
     "BoatLocalWork.completeSnapshot",
-  )(function* ({ projectId, repositoryUrl, baseRef, start, branch, bundlePath }) {
-    const { cwd, remotes, repository } = yield* readProject(projectId, true);
+  )(function* ({ projectId, repositoryUrl, subdirectory, baseRef, start, branch, bundlePath }) {
+    const { cwd, remotes, checkout } = yield* readProject(projectId, true);
     if (
-      !repository ||
-      normalizeGitHubUrl(repositoryUrl) !== normalizeGitHubUrl(`https://github.com/${repository}`)
+      !checkout ||
+      checkout.subdirectory !== subdirectory ||
+      normalizeGitHubUrl(repositoryUrl) !== normalizeGitHubUrl(checkout.repositoryUrl)
     )
       return yield* failed({ reason: "invalid-workspace" });
     const store = yield* makeStore(cwd, yield* makeFolder);
     let commit = start?.commit;
     if (!start) {
+      // A packed branch is already resolved, including a literal branch such as origin/release.
+      const selected =
+        branch ??
+        (baseRef && ((yield* findBase(cwd, baseRef))?.branch ?? remoteBranch(remotes, baseRef)));
       for (const remote of remotes) {
         const prefix = `refs/remotes/${remote}/`;
-        const ref = baseRef
-          ? prefix + baseRef.replace(/^origin\//, "")
+        const ref = selected
+          ? prefix + selected
           : yield* find(cwd, ["symbolic-ref", "--quiet", prefix + "HEAD"]);
         if (
           !ref?.startsWith(prefix) ||
@@ -823,7 +850,8 @@ const make = Effect.gen(function* () {
         return yield* failed({ reason: "invalid-workspace" });
       return yield* plainFolder(input.projectId, input.original.threadId, "pack");
     }
-    const found = yield* inspect(input).pipe(asSendError);
+    const found = yield* inspect(input, !input.files).pipe(asSendError);
+    const identity = found.checkout && !input.files ? { checkout: found.checkout } : {};
     if (found.snapshot !== undefined) {
       if (found.unborn && !input.includeUncommitted)
         return yield* unreadable(
@@ -835,18 +863,19 @@ const make = Effect.gen(function* () {
         "pack",
         found.unborn ? "unborn" : "folder",
       );
-      return { ...packed, files: found.files };
+      return { ...packed, ...identity, files: found.files };
     }
-    return yield* packFound(found, input.includeUncommitted, !!input.original).pipe(
+    const packed = yield* packFound(found, input.includeUncommitted, !!input.original).pipe(
       asSendError,
       namesGitHubBranch(found.githubBranch),
     );
+    return { ...packed, ...identity };
   });
 
   return LocalWork.of({
     completeSnapshot,
-    needsFiles: Effect.fn("BoatLocalWork.needsFiles")((projectId) =>
-      readProject(projectId).pipe(Effect.map(({ remotes }) => !remotes.length)),
+    githubCheckout: Effect.fn("BoatLocalWork.githubCheckout")((projectId) =>
+      readProject(projectId, true).pipe(Effect.map(({ checkout }) => checkout)),
     ),
     read: Effect.fn("BoatLocalWork.read")(function* (input: BoatReadLocalWorkInput) {
       if (input.threadId && (yield* folders.isScratchProject(input.projectId))) {
