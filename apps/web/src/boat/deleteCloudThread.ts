@@ -11,6 +11,7 @@ import {
   threadDeleteErrorText,
   vmDeleteProblemsText,
 } from "@t3tools/client-runtime/boat/thread-delete";
+import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { isThreadMachine } from "@t3tools/client-runtime/boat/thread-machines";
 import { runAtomCommand, squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
@@ -127,19 +128,22 @@ async function warnOfLeftCopy() {
 }
 
 /**
- * Deletes what the user's machines keep of a thread that somebody deleted on its VM while they were away.
+ * Restores drafts after a deletion elsewhere. Only a VM deletion needs copy cleanup here.
  * A copy with work that GitHub lacks stays, because nobody was asked about losing that.
  */
 export function startForgettingDeletedThreads(): () => void {
   const handled = new Set<string>();
   return appAtomRegistry.subscribe(
-    sentThreads.deletedOnVmAtom(movedThreadKeys),
+    sentThreads.confirmedDeletionsAtom(movedThreadKeys),
     (deleted) => {
       for (const ref of deleted) {
-        if (handled.has(ref.threadId)) continue;
-        handled.add(ref.threadId);
+        const key = scopedThreadKey(ref);
+        if (handled.has(key)) continue;
+        handled.add(key);
         const restoreDraft = restoreDraftOnDelete(ref);
-        void deleteLeftCopies(copiesOf(ref, () => ({ keepsWork: true })));
+        if (!appAtomRegistry.get(threadSends.removedAtom).has(key)) {
+          void deleteLeftCopies(copiesOf(ref, () => ({ keepsWork: true })));
+        }
         restoreDraft?.();
       }
     },

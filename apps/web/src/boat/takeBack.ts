@@ -451,7 +451,8 @@ export function restoreDraftOnDelete(target: ScopedThreadRef) {
     readArchivedThreadShell(target)?.projectId;
   return () => {
     // Otherwise the draft follower can send the restored draft straight back.
-    if (!isDeletedThread(target.threadId)) hideDeletedThread(target.threadId);
+    if (!appAtomRegistry.get(threadSends.removedAtom).has(key) && !isDeletedThread(target.threadId))
+      hideDeletedThread(target.threadId);
     return restoreMoveDraft(target, original, projectId);
   };
 }

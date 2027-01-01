@@ -298,6 +298,7 @@ describe("moves on the starter", () => {
       wsBaseUrl: "ws://starter.test",
     });
     const deletedAtom = Atom.make(deleted);
+    const removedAtom = Atom.make(new Set<string>());
     const starters = Atom.make<EnvironmentCatalogState>({
       isReady: true,
       entries: new Map([[hostId, { target, profile: Option.none(), enabled: true }]]),
@@ -307,10 +308,38 @@ describe("moves on the starter", () => {
       cloudAtom: () => cloudAtom,
       connectedAtom: () => connected,
       deletedAtom,
+      removedAtom,
       settleableAtom: () => threadAtom as never,
     });
-    return { registry, cloudAtom, threadAtom, connected, moves, deletedAtom, target, starters };
+    return {
+      registry,
+      cloudAtom,
+      threadAtom,
+      connected,
+      moves,
+      deletedAtom,
+      removedAtom,
+      target,
+      starters,
+    };
   }
+
+  it("keeps a removed move's draft link and lets a failed move start over", () => {
+    const { registry, moves, cloudAtom, removedAtom } = setup(
+      cloudOf({ moves: [{ ...inCloud, original }] }),
+    );
+    const destination = scopedThreadKey(inCloud);
+    registry.set(removedAtom, new Set([scopedThreadKey({ ...inCloud, environmentId: hostId })]));
+    expect(registry.get(moves.moveAtom(originalKey))?.delivered).toBe(true);
+    registry.set(removedAtom, new Set([destination]));
+    expect(registry.get(moves.moveAtom(originalKey))).toBeNull();
+    expect(registry.get(moves.originalsAtom).get(destination)).toEqual(original);
+    registry.set(
+      cloudAtom,
+      cloudOf({ sends: [moveSend({ phase: "failed", failure: { reason: "no-answer" } })] }),
+    );
+    expect(registry.get(moves.moveAtom(originalKey))?.delivered).toBe(false);
+  });
 
   function setupShells() {
     const { registry, moves, cloudAtom, deletedAtom, target, starters } = setup(

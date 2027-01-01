@@ -196,7 +196,7 @@ function setUp() {
     lostAtom,
   });
   const movedKeys = Atom.make<readonly string[]>([]);
-  const deletedOnVmAtom = threads.deletedOnVmAtom((get) => get(movedKeys));
+  const confirmedDeletionsAtom = threads.confirmedDeletionsAtom((get) => get(movedKeys));
   registry.mount(threads.snapshotAtom(vmId));
   registry.mount(threads.arrivedIdsAtom);
   registry.mount(threads.lostIdsAtom);
@@ -239,7 +239,7 @@ function setUp() {
       })),
     arrived: () => registry.get(threads.arrivedIdsAtom),
     lost: () => registry.get(threads.lostIdsAtom),
-    deletedOnVm: () => registry.get(deletedOnVmAtom),
+    confirmedDeletions: () => registry.get(confirmedDeletionsAtom),
     pair: () =>
       registry.set(catalogAtom, {
         ...registry.get(catalogAtom),
@@ -385,7 +385,7 @@ describe("a thread that its machine still sends", () => {
   });
 
   it("goes when its VM says that somebody deleted it, and is not lost where the VM cannot tell", () => {
-    const { atoms, deletedOnVm, lost, pair, set, threads } = setUp();
+    const { atoms, confirmedDeletions, lost, pair, set, threads } = setUp();
     set(atoms.sendsAtom, [sent]);
     pair();
     set(atoms.listAtom, listOf());
@@ -394,20 +394,25 @@ describe("a thread that its machine still sends", () => {
     set(atoms.presenceAtom, AsyncResult.failure(Cause.die("Unknown request")));
     expect(threads()).toEqual([]);
     expect(lost()).toEqual([]);
-    expect(deletedOnVm()).toEqual([]);
+    expect(confirmedDeletions()).toEqual([]);
 
     set(atoms.lostAtom, [threadId]);
     expect(threads()).toHaveLength(1);
     set(atoms.presenceAtom, AsyncResult.success("deleted"));
     expect(threads()).toEqual([]);
     const ref = { environmentId: vmId, threadId };
-    expect(deletedOnVm()).toEqual([ref]);
+    expect(confirmedDeletions()).toEqual([ref]);
     set(atoms.movedKeys, [scopedThreadKey(ref)]);
-    expect(deletedOnVm()).toEqual([ref]);
+    expect(confirmedDeletions()).toEqual([ref]);
     set(atoms.sendsAtom, []);
-    expect(deletedOnVm()).toEqual([ref]);
+    expect(confirmedDeletions()).toEqual([ref]);
     set(atoms.presenceAtom, AsyncResult.success("missing"));
-    expect(deletedOnVm()).toEqual([]);
+    expect(confirmedDeletions()).toEqual([]);
+    set(atoms.statusAtom, "empty");
+    set(atoms.removedAtom, new Set([scopedThreadKey({ environmentId: hostId, threadId })]));
+    expect(confirmedDeletions()).toEqual([]);
+    set(atoms.removedAtom, new Set([scopedThreadKey(ref)]));
+    expect(confirmedDeletions()).toEqual([ref]);
   });
 });
 

@@ -146,7 +146,7 @@ export function createThreadSendAtoms<E>(input: {
   readonly copiesAtom: Atom.Atom<CloudThreadCopies>;
   /** The threads that the user deleted here. A machine that was not connected then still lists them. */
   readonly deletedAtom: Atom.Atom<ReadonlyArray<ThreadId>>;
-  readonly removedAtom?: Atom.Atom<ReadonlySet<string>>;
+  readonly removedAtom: Atom.Atom<ReadonlySet<string>>;
   readonly settlementsAtom?: Atom.Atom<
     ReadonlyMap<
       string,
@@ -173,10 +173,9 @@ export function createThreadSendAtoms<E>(input: {
       for (const send of get(input.sendsAtom(hostId))) {
         if (
           deleted.includes(send.threadId) ||
-          (input.removedAtom &&
-            get(input.removedAtom).has(
-              scopedThreadKey({ environmentId: send.environmentId, threadId: send.threadId }),
-            ))
+          get(input.removedAtom).has(
+            scopedThreadKey({ environmentId: send.environmentId, threadId: send.threadId }),
+          )
         )
           continue;
         const before = previous.get(send.environmentId);
@@ -198,11 +197,11 @@ export function createThreadSendAtoms<E>(input: {
   const copiesAtom = Atom.make((get): CloudThreadCopies => {
     const copies = get(input.copiesAtom);
     const deleted = get(input.deletedAtom);
-    const removed = input.removedAtom && get(input.removedAtom);
+    const removed = get(input.removedAtom);
     const kept = [...copies].filter(
       ([, { copy }]) =>
         !deleted.includes(copy.threadId) &&
-        !removed?.has(
+        !removed.has(
           scopedThreadKey({ environmentId: copy.environmentId, threadId: copy.threadId }),
         ),
     );
@@ -490,7 +489,7 @@ export function createSentThreadAtoms<E>(input: {
   );
 
   /** Delivered links can outlive the sends that created them. */
-  const deletedOnVmAtom = (movedKeys: (get: Atom.AtomContext) => Iterable<string>) =>
+  const confirmedDeletionsAtom = (movedKeys: (get: Atom.AtomContext) => Iterable<string>) =>
     Atom.make((get) => {
       const keys = new Set(movedKeys(get));
       for (const {
@@ -499,11 +498,12 @@ export function createSentThreadAtoms<E>(input: {
         if (state.phase === "sent") keys.add(scopedThreadKey({ environmentId, threadId }));
       }
       const hidden = get(sends.deletedAtom);
+      const removed = get(sends.removedAtom);
       const deleted: ScopedThreadRef[] = [];
       for (const key of keys) {
         const ref = parseScopedThreadKey(key);
         if (!ref || hidden.includes(ref.threadId)) continue;
-        if (get(presenceAtom(key)) === "deleted") deleted.push(ref);
+        if (removed.has(key) || get(presenceAtom(key)) === "deleted") deleted.push(ref);
       }
       return deleted;
     });
@@ -631,8 +631,8 @@ export function createSentThreadAtoms<E>(input: {
         !isThreadMachine(get(sends.catalogValueAtom).entries.get(environmentId))
       )
         return snapshot;
-      const removed = sends.removedAtom && get(sends.removedAtom);
-      if (!isAway && thread === null && !removed?.size) return snapshot;
+      const removed = get(sends.removedAtom);
+      if (!isAway && thread === null && !removed.size) return snapshot;
       const changes = sends.settlementsAtom && get(sends.settlementsAtom);
       const power =
         isAway &&
@@ -647,7 +647,7 @@ export function createSentThreadAtoms<E>(input: {
         ...(thread === null ? [] : [thread]),
       ].filter(
         // The VM is not there to take a deleted one off its list.
-        ({ id }) => !(isAway && get(sends.deletedAtom).includes(id)) && !removed?.has(keyOf(id)),
+        ({ id }) => !(isAway && get(sends.deletedAtom).includes(id)) && !removed.has(keyOf(id)),
       );
       if (snapshot === null && threads.length === 0) return null;
       return {
@@ -749,7 +749,7 @@ export function createSentThreadAtoms<E>(input: {
     messageStartAtom,
     arrivedIdsAtom,
     lostIdsAtom,
-    deletedOnVmAtom,
+    confirmedDeletionsAtom,
     snapshotAtom,
     awayThreadAtom,
     canSortWhileAwayAtom,
