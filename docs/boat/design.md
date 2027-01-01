@@ -94,10 +94,15 @@ Proposed:
 - The starter serializes creating, claiming and discarding the spare across windows and devices.
   A spare has its own random Boat variable and no thread request, project, agent files or
   public port. The starter records its ownership before the fork. To claim it, the starter
-  stops it and resumes it with the normal thread variables, because a label alone cannot prove
-  which project a VM belongs to. Boat can give back the warm machine. The starter checks its
-  variables before using it. It replenishes the spare only while active. Other starts can
-  still fork the template. The thread and its files follow the ordinary idle and discard rules.
+  records the intent and asks for a normal stop. A slow stop falls back to a normal thread fork.
+  Once stopped, it forks the replacement spare with the same account-wide idempotency key
+  that an ordinary fork would use for this thread. Only the winner can resume the stopped VM
+  with the thread variables. It keeps the same Boat environment. Boat can return the warm
+  machine, but the request still has to wait for the stop and the replacement reservation.
+  A label alone cannot prove which project a VM belongs to. After an uncertain resume, the
+  starter keeps the reservation until it sees the new variables, even after a restart. It
+  never deletes a VM that might have been claimed. If a replacement API key cannot delete
+  the old spare, the next spare waits until Boat confirms the old one has stopped.
 - A move starts early only when the starter can also delete its VM. Confirming
   uses the same move id. Changing the destination or closing without sending discards the VM
   like a dropped draft. A Web Lock protects the saved reservation while the dialog is open.
@@ -280,10 +285,9 @@ Proposed:
 - T3 on a VM needs no setting for its public address. A session is bound to a device key and to the address
   of the request, and Boat's proxy passes `Host` on unchanged and sets `X-Forwarded-Proto`.
 - The app makes up the environment id of a VM when the user picks Cloud, and the VM takes that id before
-  T3 first starts there. The app and the user's machine then know which server to expect. The id and
-  the VM's size are Boat's idempotency key, so a repeated request finds the same VM with nothing stored on
-  the machine. The size is in it because Boat refuses a key that comes back with another request. The
-  app derives it from the draft and its project, so a second window asks for the same VM. Only a VM that
+  T3 first starts there. The app and the user's machine then know which server to expect. The id
+  determines Boat's idempotency key, even when two starters have different sizes configured.
+  The app derives it from the draft and its project, so a second window asks for the same VM. Only a VM that
   broke gets a new id, because Boat would answer the old id with the broken VM. After a delete Boat would
   make a new VM for the old id, so T3 refuses it.
 - Starting a VM, watching it and pairing with it are separate calls to the user's machine. A start

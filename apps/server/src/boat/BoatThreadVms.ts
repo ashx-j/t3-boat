@@ -675,8 +675,8 @@ const make = Effect.gen(function* () {
       scripts: local ? resolveProjectScripts(serverSettings, project) : project.scripts,
     };
     const size = serverSettings.boat.machineSize;
-    // Boat binds a key to its request, and the user can change the size before the next try.
-    const idempotencyKey = `${input.environmentId}:${size}`;
+    // Keep the original default key even when competing starters prefer different sizes.
+    const idempotencyKey = `${input.environmentId}:default`;
     const request = yield* encodeThreadVmRequest({
       version: 1,
       environmentId: input.environmentId,
@@ -723,10 +723,11 @@ const make = Effect.gen(function* () {
       size,
       ttlSeconds: autoStopSeconds ?? Duration.toSeconds(DEFAULT_AUTO_STOP),
     } as const;
-    const claimed =
-      serverSettings.boat.vmStartup === "spare"
-        ? yield* spare.claim(template, serverSettings.boat, newVm).pipe(Effect.mapError(fromBoat))
-        : undefined;
+    const claimed = yield* spare
+      .claim(template, serverSettings.boat, newVm)
+      .pipe(
+        Effect.mapError((error) => (error._tag === "BoatThreadVmError" ? error : fromBoat(error))),
+      );
     const id =
       claimed ??
       (yield* (
@@ -809,7 +810,7 @@ const make = Effect.gen(function* () {
     earlierResumeAt: number | undefined,
   ) {
     let resumedAt = earlierResumeAt;
-    let hasResumed = false;
+    let hasResumed = !existed && earlierResumeAt !== undefined;
     let early = !existed;
     while (true) {
       const answer = yield* boat.getSandbox(sandboxId).pipe(unlessPassing);
@@ -931,7 +932,8 @@ const make = Effect.gen(function* () {
    * or stopped at any time since the call.
    */
   const reach = Effect.fn("BoatThreadVms.reach")(function* (vm: VmToReach) {
-    const resumedAt = vm.existed ? yield* endStop(vm.sandboxId) : undefined;
+    const resumedAt =
+      spare.resumedAt(vm.sandboxId) ?? (vm.existed ? yield* endStop(vm.sandboxId) : undefined);
     const booted = yield* boot(vm, resumedAt);
     if (booted !== undefined) return booted;
     // It stopped after the first look. With a time, an `error` since then counts as a failed wake

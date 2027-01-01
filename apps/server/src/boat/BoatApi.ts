@@ -389,7 +389,6 @@ export class BoatApi extends Context.Service<
     readonly resumeSandbox: (input: {
       readonly sandboxId: string;
       readonly env?: Readonly<Record<string, string>>;
-      readonly environment?: string;
       /** Without it the sandbox keeps the auto-stop length it had. */
       readonly ttlSeconds?: number | null;
     }) => Effect.Effect<void, BoatApiError>;
