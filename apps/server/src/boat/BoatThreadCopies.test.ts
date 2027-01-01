@@ -144,6 +144,7 @@ const makeWorld = Effect.gen(function* () {
       Stream.make(bytes),
     isRefused: false,
     hidesStops: false,
+    scratch: false,
     changeManifest: (text: string) => text,
     /** The file with the thread's work, which the next stops leave next to the conversation. */
     work: null as string | null,
@@ -178,7 +179,8 @@ const makeWorld = Effect.gen(function* () {
       t3Version: "1.0.0",
       environmentId: EnvironmentId.make(environmentId),
       project: { id: ProjectId.make("project-1"), title: "App" },
-      repository: "someone/app",
+      repository: world.scratch ? "" : "someone/app",
+      ...(world.scratch && { source: "empty" as const }),
       thread: {
         id: threadId,
         title: text,
@@ -961,6 +963,55 @@ it.layer(Layer.merge(NodeServices.layer, NodeCryptoLayer.layer))("BoatThreadCopi
     }),
   );
 
+  it.effect(
+    "retries an interrupted folder copy after restart and keeps work and settlement when Boat loses the VM",
+    () =>
+      Effect.gen(function* () {
+        const { layerServer, onBoat, stop, world } = yield* makeWorld;
+        world.work = `# v2 git bundle\n${OID} ${BUNDLE_REF}\n\nfolder`;
+        world.scratch = true;
+        world.answer = (bytes, name) =>
+          Stream.make(name === "work.bundle" ? bytes.slice(0, -1) : bytes);
+        yield* Effect.gen(function* () {
+          yield* stop("vm-1", "first");
+          yield* awaitCopy(({ work }) => work.state === "coming");
+        }).pipe(Effect.provide(layerServer));
+        world.answer = (bytes) => Stream.make(bytes);
+        yield* Effect.gen(function* () {
+          const copies = yield* BoatThreadCopies.BoatThreadCopies;
+          yield* awaitCopy(({ work }) => work.state === "saved");
+          yield* SubscriptionRef.set(onBoat, {
+            at: 1,
+            environmentIds: new Set<string>(),
+            sandboxes: new Map(),
+          });
+          yield* awaitCopy(({ disk }) => disk === "not-found");
+          yield* copies.setSettlement({ ...INPUT, settled: false });
+          assert.isUndefined((yield* copies.read).deleted);
+        }).pipe(Effect.provide(layerServer));
+        yield* Effect.gen(function* () {
+          const copies = yield* BoatThreadCopies.BoatThreadCopies;
+          const state = yield* copies.read;
+          assert.equal(state.settlements?.[0]?.settled, false);
+          assert.equal(yield* readText, "first");
+          const chunk = yield* copies.readWorkChunk({ ...INPUT, savedAt: WRITTEN_AT, offset: 0 });
+          assert.equal(Buffer.from(chunk.data, "base64").toString(), world.work);
+          yield* copies.setSettlement({ ...INPUT, settled: true });
+        }).pipe(Effect.provide(layerServer));
+        yield* Effect.gen(function* () {
+          const copies = yield* BoatThreadCopies.BoatThreadCopies;
+          assert.equal((yield* copies.read).settlements?.[0]?.settled, true);
+          yield* copies.remove(INPUT);
+        }).pipe(Effect.provide(layerServer));
+        yield* Effect.gen(function* () {
+          const copies = yield* BoatThreadCopies.BoatThreadCopies;
+          assert.deepStrictEqual((yield* copies.read).deleted, [INPUT]);
+          assert.isUndefined((yield* copies.read).settlements);
+          assert.deepStrictEqual((yield* copies.read).copies, []);
+        }).pipe(Effect.provide(layerServer));
+      }),
+  );
+
   it.effect("downloads nothing twice after a restart, and never a deleted thread", () =>
     Effect.gen(function* () {
       const { layerServer, onBoat, stop, world } = yield* makeWorld;
@@ -995,7 +1046,7 @@ it.layer(Layer.merge(NodeServices.layer, NodeCryptoLayer.layer))("BoatThreadCopi
         const deleted = yield* copies.follow(INPUT).pipe(Stream.runHead, Effect.flip);
         assert.strictEqual(deleted.reason, "deleted");
 
-        // The copies stay when Boat has none of the VMs, and only the note goes, once it is old.
+        // A client can reconnect with an old copy even after the VM has been absent for a month.
         const { stateDir } = yield* ServerConfig.ServerConfig;
         const records = fs.readDirectory(`${stateDir}/boat-thread-copies`);
         assert.lengthOf(yield* records, 4);
@@ -1013,7 +1064,8 @@ it.layer(Layer.merge(NodeServices.layer, NodeCryptoLayer.layer))("BoatThreadCopi
         });
         assert.strictEqual(yield* listNone(1), 4);
         yield* TestClock.adjust("31 days");
-        assert.strictEqual(yield* listNone(2), 3);
+        assert.strictEqual(yield* listNone(2), 4);
+        assert.deepStrictEqual((yield* copies.read).deleted, [INPUT]);
       }).pipe(Effect.provide(layerServer));
     }),
   );
@@ -1070,6 +1122,7 @@ it.layer(Layer.merge(NodeServices.layer, NodeCryptoLayer.layer))("BoatThreadCopi
 
         yield* deletes.forget({ ...INPUT, keepsWork: true });
         yield* deletes.forget({ ...other, keepsWork: true });
+        assert.isUndefined((yield* copies.read).deleted);
         assert.deepStrictEqual(
           (yield* copies.read).copies.map(({ title }) => title),
           ["with"],

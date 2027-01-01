@@ -32,6 +32,7 @@ import { ExternalLinkIcon } from "lucide-react";
 import { useId, useState, type ReactNode } from "react";
 
 import { AgentFilesSettings } from "../../boat/AgentFilesSettings";
+import { CloudStorageSettings } from "../../boat/CloudStorageSettings";
 import { MachineSizeRow } from "../../boat/MachineSize";
 import { FailedSetupCommand, SetupCommandsRow, useSetupCommands } from "../../boat/SetupCommands";
 import { boatEnvironment, refreshBoatAccount } from "../../state/boat";
@@ -113,6 +114,9 @@ export function CloudSettingsPanel() {
         <SettingsSection {...setting("cloud-threads")}>
           <CloudThreadsRows key={environment.environmentId} environment={environment} />
         </SettingsSection>
+      ) : null}
+      {hasKey ? (
+        <CloudStorageSettings key={environment.environmentId} environment={environment} />
       ) : null}
       {hasKey && template?.status === "ready" ? (
         <AgentFilesSettings

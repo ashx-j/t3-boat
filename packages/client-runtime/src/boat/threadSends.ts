@@ -32,6 +32,8 @@ import {
 } from "../connection/model.ts";
 import type { EnvironmentConnectionPhase } from "../connection/presentation.ts";
 import type * as EnvironmentRegistry from "../connection/registry.ts";
+import { scopedThreadKey } from "../environment/scoped.ts";
+import { settle, unsettle } from "../state/threadShellUpdates.ts";
 import { thrownErrorMessage } from "../errors/index.ts";
 import { request } from "../rpc/client.ts";
 import { boatProblemText } from "../state/boat.ts";
@@ -141,6 +143,10 @@ export function createThreadSendAtoms<E>(input: {
   readonly copiesAtom: Atom.Atom<CloudThreadCopies>;
   /** The threads that the user deleted here. A machine that was not connected then still lists them. */
   readonly deletedAtom: Atom.Atom<ReadonlyArray<ThreadId>>;
+  readonly removedAtom?: Atom.Atom<ReadonlySet<string>>;
+  readonly settlementsAtom?: Atom.Atom<
+    ReadonlyMap<string, { readonly at: string; readonly settled: boolean }>
+  >;
   readonly snapshotAtom: (
     environmentId: EnvironmentId,
   ) => Atom.Atom<OrchestrationV2ShellSnapshot | null>;
@@ -159,7 +165,14 @@ export function createThreadSendAtoms<E>(input: {
     for (const hostId of enabledEnvironmentIds(catalog)) {
       if (isThreadMachine(catalog.entries.get(hostId))) continue;
       for (const send of get(input.sendsAtom(hostId))) {
-        if (deleted.includes(send.threadId)) continue;
+        if (
+          deleted.includes(send.threadId) ||
+          (input.removedAtom &&
+            get(input.removedAtom).has(
+              scopedThreadKey({ environmentId: send.environmentId, threadId: send.threadId }),
+            ))
+        )
+          continue;
         const before = previous.get(send.environmentId);
         next.set(
           send.environmentId,
@@ -179,7 +192,14 @@ export function createThreadSendAtoms<E>(input: {
   const copiesAtom = Atom.make((get): CloudThreadCopies => {
     const copies = get(input.copiesAtom);
     const deleted = get(input.deletedAtom);
-    const kept = [...copies].filter(([, { copy }]) => !deleted.includes(copy.threadId));
+    const removed = input.removedAtom && get(input.removedAtom);
+    const kept = [...copies].filter(
+      ([, { copy }]) =>
+        !deleted.includes(copy.threadId) &&
+        !removed?.has(
+          scopedThreadKey({ environmentId: copy.environmentId, threadId: copy.threadId }),
+        ),
+    );
     return kept.length === copies.size ? copies : new Map(kept);
   }).pipe(Atom.withLabel("boat-listed-copies"));
 
@@ -313,6 +333,8 @@ export function createThreadSendAtoms<E>(input: {
 
   return {
     deletedAtom: input.deletedAtom,
+    removedAtom: input.removedAtom,
+    settlementsAtom: input.settlementsAtom,
     sendsAtom,
     sendAtom,
     copiesAtom,
@@ -570,20 +592,52 @@ export function createSentThreadAtoms<E>(input: {
       const counts =
         isAway || (copied?.archivedAt && !snapshot?.threads.some(({ id }) => id === copied.id));
       const thread = (counts ? copied : null) ?? get(threadShellAtom(environmentId));
-      if (!isAway && thread === null) return snapshot;
+      if (
+        !isAway &&
+        thread === null &&
+        !isThreadMachine(get(sends.catalogValueAtom).entries.get(environmentId))
+      )
+        return snapshot;
+      const removed = sends.removedAtom && get(sends.removedAtom);
+      if (!isAway && thread === null && !removed?.size) return snapshot;
+      const changes = sends.settlementsAtom && get(sends.settlementsAtom);
+      const gone =
+        isAway &&
+        changes &&
+        changes.size &&
+        AsyncResult.getOrElse(
+          get(sends.connectionStateAtom(environmentId)),
+          () => AVAILABLE_CONNECTION_STATE,
+        ).sleep?.power === "gone";
+      const keyOf = (threadId: ThreadId) => scopedThreadKey({ environmentId, threadId });
       const threads = [
         ...(snapshot?.threads.filter(({ id }) => id !== thread?.id) ?? []),
         ...(thread === null ? [] : [thread]),
       ].filter(
         // The VM is not there to take a deleted one off its list.
-        ({ id }) => !(isAway && get(sends.deletedAtom).includes(id)),
+        ({ id }) => !(isAway && get(sends.deletedAtom).includes(id)) && !removed?.has(keyOf(id)),
       );
       if (snapshot === null && threads.length === 0) return null;
       return {
         ...EMPTY_SNAPSHOT,
         ...snapshot,
         // Where the last visit is absent, the client keeps its own, so reading here marks as read.
-        threads: isAway ? threads.map(({ lastVisitedAt: _, ...shell }) => shell) : threads,
+        threads:
+          isAway || changes?.size
+            ? threads.map((row) => {
+                const { lastVisitedAt: _, ...away } = row;
+                const shell = isAway ? away : row;
+                const change =
+                  changes &&
+                  (gone ||
+                    (get(input.lostAtom).includes(shell.id) &&
+                      !snapshot?.threads.some(({ id }) => id === shell.id))) &&
+                  changes.get(keyOf(shell.id));
+                if (!change) return shell;
+                const apply = change.settled ? settle : unsettle({ reason: "user" });
+                return apply(shell, DateTime.makeUnsafe(change.at), true);
+              })
+            : threads,
       };
     }).pipe(Atom.withLabel(`boat-sent-threads:${environmentId}`)),
   );

@@ -36,6 +36,7 @@ import { boatEnvironment } from "../state/boat";
 import { environmentSnapshotAtom } from "../state/shell";
 import { sentThreads } from "../state/threads";
 import { waitForAtomValue } from "../state/waitForAtomValue";
+import { SavedWork } from "./SavedWork";
 import { BranchButton, useBranch, useShownWork, useSource, useWorkSource } from "./ThreadWorkLine";
 import {
   arrivedThreadsAtom,
@@ -179,14 +180,22 @@ export function ThreadLosses({ threadRef }: { readonly threadRef: ScopedThreadRe
         : losses,
     m,
   );
-  const showBranch = amount !== null || savedIn !== null || offered !== null;
+  const saved =
+    copy?.threadId === threadRef.threadId &&
+    copy.work.savedAt &&
+    (copy.source === "files" || copy.source === "empty")
+      ? copy
+      : null;
+  const showBranch = saved !== null || amount !== null || savedIn !== null || offered !== null;
   if (!showBranch && others.length === 0 && !isUncertain && !ignored && !history) return null;
   const heading = (
     <h3 className="font-medium text-muted-foreground text-xs">
-      {paths !== null ||
-      shown?.source === "empty" ||
-      copy?.source === "empty" ||
-      shown?.source === "files" ? (
+      {saved ? (
+        gt`Deleting this thread also deletes its saved work.`
+      ) : paths !== null ||
+        shown?.source === "empty" ||
+        copy?.source === "empty" ||
+        shown?.source === "files" ? (
         gt`Only on the cloud machine`
       ) : isGone && amount !== null ? (
         <T>Not on GitHub</T>
@@ -207,6 +216,7 @@ export function ThreadLosses({ threadRef }: { readonly threadRef: ScopedThreadRe
                 ? gt`Downloaded to ${{ place: savedIn.place }}`
                 : gt`In your branch ${{ branch: savedIn.branch }}`}
           </span>
+          {saved ? <SavedWork copy={saved} /> : null}
           {offered ? <BranchButton shown={offered} isOutlined /> : null}
         </div>
       ) : null}

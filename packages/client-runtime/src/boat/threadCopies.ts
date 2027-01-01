@@ -12,6 +12,7 @@ import * as Option from "effect/Option";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
 
+import { scopedThreadKey } from "../environment/scoped.ts";
 import type { MachineSleep, SupervisorConnectionState } from "../connection/model.ts";
 import { type EnvironmentCatalogState, enabledEnvironmentIds } from "../state/connections.ts";
 import { sameData } from "../state/sameData.ts";
@@ -32,8 +33,41 @@ const ASKED_LONG_AGO_MS = 15 * 60_000;
 
 const askedMs = (askedAt: string | null) => (askedAt === null ? 0 : Date.parse(askedAt));
 
+const sameEntries = (a: Iterable<unknown>, b: Iterable<unknown>) => sameData([...a], [...b]);
+
+export function createConnectedStorageAtom(input: {
+  readonly catalogValueAtom: Atom.Atom<EnvironmentCatalogState>;
+  readonly storageOf: (id: EnvironmentId) => Atom.Atom<EnvironmentId | null>;
+  readonly isConnected: (id: EnvironmentId) => Atom.Atom<boolean>;
+}) {
+  return Atom.make((get) => {
+    const catalog = get(input.catalogValueAtom);
+    const selected = new Set<EnvironmentId>();
+    for (const id of enabledEnvironmentIds(catalog)) {
+      if (isThreadMachine(catalog.entries.get(id))) continue;
+      const host = get(input.storageOf(id));
+      if (!host) continue;
+      const entry = catalog.entries.get(host);
+      if (
+        entry?.enabled &&
+        !isThreadMachine(entry) &&
+        get(input.storageOf(host)) &&
+        get(input.isConnected(host))
+      )
+        selected.add(host);
+    }
+    return selected;
+  }).pipe(
+    Atom.withEquality(
+      (a: ReadonlySet<EnvironmentId>, b: ReadonlySet<EnvironmentId>) =>
+        a.size === b.size && [...a].every((id) => b.has(id)),
+    ),
+  );
+}
+
 /** The finished threads that the user's machines keep, by the id of their VMs. */
 export function createThreadCopyAtoms<E>(input: {
+  readonly storageAtom?: Atom.Atom<ReadonlyMap<EnvironmentId, EnvironmentId>>;
   readonly catalogValueAtom: Atom.Atom<EnvironmentCatalogState>;
   readonly copiesAtom: (hostId: EnvironmentId) => Atom.Atom<BoatThreadCopies | null>;
   readonly connectionStateAtom: (
@@ -61,6 +95,20 @@ export function createThreadCopyAtoms<E>(input: {
       })
       .sort((a, b) => askedMs(b.askedAt) - askedMs(a.askedAt));
   });
+
+  const deletedAtom = Atom.make(
+    (get) =>
+      new Set(get(keepersAtom).flatMap(({ deleted }) => deleted?.map(scopedThreadKey) ?? [])),
+  ).pipe(Atom.withEquality(sameEntries));
+
+  const settlementsAtom = Atom.make((get) => {
+    const changes = get(keepersAtom).flatMap(({ settlements }) => settlements ?? []);
+    return new Map(
+      changes
+        .sort((a, b) => a.at.localeCompare(b.at))
+        .map((change) => [scopedThreadKey(change), change]),
+    );
+  }).pipe(Atom.withEquality(sameEntries));
 
   const copiesAtom = Atom.make((get): CloudThreadCopies => {
     const previous = Option.getOrNull(get.self<CloudThreadCopies>()) ?? NO_COPIES;
@@ -98,7 +146,11 @@ export function createThreadCopyAtoms<E>(input: {
       const connected = hostIds.filter((hostId) => get(isConnectedAtom(hostId)));
       const usable = connected.length > 0 ? connected : hostIds;
       // An open page reads from this machine, and would load everything again from another one.
-      const hostId = usable.find((id) => id === before?.hostId) ?? usable[0]!;
+      const preferred = input.storageAtom && get(input.storageAtom).get(environmentId);
+      const hostId =
+        (preferred && usable.includes(preferred) ? preferred : undefined) ??
+        usable.find((id) => id === before?.hostId) ??
+        usable[0]!;
       next.set(
         environmentId,
         before?.hostId === hostId && sameData(before.copy, copy) ? before : { hostId, copy },
@@ -141,7 +193,7 @@ export function createThreadCopyAtoms<E>(input: {
     }).pipe(Atom.withEquality(sameData)),
   );
 
-  return { copiesAtom, askedAtAtom, keptByAtom };
+  return { copiesAtom, askedAtAtom, keptByAtom, deletedAtom, settlementsAtom };
 }
 
 /** What the copy tells about a VM that nobody asked about since. */

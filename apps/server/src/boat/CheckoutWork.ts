@@ -390,7 +390,7 @@ export const makeWith = Effect.fnUntraced(function* (limits: typeof LIMITS) {
       ...remotes.map((remote) => `refs/remotes/${remote}`),
     ]);
 
-  /** The commits from GitHub's branches up to `head` as a bundle. Returns its size. */
+  /** Leaves out commits on the given remotes. Without remotes the bundle stands alone. */
   const writeBundle = Effect.fn("CheckoutWork.writeBundle")(function* (input: {
     readonly store: string;
     readonly cwd: string;
@@ -400,7 +400,7 @@ export const makeWith = Effect.fnUntraced(function* (limits: typeof LIMITS) {
   }) {
     const { cwd, file, head, remotes, store } = input;
     yield* execute(store, [`--git-dir=${store}`, "update-ref", BUNDLE_REF, head]);
-    const onGitHub = yield* readGitHubBranches(cwd, remotes);
+    const onGitHub = remotes.length ? yield* readGitHubBranches(cwd, remotes) : "";
     yield* execute(
       store,
       [

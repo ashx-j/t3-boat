@@ -78,6 +78,7 @@ interface PackInput {
   /** A folder in the thread's checkout. */
   readonly cwd: string;
   readonly plain?: boolean;
+  readonly fileProject?: boolean;
   readonly threadId: ThreadId;
   /** Gets the bundle. Null for no bundle, only a look at what there is. */
   readonly folder: string | null;
@@ -286,6 +287,45 @@ const makeWith = Effect.fnUntraced(function* (
       .stream(file)
       .pipe(Stream.runForEach((chunk) => Effect.sync(() => hash.update(chunk))));
     return hash.digest("hex");
+  });
+
+  const bundle = Effect.fn("ThreadWorkPack.bundle")(function* (
+    store: string,
+    scratch: string,
+    folder: string,
+    last: string,
+    found: Omit<ThreadCopyWork, "state" | "fingerprint"> & { readonly fingerprint: string },
+    checkout: string | null,
+  ) {
+    const packed = path.join(scratch, "bundle");
+    const bytes = yield* git.writeBundle({
+      store,
+      cwd: checkout ?? store,
+      head: last,
+      remotes: checkout ? REMOTES : [],
+      file: packed,
+    });
+    if (bytes > MAX_WORK_BYTES) {
+      return {
+        work: {
+          ...found,
+          state: "too-large" as const,
+          resultFingerprint: found.resultFingerprint ?? found.fingerprint,
+        },
+        file: null,
+      };
+    }
+    const sha256 = yield* hashFile(packed);
+    const name = `work-${sha256.slice(0, 16)}.bundle`;
+    yield* fs.open(packed, { flag: "r+" }).pipe(
+      Effect.flatMap((open) => open.sync),
+      Effect.scoped,
+    );
+    yield* fs.rename(packed, path.join(folder, name));
+    return {
+      work: { ...found, state: "saved" as const },
+      file: { kind: "work", name, bytes, sha256 },
+    };
   });
 
   const inspect = Effect.fn("ThreadWorkPack.inspect")(function* (
@@ -536,32 +576,11 @@ const makeWith = Effect.fnUntraced(function* (
       if (file && size === file.bytes) return { work: { ...found, state: "saved" as const }, file };
     }
 
-    const packed = path.join(scratch, "bundle");
-    const bytes = yield* git.writeBundle({
-      store,
-      cwd: checkout,
-      head: last,
-      remotes: REMOTES,
-      file: packed,
-    });
-    if (bytes > MAX_WORK_BYTES) {
-      return { work: tooLarge, file: null };
-    }
-    const sha256 = yield* hashFile(packed);
-    const name = `work-${sha256.slice(0, 16)}.bundle`;
-    yield* fs.open(packed, { flag: "r+" }).pipe(
-      Effect.flatMap((open) => open.sync),
-      Effect.scoped,
-    );
-    yield* fs.rename(packed, path.join(folder, name));
-    return {
-      work: { ...found, state: "saved" as const },
-      file: { kind: "work", name, bytes, sha256 },
-    };
+    return yield* bundle(store, scratch, folder, last, found, input.fileProject ? null : checkout);
   });
 
   const folderWork = Effect.fn("ThreadWorkPack.folderWork")(function* (
-    { cwd, result }: PackInput,
+    { cwd, result, folder }: PackInput,
     scratch: string,
   ): Effect.fn.Return<PackedWork, CheckoutWork.CheckoutWorkError | PlatformError.PlatformError> {
     if ((yield* fs.lstat(cwd)).type !== "Directory") return unreadableWork("no-scratch-folder");
@@ -698,7 +717,18 @@ const makeWith = Effect.fnUntraced(function* (
       folderRepositories: first(folderRepositories),
       leftOut,
     };
-    if (!result || files.length === 0) return { work, file: null };
+    if ((!result && !folder) || files.length === 0) return { work, file: null };
+    if (!result) {
+      let bytes = 0;
+      if (files.length > limits.files) return { work: { ...work, state: "too-large" }, file: null };
+      for (const file of files) {
+        const size = Number((yield* fs.lstat(path.join(cwd, file))).size);
+        bytes += size;
+        if (size > limits.fileBytes || bytes > limits.bytes) {
+          return { work: { ...work, state: "too-large" }, file: null };
+        }
+      }
+    }
     yield* git.execute(cwd, [...config, "update-index", "--add", "-z", "--stdin"], {
       stdin: files.join("\0") + "\0",
     });
@@ -707,6 +737,10 @@ const makeWith = Effect.fnUntraced(function* (
     const commit = (yield* read(cwd, [...config, "commit-tree", tree, "-m", "Thread files"], {
       env: CheckoutWork.T3_IDENTITY,
     })).trim();
+    if (!result) {
+      const saved = { ...work, leftOut: leftOut.filter(({ reason }) => reason !== "files") };
+      return yield* bundle(store, scratch, folder!, commit, saved, null);
+    }
     const packed = yield* packResult(store, null, commit);
     const bytes = packed + (yield* weigh(store, CheckoutWork.EMPTY_TREE, commit));
     yield* fs.rename(store, result);

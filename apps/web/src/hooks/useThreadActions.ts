@@ -39,6 +39,7 @@ import {
   vmDeleteRefusal,
 } from "../boat/deleteCloudThread";
 import {
+  settlementHost,
   isDeleting,
   isOnThreadVm,
   isThreadGone,
@@ -48,6 +49,7 @@ import {
 import { getFallbackThreadIdAfterDelete, pinOrderKeyBetween } from "../components/Sidebar.logic";
 import { useComposerDraftStore } from "../composerDraftStore";
 import { environmentSession, readEnvironmentScope } from "../state/session";
+import { boatEnvironment } from "../state/boat";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { environmentServerConfigsAtom } from "../state/server";
 import { isScratchProject } from "@t3tools/client-runtime/state/projects";
@@ -402,6 +404,9 @@ export function useThreadActions() {
     readCanOperateThreads,
   );
   const deleteThreadMutation = useOrchestrationCommand(threadEnvironment.delete, {
+    reportFailure: false,
+  });
+  const setCopySettlement = useAtomCommand(boatEnvironment.setCopySettlement, {
     reportFailure: false,
   });
   const settleThreadMutation = useOrchestrationCommand(
@@ -1025,7 +1030,8 @@ export function useThreadActions() {
   };
 
   const unsettleThread = async (target: ScopedThreadRef, restoreUnsettledAt?: string | null) => {
-    if (!readSupportsThreadActions(target.environmentId)) {
+    const host = settlementHost(target);
+    if (!host && !readSupportsThreadActions(target.environmentId)) {
       return AsyncResult.failure(
         Cause.fail(
           new ThreadSettlementUnsupportedError({
@@ -1036,6 +1042,8 @@ export function useThreadActions() {
       );
     }
     ThreadUndo.invalidate("settle", scopedThreadKey(target));
+    if (host)
+      return setCopySettlement({ environmentId: host, input: { ...target, settled: false } });
     // reason "user" pins active until real activity, suppressing auto-settle.
     return unsettleThreadMutation({
       environmentId: target.environmentId,
@@ -1132,7 +1140,8 @@ export function useThreadActions() {
   const settleThread = async (target: ScopedThreadRef) => {
     const unsent = unsentThreadFailure(target, m);
     if (unsent !== null) return unsent;
-    if (!readSupportsThreadActions(target.environmentId)) {
+    const host = settlementHost(target);
+    if (!host && !readSupportsThreadActions(target.environmentId)) {
       return AsyncResult.failure(
         Cause.fail(
           new ThreadSettlementUnsupportedError({
@@ -1151,10 +1160,12 @@ export function useThreadActions() {
     ThreadUndo.invalidate("pin", scopedThreadKey(target));
     ThreadUndo.invalidate("snooze", scopedThreadKey(target));
     const action = ThreadUndo.begin("settle", scopedThreadKey(target));
-    const result = await settleThreadMutation({
-      environmentId: target.environmentId,
-      input: { threadId: target.threadId },
-    });
+    const result = host
+      ? await setCopySettlement({ environmentId: host, input: { ...target, settled: true } })
+      : await settleThreadMutation({
+          environmentId: target.environmentId,
+          input: { threadId: target.threadId },
+        });
     if (result._tag !== "Success") {
       action.finish();
       return result;

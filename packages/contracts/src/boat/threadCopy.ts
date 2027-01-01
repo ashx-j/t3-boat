@@ -202,7 +202,35 @@ export const BoatThreadCopy = Schema.Struct({
 });
 export type BoatThreadCopy = typeof BoatThreadCopy.Type;
 
+const ThreadRef = { environmentId: EnvironmentId, threadId: ThreadId };
+
+export const BoatSetCopySettlement = Schema.Struct({ ...ThreadRef, settled: Schema.Boolean });
+export type BoatSetCopySettlement = typeof BoatSetCopySettlement.Type;
+export const BoatCopySettlement = Schema.Struct({
+  threadId: ThreadId,
+  settled: Schema.Boolean,
+  at: IsoDateTime,
+});
+
+export const BoatReadWorkChunk = Schema.Struct({
+  ...ThreadRef,
+  savedAt: IsoDateTime,
+  offset: NonNegativeInt,
+  sha256: Schema.optionalKey(Schema.String),
+});
+export type BoatReadWorkChunk = typeof BoatReadWorkChunk.Type;
+export const BoatWorkChunk = Schema.Struct({
+  sha256: Schema.String,
+  bytes: NonNegativeInt,
+  data: Schema.String,
+});
+export type BoatWorkChunk = typeof BoatWorkChunk.Type;
+
 export const BoatThreadCopies = Schema.Struct({
+  deleted: Schema.optionalKey(Schema.Array(Schema.Struct(ThreadRef))),
+  settlements: Schema.optionalKey(
+    Schema.Array(Schema.Struct({ environmentId: EnvironmentId, ...BoatCopySettlement.fields })),
+  ),
   /** The newest first by `savedAt`. A subscription has `BOAT_LISTED_COPIES` at most. A `sent` one in `sends` can be the same thread. */
   copies: Schema.Array(BoatThreadCopy),
   copyCount: NonNegativeInt,
@@ -235,6 +263,6 @@ export class BoatThreadCopyError extends Schema.TaggedError<BoatThreadCopyError>
   { environmentId: EnvironmentId, cause: Schema.Defect() },
 ) {
   override get message(): string {
-    return "The copy of the cloud thread could not be deleted.";
+    return "The copy of the cloud thread could not be updated.";
   }
 }

@@ -150,6 +150,8 @@ function setUp() {
   const listAtom = Atom.make<OrchestrationV2ShellSnapshot | null>(null);
   const statusAtom = Atom.make<EnvironmentShellState["status"]>("empty");
   const copiesAtom = Atom.make<CloudThreadCopies>(new Map());
+  const removedAtom = Atom.make(new Set<string>());
+  const settlementsAtom = Atom.make(new Map<string, { settled: boolean; at: string }>());
   const deletedAtom = Atom.make<ReadonlyArray<ThreadId>>([]);
   const familyAtom = Atom.make<AsyncResult.AsyncResult<OrchestrationV2ThreadFamily>>(
     AsyncResult.initial(true),
@@ -175,6 +177,8 @@ function setUp() {
     sendsAtom: () => sendsAtom,
     copiesAtom,
     deletedAtom,
+    removedAtom,
+    settlementsAtom,
     snapshotAtom,
     connectionStateAtom: () => connectionAtom,
     sleepAtom: () => sleepAtom,
@@ -206,6 +210,8 @@ function setUp() {
       sendsAtom,
       copiesAtom,
       deletedAtom,
+      removedAtom,
+      settlementsAtom,
       listAtom,
       statusAtom,
       familyAtom,
@@ -442,7 +448,25 @@ describe("a finished thread with a copy", () => {
     expect(threads()[0]).toHaveProperty("lastVisitedAt");
   });
 
-  it("can only be read once Boat has deleted its disk", () => {
+  it("applies storage changes to the lost VM only and hides stale sends and copies after explicit deletion", () => {
+    const { atoms, threads, set, pair } = setUp();
+    set(atoms.sendsAtom, [sent]);
+    set(atoms.copiesAtom, copiesOf({ disk: "not-found" }));
+    pair();
+    set(atoms.listAtom, listOf(row));
+    const key = `${vmId}:${threadId}`;
+    const at = copy.savedAt;
+    set(atoms.settlementsAtom, new Map([[key, { settled: true, at }]]));
+    expect(threads()).toMatchObject([{ id: threadId, settledOverride: "settled" }]);
+    set(atoms.settlementsAtom, new Map([[key, { settled: false, at }]]));
+    expect(threads()).toMatchObject([{ id: threadId, settledOverride: "active" }]);
+    set(atoms.removedAtom, new Set([`other:${threadId}`]));
+    expect(threads()).toHaveLength(1);
+    set(atoms.removedAtom, new Set([key]));
+    expect(threads()).toEqual([]);
+  });
+
+  it("cannot wake once Boat has deleted its disk", () => {
     const { atoms, pair, power, registry, sends, set } = setUp();
     set(atoms.copiesAtom, copiesOf());
     expect(power()).toBe("asleep");

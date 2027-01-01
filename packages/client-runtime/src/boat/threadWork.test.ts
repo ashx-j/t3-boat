@@ -252,6 +252,9 @@ describe("the work of a cloud thread that GitHub lacks", () => {
       { hostId: laptop, project: null },
     ]);
     expect(threadWorkAction(shown, source)).toBe("folder");
+    const held = { ...shown, work, disk: "not-found" } as const;
+    expect(threadWorkAction(held, source)).toBe("bundle");
+    expect(threadWorkAction({ ...held, source: "empty", disk: "kept" })).toBe("bundle");
     expect(threadWorkAction(shown, { ...source, baseCommit: "abc" })).toBe("branch");
     expect(canFetchWork(shown, "asleep")).toBe(true);
     const missing = liveThreadWork({

@@ -268,6 +268,7 @@ export const make = Effect.gen(function* () {
       boatFolderMoves: true,
       boatThreadResults: true,
       boatFolderResults: true,
+      boatThreadStorage: true,
       boatTransfers: true,
       projectWorktreeCleanup: true,
       settledWorktreeCleanup: true,

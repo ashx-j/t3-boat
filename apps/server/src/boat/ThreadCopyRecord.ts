@@ -1,5 +1,5 @@
 import { IsoDateTime, NonNegativeInt, ThreadId } from "@t3tools/contracts/baseSchemas";
-import { BoatThreadCopy } from "@t3tools/contracts/boat/threadCopy";
+import { BoatCopySettlement, BoatThreadCopy } from "@t3tools/contracts/boat/threadCopy";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Schema from "effect/Schema";
@@ -45,7 +45,14 @@ export const ThreadCopyRecord = Schema.Struct({
   /** Where Boat serves T3 Code on the VM, as it said last. A VM cannot change that. */
   address: Schema.NullOr(Schema.String),
   /** The threads that the user deleted here, which must not come back. */
-  deleted: Schema.Array(Schema.Struct({ threadId: ThreadId, at: IsoDateTime })),
+  deleted: Schema.Array(
+    Schema.Struct({
+      threadId: ThreadId,
+      at: IsoDateTime,
+      explicit: Schema.optionalKey(Schema.Boolean),
+    }),
+  ),
+  settlement: Schema.optionalKey(BoatCopySettlement),
   /**
    * Set once the user deleted the thread that the VM was made for. Nothing of the VM comes back then.
    * With `isVmDeleted`, a VM that Boat still lists later goes too.

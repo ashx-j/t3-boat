@@ -3,10 +3,14 @@ import {
   createThreadSendAtoms,
   type createSentThreadAtoms,
 } from "@t3tools/client-runtime/boat/thread-sends";
-import { createThreadCopyAtoms } from "@t3tools/client-runtime/boat/thread-copies";
+import {
+  createConnectedStorageAtom,
+  createThreadCopyAtoms,
+} from "@t3tools/client-runtime/boat/thread-copies";
 import { isThreadMachine } from "@t3tools/client-runtime/boat/thread-machines";
 import { parseScopedThreadKey, scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { AVAILABLE_CONNECTION_STATE, type MachineSleep } from "@t3tools/client-runtime/connection";
+import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import { enabledEnvironmentIds } from "@t3tools/client-runtime/state/connections";
 import { type EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { BoatCloudState } from "@t3tools/contracts/boat/cloudState";
@@ -30,6 +34,7 @@ const NO_VMS: ReadonlyArray<EnvironmentId> = [];
 const ARRIVED_KEY = "t3code:cloud-threads-arrived:v1";
 const LOST_KEY = "t3code:cloud-threads-lost:v1";
 const DELETED_KEY = "t3code:cloud-threads-deleted:v1";
+const REMOVED_KEY = "t3code:cloud-copy-deletions:v1";
 const DELETED_LIMIT = 500;
 const ThreadIds = Schema.Array(ThreadId);
 
@@ -191,7 +196,22 @@ export function canHaveSend({ environmentId, starterId }: CloudDraft, threadId: 
   );
 }
 
+const storageAtom = Atom.make((get) => {
+  const preferred = new Map<EnvironmentId, EnvironmentId>();
+  const catalog = get(environmentCatalog.catalogValueAtom);
+  for (const id of enabledEnvironmentIds(catalog)) {
+    if (isThreadMachine(catalog.entries.get(id))) continue;
+    const cloud = get(cloudOfHostAtom(id));
+    const host =
+      get(serverEnvironment.configValueAtom(id))?.settings.boat.storageEnvironmentId ?? id;
+    for (const { environmentId } of cloud?.sources ?? []) preferred.set(environmentId, host);
+    for (const { environmentId } of cloud?.sends ?? []) preferred.set(environmentId, host);
+  }
+  return preferred;
+});
+
 const threadCopies = createThreadCopyAtoms({
+  storageAtom,
   catalogValueAtom: environmentCatalog.catalogValueAtom,
   copiesAtom: copiesOfHostAtom,
   connectionStateAtom: environmentCatalog.stateAtom,
@@ -203,12 +223,29 @@ export const copyAskedAtAtom = threadCopies.askedAtAtom;
 /** Which of the user's connected machines have a copy of this VM's thread. */
 export const threadKeptByAtom = threadCopies.keptByAtom;
 
+const removedKeys = Schema.Array(Schema.String);
+function savedRemovals() {
+  try {
+    return getLocalStorageItem(REMOVED_KEY, removedKeys) ?? [];
+  } catch {
+    return [];
+  }
+}
+
+const removedAtom = Atom.make((get) => {
+  const prior = Option.getOrElse(get.self<ReadonlySet<string>>(), () => new Set(savedRemovals()));
+  const received = get(threadCopies.deletedAtom);
+  return [...received].every((key) => prior.has(key)) ? prior : new Set([...prior, ...received]);
+}).pipe(Atom.keepAlive);
+
 /** Read the catalog, a connection or a snapshot here wherever a thread that still starts has to show. */
 export const threadSends = createThreadSendAtoms({
   catalogValueAtom: listedCatalogAtom,
   sendsAtom: sendsOfHostAtom,
   copiesAtom: threadCopies.copiesAtom,
   deletedAtom: hiddenThreadsAtom,
+  removedAtom,
+  settlementsAtom: threadCopies.settlementsAtom,
   snapshotAtom: environmentSnapshotAtom,
   connectionStateAtom: environmentCatalog.stateAtom,
   sleepAtom: unpairedSleepAtom,
@@ -310,6 +347,33 @@ export const isThreadGoneAtom = Atom.family((threadKey: string) =>
   }),
 );
 
+export const settlementHostAtom = Atom.family((key: string) =>
+  Atom.make((get) => {
+    const ref = parseScopedThreadKey(key);
+    if (!ref || !get(isThreadGoneAtom(key))) return null;
+    const preferred = get(storageAtom).get(ref.environmentId);
+    const hosts = get(threadKeptByAtom(ref.environmentId))
+      .filter(({ copy }) => copy.threadId === ref.threadId)
+      .map(({ hostId }) => hostId);
+    const send = get(threadSends.sendAtom(ref.environmentId));
+    if (
+      send?.send.threadId === ref.threadId &&
+      send.send.state.phase === "sent" &&
+      get(isConnectedAtom(send.hostId))
+    )
+      hosts.push(send.hostId);
+    const granted = hosts.filter(
+      (id) =>
+        get(serverEnvironment.configValueAtom(id))?.environment.capabilities.boatThreadStorage &&
+        get(boatEnvironment.setCopySettlement.permissionAtom(id)),
+    );
+    return preferred && granted.includes(preferred) ? preferred : (granted[0] ?? null);
+  }),
+);
+
+export const settlementHost = (ref: ScopedThreadRef) =>
+  appAtomRegistry.get(settlementHostAtom(scopedThreadKey(ref)));
+
 export const isThreadGone = (ref: ScopedThreadRef) =>
   appAtomRegistry.get(isThreadGoneAtom(scopedThreadKey(ref)));
 
@@ -350,6 +414,19 @@ export function startSavingSentThreads({
   arrivedIdsAtom,
   lostIdsAtom,
 }: Pick<ReturnType<typeof createSentThreadAtoms>, "arrivedIdsAtom" | "lostIdsAtom">): () => void {
+  const stopRefresh = startStorageRefresh();
+  const stopRemovals = appAtomRegistry.subscribe(
+    removedAtom,
+    (keys) => {
+      if (!keys.size) return;
+      try {
+        setLocalStorageItem(REMOVED_KEY, [...keys].slice(-DELETED_LIMIT), removedKeys);
+      } catch {
+        // The server retains the deletion even if this device cannot save it.
+      }
+    },
+    { immediate: true },
+  );
   const stopArrived = startSavingIds(ARRIVED_KEY, arrivedIdsAtom, arrivedThreadsAtom);
   const stopLost = startSavingIds(LOST_KEY, lostIdsAtom, lostThreadsAtom);
   // Boat can bring a disk back, and then the VM has the thread again.
@@ -365,10 +442,50 @@ export function startSavingSentThreads({
     { immediate: true },
   );
   return () => {
+    stopRefresh();
+    stopRemovals();
     stopArrived();
     stopLost();
     stopFound();
   };
+}
+
+const connectedStorageAtom = createConnectedStorageAtom({
+  catalogValueAtom: environmentCatalog.catalogValueAtom,
+  isConnected: Atom.family((id: EnvironmentId) =>
+    Atom.make(
+      (get) => get(isConnectedAtom(id)) && get(boatEnvironment.readThreadVms.permissionAtom(id)),
+    ),
+  ),
+  storageOf: Atom.family((id: EnvironmentId) =>
+    Atom.make((get) => {
+      const config = get(serverEnvironment.configValueAtom(id));
+      if (!config?.environment.capabilities.boatThreadStorage || !config.settings.boat.apiKey)
+        return null;
+      return config.settings.boat.storageEnvironmentId ?? id;
+    }),
+  ),
+});
+
+function startStorageRefresh() {
+  let previous = new Set<EnvironmentId>();
+  return appAtomRegistry.subscribe(
+    connectedStorageAtom,
+    (selected) => {
+      const before = previous;
+      previous = selected;
+      for (const environmentId of selected) {
+        if (before.has(environmentId)) continue;
+        void runAtomCommand(
+          appAtomRegistry,
+          boatEnvironment.readThreadVms,
+          { environmentId, input: {} },
+          { reportFailure: false, reportDefect: false },
+        );
+      }
+    },
+    { immediate: true },
+  );
 }
 
 function startSavingIds(

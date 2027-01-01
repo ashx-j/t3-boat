@@ -4,6 +4,7 @@ import * as RpcGroup from "effect/rpc/RpcGroup";
 
 import {
   AuthAccessWriteScope,
+  AuthFilesystemReadScope,
   type AuthEnvironmentScope,
   AuthOrchestrationOperateScope,
   AuthProvidersManageScope,
@@ -37,7 +38,14 @@ import {
   BoatTakeThreadWorkResult,
   BoatThreadBranchError,
 } from "./threadBranch.ts";
-import { BoatThreadCopies, BoatThreadCopiesUpdate, BoatThreadCopyError } from "./threadCopy.ts";
+import {
+  BoatSetCopySettlement,
+  BoatReadWorkChunk,
+  BoatWorkChunk,
+  BoatThreadCopies,
+  BoatThreadCopiesUpdate,
+  BoatThreadCopyError,
+} from "./threadCopy.ts";
 import {
   BoatDeleteThreadCopyInput,
   BoatDeleteThreadError,
@@ -88,6 +96,8 @@ export const BOAT_WS_METHODS = {
   readLocalWork: "boat.readLocalWork",
   subscribeThreadCopies: "boat.subscribeThreadCopies",
   readThreadCopies: "boat.readThreadCopies",
+  setCopySettlement: "boat.setCopySettlement",
+  readWorkChunk: "boat.readWorkChunk",
   deleteThreadCopy: "boat.deleteThreadCopy",
   deleteThread: "boat.deleteThread",
   readVmOwner: "boat.readVmOwner",
@@ -298,6 +308,15 @@ export const BoatRpcGroup = RpcGroup.make(
   BoatWakeThreadVmRpc,
   BoatSubscribeThreadCopiesRpc,
   BoatReadThreadCopiesRpc,
+  Rpc.make(BOAT_WS_METHODS.setCopySettlement, {
+    payload: BoatSetCopySettlement,
+    error: Schema.Union([BoatThreadCopyError, EnvironmentAuthorizationError]),
+  }),
+  Rpc.make(BOAT_WS_METHODS.readWorkChunk, {
+    payload: BoatReadWorkChunk,
+    success: BoatWorkChunk,
+    error: Schema.Union([BoatThreadBranchError, EnvironmentAuthorizationError]),
+  }),
   BoatDeleteThreadCopyRpc,
   BoatDeleteThreadRpc,
   BoatReadVmOwnerRpc,
@@ -339,6 +358,8 @@ export const BOAT_CLIENT_GUARDED_RPC_SCOPES = {
   [BOAT_WS_METHODS.readTransfer]: AuthOrchestrationOperateScope,
   [BOAT_WS_METHODS.retrySend]: AuthOrchestrationOperateScope,
   [BOAT_WS_METHODS.discardSend]: AuthOrchestrationOperateScope,
+  [BOAT_WS_METHODS.setCopySettlement]: AuthOrchestrationOperateScope,
+  [BOAT_WS_METHODS.readWorkChunk]: AuthFilesystemReadScope,
   [BOAT_WS_METHODS.deleteThreadCopy]: AuthOrchestrationOperateScope,
   [BOAT_WS_METHODS.deleteThread]: AuthOrchestrationOperateScope,
   // The answer is a pairing link with full access to the VM.

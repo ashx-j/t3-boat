@@ -7,6 +7,9 @@ import type { BoatCloudState } from "@t3tools/contracts/boat/cloudState";
 import { BoatThreadBranchError } from "@t3tools/contracts/boat/threadBranch";
 import {
   BOAT_LISTED_COPIES,
+  type BoatSetCopySettlement,
+  type BoatReadWorkChunk,
+  type BoatWorkChunk,
   BoatThreadCopyError,
   type BoatThreadCopies as BoatThreadCopiesState,
   type BoatThreadCopy,
@@ -192,15 +195,19 @@ export class BoatThreadCopies extends Context.Service<
     readonly changes: Stream.Stream<BoatThreadCopiesState>;
     /** All of them. */
     readonly read: Effect.Effect<BoatThreadCopiesState>;
+    readonly setSettlement: (
+      input: BoatSetCopySettlement,
+      sentThread?: ThreadId | null,
+    ) => Effect.Effect<void, BoatThreadCopyError>;
+    readonly readWorkChunk: (
+      input: BoatReadWorkChunk,
+    ) => Effect.Effect<BoatWorkChunk, BoatThreadBranchError>;
     readonly forcedStops: Stream.Stream<BoatCloudState["forcedStops"]>;
-    /** Also keeps the thread from being collected again. Does nothing for a thread it does not have. */
+    /** Explicit deletions also suppress copies on other devices. */
     readonly remove: (
       input: Omit<BoatDeleteThreadCopyInput, "forgetsVm">,
     ) => Effect.Effect<void, BoatThreadCopyError>;
-    /**
-     * For the thread that the VM was made for. Keeps anything of the VM from being collected again, for
-     * at least 30 days and as long as Boat has the VM.
-     */
+    /** For the thread that the VM was made for. Prevents collecting that VM again. */
     readonly forget: (
       input: BoatDeleteThreadInput,
       options: { readonly isVmDeleted: boolean },
@@ -276,8 +283,10 @@ const isWorthAnotherLook = (
  */
 const NOTE_AGE_MS = Duration.toMillis("30 days");
 /** Whether this server has nothing of the VM but notes that are old. */
-const hasOnlyOldNotes = ({ copy, deleted }: ThreadCopyRecord, now: number) =>
-  copy === null && deleted.every(({ at }) => now - Date.parse(at) > NOTE_AGE_MS);
+const hasOnlyOldNotes = ({ copy, deleted, settlement }: ThreadCopyRecord, now: number) =>
+  settlement === undefined &&
+  copy === null &&
+  deleted.every(({ at, explicit }) => !explicit && now - Date.parse(at) > NOTE_AGE_MS);
 const isLeftover = (
   record: ThreadCopyRecord,
   { environmentIds }: BoatThreadVms.ThreadVmsOnBoat,
@@ -527,7 +536,10 @@ const make = Effect.gen(function* () {
       const folder = yield* makeNewFolder(folderOf(environmentId));
       const file = path.join(folder, wanted.name);
       yield* downloadFile(snapshotId, wanted, file);
-      if ((yield* readBundleHeader(file)) === null) return false;
+      if (
+        (yield* readBundleHeader(file, copy.source === "files" || copy.source === "empty")) === null
+      )
+        return false;
       yield* fs.rename(file, workPath(environmentId, wanted.sha256));
       return true;
     }).pipe(Effect.scoped, Effect.retry(retryOnce), Effect.provideContext(context));
@@ -545,7 +557,7 @@ const make = Effect.gen(function* () {
 
   /** What the record has of a VM's work before its file is here. */
   const workOf = (
-    { files, work }: ThreadCopyManifest,
+    { files, work, source }: ThreadCopyManifest,
     held: ThreadWorkRecord["held"],
     savedAt: string,
   ): ThreadWorkRecord => {
@@ -564,10 +576,16 @@ const make = Effect.gen(function* () {
     };
     if (work.state === "none") {
       // Without any other reason, GitHub has all of it now, or the thread dropped it.
-      const staysOnVm = work.leftOut.some(({ reason }) => reason !== "ignored");
+      const staysOnVm =
+        source === "empty" ||
+        source === "files" ||
+        work.leftOut.some(({ reason }) => reason !== "ignored");
       return { summary, wanted: null, held: staysOnVm ? held : null };
     }
     const file = files.find(({ kind }) => kind === "work") ?? null;
+    if (work.state === "saved" && file === null) {
+      return { summary: { ...summary, state: "unreadable" }, wanted: null, held };
+    }
     const isTooLarge = file !== null && file.bytes > MAX_WORK_BYTES;
     return {
       summary: isTooLarge ? { ...summary, state: "too-large" } : summary,
@@ -689,6 +707,8 @@ const make = Effect.gen(function* () {
         ...record,
         address: addressOf(sandbox) ?? (known?.sandboxId === sandbox.id ? known.address : null),
         deleted: known?.deleted ?? [],
+        ...(known?.settlement &&
+          known.copy?.copyId === copy?.copyId && { settlement: known.settlement }),
         ...lossyStopIn(yield* recordOf(environmentId), sandbox),
         seen: seenOnBoat(record, latest, false),
       });
@@ -1256,9 +1276,11 @@ const make = Effect.gen(function* () {
   const withNote = Effect.fnUntraced(function* (
     deleted: ThreadCopyRecord["deleted"],
     threadId: ThreadId,
+    explicit = true,
   ) {
     const others = deleted.filter((note) => note.threadId !== threadId);
-    return [...others, { threadId, at: DateTime.formatIso(yield* DateTime.now) }];
+    if (!explicit && others.length !== deleted.length) return deleted;
+    return [...others, { threadId, explicit, at: DateTime.formatIso(yield* DateTime.now) }];
   });
 
   const remove = Effect.fn("BoatThreadCopies.remove")(function* ({
@@ -1274,9 +1296,8 @@ const make = Effect.gen(function* () {
         }
         const record = yield* recordOf(environmentId);
         const sandbox = (yield* onBoat)?.sandboxes.get(environmentId);
-        const sandboxId = record?.sandboxId ?? sandbox?.id;
-        // An environment that is no VM.
-        if (sandboxId === undefined) return;
+        if (keepsWork && !record && !sandbox) return;
+        const sandboxId = record?.sandboxId ?? sandbox?.id ?? "";
         const isHeld = record?.copy?.threadId === threadId;
         const work = record?.copy?.work;
         if (keepsWork && isHeld && work && (work.held !== null || isWorkComing(work))) return;
@@ -1289,7 +1310,9 @@ const make = Effect.gen(function* () {
           seen: record?.seen ?? NOT_SEEN,
           ...(record?.forgotten && { forgotten: record.forgotten }),
           ...(record?.lossyStop !== undefined && { lossyStop: record.lossyStop }),
-          deleted: yield* withNote(record?.deleted ?? [], threadId),
+          ...(record?.settlement &&
+            record.settlement.threadId !== threadId && { settlement: record.settlement }),
+          deleted: yield* withNote(record?.deleted ?? [], threadId, !keepsWork),
           copy: isHeld ? null : (record?.copy ?? null),
         });
         if (isHeld || !record?.copy) yield* removeFiles(folderOf(environmentId), null);
@@ -1404,8 +1427,18 @@ const make = Effect.gen(function* () {
       const link = linked.get(environmentId);
       return link === undefined || leadsTo(link, address);
     });
+    const deleted = all.flatMap(({ environmentId, deleted }) =>
+      deleted
+        .filter(({ explicit }) => explicit)
+        .map(({ threadId }) => ({ environmentId, threadId })),
+    );
+    const settlements = all.flatMap(({ environmentId, settlement }) =>
+      settlement ? [{ environmentId, ...settlement }] : [],
+    );
     const copies = own.flatMap(rowOf).toSorted((a, b) => b.savedAt.localeCompare(a.savedAt));
     return {
+      ...(deleted.length && { deleted }),
+      ...(settlements.length && { settlements }),
       copies: copies.slice(0, limit),
       copyCount: copies.length,
       askedAt: asked === null ? null : DateTime.formatIso(DateTime.makeUnsafe(asked)),
@@ -1416,7 +1449,75 @@ const make = Effect.gen(function* () {
     };
   });
 
+  const setSettlement = Effect.fn("BoatThreadCopies.setSettlement")(function* (
+    { environmentId, threadId, settled }: BoatSetCopySettlement,
+    sentThread?: ThreadId | null,
+  ) {
+    yield* Deferred.await(loaded);
+    yield* locks
+      .withLock(
+        environmentId,
+        Effect.gen(function* () {
+          const record = yield* recordOf(environmentId);
+          if (
+            (record?.copy?.threadId ?? sentThread) !== threadId ||
+            record?.forgotten ||
+            record?.deleted.some((note) => note.threadId === threadId) ||
+            foreignFolders.has(folderOf(environmentId))
+          ) {
+            return yield* new ThreadCopyMissingError({ reason: "no-copy" });
+          }
+          const at = DateTime.formatIso(yield* DateTime.now);
+          const base = record ?? {
+            version: 1 as const,
+            environmentId,
+            sandboxId: "",
+            address: null,
+            deleted: [],
+            copy: null,
+            look: null,
+            seen: NOT_SEEN,
+          };
+          yield* save({ ...base, settlement: { threadId, settled, at } });
+        }),
+      )
+      .pipe(Effect.mapError((cause) => new BoatThreadCopyError({ environmentId, cause })));
+  });
+
+  const readWorkChunk = Effect.fn("BoatThreadCopies.readWorkChunk")(
+    function* ({ environmentId, threadId, savedAt, offset, sha256 }: BoatReadWorkChunk) {
+      yield* Deferred.await(loaded);
+      const copy = (yield* recordOf(environmentId))?.copy;
+      const held = copy?.work.held;
+      if (
+        !held ||
+        copy?.threadId !== threadId ||
+        held.savedAt !== savedAt ||
+        (sha256 !== undefined && sha256 !== held.sha256)
+      ) {
+        return yield* new BoatThreadBranchError({ failure: { reason: "not-here-yet" } });
+      }
+      const file = yield* fs.open(workPath(environmentId, held.sha256));
+      const bytes = Number((yield* file.stat).size);
+      if (offset >= bytes || bytes > MAX_WORK_BYTES) {
+        return yield* new BoatThreadBranchError({ failure: { reason: "not-accepted" } });
+      }
+      yield* file.seek(BigInt(offset), "start");
+      const chunk = yield* file.readAlloc(Math.min(bytes - offset, 512 * 1024));
+      if (Option.isNone(chunk))
+        return yield* new BoatThreadBranchError({ failure: { reason: "not-here-yet" } });
+      return { sha256: held.sha256, bytes, data: Buffer.from(chunk.value).toString("base64") };
+    },
+    Effect.scoped,
+    Effect.catchTags({
+      PlatformError: (cause) =>
+        Effect.fail(new BoatThreadBranchError({ failure: { reason: "not-here-yet" }, cause })),
+    }),
+  );
+
   return BoatThreadCopies.of({
+    setSettlement,
+    readWorkChunk,
     changes: Stream.unwrap(
       Effect.as(
         Deferred.await(loaded),

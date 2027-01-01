@@ -13,7 +13,12 @@ import {
   type SupervisorConnectionState,
 } from "../connection/model.ts";
 import type { EnvironmentCatalogState } from "../state/connections.ts";
-import { createThreadCopyAtoms, deleteCopies, deleteLeftCopies } from "./threadCopies.ts";
+import {
+  createConnectedStorageAtom,
+  createThreadCopyAtoms,
+  deleteCopies,
+  deleteLeftCopies,
+} from "./threadCopies.ts";
 
 const vmId = EnvironmentId.make("cloud-thread");
 const laptop = EnvironmentId.make("laptop");
@@ -47,6 +52,33 @@ const keptAt = (askedAt: string, change: Partial<BoatThreadCopy> = {}): BoatThre
   problem: null,
 });
 
+it("refreshes storage on reconnect, without falling back to the starter or a server without a key", () => {
+  const registry = AtomRegistry.make();
+  const storageOf = Atom.family((id: EnvironmentId) => Atom.make<EnvironmentId | null>(id));
+  const isConnected = Atom.family((_id: EnvironmentId) => Atom.make(true));
+  const targets = createConnectedStorageAtom({
+    catalogValueAtom: Atom.make<EnvironmentCatalogState>({
+      isReady: true,
+      entries: new Map([laptop, server].map((id) => [id, entryOf(id)])),
+    }),
+    storageOf,
+    isConnected,
+  });
+  const updates: EnvironmentId[][] = [];
+  const unsubscribe = registry.subscribe(targets, (ids) => updates.push([...ids]), {
+    immediate: true,
+  });
+  registry.set(storageOf(laptop), server);
+  registry.set(isConnected(server), false);
+  registry.set(storageOf(server), null);
+  registry.set(isConnected(server), true);
+  registry.set(storageOf(server), server);
+  registry.set(isConnected(server), false);
+  registry.set(isConnected(server), true);
+  unsubscribe();
+  expect(updates).toEqual([[laptop, server], [server], [], [server], [], [server]]);
+});
+
 it("reads a copy from one machine while that is connected, and believes the one that asked last", () => {
   const registry = AtomRegistry.make();
   const connected = { ...AVAILABLE_CONNECTION_STATE, phase: "connected" } as const;
@@ -54,11 +86,13 @@ it("reads a copy from one machine while that is connected, and believes the one 
   const connection = Atom.family((_hostId: EnvironmentId) =>
     Atom.make(AsyncResult.success<SupervisorConnectionState>(connected)),
   );
+  const storageAtom = Atom.make(new Map<EnvironmentId, EnvironmentId>());
   const { askedAtAtom, copiesAtom, keptByAtom } = createThreadCopyAtoms({
     catalogValueAtom: Atom.make<EnvironmentCatalogState>({
       isReady: true,
       entries: new Map([laptop, desktop, server].map((id) => [id, entryOf(id)])),
     }),
+    storageAtom,
     copiesAtom: kept,
     connectionStateAtom: connection,
   });
@@ -102,6 +136,11 @@ it("reads a copy from one machine while that is connected, and believes the one 
 
   registry.set(connection(laptop), AsyncResult.success(AVAILABLE_CONNECTION_STATE));
   expect(entry()?.hostId).toBe(desktop);
+  registry.set(storageAtom, new Map([[vmId, laptop]]));
+  expect(entry()?.hostId).toBe(desktop);
+  registry.set(connection(laptop), AsyncResult.success(connected));
+  expect(entry()?.hostId).toBe(laptop);
+  expect(registry.get(copiesAtom).size).toBe(1);
 });
 
 it("keeps a thread that its VM deleted out of the list, and tells when a copy may be left", async () => {

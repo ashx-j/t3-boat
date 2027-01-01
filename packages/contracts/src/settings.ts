@@ -1537,6 +1537,7 @@ export const BoatMachineSize = Schema.Literals(["small", "default"]);
 export type BoatMachineSize = typeof BoatMachineSize.Type;
 
 export const BoatSettings = Schema.Struct({
+  storageEnvironmentId: Schema.optionalKey(Schema.NullOr(EnvironmentId)),
   apiKey: SettingsSecretValue.pipe(Schema.withDecodingDefault(Effect.succeed(""))),
   /** One shell command per line. They install the user's tools on the template at each setup. */
   setupCommands: BoatSetupCommands.pipe(Schema.withDecodingDefault(Effect.succeed(""))),
@@ -2430,6 +2431,7 @@ export const ServerSettingsPatch = Schema.Struct({
       apiKey: Schema.optionalKey(SettingsSecretValue),
       setupCommands: Schema.optionalKey(BoatSetupCommands),
       machineSize: Schema.optionalKey(BoatMachineSize),
+      storageEnvironmentId: Schema.optionalKey(Schema.NullOr(EnvironmentId)),
     }),
   ),
   speechModelId: Schema.optionalKey(Schema.String),

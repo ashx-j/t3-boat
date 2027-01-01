@@ -10,7 +10,7 @@ const MAX_HEADER_BYTES = 64 * 1024;
 const OID = "[a-f0-9]{40}(?:[a-f0-9]{24})?";
 /** Each part can match in one way only. Otherwise a few bad lines keep the server busy for days. */
 const HEADER = new RegExp(
-  `^# v(?:2 git bundle|3 git bundle\\n@object-format=(?:sha1|sha256))\\n((?:-${OID}(?: [^\\n]*)?\\n){1,${MAX_BASES}})(${OID}) ${BUNDLE_REF.replaceAll(".", "\\.")}\\n\\n`,
+  `^# v(?:2 git bundle|3 git bundle\\n@object-format=(?:sha1|sha256))\\n((?:-${OID}(?: [^\\n]*)?\\n){0,${MAX_BASES}})(${OID}) ${BUNDLE_REF.replaceAll(".", "\\.")}\\n\\n`,
 );
 
 export interface ThreadBundle {
@@ -22,11 +22,11 @@ export interface ThreadBundle {
   readonly bases: ReadonlyArray<string>;
 }
 
-/**
- * Null unless the file is a Git bundle with exactly the one ref that a VM writes, on top of commits
- * that GitHub had. Git itself would take any number of refs under any name.
- */
-export const readBundleHeader = Effect.fn("threadBundle.readHeader")(function* (file: string) {
+/** Accepts only the VM's ref, with prerequisites for GitHub and without them for file projects. */
+export const readBundleHeader = Effect.fn("threadBundle.readHeader")(function* (
+  file: string,
+  standalone = false,
+) {
   const fs = yield* FileSystem.FileSystem;
   const start = yield* fs.stream(file, { bytesToRead: MAX_HEADER_BYTES }).pipe(
     Stream.runFold(
@@ -36,6 +36,7 @@ export const readBundleHeader = Effect.fn("threadBundle.readHeader")(function* (
   );
   const [header, bases, head] = HEADER.exec(start) ?? [];
   if (header === undefined || bases === undefined || head === undefined) return null;
+  if (standalone !== (bases.length === 0)) return null;
   return {
     // Each byte is one character of latin1.
     packStart: header.length,
