@@ -436,6 +436,7 @@ export interface StorageMachine {
     readonly environmentId: EnvironmentId;
   }>;
   readonly state: BoatThreadCopies;
+  readonly pending?: ReadonlyArray<EnvironmentId>;
 }
 
 interface StorageClient {
@@ -637,9 +638,11 @@ export async function syncThreadStorage(
   client: StorageClient,
 ) {
   const failed = new Set<EnvironmentId>();
-  const entries = machines.flatMap(({ id, owner, state }) =>
+  const entries = machines.flatMap(({ id, owner, state, pending }) =>
     state.copies.flatMap((copy) =>
-      copy.origin?.owner === owner ? [{ id, copy, origin: copy.origin }] : [],
+      copy.origin?.owner === owner
+        ? [{ id, copy, origin: copy.origin, pending: pending?.includes(copy.environmentId) }]
+        : [],
     ),
   );
   const notices = machines.flatMap(({ owner, state }) =>
@@ -671,8 +674,12 @@ export async function syncThreadStorage(
       }) => ref.environmentId === environmentId && ref.threadId === threadId;
       const account = machines.filter((m) => m.owner === starter.owner);
       if (account.some((m) => m.state.deleted?.some(matches))) continue;
+      if (target.pending?.includes(environmentId)) {
+        failed.add(target.id);
+        continue;
+      }
       const keepers = entries.filter(
-        (entry) => matches(entry.copy) && entry.origin.owner === starter.owner,
+        (entry) => matches(entry.copy) && entry.origin.owner === starter.owner && !entry.pending,
       );
       const source = keepers
         .filter(({ copy }) => copy.isReadable !== false)
@@ -710,17 +717,14 @@ export async function syncThreadStorage(
         keepers.map((entry) => entry.copy),
       );
       const ref = { origin, environmentId, threadId };
-      const latest = !keepers.some((entry) => entry.copy.savedAt > copy.savedAt);
-      const settlement =
-        latest &&
-        account
-          .flatMap(
-            (m) =>
-              m.state.settlements?.filter(
-                (change) => matches(change) && change.copyId === copy.copyId,
-              ) ?? [],
-          )
-          .sort((a, b) => b.at.localeCompare(a.at))[0];
+      const settlement = account
+        .flatMap(
+          (m) =>
+            m.state.settlements?.filter(
+              (change) => matches(change) && change.copyId === copy.copyId,
+            ) ?? [],
+        )
+        .sort((a, b) => b.at.localeCompare(a.at))[0];
       try {
         if (
           !held ||

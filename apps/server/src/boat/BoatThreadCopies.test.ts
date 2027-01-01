@@ -1274,7 +1274,7 @@ it.layer(Layer.merge(NodeServices.layer, NodeCryptoLayer.layer))("BoatThreadCopi
       }),
   );
 
-  it.effect("keeps complete history and work alongside newer partial versions across restart", () =>
+  it.effect("retains busy history on restart and reads current work independently", () =>
     Effect.gen(function* () {
       const { layerServer, stop, world, readFolder, onBoat } = yield* makeWorld;
       const { whole, partial } = yield* Effect.gen(function* () {
@@ -1282,23 +1282,48 @@ it.layer(Layer.merge(NodeServices.layer, NodeCryptoLayer.layer))("BoatThreadCopi
         const partial = yield* bundleOf("partial");
         world.work = whole;
         yield* stop("vm-1", "first");
-        yield* awaitCopy(({ work }) => work.state === "saved");
-        world.work = partial;
-        world.partial = true;
-        yield* stop("vm-1", "newer", NEXT_DAY, snapshotLine("newer", THREAD, "earlier"));
-        const copy = yield* awaitCopy(({ work }) => work.savedAt === NEXT_DAY.writtenAt);
-        const copies = yield* BoatThreadCopies.BoatThreadCopies;
-        world.unavailable = (yield* readFolder) + "/work-" + copy.previousWork!.sha256;
-        assert.isNull((yield* copies.syncStorage({ kind: "probe" })).owner);
-        yield* copies.setSettlement({ ...INPUT, settled: true });
+        const first = yield* awaitCopy(({ work }) => work.state === "saved");
+        world.unavailable = (yield* readFolder) + "/copy-" + first.copyId + "/conversation.ndjson";
         return { whole, partial };
       }).pipe(Effect.provide(layerServer));
+      world.work = partial;
+      world.partial = true;
+      yield* stop("vm-1", "newer", NEXT_DAY, snapshotLine("newer", THREAD, "earlier"));
+      yield* Effect.gen(function* () {
+        const copy = yield* awaitCopy(({ work }) => work.savedAt === NEXT_DAY.writtenAt);
+        const copies = yield* BoatThreadCopies.BoatThreadCopies;
+        assert.equal(copy.previousConversation?.savedAt, WRITTEN_AT);
+        const probe = copies.syncStorage({ kind: "probe" });
+        assert.deepStrictEqual((yield* probe).pending, [ENVIRONMENT]);
+        world.unavailable = (yield* readFolder) + "/work-" + copy.previousWork!.sha256;
+        const busy = yield* probe;
+        assert.equal(busy.owner, copy.origin!.owner);
+        assert.deepStrictEqual(busy.pending, [ENVIRONMENT]);
+        yield* Effect.flip(
+          copies.readWorkChunk({
+            ...INPUT,
+            savedAt: WRITTEN_AT,
+            offset: 0,
+            kind: "previousWork",
+          }),
+        );
+        const chunk = yield* copies.readWorkChunk({
+          ...INPUT,
+          savedAt: NEXT_DAY.writtenAt,
+          offset: 0,
+        });
+        assert.deepStrictEqual(Buffer.from(chunk.data, "base64"), partial);
+        const taken = yield* copies.takeWork(INPUT);
+        assert.equal(taken.savedAt, NEXT_DAY.writtenAt);
+        yield* copies.setSettlement({ ...INPUT, settled: true });
+      }).pipe(Effect.scoped, Effect.provide(layerServer));
       yield* SubscriptionRef.set(onBoat, null);
       world.unavailable = null;
       yield* Effect.gen(function* () {
         const copies = yield* BoatThreadCopies.BoatThreadCopies;
         const state = yield* copies.read;
         assert.equal(state.settlements?.[0]?.settled, true);
+        assert.isUndefined((yield* copies.syncStorage({ kind: "probe" })).pending);
         const [copy] = state.copies;
         assert.equal(copy?.previousWork?.savedAt, WRITTEN_AT);
         assert.equal(copy?.previousConversation?.savedAt, WRITTEN_AT);

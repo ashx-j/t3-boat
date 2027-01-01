@@ -1339,7 +1339,8 @@ Proposed:
   checksums and save times. Compare each file across current and earlier versions independently,
   since another machine can still have a complete version that this one missed.
   Check stored files on demand at sync and read time. Reuse a checksum only while the file
-  is unchanged. A temporary read error delays sync and leaves every recorded file in place.
+  is unchanged. A temporary read error delays that thread's receipt on that machine and leaves
+  every recorded file in place. Other threads still sync and each file can be read independently.
   Verify the conversation before serving it, even when the VM is gone. Earlier bytes can
   repair a newer record with the same checksum. Keep the newer metadata and complete files
   if Boat returns an older disk, and report a failed sync if no matching conversation is available.

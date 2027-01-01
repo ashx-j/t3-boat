@@ -600,7 +600,12 @@ function startStorageSync() {
       for (const machine of connected) {
         const reply = await storageClient.sync(machine.id, { kind: "probe" }).catch(() => null);
         if (disposed) return;
-        if (reply?.owner) machines.push({ ...machine, owner: reply.owner });
+        if (reply?.owner)
+          machines.push({
+            ...machine,
+            owner: reply.owner,
+            ...(reply.pending && { pending: reply.pending }),
+          });
       }
       appAtomRegistry.set(storageOwnersAtom, new Map(machines.map(({ id, owner }) => [id, owner])));
       const failed = await syncThreadStorage(machines, storageClient);

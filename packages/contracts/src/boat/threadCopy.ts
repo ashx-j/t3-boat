@@ -280,6 +280,8 @@ export type BoatSyncStorage = typeof BoatSyncStorage.Type;
 export const BoatStorageReply = Schema.Struct({
   owner: Schema.NullOr(Schema.String),
   received: Schema.optionalKey(Schema.String),
+  /** Copies whose files could not be verified or whose corrected metadata is still on its way. */
+  pending: Schema.optionalKey(Schema.Array(EnvironmentId)),
 });
 export type BoatStorageReply = typeof BoatStorageReply.Type;
 

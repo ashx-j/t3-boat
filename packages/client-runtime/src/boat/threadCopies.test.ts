@@ -1,5 +1,9 @@
 import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
-import type { BoatThreadCopies, BoatThreadCopy } from "@t3tools/contracts/boat/threadCopy";
+import type {
+  BoatThreadCopies,
+  BoatThreadCopy,
+  BoatSyncStorage,
+} from "@t3tools/contracts/boat/threadCopy";
 import * as Option from "effect/Option";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
@@ -234,6 +238,64 @@ it("retries a missed transfer and explicit deletion only on the selected account
   offline = false;
   await sync(starter, keeper, deleted);
   expect(requests).toEqual(["desktop delete", "desktop delete"]);
+});
+
+it("syncs the displayed settlement on reconnect despite a newer unreadable copy and an unrelated busy backup", async () => {
+  const ref = { environmentId: vmId, threadId: ThreadId.make("thread") };
+  const origin = { owner: "account", sandboxId: "vm", address: null };
+  const active = keptAt("now", { ...ref, origin, disk: "not-found" });
+  const healthy = active.copies[0]!;
+  const newer = {
+    ...healthy,
+    savedAt: "2026-02-01T10:00:00.000Z",
+    copyId: "different",
+    isReadable: false,
+  };
+  const settlement = {
+    ...ref,
+    copyId: healthy.copyId,
+    settled: true,
+    at: "2026-02-02T10:00:00.000Z",
+  };
+  const busy = {
+    ...healthy,
+    environmentId: EnvironmentId.make("busy"),
+    threadId: ThreadId.make("other"),
+  };
+  const machine = { owner: origin.owner, target: server, threads: [] };
+  const confirmations: Array<{ id: EnvironmentId; input: BoatSyncStorage }> = [];
+  const requests: EnvironmentId[] = [];
+  const failures = await syncThreadStorage(
+    [
+      {
+        ...machine,
+        id: laptop,
+        threads: [busy, ref],
+        state: { ...active, copies: [newer, busy], copyCount: 2 },
+      },
+      { ...machine, id: desktop, state: { ...active, settlements: [settlement] } },
+      {
+        ...machine,
+        id: server,
+        state: { ...active, copies: [busy] },
+        pending: [busy.environmentId],
+      },
+    ],
+    {
+      async read(id, input) {
+        expect(id).toBe(desktop);
+        return { data: "YQ==", bytes: 1, sha256: input.sha256! };
+      },
+      async sync(id, input) {
+        if (input.kind === "confirm") confirmations.push({ id, input });
+        if (input.kind !== "probe") requests.push(input.environmentId);
+        return { owner: origin.owner, received: healthy.copyId };
+      },
+    },
+  );
+  expect(confirmations).toMatchObject([{ id: server, input: { settlement } }]);
+  expect(new Set(requests)).toEqual(new Set([vmId]));
+  expect(failures).toEqual(new Set([server]));
 });
 
 it("retains earlier work and messages when only another keeper has them", async () => {

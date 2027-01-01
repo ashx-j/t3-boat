@@ -774,6 +774,33 @@ const make = Effect.gen(function* () {
     missing: missing.filter((name) => /^[a-z-]{1,40}$/.test(name)).slice(0, 20),
   });
 
+  // A probe runs every minute. Stream a file again only if it or its copy record changed.
+  const verifiedFiles = new WeakMap<NonNullable<ThreadCopyRecord["copy"]>, Map<string, string>>();
+  const intact = Effect.fnUntraced(
+    function* (
+      copy: NonNullable<ThreadCopyRecord["copy"]>,
+      file: string,
+      hash: string,
+      limit: number,
+    ) {
+      const checks = verifiedFiles.get(copy) ?? new Map<string, string>();
+      verifiedFiles.set(copy, checks);
+
+      const info = yield* fs.stat(file);
+      if (info.type !== "File" || !info.size || Number(info.size) > limit) return false;
+      const inode = Option.getOrNull(info.ino);
+      const modified = Option.getOrNull(info.mtime)?.getTime();
+      const stamp = [inode, modified, info.size].join(":");
+      if (inode !== null && modified !== undefined && checks.get(hash) === stamp) return true;
+      const digest = NodeCrypto.createHash("sha256");
+      yield* Stream.runForEach(fs.stream(file), (chunk) => Effect.sync(() => digest.update(chunk)));
+      if (digest.digest("hex") !== hash) return false;
+      checks.set(hash, stamp);
+      return true;
+    },
+    Effect.catch((error) => Effect.succeed(error.reason._tag === "NotFound" ? false : null)),
+  );
+
   /** Brings what the VM's disk has. Only with the lock of the environment. */
   const collect = Effect.fn("BoatThreadCopies.collect")(function* (
     environmentId: EnvironmentId,
@@ -960,8 +987,19 @@ const make = Effect.gen(function* () {
     }
     const details = detailsOf(manifest, thread, savedAt);
     const isHere = isHeld && held.isReadable;
+    const partial = details.missing.includes("earlier-turns");
+    // A busy file at startup can still be the only complete conversation.
     const previousConversation =
-      held && !held.missing.includes("earlier-turns") && held.isReadable
+      partial &&
+      held &&
+      !held.missing.includes("earlier-turns") &&
+      (held.isReadable ||
+        (yield* intact(
+          held,
+          path.join(folder, FILES_PREFIX + held.copyId, held.conversationFile),
+          held.copyId,
+          MAX_CONVERSATION_BYTES,
+        )) !== false)
         ? { sha256: held.copyId, savedAt: held.savedAt }
         : held?.previousConversation;
     const previousConversationFile =
@@ -971,7 +1009,7 @@ const make = Effect.gen(function* () {
     const copy = {
       ...details,
       checkedStandalone: true,
-      ...(details.missing.includes("earlier-turns") &&
+      ...(partial &&
         previousConversation &&
         previousConversationFile &&
         previousConversation.sha256 !== conversation.sha256 && {
@@ -1235,19 +1273,20 @@ const make = Effect.gen(function* () {
       );
       yield* removeFiles(folder, record.copy);
       if (record.copy === null) return Option.some(record);
+      const mayExist = (file: string) => fs.exists(file).pipe(Effect.orElseSucceed(() => true));
       const { work, previousConversation, previousConversationFile, ...fields } = record.copy;
       const { complete, ...current } = work;
       const history =
         previousConversation &&
         previousConversationFile &&
-        (yield* fs.exists(
+        (yield* mayExist(
           path.join(folder, FILES_PREFIX + previousConversation.sha256, previousConversationFile),
         ));
       const backup =
-        complete && (yield* fs.exists(path.join(folder, WORK_PREFIX + complete.sha256)));
+        complete && (yield* mayExist(path.join(folder, WORK_PREFIX + complete.sha256)));
       const hasWork =
         work.held === null ||
-        (yield* fs.exists(path.join(folder, `${WORK_PREFIX}${work.held.sha256}`)));
+        (yield* mayExist(path.join(folder, `${WORK_PREFIX}${work.held.sha256}`)));
       // The next look brings what is gone.
       const copy = {
         ...fields,
@@ -1261,8 +1300,9 @@ const make = Effect.gen(function* () {
       );
       const isWhole = yield* fs.stat(conversationPath).pipe(
         Effect.map(({ size }) => Number(size) === copy.bytes),
-        Effect.orElseSucceed(() => false),
+        Effect.catch((error) => Effect.succeed(error.reason._tag === "NotFound" ? false : null)),
       );
+      if (isWhole === null) return Option.some({ ...record, copy: { ...copy, isReadable: false } });
       if (isWhole) return Option.some({ ...record, copy: { ...copy, isReadable: true } });
       yield* Effect.logWarning("The copy of a cloud thread is gone from this server's disk", {
         environmentId: record.environmentId,
@@ -1358,33 +1398,6 @@ const make = Effect.gen(function* () {
     if (isPaused) return "unavailable" as const;
     return (yield* tryCollect(environmentId, true))?.reason ?? null;
   }, Effect.forkIn(scope));
-
-  // A probe runs every minute. Stream a file again only if it or its copy record changed.
-  const verifiedFiles = new WeakMap<NonNullable<ThreadCopyRecord["copy"]>, Map<string, string>>();
-  const intact = Effect.fnUntraced(
-    function* (
-      copy: NonNullable<ThreadCopyRecord["copy"]>,
-      file: string,
-      hash: string,
-      limit: number,
-    ) {
-      const checks = verifiedFiles.get(copy) ?? new Map<string, string>();
-      verifiedFiles.set(copy, checks);
-
-      const info = yield* fs.stat(file);
-      if (info.type !== "File" || !info.size || Number(info.size) > limit) return false;
-      const inode = Option.getOrNull(info.ino);
-      const modified = Option.getOrNull(info.mtime)?.getTime();
-      const stamp = [inode, modified, info.size].join(":");
-      if (inode !== null && modified !== undefined && checks.get(hash) === stamp) return true;
-      const digest = NodeCrypto.createHash("sha256");
-      yield* Stream.runForEach(fs.stream(file), (chunk) => Effect.sync(() => digest.update(chunk)));
-      if (digest.digest("hex") !== hash) return false;
-      checks.set(hash, stamp);
-      return true;
-    },
-    Effect.catch((error) => Effect.succeed(error.reason._tag === "NotFound" ? false : null)),
-  );
 
   const fileOf = Effect.fn("BoatThreadCopies.fileOf")(function* (
     record: ThreadCopyRecord | undefined,
@@ -1587,9 +1600,12 @@ const make = Effect.gen(function* () {
 
   const verifyCopy = Effect.fn("BoatThreadCopies.verifyCopy")(function* (
     environmentId: EnvironmentId,
+    only?: BoatReadWorkChunk["kind"],
   ) {
     const copy = (yield* recordOf(environmentId))?.copy;
-    if (!copy) return false;
+    if (!copy) return "verified";
+    const checking = (kind: NonNullable<BoatReadWorkChunk["kind"]>) =>
+      only === undefined || only === kind;
     const conversation = (hash: string, name: string) =>
       intact(
         copy,
@@ -1601,16 +1617,25 @@ const make = Effect.gen(function* () {
       intact(copy, workPath(environmentId, hash), hash, MAX_STORED_FILE_WORK_BYTES);
     const { work, previousConversation, previousConversationFile, ...fields } = copy;
     const { complete, held, ...rest } = work;
-    const readable = yield* conversation(copy.copyId, copy.conversationFile);
+    const readable = checking("conversation")
+      ? yield* conversation(copy.copyId, copy.conversationFile)
+      : copy.isReadable;
     const history =
+      !checking("previousConversation") ||
       !previousConversation ||
       (!!previousConversationFile &&
         (yield* conversation(previousConversation.sha256, previousConversationFile)));
-    const current = !held || (yield* bundle(held.sha256));
-    const backup = !complete || (yield* bundle(complete.sha256));
+    const current = !checking("work") || !held || (yield* bundle(held.sha256));
+    const backup = !checking("previousWork") || !complete || (yield* bundle(complete.sha256));
     // A later settlement can persist this record. Only remove references to proven damage.
-    if (readable === null || history === null || current === null || backup === null) return null;
-    if (readable === copy.isReadable && history && current && backup) return false;
+    const pending = readable === null || history === null || current === null || backup === null;
+    if (
+      (readable === true) === copy.isReadable &&
+      history !== false &&
+      current !== false &&
+      backup !== false
+    )
+      return pending ? "unavailable" : "verified";
     yield* locks.withLock(
       environmentId,
       Effect.gen(function* () {
@@ -1618,25 +1643,25 @@ const make = Effect.gen(function* () {
         if (record?.copy !== copy) return;
         const next = {
           ...fields,
-          isReadable: readable,
-          ...(history &&
+          isReadable: readable === true,
+          ...(history !== false &&
             previousConversation &&
             previousConversationFile && { previousConversation, previousConversationFile }),
           work: {
             ...rest,
-            ...(!current &&
+            ...(current === false &&
               !work.wanted &&
               work.summary.state === "saved" && {
                 summary: { ...work.summary, state: "unreadable" as const },
               }),
-            held: current ? held : null,
-            ...(backup && complete && { complete }),
+            held: current === false ? null : held,
+            ...(backup !== false && complete && { complete }),
           },
         };
         const restored = { ...record, copy: next };
         const listed = !copy.isReadable && readable ? yield* onBoat : null;
         yield* keep(
-          !readable
+          readable === false
             ? withoutFile(record, next)
             : listed
               ? { ...restored, seen: seenOnBoat(restored, listed, false) }
@@ -1644,14 +1669,14 @@ const make = Effect.gen(function* () {
         );
       }),
     );
-    return true;
+    return pending ? "unavailable" : "changed";
   });
 
   const verifyStorage = Effect.gen(function* () {
     yield* Deferred.await(loaded);
-    const all = yield* SubscriptionRef.get(records);
-    const changed = yield* Effect.forEach(all.keys(), verifyCopy, { concurrency: 2 });
-    return changed.some((result) => result !== false);
+    const ids = [...(yield* SubscriptionRef.get(records)).keys()];
+    const checks = yield* Effect.forEach(ids, (id) => verifyCopy(id), { concurrency: 2 });
+    return ids.filter((_, index) => checks[index] !== "verified");
   });
 
   const takeWork = Effect.fn("BoatThreadCopies.takeWork")(function* ({
@@ -1659,7 +1684,7 @@ const make = Effect.gen(function* () {
     threadId,
   }: ThreadInput) {
     yield* Deferred.await(loaded);
-    if ((yield* verifyCopy(environmentId)) === null)
+    if ((yield* verifyCopy(environmentId, "work")) === "unavailable")
       return yield* new BoatThreadBranchError({ failure: { reason: "not-here-yet" } });
     // The VM can have stopped with newer work since Boat's last list.
     yield* refresh(environmentId).pipe(
@@ -1802,7 +1827,7 @@ const make = Effect.gen(function* () {
       kind = "work",
     }: BoatReadWorkChunk) {
       yield* Deferred.await(loaded);
-      if (offset === 0 && (yield* verifyCopy(environmentId)) === null)
+      if (offset === 0 && (yield* verifyCopy(environmentId, kind)) === "unavailable")
         return yield* new BoatThreadBranchError({ failure: { reason: "not-here-yet" } });
       const copy = (yield* recordOf(environmentId))?.copy;
       const conversation = kind === "conversation" || kind === "previousConversation";
@@ -1858,9 +1883,8 @@ const make = Effect.gen(function* () {
   )(function* (input) {
     if (input.kind === "probe") {
       const owner = (yield* verified)?.owner ?? null;
-      // The subscription will trigger another sync with corrected receipts.
-      if (owner && (yield* verifyStorage)) return { owner: null };
-      return { owner };
+      const pending = owner ? yield* verifyStorage : [];
+      return { owner, ...(pending.length && { pending }) };
     }
     const { environmentId, threadId, origin } = input;
     yield* Deferred.await(loaded);
