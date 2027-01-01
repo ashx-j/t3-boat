@@ -80,7 +80,10 @@ const ForkBody = Schema.Struct({
   environment: Schema.optionalKey(Schema.String),
 });
 const CreateBody = Schema.Struct({ ...NewSandboxFields, name: Schema.optionalKey(Schema.String) });
-const ResumeBody = Schema.Struct({ ttlSeconds: Schema.optionalKey(Ttl) });
+const ResumeBody = Schema.Struct({
+  env: Schema.optionalKey(Variables),
+  ttlSeconds: Schema.optionalKey(Ttl),
+});
 const StopBody = Schema.Struct({
   exact: Schema.optionalKey(Schema.Boolean),
   force: Schema.optionalKey(Schema.Boolean),
@@ -620,13 +623,13 @@ const makeFakeBoat = Effect.fn("devFakeBoat.make")(function* (options: {
   const resume = Effect.gen(function* () {
     yield* requireCompute(yield* readKey);
     const sandbox = yield* find;
-    const { ttlSeconds = sandbox.ttlSeconds } = yield* readBody(ResumeBody);
+    const { env = sandbox.env, ttlSeconds = sandbox.ttlSeconds } = yield* readBody(ResumeBody);
     if (stateOf(sandbox, yield* Clock.currentTimeMillis) === "archiving") {
       return yield* refuse(409, "sandbox_stopping", "The sandbox is still stopping.");
     }
     if (!sandbox.up || sandbox.broken) {
       yield* requireRoom;
-      yield* start(sandbox, ttlSeconds);
+      yield* start({ ...sandbox, env }, ttlSeconds);
     }
     return answer("sandbox.resuming", { id: sandbox.id, status: "resuming" }, 202);
   });

@@ -247,6 +247,7 @@ export function useCloudMove(
   const prepared = useRef<ReturnType<typeof prepareCloudMove>>(undefined);
   const starter =
     selected &&
+    host?.vmStartup === "select" &&
     thread &&
     offersCloud(thread) &&
     host?.canDelete &&
@@ -446,7 +447,7 @@ export function useCloudMove(
     </div>
   );
   return {
-    label: gt`Cloud`,
+    label: host?.vmStartup === "select" && host.canDelete ? gt`Cloud · Starts a VM` : gt`Cloud`,
     description: m(cloudDescription),
     moveLabel: retryError
       ? gt`Try again`

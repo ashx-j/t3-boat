@@ -7,9 +7,7 @@ import {
   runsInCloud,
   selectCloudHost,
 } from "@t3tools/client-runtime/boat/cloud-draft";
-import { isToolCheck } from "@t3tools/client-runtime/boat/tool-check";
 import { isThreadMachine } from "@t3tools/client-runtime/boat/thread-machines";
-import { pastedSecretReferenceFiles } from "@t3tools/client-runtime/secret-request";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import { AuthProvidersManageScope } from "@t3tools/contracts/auth";
 import type { ScopedProjectRef } from "@t3tools/contracts/environment";
@@ -60,6 +58,9 @@ export const cloudHostsAtom = Atom.make((get) => {
         {
           environmentId,
           isPrimary: environmentId === primary,
+          vmStartup: config.environment.capabilities.boatVmStartup
+            ? config.settings.boat.vmStartup
+            : ("compose" as const),
           supportsTransfers: config.environment.capabilities.boatMachineTransfers === true,
           supportsProjects: config.environment.capabilities.boatThreadProjects === true,
           supportsFileProjects: config.environment.capabilities.boatFileProjects === true,
@@ -165,9 +166,14 @@ export function putDraftInCloud(
     loadBalancedEnvironmentId: null,
   });
   pickCloudModel(draftId, cloud);
+  return { id: cloud.environmentId, mode: host?.vmStartup };
 }
 
-export function startVm(draftId: DraftId, cloud: CloudDraft) {
+export function startVm(
+  draftId: DraftId,
+  cloud: CloudDraft,
+  trigger: "send" | "select" | "compose" = "send",
+) {
   const { environmentId, starterId, waitingForSetup, ...rest } = cloud;
   if (!starterId || cloud.isStarted || cloud.handedOver) return;
   const store = useComposerDraftStore.getState();
@@ -178,7 +184,7 @@ export function startVm(draftId: DraftId, cloud: CloudDraft) {
   void runAtomCommand(
     appAtomRegistry,
     boatEnvironment.startThreadVm,
-    { environmentId: starterId, input: cloudVmRequest(cloud) },
+    { environmentId: starterId, input: { ...cloudVmRequest(cloud), trigger } },
     { reportFailure: false, reportDefect: false },
   );
   if (waitingForSetup)
@@ -187,7 +193,7 @@ export function startVm(draftId: DraftId, cloud: CloudDraft) {
     });
 }
 
-/** Setup can finish after the draft has closed. Only the VM starts, never the message. */
+/** A restored draft may still be waiting for setup. Only fresh user input can start a VM. */
 export function followCloudSetup() {
   const sync = () => {
     const store = useComposerDraftStore.getState();
@@ -211,9 +217,11 @@ export function followCloudSetup() {
         : cloud;
       if (changed) store.setDraftThreadContext(draftId, { cloud: next });
       if (!ready || !pickCloudModel(draftId, next) || !next.waitingForSetup) continue;
-      const prompt = saved?.prompt ?? "";
-      if (isToolCheck(prompt) || pastedSecretReferenceFiles(prompt).length > 0) continue;
-      startVm(draftId, next);
+      const { waitingForSetup: _waiting, ...placed } = next;
+      store.setDraftThreadContext(draftId, { cloud: placed });
+      void getMessages().then((m) => {
+        toastManager.add({ type: "success", title: m(msg("Cloud is ready")) });
+      });
     }
   };
   return appAtomRegistry.subscribe(cloudHostsAtom, sync, { immediate: true });

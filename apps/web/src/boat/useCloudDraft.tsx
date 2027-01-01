@@ -1,6 +1,7 @@
 import { useAtomValue } from "@effect/atom-react";
 import {
   cloudThreadSend,
+  draftStartTrigger,
   localWorkChoice,
   type CloudTurn,
   type LocalWorkChoice,
@@ -55,7 +56,7 @@ import { useCloudSetup } from "./CloudSetup";
 import { forgetHandOver, keepsEarlierHandOver } from "./handOver";
 import { sendProjectFiles, settleLocalWork } from "./localWork";
 import { chooseLocalWork, leaveCloud, ownLocalWork } from "./localWorkChoice";
-import { canRunInCloud, putDraftInCloud, startVm } from "./pickCloud";
+import { canRunInCloud, cloudHostsAtom, putDraftInCloud, startVm } from "./pickCloud";
 import { isRestoringAtom } from "./takeBack";
 import { canHaveSend, packingOfHostAtom } from "./threadSends";
 
@@ -126,32 +127,49 @@ export function useCloudDraft(input: {
   const refusal =
     lastRefusal?.branch === null || lastRefusal?.branch === draft?.branch ? lastRefusal : null;
 
-  const start = useEffectEvent(() => {
-    if (draftId !== null && cloud !== null) startVm(draftId, cloud);
+  const mode = useAtomValue(cloudHostsAtom, (hostsFor) =>
+    cloud
+      ? hostsFor(cloud.source).find((host) => host.environmentId === starterId)?.vmStartup
+      : undefined,
+  );
+  const start = useEffectEvent((trigger: "select" | "compose") => {
+    if (draftId !== null && cloud !== null) startVm(draftId, cloud, trigger);
   });
-  // A draft can also hold text from another day, or a message that came back from a failed VM.
-  const [usedVm, setUsedVm] = useState<EnvironmentId | null>(null);
+  const [action, setAction] = useState<{
+    id: EnvironmentId;
+    mode: typeof mode;
+    intent: "pick" | "input";
+  } | null>(null);
   const cloudId = cloud?.environmentId ?? null;
+  const intent =
+    action?.id === cloudId && (!action.mode || action.mode === mode) ? action.intent : null;
   const ownerWindow = useOwnerWindow();
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the draft also changes without the user, so only the browser's input events tell that someone writes it
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- restored content does not count as user input
   useEffect(() => {
-    if (cloudId === null || usedVm === cloudId) return;
-    return subscribeComposerInput(ownerWindow.document, () => setUsedVm(cloudId));
-  }, [cloudId, ownerWindow, usedVm]);
-  const vmToStart = cloudId === usedVm && hasContent && blockReason === null ? cloudId : null;
+    if (
+      cloudId === null ||
+      intent === "input" ||
+      cloud?.isStarted ||
+      mode === "send" ||
+      mode === "spare"
+    )
+      return;
+    return subscribeComposerInput(ownerWindow.document, () =>
+      setAction({ id: cloudId, mode, intent: "input" }),
+    );
+  }, [cloudId, ownerWindow, intent, mode, cloud?.isStarted]);
+  const trigger = mode && blockReason === null ? draftStartTrigger(mode, intent, hasContent) : null;
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the text follows the input event, and the draft's host can connect after both
   useEffect(() => {
-    if (vmToStart !== null) start();
-  }, [vmToStart]);
+    if (trigger !== null) start(trigger);
+  }, [trigger]);
 
   const pickCloud = () => {
     if (draftId === null || draft === null || draft.cloud) return;
     const project = readProject(draft);
     if (!project) return;
-    putDraftInCloud(draftId, project, ownLocalWork(draftId, draft));
-    setUsedVm(
-      useComposerDraftStore.getState().getDraftSession(draftId)?.cloud?.environmentId ?? null,
-    );
+    const picked = putDraftInCloud(draftId, project, ownLocalWork(draftId, draft));
+    setAction(picked ? { ...picked, intent: "pick" } : null);
     const selected = composerRef.current?.getSendContext();
     if (selected?.multipleModelSelections) {
       const { environmentId, threadId } = draft;

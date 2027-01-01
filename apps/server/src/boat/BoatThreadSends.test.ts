@@ -156,6 +156,7 @@ const fakeVms = Effect.gen(function* () {
       ),
       Layer.provide(
         Layer.succeed(BoatThreadVms.BoatThreadVms, {
+          noteActivity: Effect.void,
           changes: Stream.make([]).pipe(Stream.concat(Stream.never)),
           onBoat: Stream.make(onBoat).pipe(Stream.concat(Stream.never)),
           read: Effect.never,

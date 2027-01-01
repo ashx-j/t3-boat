@@ -388,6 +388,8 @@ export class BoatApi extends Context.Service<
     readonly hostPort: (sandboxId: string, port: number) => Effect.Effect<void, BoatApiError>;
     readonly resumeSandbox: (input: {
       readonly sandboxId: string;
+      readonly env?: Readonly<Record<string, string>>;
+      readonly environment?: string;
       /** Without it the sandbox keeps the auto-stop length it had. */
       readonly ttlSeconds?: number | null;
     }) => Effect.Effect<void, BoatApiError>;
@@ -745,12 +747,12 @@ export const make = Effect.fnUntraced(function* (
         repeatable: true,
       });
     }),
-    resumeSandbox: Effect.fn("BoatApi.resumeSandbox")(function* ({ sandboxId, ttlSeconds }) {
+    resumeSandbox: Effect.fn("BoatApi.resumeSandbox")(function* ({ sandboxId, ...options }) {
       yield* send({
         operation: "resumeSandbox",
         method: "POST",
         path: sandboxPath(sandboxId, "/resume"),
-        body: { ttlSeconds },
+        body: options,
         decode: Effect.succeed,
         // It counts as a start and Boat takes no idempotency key for it.
         repeatable: false,

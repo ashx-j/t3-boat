@@ -1,10 +1,17 @@
-import { cloudDraftEnvironmentId } from "@t3tools/client-runtime/boat/cloud-draft";
+import { useAtomValue } from "@effect/atom-react";
+import {
+  cloudDraftEnvironmentId,
+  describeCloudProject,
+  selectCloudHost,
+} from "@t3tools/client-runtime/boat/cloud-draft";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { useGT } from "gt-react";
 
 import type { EnvironmentOption } from "../components/BranchToolbar.logic";
 import type { DraftSessionState } from "../composerDraftStore";
+
+import { cloudHostsAtom } from "./pickCloud";
 
 export function useCloudMachine({
   draft,
@@ -18,6 +25,17 @@ export function useCloudMachine({
   readonly draft: DraftSessionState | null;
 }): ReadonlyArray<EnvironmentOption> {
   const gt = useGT();
+  const startsOnPick = useAtomValue(cloudHostsAtom, (hostsFor) => {
+    if (!project || !draft || draft.cloud) return false;
+    const source = { environmentId: project.environmentId, projectId: project.id };
+    const host = selectCloudHost(hostsFor(source), source.environmentId, {
+      source,
+      starterId: null,
+      environmentId: cloudDraftEnvironmentId(draft.threadId, project.id),
+      project: describeCloudProject(project),
+    });
+    return host?.vmStartup === "select";
+  });
   if (!project || (!draft && !project.threadMachine)) return machines;
   const cloudId = draft
     ? (draft.cloud?.environmentId ?? cloudDraftEnvironmentId(draft.threadId, project.id))
@@ -27,7 +45,7 @@ export function useCloudMachine({
     {
       environmentId: cloudId,
       projectId: project.id,
-      label: gt`Cloud`,
+      label: startsOnPick ? gt`Cloud · Starts a VM` : gt`Cloud`,
       isPrimary: false,
       machine: "cloud",
       cloud: true,

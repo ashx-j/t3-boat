@@ -113,6 +113,10 @@ export function createBoatEnvironmentAtoms<R, E>(
       label: "environment-data:boat:set-agent-source",
       tag: BOAT_WS_METHODS.setAgentSource,
     }),
+    noteActivity: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:boat:note-activity",
+      tag: BOAT_WS_METHODS.noteActivity,
+    }),
     startThreadVm: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:boat:start-thread-vm",
       tag: BOAT_WS_METHODS.startThreadVm,

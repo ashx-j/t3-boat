@@ -70,7 +70,7 @@ type ResumeInput = Parameters<BoatApi.BoatApi["Service"]["resumeSandbox"]>[0];
 type Fork = Parameters<BoatApi.BoatApi["Service"]["forkSandbox"]>[0];
 
 interface FakeVm {
-  readonly fork: Fork;
+  fork: Fork;
   state: string;
   /** Whether T3 Code on it answers. */
   serving: boolean;
@@ -113,9 +113,12 @@ const fakeBoat = (options: {
   readonly labels?: string;
   readonly autoStopMinutes?: string;
   readonly sharesSettings?: boolean;
+  readonly loseClaimReply?: boolean;
 }) => {
   const sandboxes = new Map<string, FakeVm>();
   const calls = { lists: 0, resumes: new Array<ResumeInput>() };
+  const template = { sandboxId: "box-template", environment: options.environment ?? "base" };
+  let nextId = 0;
   const starts = new Map<string, number>();
   const startServer = (id: string) => {
     const count = (starts.get(id) ?? 0) + 1;
@@ -184,7 +187,7 @@ const fakeBoat = (options: {
             code: "unknown_environment",
           });
         }
-        const id = `box-${sandboxes.size + 1}`;
+        const id = `box-${++nextId}`;
         sandboxes.set(id, {
           fork,
           state: "ready",
@@ -194,7 +197,7 @@ const fakeBoat = (options: {
           handOvers: 0,
           settings: [],
         });
-        startServer(id);
+        if (fork.env?.T3_BOAT_VM) startServer(id);
         yield* options.beforeForkAnswer ?? Effect.void;
         return { id };
       }),
@@ -206,7 +209,11 @@ const fakeBoat = (options: {
           actions: ["host"],
         }),
       ),
-    updateSandbox: () => Effect.void,
+    updateSandbox: ({ sandboxId, labels }) =>
+      Effect.sync(() => {
+        const vm = sandboxes.get(sandboxId)!;
+        if (labels) vm.fork = { ...vm.fork, labels };
+      }),
     latestSnapshot: () => Effect.succeed(null),
     readSnapshotFile: () => Stream.empty,
     resumeSandbox: (input) =>
@@ -222,7 +229,15 @@ const fakeBoat = (options: {
         calls.resumes.push(input);
         if (sandbox.ignoresResume) return;
         sandbox.state = "ready";
+        if (input.env) sandbox.fork = { ...sandbox.fork, env: input.env };
         startServer(input.sandboxId);
+        if (input.env && options.loseClaimReply)
+          return yield* new BoatApi.BoatUnavailableError({
+            operation: "resumeSandbox",
+            code: null,
+            status: null,
+            retryAfterSeconds: null,
+          });
       }),
     runCommand: ({ sandboxId, command }) =>
       Effect.gen(function* () {
@@ -304,10 +319,7 @@ const fakeBoat = (options: {
           lastAgentSource: Effect.succeed(null),
           setAgentSource: () => Effect.void,
           endAgentSource: Effect.void,
-          find: Effect.succeed({
-            sandboxId: "box-template",
-            environment: options.environment ?? "base",
-          }),
+          find: Effect.sync(() => ({ ...template })),
         }),
         ConfigProvider.layer(
           ConfigProvider.fromUnknown({
@@ -320,7 +332,7 @@ const fakeBoat = (options: {
       ),
     ),
   );
-  return { sandboxes, calls, layer };
+  return { sandboxes, calls, layer, template };
 };
 
 const becomesReady = (sandbox: FakeVm) => {
@@ -353,6 +365,136 @@ const within = <A, E, R>(minutes: number, effect: Effect.Effect<A, E, R>) =>
   });
 
 it.layer(layerProject)("BoatThreadVms", (it) => {
+  it.effect("honours the starter's mode on speculative draft and move requests", () => {
+    const { layer, sandboxes } = fakeBoat({ onServerStart: becomesReady });
+    return Effect.gen(function* () {
+      const settings = yield* ServerSettings.ServerSettingsService;
+      const vms = yield* BoatThreadVms.BoatThreadVms;
+      yield* vms.noteActivity;
+      yield* vms.start(input("move"), "select");
+      yield* vms.start(input("legacy"), "legacy");
+      assert.deepStrictEqual(yield* Stream.runHead(vms.changes), Option.some([]));
+      yield* vms.start(input("draft"), "compose");
+      yield* awaitProjectRead("draft");
+      yield* within(1, awaitPhase("draft", "ready"));
+      yield* settings.updateSettings({ boat: { vmStartup: "send" } });
+      yield* vms.start(input("stale"), "compose");
+      yield* vms.start(input("move"), "select");
+      yield* vms.start(input("legacy"), "legacy");
+      yield* vms.start(input("confirmed"), "send");
+      yield* awaitProjectRead("confirmed");
+      yield* within(1, awaitPhase("confirmed", "ready"));
+      assert.strictEqual(sandboxes.size, 2);
+      yield* settings.updateSettings({ boat: { vmStartup: "select" } });
+      yield* vms.start(input("move"), "select");
+      yield* awaitProjectRead("move");
+      yield* vms.remove(vm("move"));
+      yield* vms.remove(vm("draft"));
+      assert.deepStrictEqual(
+        (yield* vms.read).map((vm) => vm.environmentId),
+        ["confirmed"],
+      );
+    }).pipe(Effect.provide(layer.pipe(Layer.provideMerge(ServerSettings.layerTest()))));
+  });
+
+  it.effect("shares one spare, assigns it once, replenishes and expires only the unused VM", () => {
+    const { layer, sandboxes, calls } = fakeBoat({
+      onServerStart: becomesReady,
+      loseClaimReply: true,
+    });
+    return Effect.gen(function* () {
+      const vms = yield* BoatThreadVms.BoatThreadVms;
+      yield* Effect.all([vms.noteActivity, vms.noteActivity], { concurrency: 2 });
+      assert.strictEqual(sandboxes.size, 1);
+      const spare = sandboxes.get("box-1")!;
+      assert.strictEqual(spare.fork.ttlSeconds, 900);
+      assert.deepStrictEqual(Object.keys(spare.fork.env!), [spare.fork.labels!["t3.spare"]]);
+      assert.isFalse(spare.serving);
+      assert.strictEqual(spare.handOvers, 0);
+      assert.deepStrictEqual(yield* vms.read, []);
+      yield* vms.start(input("abandoned"), "select");
+      yield* vms.start(input("abandoned"), "compose");
+      assert.deepStrictEqual(yield* Stream.runHead(vms.changes), Option.some([]));
+      yield* Effect.forEach(["a", "a", "b"], (id) => vms.start(input(id), "send"), {
+        concurrency: 3,
+      });
+      yield* awaitProjectRead("a");
+      yield* awaitProjectRead("b");
+      yield* within(1, Effect.all([awaitPhase("a", "ready"), awaitPhase("b", "ready")]));
+      yield* vms.noteActivity;
+      assert.lengthOf(calls.resumes, 1);
+      assert.strictEqual(calls.resumes[0]?.sandboxId, "box-1");
+      assert.strictEqual(calls.resumes[0]?.ttlSeconds, 3600);
+      assert.strictEqual(spare.handOvers, 1);
+      assert.strictEqual(sandboxes.size, 3);
+      assert.deepStrictEqual((yield* vms.read).map((vm) => vm.environmentId).sort(), ["a", "b"]);
+      yield* TestClock.adjust("15 minutes");
+      assert.strictEqual(sandboxes.size, 2);
+      assert.isTrue(yield* vms.exists(vm("a")));
+      assert.isTrue(yield* vms.exists(vm("b")));
+      yield* TestClock.adjust("1 hour");
+      assert.strictEqual(sandboxes.size, 2);
+    }).pipe(
+      Effect.provide(
+        layer.pipe(
+          Layer.provideMerge(
+            ServerSettings.layerTest({
+              boat: { apiKey: "boat_fixtureKey", vmStartup: "spare" },
+            }),
+          ),
+        ),
+      ),
+    );
+  });
+
+  it.effect("retires a spare on restart, size or template change and disabling", () => {
+    const { layer, sandboxes, template } = fakeBoat({ onServerStart: becomesReady });
+    return Effect.gen(function* () {
+      const keep = Effect.gen(function* () {
+        const { noteActivity } = yield* BoatThreadVms.BoatThreadVms;
+        yield* noteActivity;
+        assert.strictEqual(sandboxes.get("box-1")?.fork.ttlSeconds, 300);
+      });
+      yield* keep.pipe(Effect.provide(layer));
+      yield* Effect.gen(function* () {
+        const { noteActivity } = yield* BoatThreadVms.BoatThreadVms;
+        const settings = yield* ServerSettings.ServerSettingsService;
+        yield* TestClock.adjust("1 minute");
+        assert.strictEqual(sandboxes.size, 0);
+        yield* noteActivity;
+        yield* settings.updateSettings({ boat: { machineSize: "small" } });
+        yield* noteActivity;
+        assert.strictEqual(sandboxes.size, 1);
+        assert.strictEqual(sandboxes.get("box-3")?.fork.size, "small");
+        template.sandboxId = "box-new-template";
+        yield* TestClock.adjust("1 minute");
+        yield* noteActivity;
+        assert.strictEqual(sandboxes.size, 1);
+        assert.strictEqual(sandboxes.get("box-4")?.fork.sourceId, template.sandboxId);
+        yield* settings.updateSettings({ boat: { vmStartup: "send" } });
+        yield* TestClock.adjust("1 minute");
+        yield* noteActivity;
+        assert.strictEqual(sandboxes.size, 0);
+        yield* settings.updateSettings({ boat: { vmStartup: "spare" } });
+        yield* noteActivity;
+        // The starter died after resume replaced the variables but before it forgot the spare.
+        const claimed = sandboxes.get("box-5")!;
+        claimed.fork = { ...claimed.fork, env: { T3_BOAT_VM: "claimed" } };
+      }).pipe(Effect.provide(layer));
+      yield* Effect.gen(function* () {
+        yield* BoatThreadVms.BoatThreadVms;
+        yield* TestClock.adjust("1 minute");
+        assert.deepStrictEqual([...sandboxes.keys()], ["box-5"]);
+      }).pipe(Effect.provide(layer));
+    }).pipe(
+      Effect.provide(
+        ServerSettings.layerTest({
+          boat: { apiKey: "boat_fixtureKey", vmStartup: "spare", spareIdleMinutes: 5 },
+        }),
+      ),
+    );
+  });
+
   it.effect(
     "gives a sender the address before boot and wakes after a registration conflict",
     () => {

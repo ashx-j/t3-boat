@@ -85,7 +85,7 @@ function ThreadHandoffDialog({
   );
   const options = targets.data?.options ?? [];
   const cloudSelected = picked === CLOUD || (picked === null && !isAsking && options.length === 0);
-  const cloud = useCloudMove(threadRef, onClose, cloudSelected, card);
+  const cloud = useCloudMove(threadRef, onClose, picked === CLOUD, card);
   const toCloud = cloud !== null && cloudSelected;
   const chosen = toCloud
     ? undefined
@@ -211,7 +211,10 @@ function ThreadHandoffDialog({
                 </label>
               ))}
               {cloud === null ? null : (
-                <label className="flex items-center gap-2.5 font-medium text-sm">
+                <label
+                  className="flex items-center gap-2.5 font-medium text-sm"
+                  onClickCapture={() => setPicked(CLOUD)}
+                >
                   <Radio value={CLOUD} />
                   <span className="flex items-center gap-1.5">
                     <EnvironmentMachineIcon kind="cloud" className="size-3.5 shrink-0" />

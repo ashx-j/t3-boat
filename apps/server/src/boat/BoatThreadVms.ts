@@ -70,6 +70,7 @@ import {
   threadVmProjectVariable,
   threadVmSourceVariable,
 } from "./ThreadVmRequest.ts";
+import { makeSpareVm } from "./SpareVm.ts";
 import { removeTransfer } from "./transfer.ts";
 import { connect, noAnswer } from "./VmClient.ts";
 
@@ -162,7 +163,11 @@ export class BoatThreadVms extends Context.Service<
      * Returns at once; `changes` has the progress and a failure. A repeated call joins the first
      * and, after a failure, continues with the VM that exists.
      */
-    readonly start: (input: VmRequest) => Effect.Effect<void>;
+    readonly start: (
+      input: VmRequest,
+      trigger?: "legacy" | "select" | "compose" | "send",
+    ) => Effect.Effect<void>;
+    readonly noteActivity: Effect.Effect<void>;
     /**
      * Wakes the VM if it sleeps and creates a new one-time code on it. Another server may have
      * started the VM. Waits for a `start` of the same VM.
@@ -367,6 +372,7 @@ const findBranch = (branch: string | null) => {
 
 const make = Effect.gen(function* () {
   const boat = yield* BoatApi.BoatApi;
+  const spare = yield* makeSpareVm;
   const templates = yield* BoatTemplateVm.BoatTemplateVm;
   const agentFiles = yield* AgentFiles.AgentFiles;
   const projects = yield* ProjectService.ProjectService;
@@ -717,21 +723,27 @@ const make = Effect.gen(function* () {
       size,
       ttlSeconds: autoStopSeconds ?? Duration.toSeconds(DEFAULT_AUTO_STOP),
     } as const;
-    const { id } = yield* (
-      template.environment === null
-        ? boat.forkSandbox(newVm)
-        : boat.forkSandbox({ ...newVm, environment: template.environment })
-    ).pipe(
-      // The user renamed or deleted it since. Another key, because Boat binds one to its request.
-      Effect.catchIf(
-        (error) =>
-          error._tag === "BoatRequestRejectedError" && error.code === "unknown_environment",
-        () => boat.forkSandbox({ ...newVm, idempotencyKey: `${idempotencyKey}:own-environment` }),
-      ),
-      Effect.mapError((error) =>
-        error._tag === "BoatNotFoundError" ? failed("template-missing") : fromBoat(error),
-      ),
-    );
+    const claimed =
+      serverSettings.boat.vmStartup === "spare"
+        ? yield* spare.claim(template, serverSettings.boat, newVm).pipe(Effect.mapError(fromBoat))
+        : undefined;
+    const id =
+      claimed ??
+      (yield* (
+        template.environment === null
+          ? boat.forkSandbox(newVm)
+          : boat.forkSandbox({ ...newVm, environment: template.environment })
+      ).pipe(
+        // The user renamed or deleted it since. Another key, because Boat binds one to its request.
+        Effect.catchIf(
+          (error) =>
+            error._tag === "BoatRequestRejectedError" && error.code === "unknown_environment",
+          () => boat.forkSandbox({ ...newVm, idempotencyKey: `${idempotencyKey}:own-environment` }),
+        ),
+        Effect.mapError((error) =>
+          error._tag === "BoatNotFoundError" ? failed("template-missing") : fromBoat(error),
+        ),
+      )).id;
     yield* forgetList;
     // A fork request takes no name, and a VM works without one.
     yield* boat
@@ -1446,7 +1458,18 @@ const make = Effect.gen(function* () {
         ),
       ),
     ),
-    start,
+    start: Effect.fn("BoatThreadVms.requestStart")(function* (input, trigger = "send") {
+      // Unmarked calls from older clients can even be an automatically selected move.
+      if (trigger === "legacy") return;
+      if (trigger !== "send") {
+        const current = yield* settings.getSettings.pipe(Effect.option);
+        if (Option.isNone(current)) return;
+        const { vmStartup } = current.value.boat;
+        if (vmStartup !== "select" && !(vmStartup === "compose" && trigger === "compose")) return;
+      }
+      yield* start(input);
+    }),
+    noteActivity: spare.noteActivity,
     pair,
     read: list,
     exists: Effect.fn("BoatThreadVms.exists")(function* (environmentId) {
