@@ -98,7 +98,7 @@ const readProjectWork = Effect.fn("Boat.readProjectWork")(function* (input: {
     { concurrency: "unbounded" },
   );
   if ("omitted" in local) return null;
-  const branch = query ?? local.refName;
+  const branch = projectBase(base, remote, local.refName, refs) ?? local.refName;
   const upstream = `refs/remotes/${remote}/${branch}`;
   const isCounted = refs.refs.some(
     (ref) => ref.name === branch && !ref.isRemote && ref.current && ref.upstreamRef === upstream,

@@ -21,7 +21,7 @@ export function useProjectWork(cloud: CloudDraft | null, baseRef: string | null)
   const isDenied = useEnvironmentScopeDenied(environmentId, AuthFilesystemReadScope);
   const cwd = project?.workspaceRoot;
   const remoteName = githubRemote(project?.repositoryIdentity);
-  const branch = projectBase(baseRef, remoteName);
+  const query = projectBase(baseRef, remoteName);
   const canRead =
     (cloud?.project?.source === "github" || cloud?.project?.source === "files") &&
     cloud.starterId !== environmentId &&
@@ -33,7 +33,7 @@ export function useProjectWork(cloud: CloudDraft | null, baseRef: string | null)
     canRead
       ? vcsEnvironment.listRefs({
           environmentId,
-          input: { cwd, includeMatchingRemoteRefs: true, ...(branch && { query: branch }) },
+          input: { cwd, includeMatchingRemoteRefs: true, ...(query && { query }) },
         })
       : null,
   );
@@ -41,7 +41,7 @@ export function useProjectWork(cloud: CloudDraft | null, baseRef: string | null)
   return {
     status,
     cwd: canRead ? cwd : null,
-    branch,
+    branch: projectBase(baseRef, remoteName, status.data?.refName, refs.data),
     remoteName,
     work: projectLocalWork(
       status.data,

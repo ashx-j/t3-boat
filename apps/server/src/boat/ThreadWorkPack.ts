@@ -490,14 +490,18 @@ const makeWith = Effect.fnUntraced(function* (
       hasChanges ? measure(store, before, last) : Effect.succeed({ paths: [] }),
     ]);
     // A GitHub checkout supplied by the project machine has no origin refs for bundle prerequisites.
-    const bundleStart = input.allowFileFallback && parents.length === 0 ? start : null;
+    const fallback = input.allowFileFallback && parents.length === 0;
+    const unborn =
+      !!(fallback || input.result) &&
+      (yield* find(checkout, ["config", "--local", "--bool", "t3boat.unborn"])) === "true";
+    const bundleStart = fallback && !unborn ? start : null;
     const fingerprint = NodeCrypto.hash(
       "sha256",
       [
         head,
         hasChanges ? yield* treeOf(last) : "",
         String(count),
-        ...(bundleStart ? [bundleStart] : []),
+        ...(bundleStart ? [bundleStart] : fallback && unborn ? ["unborn"] : []),
       ].join("\n"),
       "hex",
     );
@@ -521,8 +525,6 @@ const makeWith = Effect.fnUntraced(function* (
         parents.length === 0
           ? start
           : (yield* find(checkout, ["merge-base", "--independent", ...parents]))?.split("\n")[0];
-      const unborn =
-        (yield* find(checkout, ["config", "--local", "--bool", "t3boat.unborn"])) === "true";
       const bytes =
         packed + (yield* weigh(store, unborn ? CheckoutWork.EMPTY_TREE : (base ?? head), last));
       yield* fs.rename(store, input.result);
@@ -554,6 +556,7 @@ const makeWith = Effect.fnUntraced(function* (
       remotes: REMOTES,
       file: packed,
       ...(bundleStart && { start: bundleStart }),
+      unborn,
     });
     if (bytes > MAX_WORK_BYTES) {
       return { work: tooLarge, file: null };

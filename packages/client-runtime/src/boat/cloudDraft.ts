@@ -331,13 +331,17 @@ export function cloudThreadSend(input: {
   const remote = cloud.starterId !== cloud.source.environmentId;
   const files = cloud.project?.source === "files";
   const needsSnapshot = files || !remote || !work?.githubBranch || goesAlong(work, choice);
-  // With `origin/` the machine finds no local work, and without it the local branch of that name.
+  // When the status read timed out, only the transfer script can disambiguate a local name.
+  const selected =
+    work?.selectedBranch ??
+    (!work && choice !== "none"
+      ? draft.branch
+      : projectBase(draft.branch, input.remoteName ?? "origin"));
   const baseRef =
     remote || files
       ? work?.detachedHead
         ? null
-        : (projectBase(draft.branch, input.remoteName ?? "origin") ??
-          (files ? null : (work?.githubBranch ?? null)))
+        : (selected ?? (files ? null : (work?.githubBranch ?? null)))
       : choice === "none"
         ? cloudRef(draft)
         : draft.branch;

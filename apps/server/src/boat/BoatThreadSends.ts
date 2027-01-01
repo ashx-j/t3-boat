@@ -539,7 +539,9 @@ const make = Effect.gen(function* () {
         launch.workspaceStrategy.type === "root"
           ? null
           : (localWork?.branch ??
-            launch.workspaceStrategy.baseRef?.replace(/^origin\//, "") ??
+            (project?.environmentId
+              ? launch.workspaceStrategy.baseRef
+              : launch.workspaceStrategy.baseRef?.replace(/^origin\//, "")) ??
             null),
       changesSettings,
     });
@@ -740,7 +742,9 @@ const make = Effect.gen(function* () {
           payload: {
             ...payload,
             launch:
-              workspaceStrategy.type === "worktree" && !workspaceStrategy.baseRef
+              workspaceStrategy.type === "worktree" &&
+              (!workspaceStrategy.baseRef ||
+                workspaceStrategy.baseRef.endsWith("/" + received.branch))
                 ? {
                     ...launch,
                     workspaceStrategy: { ...workspaceStrategy, baseRef: received.branch },

@@ -384,15 +384,16 @@ Proposed:
   another machine keeps its snapshot and ticket. If GitHub would have supplied the branch, use that
   remote's last fetched version. An agent that asked for neither a branch nor local work gets the
   repository default. A selected remote branch uses the checkout's name for the remote. A local
-  branch or worktree that has the same name takes precedence. A missing branch needs a fetch on
-  the project machine.
+  branch or worktree that has the same name takes precedence. The client keeps that exact name
+  when it asks the project machine to send files. A missing branch needs a fetch on that machine.
 - Only a window with access to the project can pick up an automatic fallback. If no window claims
   the request, the starter explains how to reconnect before the ordinary upload timeout. A window
   reconnecting in that time can claim once the project and session are available.
 - When a user replaces a VM after a failure, the starter checks the saved repository and folder
   before using the replacement, even if it is already running. The starter saves those details
   with the accepted send, before it knows whether the VM can clone. A different remote on the same
-  project must never receive the saved files.
+  project must never receive the saved files. A restarted starter also checks the VM's own
+  checkout record before opening the transfer. Its project may have moved inside the repository.
 - A missing checkout, mismatched repository or missing terminal permission leaves the send available
   for retry or take back. An agent starting from just an address has no project machine. For that
   case and older VMs without this support, the user can still give Boat access in
@@ -1513,6 +1514,8 @@ Proposed:
 - Newer work is never replaced by older, so a VM that goes back to an older disk changes nothing here.
 - When GitHub denied access, the VM has no remote branches. Its saved bundle starts above the
   commit supplied by the project machine, so that machine can verify and import the work after stop.
+  A project with no commits has no such base at home. Its bundle uses a distinct ref and includes
+  the first commit that the transfer created. Git checks the entire history before import.
 - The bundle comes from a VM, so Git reads it next to the checkout first. T3 accepts one ref with a fixed
   name, checks the objects as strictly as a Git server checks a push, and refuses more than 1 GB or
   200,000 objects after unpacking. The same limits hold for the files that a checkout would add. Only

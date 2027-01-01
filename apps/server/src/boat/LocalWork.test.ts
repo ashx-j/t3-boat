@@ -428,13 +428,17 @@ it.effect("the script leaves a clean start to GitHub, but only if GitHub's branc
       base: string | null,
       canUseGitHub = true,
       cwd = mine,
+      remoteName = "origin",
     ) {
       const action = { mode: "send", url: "https://vm.example", token: "t", base } as const;
       const { code, stderr } = yield* runner.run({
         command: "git",
         args: ["-C", cwd, "t3b"],
         env: {
-          ...transferEnvironment({ ...action, includeUncommitted: true, canUseGitHub }, false),
+          ...transferEnvironment(
+            { ...action, includeUncommitted: true, canUseGitHub, remoteName },
+            false,
+          ),
           HOME: home,
           T3B_URL: vm,
         },
@@ -505,6 +509,22 @@ it.effect("the script leaves a clean start to GitHub, but only if GitHub's branc
     assert.equal(parsed.arrived?.subdirectory, "in");
     assert.deepEqual(parsed.work.leftBehind.lfsPaths, ["asset"]);
 
+    yield* git(mine, "remote", "rename", "origin", "upstream");
+    yield* git(mine, "update-ref", "refs/remotes/upstream/release", "HEAD");
+    assert.match(
+      yield* answer("upstream/release", true, mine, "upstream"),
+      /^nothing\nbranch=release\n/,
+    );
+    yield* git(mine, "switch", "--quiet", "--create", "upstream/release");
+    yield* commit(mine, { onlyHere: "committed" });
+    yield* write(mine, { edited: "changed" });
+    assert.equal(yield* answer("upstream/release", true, mine, "upstream"), "done");
+    assert.equal(
+      yield* git(vm, "rev-parse", "refs/t3b/start"),
+      yield* git(mine, "rev-parse", "HEAD"),
+    );
+    assert.equal(yield* git(vm, "show", "refs/t3b/head:edited"), "changed");
+    assert.include(yield* git(vm, "cat-file", "-p", "refs/t3b/report"), "branch=upstream/release");
     const folder = home + "/project";
     const rules = "*.log\napp/dev.local\n";
     yield* write(folder, {

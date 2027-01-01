@@ -11,7 +11,7 @@ import * as BoatThreadBranches from "./BoatThreadBranches.ts";
 import * as BoatThreadCopies from "./BoatThreadCopies.ts";
 import { makeCheckouts, PROJECT } from "./checkouts.testkit.ts";
 import * as ThreadWorkPack from "./ThreadWorkPack.ts";
-import { BUNDLE_REF, startRef } from "./ThreadVmLocalWork.ts";
+import { BUNDLE_REF, startRef, UNBORN_BUNDLE_REF } from "./ThreadVmLocalWork.ts";
 
 const INPUT = {
   environmentId: EnvironmentId.make("vm-1"),
@@ -104,6 +104,30 @@ it.effect("retrieves saved work after a GitHub fallback VM stops without an orig
     );
     assert.equal(yield* git(mine, "show", branch + ":committed"), "on the VM");
     assert.equal(yield* git(mine, "show", branch + ":edited"), "also on the VM");
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("recovers an unborn GitHub fallback without requiring its synthetic base at home", () =>
+  Effect.gen(function* () {
+    const { commit, create, git, mine, stop, vm, write } = yield* makeWorld;
+    yield* git(mine, "switch", "--quiet", "--orphan", "new-project");
+    yield* git(mine, "remote", "remove", "origin");
+    yield* git(mine, "remote", "add", "origin", "git@github.com:Me/App.git");
+    yield* write(mine, { original: "still uncommitted at home" });
+    yield* git(vm, "remote", "remove", "origin");
+    yield* git(vm, "switch", "--quiet", "--orphan", "first");
+    yield* commit(vm, { original: "what was sent" });
+    yield* git(vm, "update-ref", startRef(INPUT.threadId), "HEAD");
+    yield* git(vm, "config", "t3boat.unborn", "true");
+    const start = yield* git(vm, "rev-parse", "HEAD");
+    assert.notInclude(yield* git(mine, "cat-file", "--batch-check", "--batch-all-objects"), start);
+    yield* commit(vm, { added: "on VM" });
+    assert.equal((yield* stop).work.state, "saved");
+    const { branch } = yield* create;
+    assert.equal(yield* git(mine, "rev-parse", branch + "^"), start);
+    assert.equal(yield* git(mine, "show", branch + ":original"), "what was sent");
+    assert.equal(yield* git(mine, "show", branch + ":added"), "on VM");
+    assert.equal(yield* git(mine, "status", "--porcelain"), "?? original");
   }).pipe(Effect.provide(layerTest)),
 );
 
@@ -241,6 +265,11 @@ it.effect("says why there is no branch, and refuses what a VM could use against 
       yield* git(vm, "bundle", "create", "--quiet", held.file, ref, "^origin/main");
     });
     yield* bundle("HEAD^{tree}", "refs/heads/another");
+    assert.strictEqual(yield* refusal, "not-accepted");
+    yield* bundle("HEAD^{tree}", UNBORN_BUNDLE_REF);
+    assert.strictEqual(yield* refusal, "not-accepted");
+    yield* git(vm, "update-ref", BUNDLE_REF, "HEAD");
+    yield* git(vm, "bundle", "create", "--quiet", held.file, BUNDLE_REF);
     assert.strictEqual(yield* refusal, "not-accepted");
     const inside = yield* git(vm, "rev-parse", "HEAD^{tree}");
     yield* bundle(yield* makeTree(`040000 tree ${inside}\t.git\n`), BUNDLE_REF);

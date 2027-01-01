@@ -609,6 +609,17 @@ it.layer(layerProject)("BoatThreadVms", (it) => {
           }),
         );
         assert.deepEqual(yield* resume, checkout);
+        const box = sandboxes.get("box-1")!;
+        box.record = { ...box.record, checkout: { ...checkout, subdirectory: "old-folder" } };
+        const firstFallback = BoatThreadVms.BoatThreadVms.use((vms) =>
+          vms
+            .transferVm({ ...request, expectedCheckout: checkout })
+            .pipe(Effect.flatMap((vm) => within(1, vm.ready))),
+        ).pipe(Effect.provide(layer));
+        const mismatch = yield* Effect.flip(firstFallback);
+        assert.equal("failure" in mismatch && mismatch.failure.reason, "project-failed");
+        box.record = { ...box.record, checkout };
+        assert.deepEqual(yield* firstFallback, checkout);
         sandboxes.get("box-1")!.labels = { "t3.repository": "Me/Other" };
         const refused = yield* Effect.flip(resume);
         assert.equal("failure" in refused && refused.failure.reason, "project-failed");

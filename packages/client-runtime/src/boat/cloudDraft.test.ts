@@ -252,6 +252,48 @@ describe("the local work of a cloud draft", () => {
       commits: 0,
       changedFiles: 0,
     });
+    const literal = "upstream/release";
+    const localRefs = {
+      ...refs,
+      refs: [
+        { ...main, name: literal, upstreamRef: "refs/remotes/upstream/upstream/release" },
+        { ...main, name: literal, isRemote: true, current: false },
+      ],
+    };
+    const exact = projectLocalWork(
+      { ...status, refName: literal, aheadCount: 1 },
+      literal,
+      "/app",
+      localRefs,
+      "upstream",
+    );
+    expect(exact).toMatchObject({ githubBranch: literal, commits: 1, changedFiles: 1 });
+    const project = {
+      source: "github" as const,
+      title: "App",
+      environmentId: host.environmentId,
+      repositoryUrl: "https://github.com/me/app",
+    };
+    const request = {
+      cloud: { ...cloud, starterId: EnvironmentId.make("starter"), project },
+      draft: { ...draft, branch: literal },
+      remoteName: "upstream",
+    };
+    expect(send({ ...request, work: exact })).toMatchObject({
+      baseRef: literal,
+      localWork: { transferFrom: host.environmentId, includeUncommitted: true },
+    });
+    expect(send({ ...request, work: null }).baseRef).toBe(literal);
+    const localOnly = projectLocalWork(
+      status,
+      literal,
+      "/app",
+      { ...localRefs, refs: localRefs.refs.map((ref) => ({ ...ref, current: false })) },
+      "upstream",
+    );
+    expect(localOnly).toMatchObject({ onlyCommits: true });
+    expect(send({ ...request, work: localOnly }).baseRef).toBe(literal);
+
     const idle = {
       ...refs,
       refs: [
@@ -297,14 +339,16 @@ describe("the local work of a cloud draft", () => {
     (told) =>
       Effect.gen(function* () {
         const source = EnvironmentId.make(`told-by-${told}`);
-        const input = { source, cwd: "/app", base: "main", remote: "origin" };
+        const base = told === "headSha" ? "upstream/release" : "main";
+        const remote = told === "headSha" ? "upstream" : "origin";
+        const input = { source, cwd: "/app", base, remote };
         let at = "a";
         let fetched = "1";
         let files: string[] = [];
         let count: Effect.Effect<number> = Effect.succeed(0);
         const status = (aheadCount: number) => ({
           isRepo: true,
-          refName: "main",
+          refName: base,
           refsDigest: told ? at + fetched : undefined,
           headSha: told === "headSha" ? at : undefined,
           hasUpstream: true,
@@ -312,7 +356,7 @@ describe("the local work of a cloud draft", () => {
           hasWorkingTreeChanges: files.length > 0,
           workingTree: { files: files.map((path) => ({ path, insertions: 1, deletions: 0 })) },
         });
-        const main = { name: "main", current: true, upstreamRef: "refs/remotes/origin/main" };
+        const main = { name: base, current: true, upstreamRef: `refs/remotes/${remote}/${base}` };
         const client = {
           [WS_METHODS.vcsListRefs]: () => Effect.succeed({ refs: [main], nextCursor: null }),
           [WS_METHODS.vcsRefreshStatus]: ({ localOnly }: { localOnly?: boolean }) =>
@@ -361,7 +405,7 @@ describe("the local work of a cloud draft", () => {
         yield* Fiber.join(preparing);
         count = Effect.never;
         files = ["edited"];
-        const known = { commits: 0, changedFiles: 1, githubBranch: "main" };
+        const known = { commits: 0, changedFiles: 1, githubBranch: base };
         if (told) expect(yield* read).toMatchObject(known);
         else expect(yield* read).toBeNull();
 
@@ -399,7 +443,7 @@ describe("the local work of a cloud draft", () => {
     });
     const remote = { ...cloud, starterId: EnvironmentId.make("desktop"), project };
     expect(send({ cloud: remote, draft: { ...draft, envMode: "local" } })).toMatchObject({
-      baseRef: "main",
+      baseRef: "origin/main",
       localWork: { transferFrom: host.environmentId, includeUncommitted: true },
       project: {
         environmentId: host.environmentId,
@@ -408,7 +452,10 @@ describe("the local work of a cloud draft", () => {
       },
     });
     const clean = { ...work, commits: 0, changedFiles: 0 };
-    expect(send({ cloud: remote, work: clean }).localWork).toBeUndefined();
+    expect(send({ cloud: remote, work: clean })).toMatchObject({
+      baseRef: "main",
+      localWork: undefined,
+    });
     expect(send({ cloud: remote, work: { ...clean, onlyCommits: true } }).localWork).toBeDefined();
     expect(
       send({ cloud: remote, work: { ...clean, githubBranch: null, detachedHead: "abc1234" } }),

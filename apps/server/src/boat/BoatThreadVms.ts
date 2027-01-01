@@ -965,6 +965,7 @@ const make = Effect.gen(function* () {
       { sandboxId, environmentId, earlier }: Effect.Success<ReturnType<typeof reach>>,
       projectId: ProjectId,
       repository?: string | null,
+      expectedCheckout?: GitHubCheckout,
     ) {
       let restarted = false;
       while (true) {
@@ -973,6 +974,10 @@ const make = Effect.gen(function* () {
           return yield* projectFailed(
             "This cloud VM was started for another project. Start a new cloud thread for this one.",
           );
+        }
+        if (record && record.phase !== "failed" && (record.checkout || record.source === "files")) {
+          const mismatch = wrongCheckout(expectedCheckout, record.checkout);
+          if (mismatch) return yield* mismatch;
         }
         if (
           repository &&
@@ -1074,20 +1079,20 @@ const make = Effect.gen(function* () {
           if (repository !== null && !files) yield* report(input, { phase: "cloning" });
           else yield* report(input, { phase: "booting" }, sandboxId, files ? "files" : "empty");
           // An agent reads its instructions when it starts, so they have to be there before a thread is.
-          const [checkout] = yield* Effect.all(
+          const [waiting] = yield* Effect.all(
             [
-              files ? Effect.void : awaitProject(vm, input.projectId, repository),
+              files ? Effect.void : awaitProject(vm, input.projectId, repository, checkout),
               agentFiles
                 .handOver({ sandboxId, environmentId, isNew: !existed })
                 .pipe(Effect.andThen(prepareSettings(vm, input))),
             ],
             { concurrency: "unbounded" },
           );
-          if (input.fallback && checkout?.subdirectory !== input.fallback.subdirectory)
+          if (input.fallback && !waiting)
             return yield* projectFailed(
               "The cloud VM no longer has the saved checkout. Start a new cloud thread.",
             );
-          return checkout;
+          return waiting;
         }),
       );
       if (fallback) return yield* report(input, { phase: "cloning" }, sandboxId, fallback);

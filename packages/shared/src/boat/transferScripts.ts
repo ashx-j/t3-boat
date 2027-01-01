@@ -127,6 +127,17 @@ check_repository() {
   repo=$(printf '%s\n' "$repo" | sed 's/\.git$//')
   [ "$repo" = "$T3B_REPOSITORY" ] || refuse other-repository
 }
+resolve_base() {
+  if [ "$T3B_BRANCH_ONLY" != 1 ] && [ -n "$T3B_BASE" ] && [ "$T3B_BASE" != "$branch" ]; then
+    case "$T3B_BASE" in
+      "$T3B_REMOTE"/*)
+        if ! git show-ref --verify -q "refs/heads/$T3B_BASE" &&
+           ! git show-ref --verify -q "refs/remotes/$T3B_REMOTE/$T3B_BASE"; then
+          T3B_BASE=$(printf '%s\n' "$T3B_BASE" | awk -v remote="$T3B_REMOTE" '{print substr($0,length(remote)+2)}')
+        fi ;;
+    esac
+  fi
+}
 github_branch() {
   prefix_ref=refs/remotes/$T3B_REMOTE/
   if [ -z "$branch" ]; then
@@ -239,6 +250,7 @@ if [ "$T3B_PLAIN" != 1 ] && git rev-parse --git-dir >/dev/null 2>&1; then
   check_repository
   borrow
   branch=$(git symbolic-ref -q HEAD | sed 's|^refs/heads/||')
+  resolve_base
   if [ "$T3B_BRANCH_ONLY" = 1 ]; then
     branch=$T3B_BASE
     github_branch
