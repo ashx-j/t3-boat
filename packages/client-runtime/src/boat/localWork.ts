@@ -17,7 +17,6 @@ import type { LocalWorkChoice } from "./cloudDraft.ts";
 export type ProjectWork = BoatLocalWork & {
   readonly changedPaths?: ReadonlyArray<string>;
   readonly detachedHead?: string;
-  readonly selectedBranch?: string;
   /** No folder has the base checked out. Nothing tells how many commits GitHub lacks. */
   readonly onlyCommits?: boolean;
   readonly notOnGitHub?: boolean;
@@ -112,6 +111,14 @@ export function projectLocalWork(
       submodulePaths: [],
     },
   };
+}
+
+/** Changes on a different branch than the one the project machine confirmed for this draft. */
+export function changesElsewhere(work: ProjectWork | null, status: VcsStatusResult | null) {
+  if (!work?.selectedBranch || !status?.refName || status.refName === work.selectedBranch)
+    return null;
+  const count = status.workingTree.fileCount ?? status.workingTree.files.length;
+  return count === 0 ? null : { branch: status.refName, count };
 }
 
 export const uncommittedFiles = ({ changedFiles, untrackedFiles }: BoatLocalWork) =>

@@ -16,7 +16,7 @@ import { isToolCheck } from "@t3tools/client-runtime/boat/tool-check";
 import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { runAtomCommand, squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
-import { readRefExists } from "@t3tools/client-runtime/state/vcs";
+import { readLocalBranch } from "@t3tools/client-runtime/boat/machine-transfer";
 import { AuthFilesystemReadScope } from "@t3tools/contracts/auth";
 import { CommandId, type EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { BoatLocalWork } from "@t3tools/contracts/boat/localWork";
@@ -312,11 +312,10 @@ export function useCloudDraft(input: {
                 remoteName: project ? githubRemote(project.repositoryIdentity) : null,
                 localBranchExists: async (name) =>
                   project
-                    ? readRefExists(appAtomRegistry, vcsEnvironment.readRefs, {
+                    ? readLocalBranch(appAtomRegistry, vcsEnvironment, {
                         environmentId: latestCloud.source.environmentId,
                         cwd: project.workspaceRoot,
                         name,
-                        localOnly: true,
                       })
                     : null,
                 work,

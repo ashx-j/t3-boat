@@ -550,10 +550,17 @@ const make = Effect.gen(function* () {
       return { snapshot: cwd, unborn: false, files: true };
     }
     let base = yield* findBase(cwd, baseRef);
-    if (!base && baseRef) {
-      const branch = remoteBranch(github, baseRef);
-      if (branch !== baseRef) base = yield* findBase(cwd, branch);
-      baseRef = branch;
+    if (!base) {
+      // An unborn branch has a symbolic HEAD but no ref for findBase to list.
+      const head = baseRef && (yield* find(cwd, ["symbolic-ref", "--quiet", "HEAD"]));
+      if (baseRef && head !== `refs/heads/${baseRef}`) {
+        const branch = remoteBranch(github, baseRef);
+        if (branch !== baseRef) base = yield* findBase(cwd, branch);
+        baseRef = branch;
+      }
+      if (!base && (!baseRef || head === `refs/heads/${baseRef}`)) {
+        return { snapshot: cwd, unborn: true, files: remotes.length === 0, checkout };
+      }
     }
     if (files && !base && baseRef) {
       for (const remote of github) {
@@ -569,12 +576,6 @@ const make = Effect.gen(function* () {
           break;
         }
       }
-    }
-    if (
-      !base &&
-      (!baseRef || (yield* find(cwd, ["symbolic-ref", "--short", "HEAD"])) === baseRef)
-    ) {
-      return { snapshot: cwd, unborn: true, files: remotes.length === 0, checkout };
     }
     if (base === null && remotes.length === 0)
       return yield* unreadable("This branch has no local checkout or commits.", "base");
@@ -889,7 +890,10 @@ const make = Effect.gen(function* () {
       return yield* inspect(input).pipe(
         Effect.flatMap((found) =>
           found.snapshot === undefined
-            ? Effect.succeed(describe(found))
+            ? Effect.succeed({
+                ...describe(found),
+                ...(input.baseRef && found.branch && { selectedBranch: found.branch }),
+              })
             : snapshotFolder(found.snapshot, "count", found.unborn ? "unborn" : "folder").pipe(
                 Effect.map(({ sent }) => sent),
               ),

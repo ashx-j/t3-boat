@@ -10,12 +10,18 @@ import type {
 } from "@t3tools/contracts/environment";
 import { BOAT_WS_METHODS } from "@t3tools/contracts/boat/rpc";
 import * as Effect from "effect/Effect";
+import type * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import type { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { VcsStatusResult } from "@t3tools/contracts/git";
 import { WS_METHODS } from "@t3tools/contracts/rpc";
 
 import { request, subscribe } from "../rpc/client.ts";
-import { runEnvironmentCommand, runEnvironmentRpcCommand } from "../state/runtime.ts";
+import {
+  runAtomCommand,
+  runEnvironmentCommand,
+  runEnvironmentRpcCommand,
+} from "../state/runtime.ts";
+import { type createVcsEnvironmentAtoms, readRefExists } from "../state/vcs.ts";
 import {
   commitOf,
   githubRemote,
@@ -75,6 +81,30 @@ export function projectMachine(
     serverVersion: config.serverVersion,
     remoteName: githubRemote(project.repositoryIdentity),
   };
+}
+
+/** An unborn HEAD has no entry in the local ref list, even after a refresh. */
+export async function readLocalBranch(
+  registry: AtomRegistry.AtomRegistry,
+  vcs: {
+    readonly [K in "readRefs" | "refreshLocalStatusForPicker"]: Pick<
+      ReturnType<typeof createVcsEnvironmentAtoms>[K],
+      "label" | "run"
+    >;
+  },
+  target: { readonly environmentId: EnvironmentId; readonly cwd: string; readonly name: string },
+) {
+  const signal = AbortSignal.timeout(5_000);
+  const listed = await readRefExists(registry, vcs.readRefs, { ...target, localOnly: true });
+  if (listed !== false) return listed;
+  const status = await runAtomCommand(
+    registry,
+    vcs.refreshLocalStatusForPicker,
+    { environmentId: target.environmentId, input: { cwd: target.cwd, omitResult: false } },
+    { signal, reportFailure: false },
+  );
+  if (status._tag !== "Success" || "omitted" in status.value || !status.value.isRepo) return null;
+  return status.value.refName === target.name;
 }
 
 /** By checkout, how many commits the last full status counted, and for what. */

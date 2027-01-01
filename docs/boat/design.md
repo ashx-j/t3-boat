@@ -385,8 +385,10 @@ Proposed:
   remote's last fetched version. An agent that asked for neither a branch nor local work gets the
   repository default. A selected remote branch uses the checkout's name for the remote. A local
   branch or worktree that has the same name takes precedence. A partial list cannot rule one out.
-  When the status read cannot tell, the client checks the full name against local refs on the
-  project machine before sending. If it cannot finish that check, the draft stays in the composer.
+  When the status read cannot tell, the client checks the full name against local refs and HEAD
+  on the project machine before sending. A branch without a first commit exists only in HEAD.
+  If the check cannot finish, the draft stays in the composer. The composer lists edits on another
+  branch only when the checkout has confirmed which branch the send uses.
   The starter saves the resolved branch once, including for sends that leave local work behind.
   GitHub, file transfers and retries use it literally. A missing branch needs a fetch on that machine.
 - Only a window with access to the project can pick up an automatic fallback. If no window claims

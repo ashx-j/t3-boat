@@ -798,11 +798,36 @@ it.effect("completes the saved bundle or just the fetched branch after a GitHub 
 );
 
 it.effect(
+  "packs a prefixed unborn HEAD before considering the fetched branch or a local namesake",
+  () =>
+    Effect.gen(function* () {
+      const { git, mine, pack, write } = yield* makeTravel;
+      const service = yield* LocalWork.LocalWork;
+      const baseRef = "origin/initial";
+      yield* git(mine, "branch", "initial", "HEAD");
+      yield* git(mine, "update-ref", "refs/remotes/origin/initial", "HEAD");
+      yield* git(mine, "switch", "--quiet", "--orphan", baseRef);
+      yield* write(mine, { first: "first files", ".env": "private" });
+      assert.isTrue((yield* service.read({ projectId: PROJECT, baseRef })).unborn);
+      const packed = yield* pack(baseRef);
+      assert.isTrue(packed.sent.unborn);
+      assert.equal(packed.branch, baseRef);
+      assert.equal(
+        yield* git(packed.push!.repository, "ls-tree", "--name-only", "refs/t3b/head"),
+        "first",
+      );
+      assert.include((yield* Effect.flip(pack(baseRef, false))).failure, {
+        transferProblem: "no-commit",
+      });
+    }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect(
   "uses the selected remote branch and preserves a literal worktree branch on fallback",
   () =>
     Effect.gen(function* () {
       const { git, mine, home, commit, pack, write } = yield* makeTravel;
-      const { completeSnapshot } = yield* LocalWork.LocalWork;
+      const { completeSnapshot, read } = yield* LocalWork.LocalWork;
       yield* git(mine, "remote", "rename", "origin", "upstream");
       const release = yield* git(mine, "rev-parse", "HEAD");
       yield* git(mine, "update-ref", "refs/remotes/upstream/release", release);
@@ -826,6 +851,7 @@ it.effect(
       yield* git(mine, "switch", "--quiet", "--create", "release");
       yield* write(mine, { edited: "release edit" });
       yield* git(mine, "update-ref", "refs/remotes/upstream/upstream/release", "HEAD");
+      assert.equal((yield* read({ projectId: PROJECT, baseRef })).selectedBranch, "release");
       const dirty = yield* pack(baseRef);
       assert.equal(dirty.branch, "release");
       assert.isTrue(dirty.start?.hasUncommitted);
@@ -834,6 +860,7 @@ it.effect(
       const literal = yield* git(mine, "rev-parse", "HEAD");
       yield* git(mine, "worktree", "add", "--quiet", "-b", baseRef, home + "/release", "HEAD");
       yield* git(mine, "update-ref", "refs/remotes/upstream/upstream/release", literal);
+      assert.equal((yield* read({ projectId: PROJECT, baseRef })).selectedBranch, baseRef);
       const local = yield* pack(baseRef);
       assert.equal(local.branch, baseRef);
       for (const input of [clean, { ...clean, ...local }]) {

@@ -12,15 +12,14 @@ import * as Fiber from "effect/Fiber";
 import * as Option from "effect/Option";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 import * as AtomRegistry from "effect/reactivity/AtomRegistry";
-import { readRefExists } from "../state/vcs.ts";
 import * as TestClock from "effect/testing/TestClock";
 import { describe, expect, it } from "@effect/vitest";
 import { PrimaryConnectionTarget } from "../connection/model.ts";
 import * as EnvironmentRegistry from "../connection/registry.ts";
 import * as EnvironmentSupervisor from "../connection/supervisor.ts";
 import * as EnvironmentSessions from "../state/environmentSessions.ts";
-import { goesAlong, projectLocalWork, takesLikelySecret } from "./localWork.ts";
-import { prepareProjectWork, refreshProjectWork } from "./machineTransfer.ts";
+import { changesElsewhere, goesAlong, projectLocalWork, takesLikelySecret } from "./localWork.ts";
+import { prepareProjectWork, readLocalBranch, refreshProjectWork } from "./machineTransfer.ts";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { v2Project } from "../state/orchestrationV2TestFixtures.ts";
 import { cloudConversationMessages } from "./threadMove.ts";
@@ -259,6 +258,15 @@ describe("the local work of a cloud draft", () => {
       changedFiles: 0,
     });
     const literal = "upstream/release";
+    const dirty = { ...status, refName: "release" };
+    expect(changesElsewhere({ ...work, selectedBranch: "release" }, dirty)).toBeNull();
+    expect(changesElsewhere({ ...work, selectedBranch: literal }, dirty)).toEqual({
+      branch: "release",
+      count: 3,
+    });
+    expect(changesElsewhere(null, dirty)).toBeNull();
+    expect(changesElsewhere(work, dirty)).toBeNull();
+    expect(changesElsewhere({ ...work, selectedBranch: literal }, null)).toBeNull();
     const localRefs = {
       ...refs,
       refs: [
@@ -363,35 +371,61 @@ describe("the local work of a cloud draft", () => {
     };
     const selection = { draft: { ...draft, branch: name }, remoteName: "upstream" };
     const ref = { name, current: false, isDefault: false, worktreePath: null };
-    for (const literal of [true, false]) {
+    for (const kind of ["listed", "unborn", "remote", "unknown"]) {
       const cursors: Array<number | undefined> = [];
       const localBranchExists = (query: string) =>
-        readRefExists(
+        readLocalBranch(
           registry,
           {
-            label: "test.refs",
-            run: (_, { input }) => {
-              expect(input.query).toBe(name);
-              expect(input.refKind).toBe("local");
-              cursors.push(input.cursor);
-              return Effect.succeed({
-                isRepo: true,
-                hasPrimaryRemote: true,
-                totalCount: 101,
-                refs:
-                  input.cursor === undefined
-                    ? [{ ...ref, isRemote: true }]
-                    : [{ ...ref, name: literal ? name : name + "-other" }],
-                nextCursor: input.cursor === undefined ? 100 : null,
-              });
+            refreshLocalStatusForPicker: {
+              label: "test.head",
+              run: (_, { input }) => {
+                expect(input).toEqual({ cwd: "/app", omitResult: false });
+                expect(kind).not.toBe("listed");
+                if (kind === "unknown") return Effect.succeed({ omitted: true as const });
+                return Effect.succeed({
+                  isRepo: true,
+                  hasPrimaryRemote: true,
+                  isDefaultRef: false,
+                  refName: kind === "unborn" ? name : "release",
+                  hasUpstream: false,
+                  aheadCount: 0,
+                  behindCount: 0,
+                  pr: null,
+                  hasWorkingTreeChanges: true,
+                  workingTree: { files: [], insertions: 0, deletions: 0 },
+                });
+              },
+            },
+            readRefs: {
+              label: "test.refs",
+              run: (_, { input }) => {
+                expect(input.query).toBe(name);
+                expect(input.refKind).toBe("local");
+                cursors.push(input.cursor);
+                return Effect.succeed({
+                  isRepo: true,
+                  hasPrimaryRemote: true,
+                  totalCount: 101,
+                  refs:
+                    input.cursor === undefined
+                      ? [{ ...ref, isRemote: true }]
+                      : [{ ...ref, name: kind === "listed" ? name : name + "-other" }],
+                  nextCursor: input.cursor === undefined ? 100 : null,
+                });
+              },
             },
           },
-          { environmentId: host.environmentId, cwd: "/app", name: query, localOnly: true },
+          { environmentId: host.environmentId, cwd: "/app", name: query },
         );
       for (const choice of ["all", "none"] as const) {
         const request = { ...selection, cloud: withLocalWork(remote, choice), localBranchExists };
         const result = await send(request);
-        expect(result?.baseRef).toBe(literal ? name : "release");
+        if (kind === "unknown") {
+          expect(result).toBeNull();
+          continue;
+        }
+        expect(result?.baseRef).toBe(kind === "remote" ? "release" : name);
         expect(result?.localWork?.transferFrom).toBe(
           choice === "all" ? host.environmentId : undefined,
         );

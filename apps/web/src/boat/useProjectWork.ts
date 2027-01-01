@@ -1,7 +1,6 @@
 import type { CloudDraft } from "@t3tools/client-runtime/boat/cloud-draft";
 import {
   githubRemote,
-  projectBase,
   projectRefQuery,
   projectLocalWork,
 } from "@t3tools/client-runtime/boat/local-work";
@@ -42,15 +41,17 @@ export function useProjectWork(cloud: CloudDraft | null, baseRef: string | null)
   return {
     status,
     cwd: canRead ? cwd : null,
-    branch: projectBase(baseRef, remoteName, status.data?.refName, refs.data) ?? null,
     remoteName,
-    work: projectLocalWork(
-      status.data,
-      baseRef,
-      cwd ?? "",
-      refs.data,
-      remoteName,
-      cloud?.project?.source === "files",
-    ),
+    work:
+      !refs.isSuccess || !status.isSuccess
+        ? null
+        : projectLocalWork(
+            status.data,
+            baseRef,
+            cwd ?? "",
+            refs.data,
+            remoteName,
+            cloud?.project?.source === "files",
+          ),
   };
 }

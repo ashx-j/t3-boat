@@ -5,6 +5,7 @@ import {
   type LocalWorkChoice,
 } from "@t3tools/client-runtime/boat/cloud-draft";
 import {
+  changesElsewhere,
   countTaken,
   goesAlong,
   hasLocalWork,
@@ -374,17 +375,15 @@ function DraftLocalWork({
 
 function useChangesElsewhere(
   host: ScopedProjectRef,
-  baseRef: string | null,
+  work: ProjectWork | null,
 ): ElsewhereChanges | null {
   const cwd = useProject(host)?.workspaceRoot;
-  const { data: status } = useEnvironmentQuery(
-    cwd === undefined || baseRef === null
+  const status = useEnvironmentQuery(
+    cwd === undefined || !work?.selectedBranch
       ? null
       : vcsEnvironment.status({ environmentId: host.environmentId, input: { cwd } }),
   );
-  if (!status?.refName || status.refName === baseRef) return null;
-  const count = status.workingTree.fileCount ?? status.workingTree.files.length;
-  return count === 0 ? null : { branch: status.refName, count };
+  return status.isSuccess ? changesElsewhere(work, status.data) : null;
 }
 
 /** What goes along when the checkout could not be read or was not read yet. */
@@ -427,12 +426,12 @@ function LocalWorkControl({
   const isDenied = useEnvironmentScopeDenied(hostId, AuthFilesystemReadScope);
   const machine = useEnvironmentLabel(hostId) ?? "";
   const remote = cloud.starterId !== hostId;
-  const { status, cwd, branch, remoteName, ...onMachine } = useProjectWork(cloud, baseRef);
+  const { status, cwd, remoteName, ...onMachine } = useProjectWork(cloud, baseRef);
   const query = !remote && isServed && !isDenied ? localWorkQuery(cloud, baseRef) : null;
   const local = useEnvironmentQuery(query);
   const work: ProjectWork | null = remote ? onMachine.work : local.data;
   const { dataUpdatedAt, error } = remote ? status : local;
-  const elsewhere = useChangesElsewhere(cloud.source, remote ? branch : isServed ? baseRef : null);
+
   const { isPending, refresh } = useEnvironmentQueryRefresh(query);
   const readAgain = useEffectEvent(() => {
     if (query !== null && !isPending()) refresh();
@@ -467,8 +466,9 @@ function LocalWorkControl({
     : isDenied
       ? m(msg`This connection lacks permission to see files on ${{ machine }}.`)
       : error;
-  const found = failure === null ? work : null;
-  if (cloud.project?.source === "files" && (found === null || found.folder || found.unborn))
+  const found = failure === null && !local.isPending && isConnected ? work : null;
+  const elsewhere = useChangesElsewhere(cloud.source, found);
+  if (cloud.project?.source === "files" && (work === null || work.folder || work.unborn))
     return null;
   if (!remote && (!isServed || (found === null && failure === null && !isConnected))) return null;
   if (!remote && found !== null && !hasLocalWork(found) && elsewhere === null) return null;
