@@ -163,7 +163,8 @@ curl -fsSL --retry 3 --max-time 60 "$T3_INSTALL_URL" -o "$installer" ||
 run "T3 Code $T3_VERSION could not be installed." \
   env T3CODE_RELEASE_BASE_URL="$T3_RELEASES_URL" T3CODE_VERSION="$T3_VERSION" sh "$installer"
 rm "$installer"
-if [ ! -e "$state_dir/statev2.sqlite" ]; then
+# A development build can target an older release without the private migration command.
+if [ "$T3_VERSION" = "${T3_BUILD_VERSION:-}" ] && [ ! -e "$state_dir/statev2.sqlite" ]; then
   run "T3 Code could not prepare its database." "$HOME/.local/bin/t3" __boat-template-database "$state_dir"
 fi
 run "T3 Code could not set up its service." "$HOME/.local/bin/t3" service install

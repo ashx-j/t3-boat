@@ -46,7 +46,7 @@ import {
 } from "../state/threadHandoff";
 import { environmentThreadShells } from "../state/threads";
 import { waitForAtomValue } from "../state/waitForAtomValue";
-import { endVm } from "./draftVms";
+import { holdMoveVm } from "./draftVms";
 import { sendProjectFiles } from "./localWork";
 import { cloudHostsAtom, cloudProjectWithSettings } from "./pickCloud";
 import { cloudOfHostAtom, isOnThreadVm, threadSends } from "./threadSends";
@@ -116,17 +116,11 @@ export function prepareCloudMove(
   });
   // An older starter would silently clone GitHub instead.
   if ("files" in input && !startsWithFiles) return;
-  void run(boatEnvironment.startThreadVm, { environmentId: starterId, input });
-  return {
-    starterId,
-    handoffId,
-    discard: () =>
-      endVm({
-        hostId: starterId,
-        environmentId: input.environmentId,
-        threadId: ThreadId.make(handoffId),
-      }),
-  };
+  const reservation = holdMoveVm(
+    { hostId: starterId, environmentId: input.environmentId, threadId: ThreadId.make(handoffId) },
+    () => void run(boatEnvironment.startThreadVm, { environmentId: starterId, input }),
+  );
+  return { starterId, handoffId, ...reservation };
 }
 
 const startingAtom = Atom.make<ReadonlyArray<string>>([]).pipe(Atom.keepAlive);
@@ -153,7 +147,7 @@ export async function startCloudMove(
   appAtomRegistry.set(startingAtom, [...appAtomRegistry.get(startingAtom), key]);
   try {
     return await moveToCloud(input, prepared?.handoffId ?? randomUUID(), () => {
-      prepared = undefined;
+      prepared?.accept();
     });
   } finally {
     prepared?.discard();

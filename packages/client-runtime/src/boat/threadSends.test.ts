@@ -250,7 +250,10 @@ describe("a thread that its machine still sends", () => {
     const start = { tryId: "try", phase: "waiting", bytes: 0 } as const;
     expect(progress(start)).toBe("Starting Cloud");
     expect(progress({ ...start, from: hostId })).toBe("Starting Cloud");
-    expect(progress({ ...start, from: hostId, ready: true })).toBe("Preparing files on Laptop");
+    expect(progress({ ...start, from: hostId, ready: true })).toBe("Sending");
+    expect(progress({ ...start, from: hostId, ready: true, started: true })).toBe(
+      "Preparing files on Laptop",
+    );
     expect(progress({ ...start, phase: "receiving", bytes: 512 })).toBe(
       "Sending files from Laptop · 512 bytes",
     );

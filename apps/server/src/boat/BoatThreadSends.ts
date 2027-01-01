@@ -1062,8 +1062,8 @@ const make = Effect.gen(function* () {
     return { launch, mayHaveArrived: false, ...(localWork && { localWork }) };
   });
 
-  // An agent has no draft to own a VM if packing fails. Only use a fresh id for each attempt.
-  const startForAgent = Effect.fn("BoatThreadSends.startForAgent")(function* (
+  // Only the starter can tell a failed attempt from a client that disconnected during packing.
+  const startForPacking = Effect.fn("BoatThreadSends.startForPacking")(function* (
     environmentId: EnvironmentId,
     projectId: ProjectId,
   ) {
@@ -1128,7 +1128,7 @@ const make = Effect.gen(function* () {
       (input.files || (yield* localWork.needsFiles(projectId)))
     ) {
       const vm = EnvironmentId.make(`cloud-${yield* random.uuidV4()}`);
-      yield* startForAgent(vm, projectId);
+      yield* startForPacking(vm, projectId);
       input = {
         ...input,
         environmentId: vm,
@@ -1402,7 +1402,10 @@ const make = Effect.gen(function* () {
         if (state.phase !== "failed" || payload === null) return;
         if (input.previousTryId !== undefined && input.previousTryId !== record.transfer?.tryId)
           return yield* failed("other-send");
-        const environmentId = input.newEnvironmentId ?? record.environmentId;
+        const localRetry = input.filesFrom && !input.filesFrom.project && !input.newEnvironmentId;
+        const environmentId = localRetry
+          ? EnvironmentId.make(`cloud-${yield* random.uuidV4()}`)
+          : (input.newEnvironmentId ?? record.environmentId);
         const isMoved = environmentId !== record.environmentId;
         const replacedVms = [
           ...(record.replacedVms ?? []),
@@ -1442,7 +1445,7 @@ const make = Effect.gen(function* () {
         const original = record;
         const currentTry = record.transfer;
         if (input.filesFrom) {
-          if (!asked) yield* startForAgent(environmentId, input.filesFrom.projectId);
+          if (localRetry) yield* startForPacking(environmentId, input.filesFrom.projectId);
           record = yield* retryWithFiles(record, payload, input.filesFrom);
         } else if (input.githubInsteadOf !== undefined) {
           if (
@@ -1728,9 +1731,10 @@ const make = Effect.gen(function* () {
         {
           environmentId: saved.environmentId,
           threadId: launch.threadId,
-          ...(denied && {
-            newEnvironmentId: EnvironmentId.make(`cloud-${yield* random.uuidV4()}`),
-          }),
+          ...(denied &&
+            !input.files && {
+              newEnvironmentId: EnvironmentId.make(`cloud-${yield* random.uuidV4()}`),
+            }),
           ...(denied && input.files && { filesFrom: { projectId: input.projectId } }),
         },
         false,
@@ -2054,6 +2058,8 @@ const make = Effect.gen(function* () {
     }),
     threadOf: Effect.fn("BoatThreadSends.threadOf")(function* (environmentId) {
       yield* Deferred.await(loaded);
+      const pending = (yield* SubscriptionRef.get(packing)).get(environmentId);
+      if (pending) return pending.input.launch.threadId;
       const all = [...(yield* SubscriptionRef.get(sends)).values()];
       const found = all.find(
         ({ record }) =>

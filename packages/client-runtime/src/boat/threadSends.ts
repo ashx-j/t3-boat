@@ -760,7 +760,7 @@ export function threadSendProgressText(
   if (
     transfer &&
     transfer.phase !== "arrived" &&
-    ((transfer.from && transfer.ready) || transfer.bytes > 0)
+    ((transfer.from && transfer.ready && transfer.started) || transfer.bytes > 0)
   ) {
     return transfer.bytes === 0
       ? resolve(msg`Preparing files on ${{ machine }}`)
@@ -768,7 +768,9 @@ export function threadSendProgressText(
           msg`Sending files from ${{ machine }} · ${{ bytes: transfer.bytes.toLocaleString() }} bytes`,
         );
   }
-  return state.phase === "waiting" ? resolve(msg("Starting Cloud")) : resolve(msg("Sending"));
+  return state.phase === "waiting" && !transfer?.ready
+    ? resolve(msg("Starting Cloud"))
+    : resolve(msg("Sending"));
 }
 
 /** Short, because it shares one line with the title and the buttons. */

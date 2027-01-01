@@ -12,7 +12,11 @@ import * as Atom from "effect/reactivity/Atom";
 import { getMessages } from "gt-react";
 
 import { type DraftSessionState, useComposerDraftStore } from "../composerDraftStore";
-import { getLocalStorageItem, setLocalStorageItem } from "../hooks/useLocalStorage";
+import {
+  getLocalStorageItem,
+  removeLocalStorageItem,
+  setLocalStorageItem,
+} from "../hooks/useLocalStorage";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { boatEnvironment, servesBoat } from "../state/boat";
 import { environmentPresentations } from "../state/presentation";
@@ -25,6 +29,7 @@ import { packingOfHostAtom, threadSends } from "./threadSends";
 const ENDING_KEY = "t3code:cloud-vms-ending:v1";
 const ENDED_KEY = "t3code:cloud-vms-ended:v1";
 const ENDED_LIMIT = 500;
+const MOVE_KEY = "t3code:cloud-move-preparation:";
 
 /** A VM that no message is for. Saved, because its machine or Boat can be out of reach. */
 const EndingVm = Schema.Struct({
@@ -107,6 +112,61 @@ export function endVm(entry: EndingVm) {
   setEnding([...appAtomRegistry.get(endingVmsAtom), entry]);
 }
 
+// A reload releases the Web Lock even when React never unmounts the move dialog.
+export function holdMoveVm(entry: EndingVm, start: () => void) {
+  const key = MOVE_KEY + entry.environmentId;
+  const held = Promise.withResolvers<void>();
+  let finished = false;
+  let started = false;
+  const finish = (accepted: boolean) => {
+    if (finished) return;
+    finished = true;
+    window.removeEventListener("pagehide", discard);
+    if (started && !accepted) endVm(entry);
+    held.resolve();
+  };
+  const discard = () => finish(false);
+  if (navigator.locks) {
+    void navigator.locks
+      .request(key, async () => {
+        if (finished) return;
+        setLocalStorageItem(key, entry, EndingVm);
+        started = true;
+        start();
+        await held.promise;
+        removeLocalStorageItem(key);
+      })
+      .catch(() => {
+        // If the reservation cannot be saved, confirmation can still start the VM.
+      });
+  } else {
+    // Plain HTTP on a LAN has no Web Locks.
+    window.addEventListener("pagehide", discard);
+    started = true;
+    start();
+  }
+  return { discard, accept: () => finish(true) };
+}
+
+function recoverMoveVms() {
+  if (!navigator.locks) return;
+  try {
+    for (const key of Object.keys(window.localStorage)) {
+      if (!key.startsWith(MOVE_KEY)) continue;
+      void navigator.locks
+        .request(key, () => {
+          const entry = getLocalStorageItem(key, EndingVm);
+          if (!entry || key !== MOVE_KEY + entry.environmentId) return;
+          endVm(entry);
+          removeLocalStorageItem(key);
+        })
+        .catch(() => {});
+    }
+  } catch {
+    // Storage can be disabled.
+  }
+}
+
 /** The VM that a draft has started. */
 function vmOfDraft({ cloud, promotedTo, threadId }: DraftSessionState): EndingVm | null {
   return !cloud?.isStarted || !cloud.starterId || promotedTo
@@ -183,6 +243,7 @@ const running = new Set<EnvironmentId>();
 
 /** Deletes the VMs of dropped drafts and of messages that were taken back. */
 export function startDeletingDraftVms(): () => void {
+  recoverMoveVms();
   const stopDeleting = appAtomRegistry.subscribe(
     readyVmsAtom,
     (entries) => {

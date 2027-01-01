@@ -413,6 +413,7 @@ it.effect("lists a message while its local work is packed, and only a cancel sto
 
       const cancelled = yield* Effect.forkScoped(reasonOf(cancelledSend));
       assert.deepStrictEqual((yield* awaitPacking([ENVIRONMENT])).sends, []);
+      assert.equal(yield* sends.threadOf(ENVIRONMENT), THREAD);
       yield* cancel;
       assert.strictEqual(yield* Fiber.join(cancelled), "discarded");
       yield* awaitPacking([]);
@@ -1043,6 +1044,44 @@ it.effect("a files retry packs the agent's original worktree branch even without
       });
       assert.equal((yield* sends.detailsOf(THREAD))?.source, "files");
     }).pipe(Effect.provide(vm));
+  }).pipe(Effect.provide(layerServerDisk)),
+);
+
+it.effect("a local files retry keeps its VM when the client disconnects during packing", () =>
+  Effect.gen(function* () {
+    yield* saveNotes;
+    const { server, starts, removals } = yield* fakeVms;
+    const gate = yield* Queue.unbounded<void>();
+    const denied = Effect.fail(
+      new BoatThreadVmError({
+        failure: {
+          reason: "project-failed",
+          githubAccess: true,
+          repositoryUrl: fromAnotherMachine.project.repositoryUrl,
+          message: "No access",
+        },
+      }),
+    );
+    yield* Effect.gen(function* () {
+      const sends = yield* BoatThreadSends.BoatThreadSends;
+      const request = input();
+      yield* sends.send(request);
+      yield* awaitSend("failed");
+      const retry = yield* Effect.forkScoped(
+        sends.retry({
+          environmentId: ENVIRONMENT,
+          threadId: THREAD,
+          filesFrom: { projectId: request.projectId },
+        }),
+      );
+      const vm = yield* Queue.take(starts);
+      const leaving = yield* Effect.forkScoped(Fiber.interrupt(retry));
+      yield* Queue.offer(gate, undefined);
+      yield* Fiber.join(leaving);
+      assert.notEqual(vm, ENVIRONMENT);
+      assert.equal((yield* sends.detailsOf(THREAD))?.environmentId, vm);
+      assert.deepStrictEqual(yield* Queue.clear(removals), []);
+    }).pipe(Effect.provide(server(denied, { beforePack: Queue.take(gate) })));
   }).pipe(Effect.provide(layerServerDisk)),
 );
 

@@ -216,6 +216,7 @@ export const BoatRetrySendInput = Schema.Struct({
   newEnvironmentId: Schema.optionalKey(EnvironmentId),
   /** Only drop the files of the failed attempt the user saw. */
   githubInsteadOf: Schema.optionalKey(Schema.String),
+  /** For local files with boatStartWithFiles, omit newEnvironmentId so the starter owns the fork. */
   filesFrom: Schema.optionalKey(
     Schema.Struct({
       projectId: ProjectId,

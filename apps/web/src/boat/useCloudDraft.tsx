@@ -276,6 +276,8 @@ export function useCloudDraft(input: {
             /** Call it while the composer still has the message. */
             prepare: () => {
               keepsEarlierRef.current = keepsEarlierHandOver(draftId, canHaveSend);
+              const current = useComposerDraftStore.getState().getDraftSession(draftId)?.cloud;
+              if (current?.environmentId === cloud.environmentId) startVm(draftId, current);
             },
             start: async ({ input: turn }: { readonly input: CloudTurn }) => {
               const latest = useComposerDraftStore.getState().getDraftSession(draftId) ?? draft;
@@ -288,7 +290,6 @@ export function useCloudDraft(input: {
               };
               appAtomRegistry.set(refusalAtom(draftId), null);
               appAtomRegistry.set(handOverAtom(draftId), thread);
-              startVm(draftId, latestCloud);
               const work = await settleLocalWork(latestCloud, latest.branch);
               const choice = localWorkChoice(latestCloud, work);
               const handOver = {

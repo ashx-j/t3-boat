@@ -82,8 +82,10 @@ Proposed:
   a VM or hands over a message, the starter stays the same through reloads and retries.
 - Selecting Cloud in a move dialog starts its VM when the starter can also delete it. Confirming
   uses the same move id. Changing the destination or closing without sending discards the VM
-  like a dropped draft. Sending a draft also asks for its VM before checking or packing local work,
-  in case typing did not start one.
+  like a dropped draft. A Web Lock protects the saved reservation while the dialog is open.
+  After a reload the client can recover it and discard an unused VM. Plain HTTP lacks Web Locks,
+  so it queues cleanup when the page closes. Sending a draft asks for its VM before checking or
+  packing local work, in case typing did not start one.
 - Cloud is there for a `t3 triage` draft too. The move menu and the agent's card offer Cloud even
   without linked machines or permission to use them.
 - For a project on another machine the starter gets a short description. It says where the code comes
@@ -187,7 +189,8 @@ Proposed:
   service starts. It sits in a drop-in, because T3 writes the service file anew at each update.
 - Setup runs only the database migrations in a temporary directory, then links the closed database
   into the template. Even listing sessions would give the template an identity and signing key.
-  The final check rejects either one.
+  The final check rejects either one. A development server targeting another release leaves the
+  migrations to the first boot because the release may lack the migration command.
 - Boat accepts commands before it restores enabled services. At a new fork the starter queues a
   command that starts the same service through systemd and reads the executable in parallel.
   Boat still restores the service if the command fails. Neither path restarts a running server.
@@ -478,8 +481,9 @@ Proposed:
   The script runs `git ls-remote "$T3B_URL/limit" 'refs/t3b-limit/*'`
   until it sees the limit in bytes. This lists a single name without granting access to fetch files.
 - The starter reports that Cloud is starting until registration on the VM succeeds. A sender can
-  already have the address by then. After registration the starter checks the push once a second
-  and backs off on command failures.
+  already have the address by then. The app reports file preparation only when the sending
+  terminal has also started. After registration the starter checks the push once a second and
+  backs off on command failures.
 - The script pushes `refs/t3b/start` first and `refs/t3b/head` second. The blob at `refs/t3b/answer`
   says `done` and must arrive before or together with `refs/t3b/report`, even for a shallow clone.
   The report names the branch, start and head. A refusal sends only the answer, with `refused=<reason>`
@@ -943,7 +947,8 @@ Proposed:
   A plain folder always sends its eligible files. With the user’s agreement the agent can ask
   for `source: "files"` for a project on its machine, also on the same request after a refusal.
   When the starter packs files locally, an agent send or a retry with files can start a VM before
-  packing. A failed attempt drops that VM. The request id still identifies the send, but a retry
+  packing. The starter owns that VM until it saves the send, so a client disconnect cannot
+  discard it. A failed attempt drops that VM. The request id still identifies the send, but a retry
   after a packing failure needs a fresh VM id because Boat remembers deleted forks.
 
 ### Moving a started thread
