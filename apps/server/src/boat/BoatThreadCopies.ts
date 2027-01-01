@@ -1547,18 +1547,85 @@ const make = Effect.gen(function* () {
     },
   );
 
-  /** The next look brings a file that is gone from this server's disk. */
-  const noteLostWork = Effect.fn("BoatThreadCopies.noteLostWork")(
-    function* (environmentId: EnvironmentId) {
-      const record = yield* recordOf(environmentId);
-      const work = record?.copy?.work;
-      if (!record?.copy || !work?.held) return;
-      if (yield* fs.exists(workPath(environmentId, work.held.sha256))) return;
-      yield* save({ ...record, copy: { ...record.copy, work: { ...work, held: null } } });
-    },
-    (effect, environmentId) =>
-      locks.withLock(environmentId, effect).pipe(Effect.ignore({ log: true })),
-  );
+  // A probe runs every minute. Stream a file again only if it or its copy record changed.
+  const verifiedFiles = new WeakMap<NonNullable<ThreadCopyRecord["copy"]>, Map<string, string>>();
+  const verifyCopy = Effect.fn("BoatThreadCopies.verifyCopy")(function* (
+    environmentId: EnvironmentId,
+  ) {
+    const copy = (yield* recordOf(environmentId))?.copy;
+    if (!copy) return false;
+    const checks = verifiedFiles.get(copy) ?? new Map<string, string>();
+    verifiedFiles.set(copy, checks);
+    const intact = Effect.fnUntraced(
+      function* (file: string, hash: string, limit: number) {
+        const info = yield* fs.stat(file);
+        if (info.type !== "File" || !info.size || Number(info.size) > limit) return false;
+        const inode = Option.getOrNull(info.ino);
+        const modified = Option.getOrNull(info.mtime)?.getTime();
+        const stamp = [inode, modified, info.size].join(":");
+        if (inode !== null && modified !== undefined && checks.get(hash) === stamp) return true;
+        const digest = NodeCrypto.createHash("sha256");
+        yield* Stream.runForEach(fs.stream(file), (chunk) =>
+          Effect.sync(() => digest.update(chunk)),
+        );
+        if (digest.digest("hex") !== hash) return false;
+        checks.set(hash, stamp);
+        return true;
+      },
+      Effect.orElseSucceed(() => false),
+    );
+    const conversation = (hash: string, name: string) =>
+      intact(
+        path.join(folderOf(environmentId), FILES_PREFIX + hash, name),
+        hash,
+        MAX_CONVERSATION_BYTES,
+      );
+    const bundle = (hash: string) =>
+      intact(workPath(environmentId, hash), hash, MAX_STORED_FILE_WORK_BYTES);
+    const { work, previousConversation, previousConversationFile, ...fields } = copy;
+    const { complete, held, ...rest } = work;
+    const readable = !copy.isReadable || (yield* conversation(copy.copyId, copy.conversationFile));
+    const history =
+      !previousConversation ||
+      (!!previousConversationFile &&
+        (yield* conversation(previousConversation.sha256, previousConversationFile)));
+    const current = !held || (yield* bundle(held.sha256));
+    const backup = !complete || (yield* bundle(complete.sha256));
+    if (readable && history && current && backup) return false;
+    yield* locks.withLock(
+      environmentId,
+      Effect.gen(function* () {
+        const record = yield* recordOf(environmentId);
+        if (record?.copy !== copy) return;
+        const next = {
+          ...fields,
+          ...(history &&
+            previousConversation &&
+            previousConversationFile && { previousConversation, previousConversationFile }),
+          work: {
+            ...rest,
+            ...(!current &&
+              !work.wanted &&
+              work.summary.state === "saved" && {
+                summary: { ...work.summary, state: "unreadable" as const },
+              }),
+            held: current ? held : null,
+            ...(backup && complete && { complete }),
+          },
+        };
+        // A transient read failure must not erase the file or its durable reference.
+        yield* keep(readable ? { ...record, copy: next } : withoutFile(record, next));
+      }),
+    );
+    return true;
+  });
+
+  const verifyStorage = Effect.gen(function* () {
+    yield* Deferred.await(loaded);
+    const all = yield* SubscriptionRef.get(records);
+    const changed = yield* Effect.forEach(all.keys(), verifyCopy, { concurrency: 2 });
+    return changed.some(Boolean);
+  });
 
   const takeWork = Effect.fn("BoatThreadCopies.takeWork")(function* ({
     environmentId,
@@ -1566,8 +1633,8 @@ const make = Effect.gen(function* () {
   }: ThreadInput) {
     yield* Deferred.await(loaded);
     // The VM can have stopped with newer work since Boat's last list.
-    yield* noteLostWork(environmentId).pipe(
-      Effect.andThen(refresh(environmentId)),
+    yield* verifyCopy(environmentId);
+    yield* refresh(environmentId).pipe(
       Effect.flatMap(Fiber.join),
       Effect.timeoutOption(NEWER_WORK_WAIT),
     );
@@ -1707,6 +1774,7 @@ const make = Effect.gen(function* () {
       kind = "work",
     }: BoatReadWorkChunk) {
       yield* Deferred.await(loaded);
+      if (offset === 0) yield* verifyCopy(environmentId);
       const copy = (yield* recordOf(environmentId))?.copy;
       const conversation = kind === "conversation" || kind === "previousConversation";
       const held =
@@ -1720,6 +1788,7 @@ const make = Effect.gen(function* () {
       if (
         !held ||
         copy?.threadId !== threadId ||
+        (kind === "conversation" && !copy.isReadable) ||
         held.savedAt !== savedAt ||
         (sha256 !== undefined && sha256 !== held.sha256)
       ) {
@@ -1748,6 +1817,7 @@ const make = Effect.gen(function* () {
       return { sha256: held.sha256, bytes, data: Buffer.from(chunk.value).toString("base64") };
     },
     Effect.scoped,
+    (effect, input) => Effect.tapError(effect, () => verifyCopy(input.environmentId)),
     Effect.catchTags({
       PlatformError: (cause) =>
         Effect.fail(new BoatThreadBranchError({ failure: { reason: "not-here-yet" }, cause })),
@@ -1757,7 +1827,12 @@ const make = Effect.gen(function* () {
   const syncStorage: BoatThreadCopies["Service"]["syncStorage"] = Effect.fn(
     "BoatThreadCopies.syncStorage",
   )(function* (input) {
-    if (input.kind === "probe") return { owner: (yield* verified)?.owner ?? null };
+    if (input.kind === "probe") {
+      const owner = (yield* verified)?.owner ?? null;
+      // The subscription will trigger another sync with corrected receipts.
+      if (owner && (yield* verifyStorage)) return { owner: null };
+      return { owner };
+    }
     const { environmentId, threadId, origin } = input;
     yield* Deferred.await(loaded);
     return yield* locks
@@ -1874,7 +1949,7 @@ const make = Effect.gen(function* () {
         ),
       ),
     ),
-    read: Effect.andThen(Deferred.await(loaded), readState(Infinity)),
+    read: Effect.andThen(verifyStorage, readState(Infinity)),
     remove,
     forget,
     threadOf: Effect.fn("BoatThreadCopies.threadOf")(function* (environmentId) {

@@ -17,6 +17,7 @@ import {
   createConnectedStorageAtom,
   createThreadCopyAtoms,
   syncThreadStorage,
+  soleSettlementKeeper,
   fileSource,
   type StorageMachine,
   deleteCopies,
@@ -354,4 +355,70 @@ it("repairs an unreadable target after two partial stops and keeps both complete
     hostId: desktop,
     kind: "conversation",
   });
+});
+
+it("can settle on the only writable keeper of the same conversation and verified account", () => {
+  const origin = { owner: "account", sandboxId: "vm", address: null };
+  const copy = keptAt("now", { origin, threadId: ThreadId.make("thread") }).copies[0]!;
+  const keepers = [
+    { hostId: desktop, copy },
+    { hostId: laptop, copy },
+  ];
+  const owners = new Map([
+    [desktop, origin.owner],
+    [laptop, origin.owner],
+  ]);
+  expect(soleSettlementKeeper(copy, keepers, [desktop], owners)).toBe(desktop);
+  expect(soleSettlementKeeper(copy, keepers, [desktop, laptop], owners)).toBeNull();
+  expect(soleSettlementKeeper(copy, keepers, [desktop], new Map([[desktop, "other"]]))).toBeNull();
+  expect(soleSettlementKeeper({ ...copy, copyId: "later" }, keepers, [desktop], owners)).toBeNull();
+  expect(
+    soleSettlementKeeper(
+      { ...copy, origin: { ...origin, sandboxId: "different" } },
+      keepers,
+      [desktop],
+      owners,
+    ),
+  ).toBeNull();
+});
+
+it("repairs newer metadata only with identical conversation bytes from an earlier stop", async () => {
+  const ref = { environmentId: vmId, threadId: ThreadId.make("thread") };
+  const origin = { owner: "account", sandboxId: "vm", address: null };
+  const state = keptAt("now", { ...ref, origin });
+  const earlier = state.copies[0]!;
+  const starter = { id: laptop, target: server, owner: origin.owner, threads: [ref], state };
+  const newer = {
+    ...earlier,
+    savedAt: "2026-02-01T10:00:00.000Z",
+    title: "newer",
+    isReadable: false,
+  };
+  const reads: string[] = [];
+  const writes: string[] = [];
+  const run = (copyId: string) =>
+    syncThreadStorage(
+      [
+        starter,
+        { ...starter, id: server, threads: [], state: keptAt("now", { ...newer, copyId }) },
+      ],
+      {
+        async read(id, input) {
+          reads.push(id + " " + input.savedAt);
+          return { data: "YQ==", bytes: 1, sha256: input.sha256! };
+        },
+        async sync(id, input) {
+          writes.push(id + " " + input.kind);
+          if (input.kind === "confirm")
+            expect(input.copy).toMatchObject({ ...newer, isReadable: true });
+          return { owner: origin.owner, received: copyId };
+        },
+      },
+    );
+  expect(await run("different")).toEqual(new Set([server]));
+  expect(reads).toEqual([]);
+  expect(writes).toEqual([]);
+  expect((await run(earlier.copyId)).size).toBe(0);
+  expect(reads).toEqual(["laptop " + earlier.savedAt]);
+  expect(writes).toContain("server confirm");
 });

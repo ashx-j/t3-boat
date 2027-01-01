@@ -99,7 +99,12 @@ const lossesAtom = Atom.family((threadKey: string) => {
     // The VM itself counts its archived ones. Their rows here can be from before a delete.
     const listed = others.filter(({ archivedAt }) => archivedAt === null).length;
     const ofVm = (answer: Parameters<typeof lossesOfVm>[0]) =>
-      lossesOfVm(answer, listed, isLost ? readCopy() : null);
+      lossesOfVm(
+        answer,
+        listed,
+        isLost ? readCopy() : null,
+        copy?.threadId === threadId ? copy : null,
+      );
     const answer = get(boatEnvironment.threadLosses({ environmentId, input: { threadId } }));
     if (!AsyncResult.isInitial(answer) && !answer.waiting) {
       return ofVm(AsyncResult.getOrElse(answer, () => null));

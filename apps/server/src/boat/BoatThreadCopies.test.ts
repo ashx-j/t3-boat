@@ -1204,7 +1204,7 @@ it.layer(Layer.merge(NodeServices.layer, NodeCryptoLayer.layer))("BoatThreadCopi
 
   it.effect("keeps complete history and work alongside newer partial versions across restart", () =>
     Effect.gen(function* () {
-      const { layerServer, stop, world } = yield* makeWorld;
+      const { layerServer, stop, world, readFolder, onBoat } = yield* makeWorld;
       const { whole, partial } = yield* Effect.gen(function* () {
         const whole = yield* bundleOf("whole");
         const partial = yield* bundleOf("partial");
@@ -1217,6 +1217,7 @@ it.layer(Layer.merge(NodeServices.layer, NodeCryptoLayer.layer))("BoatThreadCopi
         yield* awaitCopy(({ work }) => work.savedAt === NEXT_DAY.writtenAt);
         return { whole, partial };
       }).pipe(Effect.provide(layerServer));
+      yield* SubscriptionRef.set(onBoat, null);
       yield* Effect.gen(function* () {
         const copies = yield* BoatThreadCopies.BoatThreadCopies;
         const [copy] = (yield* copies.read).copies;
@@ -1230,6 +1231,35 @@ it.layer(Layer.merge(NodeServices.layer, NodeCryptoLayer.layer))("BoatThreadCopi
         assert.deepStrictEqual(yield* read("previousWork", WRITTEN_AT), whole);
         assert.deepStrictEqual(yield* read("work", NEXT_DAY.writtenAt), partial);
         assert.equal(yield* readText, "newer");
+
+        const fs = yield* FileSystem.FileSystem;
+        const folder = yield* readFolder;
+        const backup = folder + "/work-" + copy!.previousWork!.sha256;
+        const history =
+          folder + "/copy-" + copy!.previousConversation!.sha256 + "/conversation.ndjson";
+        yield* fs.writeFile(backup, Buffer.alloc(whole.length));
+        yield* fs.writeFileString(history, "truncated");
+      }).pipe(Effect.provide(layerServer));
+      yield* Effect.gen(function* () {
+        const copies = yield* BoatThreadCopies.BoatThreadCopies;
+        const fs = yield* FileSystem.FileSystem;
+        const folder = yield* readFolder;
+        yield* copies.syncStorage({ kind: "probe" });
+        const copy = yield* awaitCopy((copy) => !copy.previousWork && !copy.previousConversation);
+        assert.equal(copy.work.savedAt, NEXT_DAY.writtenAt);
+        assert.equal(copy.isReadable, true);
+        const workFile = folder + "/work-" + copy.workHash;
+        yield* fs.writeFileString(workFile, "cut");
+        yield* Effect.flip(
+          copies.readWorkChunk({ ...INPUT, savedAt: NEXT_DAY.writtenAt, offset: 7 }),
+        );
+        const damaged = yield* awaitCopy((copy) => !copy.workHash);
+        assert.isNull(damaged.work.savedAt);
+        assert.equal(yield* readText, "newer");
+        const conversation = folder + "/copy-" + copy.copyId + "/conversation.ndjson";
+        yield* fs.writeFile(conversation, Buffer.alloc((yield* fs.readFile(conversation)).length));
+        yield* copies.syncStorage({ kind: "probe" });
+        yield* awaitCopy((copy) => copy.isReadable === false);
       }).pipe(Effect.provide(layerServer));
     }),
   );

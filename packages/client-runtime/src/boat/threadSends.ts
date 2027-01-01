@@ -641,9 +641,7 @@ export function createSentThreadAtoms<E>(input: {
                 const live = snapshot?.threads.find(({ id }) => id === shell.id);
                 if (
                   change.copyId !== copy?.copyId ||
-                  (live &&
-                    (DateTime.toEpochMillis(live.updatedAt) > Date.parse(change.at) ||
-                      (copy && isNewerThanCopy(live, copy))))
+                  (live && DateTime.toEpochMillis(live.updatedAt) > Date.parse(change.at))
                 )
                   return shell;
                 const apply = change.settled ? settle : unsettle({ reason: "user" });

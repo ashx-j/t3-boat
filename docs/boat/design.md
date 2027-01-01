@@ -1338,6 +1338,9 @@ Proposed:
   last. Retry from a keeper on reconnect until the target reports readable files with the matching
   checksums and save times. Compare each file across current and earlier versions independently,
   since another machine can still have a complete version that this one missed.
+  Check stored files on demand at sync and read time. Reuse a checksum only while the file
+  is unchanged. Earlier bytes can repair a newer record with the same checksum. Keep the
+  newer metadata, and report a failed sync if no matching conversation is available.
 - Keep the last complete conversation and work independently alongside any newer partial result.
   Git must be able to restore a standalone bundle into an empty repository before it replaces a
   saved version. A partial conversation or bundle is available as well as the complete version.
@@ -1356,9 +1359,12 @@ Proposed:
   Reconcile a notice only against another copy of that same thread in the same account, without
   asking Boat to delete a VM. Settle and reopen persist in the existing record while the VM sleeps
   or is gone. Each change names the conversation the user saw, even when the starter has
-  only the send. A later conversation or newer VM activity takes precedence.
+  only the send. A later conversation or VM activity after the change takes precedence.
+  If the starter and selected machine are offline, a single writable keeper of that conversation
+  in the same verified account can record the change until they reconnect.
 - A saved conversation and its work have separate checksums and can arrive separately. Keep the
   last readable bundle when packing or downloading fails and say when it predates the conversation.
+  Ask before deleting retained work even when the VM now reports an empty folder.
   The copy is limited to the conversation and checkout described below. Running provider sessions,
   automatic stops without a manifest, and restoring a replacement VM need separate work. A copy
   never authorizes deleting a VM, changing a project or starting a replacement.

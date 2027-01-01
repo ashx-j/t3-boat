@@ -457,6 +457,24 @@ const sameThread = (a: BoatThreadCopy, b: BoatThreadCopy) =>
     !b.origin ||
     (a.origin.owner === b.origin.owner && a.origin.sandboxId === b.origin.sandboxId));
 
+export function soleSettlementKeeper(
+  current: BoatThreadCopy,
+  keepers: ReadonlyArray<CloudThreadCopy>,
+  writable: ReadonlyArray<EnvironmentId>,
+  owners: ReadonlyMap<EnvironmentId, string>,
+) {
+  const matches = keepers.filter(
+    ({ hostId, copy }) =>
+      writable.includes(hostId) &&
+      current.origin &&
+      copy.origin &&
+      owners.get(hostId) === current.origin.owner &&
+      sameThread(current, copy) &&
+      current.copyId === copy.copyId,
+  );
+  return matches.length === 1 ? matches[0]!.hostId : null;
+}
+
 export function storedFile(copy: BoatThreadCopy, kind: Kind) {
   if (kind === "conversation")
     return copy.isReadable === false ? undefined : { sha256: copy.copyId, savedAt: copy.savedAt };
@@ -565,14 +583,16 @@ async function relay(
   keepers: ReadonlyArray<CloudThreadCopy>,
   target: EnvironmentId,
   input: Extract<BoatSyncStorage, { kind: "confirm" }>,
+  conversation: BoatThreadCopy,
 ) {
   const { environmentId, threadId, origin, copy } = input;
   for (const kind of kinds) {
-    const file = storedFile(copy, kind);
+    const from = kind === "conversation" ? conversation : copy;
+    const file = storedFile(from, kind);
     if (!file) continue;
     if (!file.sha256) throw new Error("Missing file checksum");
     const { sha256, savedAt } = file;
-    const source = fileSource(keepers, copy, kind);
+    const source = fileSource(keepers, from, kind);
     if (!source) throw new Error("Missing file source");
     let offset = 0;
     let total: number | undefined;
@@ -673,11 +693,25 @@ export async function syncThreadStorage(
         continue;
       }
       const { origin } = source;
+      const held = keepers.find((entry) => entry.id === target.id)?.copy;
+      let current = source.copy;
+      let conversation = source.copy;
+      if (held?.isReadable === false && held.savedAt >= current.savedAt) {
+        const intact = keepers.find(
+          ({ copy }) => copy.isReadable !== false && copy.copyId === held.copyId,
+        );
+        if (!intact) {
+          failed.add(target.id);
+          continue;
+        }
+        // Only the bytes come from the earlier stop. All metadata stays at the newer stop.
+        current = { ...held, isReadable: true };
+        conversation = intact.copy;
+      }
       const copy = recoverableCopy(
-        source.copy,
+        current,
         keepers.map((entry) => entry.copy),
       );
-      const held = keepers.find((entry) => entry.id === target.id)?.copy;
       const ref = { origin, environmentId, threadId };
       const latest = !keepers.some((entry) => entry.copy.savedAt > copy.savedAt);
       const settlement =
@@ -708,6 +742,7 @@ export async function syncThreadStorage(
               copy,
               ...(settlement && { settlement }),
             },
+            conversation,
           );
         }
       } catch {

@@ -6,6 +6,7 @@ import {
 import {
   createConnectedStorageAtom,
   createThreadCopyAtoms,
+  soleSettlementKeeper,
   syncThreadStorage,
   type StorageMachine,
 } from "@t3tools/client-runtime/boat/thread-copies";
@@ -415,7 +416,11 @@ export const settlementHostAtom = Atom.family((key: string) =>
         (thread) => thread.environmentId === ref.environmentId && thread.threadId === ref.threadId,
       ),
     );
-    return starter ?? (!preferred && granted.length === 1 ? granted[0]! : null);
+    if (starter) return starter;
+    if (!preferred && granted.length === 1) return granted[0]!;
+    return current?.threadId === ref.threadId
+      ? soleSettlementKeeper(current, keepers, granted, get(storageOwnersAtom))
+      : null;
   }),
 );
 

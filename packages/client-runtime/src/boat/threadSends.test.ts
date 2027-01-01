@@ -476,6 +476,11 @@ describe("a finished thread with a copy", () => {
       listOf({ ...row, updatedAt: DateTime.makeUnsafe("2026-01-02T00:00:00.000Z") }),
     );
     expect(threads()[0]?.settledOverride).not.toBe("active");
+    const later = { settled: true, at: "2026-01-03T00:00:00.000Z", copyId: copy.copyId };
+    set(atoms.settlementsAtom, new Map([[key, later]]));
+    expect(threads()[0]?.settledOverride).toBe("settled");
+    set(atoms.settlementsAtom, new Map([[key, { ...later, settled: false }]]));
+    expect(threads()[0]?.settledOverride).toBe("active");
     set(atoms.removedAtom, new Set([`other:${threadId}`]));
     expect(threads()).toHaveLength(1);
     set(atoms.removedAtom, new Set([key]));
