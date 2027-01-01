@@ -353,11 +353,8 @@ export function createMoveIndex(input: MoveSources) {
     Atom.make((get) => {
       const entry = get(input.catalogValueAtom).entries.get(hostId);
       const live = entry?.enabled && !entry.unsupportedReason ? get(input.cloudAtom(hostId)) : null;
-      if (live) return live;
-      const previous = Option.getOrNull(get.self<BoatCloudState | null>());
-      if (!previous || (entry?.enabled && !entry.unsupportedReason)) return previous;
-      // A switched-off starter cannot report that a pending send was cancelled elsewhere.
-      return { ...previous, sends: previous.sends.filter((send) => send.state.phase === "sent") };
+      // A pending send still rules out a second move until the starter reports its outcome.
+      return live ?? Option.getOrNull(get.self<BoatCloudState | null>());
     }),
   );
   const savedMovesAtom = input.cacheMoves?.(reportedAtom);

@@ -688,6 +688,20 @@ export function installFakeEnvironment(
   };
 }
 
+export function pushThreadRemoval(threadId: ThreadId, deleted: boolean): void {
+  if (!shellSubscriber) throw new Error("No shell subscription");
+  sequence += 1;
+  Effect.runSync(
+    Queue.offer(shellSubscriber, {
+      kind: "thread.removed",
+      sequence,
+      location: "active",
+      threadId,
+      ...(deleted && { deleted: true as const }),
+    }),
+  );
+}
+
 /** Answers the oldest unanswered command with the server's rejection. */
 /** Delivers a live event to the open thread's subscription, as the server streams one. */
 export function pushThreadEvent(event: OrchestrationV2DomainEvent): void {

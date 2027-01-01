@@ -955,8 +955,9 @@ Proposed:
 
 Decided:
 
-- Only an idle thread moves. While the starter sends it, the original shows the move and stops
-  accepting messages in this app. A failure or cancellation opens the composer again.
+- Only an idle thread moves. While the starter sends it, the original shows progress and still
+  accepts messages. If the starter disconnects, the client remembers the pending move so the user
+  cannot start a second one. A failure or cancellation leaves the original usable.
 - A starter with `boatThreadMoves` accepts a `conversation` in place of `launch` in `boat.sendThread`.
   It saves the snapshot before answering. For local work the starter looks up the original thread's
   checkout, including a detached one. On another machine the transfer packs the thread's folder as
@@ -1017,10 +1018,9 @@ Decided:
 - The original's machine may run the official server. It knows only about the settlement. The fork's
   clients use the starter's link to show the same handoff as a move between linked machines. They
   remember delivered links and the last position of each original while the starter is offline.
-  Switching the starter off releases pending moves because it can no longer report cancellations.
-- A client that saw the move start keeps the original closed while it checks delivery against the
-  same last run, provided it can show the continuation. If the check fails or times out, the original
-  is usable again. A failed check alone does not mean the user continued the original.
+- The original stays open until the client confirms delivery and checks its last position. It keeps
+  a confirmed handoff during a recheck of the same run while it can show the continuation. If the
+  check fails or times out, the original is usable again.
 - When the original is unchanged and the client lists the continuation, the cloud thread takes the
   original's place. It keeps the title, group and pin. The original machine's setting determines
   whether the group appears. Opening the original follows the move, as does
@@ -1035,8 +1035,10 @@ Decided:
   another move. It lists these cancellations separately so an older app cannot treat them as deliveries.
 - Each device remembers the original while the move is pending. Even if another device cancels
   while this one is closed, its draft returns to the original below any text already there.
-  The browser keeps files attached to the continuation in IndexedDB until the user sends or
-  discards them. Uploading to the VM is not enough because the original cannot use that upload.
+  The browser saves draft files on both sides of a move in IndexedDB, even when neither thread
+  is open. Each machine can only use its own uploads. Sending or discarding a file releases it.
+  The draft returns on a deletion reported by the VM, even after the starter drops the send.
+  If a removal could mean archive or settlement, the client asks the VM before restoring anything.
   If the original composer is occupied and the pending message has attachments, it gets a separate draft.
 - The card of `t3_thread_handoff` offers Cloud wherever the move dialog does. An agent can
   suggest it with `environmentId: "Cloud"`. The fork still offers the tool to a thread when policy

@@ -15,7 +15,6 @@ import {
   threadSendFailureTitle,
   threadSendProgressText,
 } from "@t3tools/client-runtime/boat/thread-sends";
-import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { BOAT_AGENTS_URL } from "@t3tools/client-runtime/state/boat";
 import {
@@ -34,14 +33,12 @@ import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { Link } from "@tanstack/react-router";
 import { msg, T, useMessages } from "gt-react";
 import { CloudAlertIcon } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useState } from "react";
 
 import type { ComposerBannerStackItem } from "../components/chat/ComposerBannerStack";
 import { Button } from "../components/ui/button";
 import { Spinner } from "../components/ui/spinner";
 import { stackedThreadToast, toastManager } from "../components/ui/toast";
-import { useComposerDraftStore } from "../composerDraftStore";
-import { saveDraftFile } from "../lib/voiceRecordingStore";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { boatEnvironment } from "../state/boat";
 import { useEnvironmentLabel } from "../state/environments";
@@ -52,7 +49,7 @@ import { environmentPresentations } from "../state/presentation";
 import { cloudHostsAtom, cloudProjectWithSettings } from "./pickCloud";
 import { sendProjectFiles } from "./localWork";
 import { serverEnvironment } from "../state/server";
-import { sentThreads, threadMoves } from "../state/threads";
+import { sentThreads } from "../state/threads";
 import { waitForAtomValue } from "../state/waitForAtomValue";
 import { buildThreadRouteParams } from "../threadRoutes";
 import type { ChatMessage } from "../types";
@@ -61,7 +58,6 @@ import { isCopyOnlyAtom, threadSends } from "./threadSends";
 import { useAgentFilesNotice } from "./useAgentFilesNotice";
 
 const LIST_TIMEOUT_MS = 5_000;
-const savedFiles = new WeakMap<File, string>();
 
 const run = <W, A, E>(command: AtomCommand<W, A, E>, input: W) =>
   runAtomCommand(appAtomRegistry, command, input, { reportFailure: false, reportDefect: false });
@@ -353,20 +349,6 @@ export function useCloudSend(threadRef: ScopedThreadRef) {
   const progress = useSendProgress(entry);
   const isUnsent = standsIn && entry?.send.state.phase !== "sent";
   const original = entry?.send.original;
-  const deliveredMove = useAtomValue(threadMoves.originalsAtom, (origins) =>
-    origins.has(scopedThreadKey(threadRef)),
-  );
-  const files = useComposerDraftStore((state) =>
-    original || deliveredMove ? state.getComposerDraft(threadRef)?.files : undefined,
-  );
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- A draft can return to the original after a reload, when its VM upload is unusable.
-  useEffect(() => {
-    for (const { id, file } of files ?? []) {
-      if (!file || savedFiles.get(file) === id) continue;
-      savedFiles.set(file, id);
-      saveDraftFile(id, file);
-    }
-  }, [files]);
   const bannerItem =
     progress && original
       ? {

@@ -26,6 +26,7 @@ import {
   type OrchestrationV2ProviderThread,
   type OrchestrationV2ThreadLaunchInput,
 } from "@t3tools/contracts/orchestrationV2";
+import { BOAT_WS_METHODS } from "@t3tools/contracts/boat/rpc";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { WS_METHODS } from "@t3tools/contracts/rpc";
 import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
@@ -55,7 +56,8 @@ import { deriveTimelineWorking } from "~/components/ChatView.logic";
 import { environmentCatalog } from "~/connection/catalog";
 import { __setClientSettingsForTests } from "~/hooks/useSettings";
 import { appAtomRegistry } from "~/rpc/atomRegistry";
-import { environmentThreadDetails, sentThreads, threadMoves } from "~/state/threads";
+import { startingCloudMovesAtom } from "~/boat/cloudMoveActions";
+import { environmentThreadDetails, threadMoves } from "~/state/threads";
 import {
   composerFileNeedsReattach,
   DraftId,
@@ -87,6 +89,7 @@ import {
   dispatchedCommands,
   installFakeEnvironment,
   pushThreadEvent,
+  pushThreadRemoval,
   rejectPendingCommand,
   threadWithHistory,
   type FakeDriver,
@@ -1390,23 +1393,67 @@ it.each([
   expect(readComposerDraftPrompt(threadRef)).toContain("Summarise the slowest steps");
 });
 
+it("keeps an original's uploaded file across a background move and a reload before delivery", async () => {
+  const thread = threadWithHistory("original-file", 1);
+  const other = threadWithHistory("other-thread", 1);
+  const source = scopeThreadRef(ENVIRONMENT_ID, thread.id);
+  const target = scopeThreadRef(EnvironmentId.make("cloud"), ThreadId.make("continuation"));
+  using _environment = installFakeEnvironment([thread, other], { acceptCommands: true });
+  using _uploads = acceptAttachmentUploads();
+  await using app = await openApp(`/${ENVIRONMENT_ID}/${thread.id}`);
+  await expect.element(page.getByText(`Answer 0 for ${thread.id}.`)).toBeVisible();
+  const file = new File(["original bytes"], "report.txt", { type: "text/plain" });
+  const attachment = {
+    type: "file" as const,
+    id: "before-delivery",
+    file,
+    name: file.name,
+    sizeBytes: file.size,
+    mimeType: file.type,
+  };
+  using _cleanup = {
+    [Symbol.dispose]() {
+      appAtomRegistry.set(startingCloudMovesAtom, []);
+      forgetVoiceRecording(file.name, attachment.id);
+    },
+  };
+  const store = useComposerDraftStore.getState();
+  store.addFiles(source, [attachment]);
+  await vi.waitFor(() =>
+    expect(store.getComposerDraft(source)?.files[0]?.uploadedAttachmentId).toBe("upload-1"),
+  );
+  await app.router.navigate({ to: `/${ENVIRONMENT_ID}/${other.id}` });
+  await expect.element(page.getByText(`Answer 0 for ${other.id}.`)).toBeVisible();
+  appAtomRegistry.set(startingCloudMovesAtom, [scopedThreadKey(source)]);
+  await vi.waitFor(async () =>
+    expect(await (await readDraftFile(attachment))?.text()).toBe("original bytes"),
+  );
+  window.dispatchEvent(new Event("beforeunload"));
+  await useComposerDraftStore.persist.rehydrate();
+  expect(store.getComposerDraft(source)?.files[0]?.file).toBeNull();
+  store.moveComposerContent(source, target);
+  const moved = store.getComposerDraft(target)!.files[0]!;
+  expect(moved.uploadedAttachmentId).toBeUndefined();
+  expect(await (await readDraftFile(moved))?.text()).toBe("original bytes");
+  releaseDraftAttachment(moved);
+  expect(await readDraftFile(moved)).toBeNull();
+});
+
 it("keeps a file attached after delivery through reload and confirmed remote deletion", async () => {
   const thread = threadWithHistory("cloud-file", 1);
   const target = scopeThreadRef(ENVIRONMENT_ID, thread.id);
   const source = scopeThreadRef(EnvironmentId.make("source"), ThreadId.make("original"));
   const original = { ...source, handoffId: "move", lastPosition: 1 };
   const origins = Atom.make(new Map([[scopedThreadKey(target), original]]));
-  const deleted = Atom.make<Array<typeof target>>([]);
   const { originalsAtom } = threadMoves;
-  const { deletedOnVmAtom } = sentThreads;
   using _reset = {
     [Symbol.dispose]() {
       threadMoves.originalsAtom = originalsAtom;
-      sentThreads.deletedOnVmAtom = deletedOnVmAtom;
     },
   };
   threadMoves.originalsAtom = origins;
-  sentThreads.deletedOnVmAtom = deleted;
+  const presence = vi.fn(() => Effect.succeed({ state: "here" }));
+  using _presence = answerRpc(BOAT_WS_METHODS.readThreadPresence, presence);
   using _environment = installFakeEnvironment([thread], { acceptCommands: true });
   using _uploads = acceptAttachmentUploads();
   await using _app = await openApp(`/${ENVIRONMENT_ID}/${thread.id}`);
@@ -1435,7 +1482,11 @@ it("keeps a file attached after delivery through reload and confirmed remote del
   expect(store.getComposerDraft(source)).toBeNull();
   const edited = store.getComposerDraft(target)?.prompt;
   expect(edited).toContain("Edited in Cloud");
-  appAtomRegistry.set(deleted, [target]);
+  pushThreadRemoval(thread.id, false);
+  await vi.waitFor(() => expect(presence).toHaveBeenCalled());
+  expect(store.getComposerDraft(source)).toBeNull();
+  pushThreadRemoval(thread.id, true);
+  await vi.waitFor(() => expect(store.getComposerDraft(source)?.prompt).toBe(edited));
   const restored = store.getComposerDraft(source);
   expect(restored?.prompt).toBe(edited);
   const returned = restored!.files[0]!;

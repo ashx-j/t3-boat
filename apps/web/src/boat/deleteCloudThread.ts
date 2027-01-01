@@ -29,7 +29,7 @@ import { appAtomRegistry } from "../rpc/atomRegistry";
 import { boatEnvironment, servesBoat } from "../state/boat";
 import { serverEnvironment } from "../state/server";
 import { sentThreads } from "../state/threads";
-import { restoreDraftOnDelete } from "./takeBack";
+import { movedThreadKeys, restoreDraftOnDelete } from "./takeBack";
 import { removeVmConnection, showKeptVm } from "./keptVm";
 import { listedThreads, lookForLosses, ThreadLosses } from "./ThreadLosses";
 import {
@@ -129,7 +129,7 @@ async function warnOfLeftCopy() {
 export function startForgettingDeletedThreads(): () => void {
   const handled = new Set<string>();
   return appAtomRegistry.subscribe(
-    sentThreads.deletedOnVmAtom,
+    sentThreads.deletedOnVmAtom(movedThreadKeys),
     (deleted) => {
       for (const ref of deleted) {
         if (handled.has(ref.threadId)) continue;

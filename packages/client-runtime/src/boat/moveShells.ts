@@ -102,9 +102,8 @@ export function projectMoves(
 ) {
   const byEnvironment = Atom.family((id: EnvironmentId) =>
     Atom.make((get) =>
-      [...get(input.moves.movesAtom).values()].filter(
-        (move) =>
-          move.original.environmentId === id || (!move.delivered && move.environmentId === id),
+      [...get(input.moves.movesAtom).values()].filter((move) =>
+        move.delivered ? move.original.environmentId === id : move.environmentId === id,
       ),
     ).pipe(Atom.withEquality(sameData)),
   );
@@ -148,9 +147,6 @@ export function projectMoves(
       original: { handoffId, lastPosition },
     } = move;
     const target = { environmentId, handoffId, label: CLOUD_MACHINE_LABEL };
-    if (!move.delivered) {
-      return move.send?.state.phase === "failed" ? undefined : { ...target, state: "departing" };
-    }
     if (get(input.moves.wentOnAtom).has(handoffId) || !get(listed(scopedThreadKey(move)))) return;
     const current = position(get, move, source);
     if (current === "pending") {
@@ -161,7 +157,7 @@ export function projectMoves(
       if (
         previous?.latestRunId !== source.latestRunId ||
         previous.handoff?.handoffId !== handoffId ||
-        (previous.handoff.state !== "departing" && previous.handoff.state !== "departed")
+        previous.handoff.state !== "departed"
       )
         return;
     } else if (current !== lastPosition) return;

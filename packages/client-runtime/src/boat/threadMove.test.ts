@@ -35,6 +35,7 @@ import { projectMoves } from "./moveShells.ts";
 import { v2ShellSnapshot, v2ThreadShell } from "../state/orchestrationV2TestFixtures.ts";
 import {
   cancelledMoveDraft,
+  canContinueElsewhere,
   cloudMoveRequest,
   cloudMoveWaitStatus,
   cloudMovePromptTooLong,
@@ -398,13 +399,13 @@ describe("moves on the starter", () => {
     expect(rows()).toEqual([inCloud.threadId]);
     registry.set(snapshots(original.environmentId), { ...v2ShellSnapshot, threads: [source] });
     registry.set(cloudAtom, cloudOf({ sends: [moveSend({ phase: "delivering" })] }));
-    expect(handoff()?.state).toBe("departing");
+    expect(handoff()).toBeNull();
     expect(rows()).toEqual([original.threadId]);
     registry.set(cloudAtom, arrived);
     expect(rows()).toEqual([inCloud.threadId]);
   });
 
-  it("keeps a move closed during verification, but releases an unverified or advanced source", () => {
+  it("requires a verified position before replacing an older handoff or hiding the source", () => {
     const {
       registry,
       cloudAtom,
@@ -427,18 +428,19 @@ describe("moves on the starter", () => {
       ...v2ShellSnapshot,
       threads: [{ ...source, handoff: failed }],
     });
-    expect(handoff()?.state).toBe("departing");
+    expect(handoff()).toEqual(failed);
     registry.set(ordinal, "pending");
     listDestination();
     registry.set(cloudAtom, arrived);
-    expect(handoff()?.state).toBe("departed");
-    expect(rows()).toEqual([inCloud.threadId]);
+    expect(handoff()).toEqual(failed);
+    expect(rows()).toContain(original.threadId);
     registry.set(ordinal, "unavailable");
     expect(handoff()).toEqual(failed);
     expect(rows()).toEqual([original.threadId, inCloud.threadId]);
     registry.set(ordinal, 2);
     expect(rows()).toEqual([inCloud.threadId]);
     registry.set(ordinal, "pending");
+    expect(handoff()?.state).toBe("departed");
     registry.set(snapshots(original.environmentId), {
       ...v2ShellSnapshot,
       threads: [{ ...source, latestRunId: RunId.make("newer") }],
@@ -447,18 +449,48 @@ describe("moves on the starter", () => {
     expect(rows()).toContain(original.threadId);
   });
 
-  it("releases a pending move when the starter is switched off", () => {
-    const { registry, starters, target, handoff, cloudAtom } = setupShells();
-    expect(handoff()?.state).toBe("departing");
+  it("allows work but no duplicate move while the starter is unreachable, then keeps later work", () => {
+    const {
+      registry,
+      starters,
+      target,
+      handoff,
+      cloudAtom,
+      moves,
+      source,
+      snapshots,
+      ordinal,
+      arrived,
+      listDestination,
+      rows,
+    } = setupShells();
+    const move = moves.moveAtom(scopedThreadKey(original));
+    const thread = scopeThreadShell(original.environmentId, source);
+    registry.set(cloudAtom, cloudOf({ sends: [moveSend({ phase: "waiting", vm: "starting" })] }));
+    expect(threadHandoffClosesComposer(handoff())).toBe(false);
+    expect(canContinueElsewhere(thread, registry.get(move), true)).toBe(false);
+    registry.set(cloudAtom, null);
+    expect(handoff()).toBeNull();
+    expect(canContinueElsewhere(thread, registry.get(move), true)).toBe(false);
     const enabled = registry.get(starters);
     registry.set(starters, {
       isReady: true,
       entries: new Map([[hostId, { target, profile: Option.none(), enabled: false }]]),
     });
     expect(handoff()).toBeNull();
-    registry.set(cloudAtom, null);
+    expect(canContinueElsewhere(thread, registry.get(move), true)).toBe(false);
+    registry.set(snapshots(original.environmentId), {
+      ...v2ShellSnapshot,
+      threads: [{ ...source, latestRunId: RunId.make("later") }],
+    });
     registry.set(starters, enabled);
+    registry.set(ordinal, "pending");
+    listDestination();
+    registry.set(cloudAtom, arrived);
     expect(handoff()).toBeNull();
+    registry.set(ordinal, 3);
+    expect(rows()).toEqual([original.threadId, inCloud.threadId]);
+    expect(canContinueElsewhere(thread, registry.get(move), true)).toBe(true);
   });
 
   it("shows a continuation's imported group according to the original machine's preference", () => {
@@ -488,8 +520,8 @@ describe("moves on the starter", () => {
       arrived,
       listDestination,
     } = setupShells();
-    expect(handoff()?.state).toBe("departing");
-    expect(threadHandoffClosesComposer(handoff())).toBe(true);
+    expect(handoff()).toBeNull();
+    expect(threadHandoffClosesComposer(handoff())).toBe(false);
     registry.set(
       cloudAtom,
       cloudOf({ sends: [moveSend({ phase: "failed", failure: { reason: "no-answer" } })] }),

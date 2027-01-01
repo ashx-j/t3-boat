@@ -30,6 +30,7 @@ import {
   PrimaryConnectionTarget,
   type SupervisorConnectionState,
 } from "../connection/model.ts";
+import { scopedThreadKey } from "../environment/scoped.ts";
 import type { EnvironmentCatalogState } from "../state/connections.ts";
 import type { EnvironmentShellState } from "../state/shell.ts";
 import { v2Project, v2ThreadShell } from "../state/orchestrationV2TestFixtures.ts";
@@ -188,6 +189,8 @@ function setUp() {
     arrivedAtom,
     lostAtom,
   });
+  const movedKeys = Atom.make<readonly string[]>([]);
+  const deletedOnVmAtom = threads.deletedOnVmAtom((get) => get(movedKeys));
   registry.mount(threads.snapshotAtom(vmId));
   registry.mount(threads.arrivedIdsAtom);
   registry.mount(threads.lostIdsAtom);
@@ -202,6 +205,7 @@ function setUp() {
     archives,
     set: registry.set.bind(registry),
     atoms: {
+      movedKeys,
       catalogAtom,
       sendsAtom,
       copiesAtom,
@@ -227,7 +231,7 @@ function setUp() {
       })),
     arrived: () => registry.get(threads.arrivedIdsAtom),
     lost: () => registry.get(threads.lostIdsAtom),
-    deletedOnVm: () => registry.get(threads.deletedOnVmAtom),
+    deletedOnVm: () => registry.get(deletedOnVmAtom),
     pair: () =>
       registry.set(catalogAtom, {
         ...registry.get(catalogAtom),
@@ -388,7 +392,14 @@ describe("a thread that its machine still sends", () => {
     expect(threads()).toHaveLength(1);
     set(atoms.presenceAtom, AsyncResult.success("deleted"));
     expect(threads()).toEqual([]);
-    expect(deletedOnVm()).toEqual([{ environmentId: vmId, threadId }]);
+    const ref = { environmentId: vmId, threadId };
+    expect(deletedOnVm()).toEqual([ref]);
+    set(atoms.movedKeys, [scopedThreadKey(ref)]);
+    expect(deletedOnVm()).toEqual([ref]);
+    set(atoms.sendsAtom, []);
+    expect(deletedOnVm()).toEqual([ref]);
+    set(atoms.presenceAtom, AsyncResult.success("missing"));
+    expect(deletedOnVm()).toEqual([]);
   });
 });
 

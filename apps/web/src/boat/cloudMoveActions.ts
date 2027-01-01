@@ -101,10 +101,10 @@ export function prepareCloudMove(
   return { starterId, handoffId, ...reservation };
 }
 
-const startingAtom = Atom.make<ReadonlyArray<string>>([]).pipe(Atom.keepAlive);
+export const startingCloudMovesAtom = Atom.make<ReadonlyArray<string>>([]).pipe(Atom.keepAlive);
 /** Whether this window reads the thread for a move that no other window can see yet. */
 export const isStartingMoveAtom = Atom.family((threadKey: string) =>
-  Atom.make((get) => get(startingAtom).includes(threadKey)),
+  Atom.make((get) => get(startingCloudMovesAtom).includes(threadKey)),
 );
 
 /** Null once the starter has the conversation, otherwise the error and any instructions for a retry. */
@@ -114,7 +114,7 @@ export async function startCloudMove(
 ) {
   const { environmentId, id } = input.thread;
   const key = scopedThreadKey(scopeThreadRef(environmentId, id));
-  if (appAtomRegistry.get(startingAtom).includes(key)) {
+  if (appAtomRegistry.get(startingCloudMovesAtom).includes(key)) {
     prepared?.discard();
     return null;
   }
@@ -122,7 +122,10 @@ export async function startCloudMove(
     prepared.discard();
     prepared = undefined;
   }
-  appAtomRegistry.set(startingAtom, [...appAtomRegistry.get(startingAtom), key]);
+  appAtomRegistry.set(startingCloudMovesAtom, [
+    ...appAtomRegistry.get(startingCloudMovesAtom),
+    key,
+  ]);
   try {
     return await moveToCloud(input, prepared?.handoffId ?? randomUUID(), () => {
       prepared?.accept();
@@ -130,8 +133,8 @@ export async function startCloudMove(
   } finally {
     prepared?.discard();
     appAtomRegistry.set(
-      startingAtom,
-      appAtomRegistry.get(startingAtom).filter((other) => other !== key),
+      startingCloudMovesAtom,
+      appAtomRegistry.get(startingCloudMovesAtom).filter((other) => other !== key),
     );
   }
 }

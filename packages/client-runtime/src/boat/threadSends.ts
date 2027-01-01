@@ -32,6 +32,7 @@ import {
 } from "../connection/model.ts";
 import type { EnvironmentConnectionPhase } from "../connection/presentation.ts";
 import type * as EnvironmentRegistry from "../connection/registry.ts";
+import { parseScopedThreadKey, scopedThreadKey } from "../environment/scoped.ts";
 import { thrownErrorMessage } from "../errors/index.ts";
 import { request } from "../rpc/client.ts";
 import { boatProblemText } from "../state/boat.ts";
@@ -345,7 +346,13 @@ export function createThreadPresenceAtoms<R, ER, E>(
     label: "boat-thread-presence",
     staleTimeMs: Number.POSITIVE_INFINITY,
     idleTtlMs: 60_000,
-    execute: ({ threadId }: { readonly threadId: ThreadId; readonly generation: number }) =>
+    execute: ({
+      threadId,
+    }: {
+      readonly threadId: ThreadId;
+      readonly generation: number;
+      readonly removedAt: number | null;
+    }) =>
       request(BOAT_WS_METHODS.readThreadPresence, { threadId }).pipe(
         Effect.map(({ state }) => state),
       ),
@@ -354,9 +361,18 @@ export function createThreadPresenceAtoms<R, ER, E>(
     Atom.make((get) => {
       const shell = AsyncResult.getOrElse(get(shellStateAtom(environmentId)), () => null);
       if (shell === null || shell.generation === 0) return AsyncResult.initial<never, never>(true);
-      // Somebody deleted, archived or settled it just now.
-      if (shell.removedAt.has(threadId)) return AsyncResult.success("here" as const);
-      return get(queryAtom({ environmentId, input: { threadId, generation: shell.generation } }));
+      if (shell.deletedThreadIds?.has(threadId)) return AsyncResult.success("deleted" as const);
+      // A removal can also mean archive or settlement. Recheck even a cached "here" in this session.
+      return get(
+        queryAtom({
+          environmentId,
+          input: {
+            threadId,
+            generation: shell.generation,
+            removedAt: shell.removedAt.get(threadId) ?? null,
+          },
+        }),
+      );
     });
 }
 
@@ -387,19 +403,15 @@ export function createSentThreadAtoms<E>(input: {
 }) {
   const { sends } = input;
 
-  const presenceAtom = Atom.family((environmentId: EnvironmentId) =>
+  const presenceAtom = Atom.family((key: string) =>
     Atom.make((get) => {
-      const send = get(sends.sendAtom(environmentId))?.send;
+      const ref = parseScopedThreadKey(key);
+      if (!ref) return null;
+      const { environmentId, threadId } = ref;
+      if (get(input.shellStatusAtom(environmentId)) !== "live") return null;
       const snapshot = get(input.snapshotAtom(environmentId));
-      if (
-        send?.state.phase !== "sent" ||
-        get(input.shellStatusAtom(environmentId)) !== "live" ||
-        snapshot === null ||
-        snapshot.threads.some(({ id }) => id === send.threadId)
-      ) {
-        return null;
-      }
-      const answer = get(input.presenceAtom(environmentId, send.threadId));
+      if (snapshot === null || snapshot.threads.some(({ id }) => id === threadId)) return null;
+      const answer = get(input.presenceAtom(environmentId, threadId));
       if (answer.waiting) return "waiting";
       return AsyncResult.isSuccess(answer) ? answer.value : null;
     }),
@@ -420,7 +432,7 @@ export function createSentThreadAtoms<E>(input: {
       if (snapshot?.threads.some((thread) => thread.id === threadId)) return "arrived";
       const hasArrived = get(input.arrivedAtom).includes(threadId);
       if (state.phase !== "sent") return hasArrived ? "arrived" : entry;
-      const presence = get(presenceAtom(environmentId));
+      const presence = get(presenceAtom(scopedThreadKey({ environmentId, threadId })));
       if (presence === "missing") return "lost";
       if (presence === "deleted") return "arrived";
       if (presence !== "here" && get(input.lostAtom).includes(threadId)) return "lost";
@@ -453,12 +465,24 @@ export function createSentThreadAtoms<E>(input: {
     ),
   );
 
-  /** The threads that somebody deleted on their VMs while the user's machines still have the message. */
-  const deletedOnVmAtom = Atom.make((get) =>
-    [...get(sends.sendsAtom).values()].flatMap(({ send: { environmentId, threadId } }) =>
-      get(presenceAtom(environmentId)) === "deleted" ? [{ environmentId, threadId }] : [],
-    ),
-  );
+  /** Delivered links can outlive the sends that created them. */
+  const deletedOnVmAtom = (movedKeys: (get: Atom.AtomContext) => Iterable<string>) =>
+    Atom.make((get) => {
+      const keys = new Set(movedKeys(get));
+      for (const {
+        send: { state, environmentId, threadId },
+      } of get(sends.sendsAtom).values()) {
+        if (state.phase === "sent") keys.add(scopedThreadKey({ environmentId, threadId }));
+      }
+      const hidden = get(sends.deletedAtom);
+      const deleted: ScopedThreadRef[] = [];
+      for (const key of keys) {
+        const ref = parseScopedThreadKey(key);
+        if (!ref || hidden.includes(ref.threadId)) continue;
+        if (get(presenceAtom(key)) === "deleted") deleted.push(ref);
+      }
+      return deleted;
+    });
 
   /** Whether the VM has the thread, and this client has neither been connected to it nor a copy. */
   const isFirstConnectionAtom = Atom.family((environmentId: EnvironmentId) =>
