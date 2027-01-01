@@ -307,7 +307,7 @@ export function useSendProgress(entry: CloudThreadSend | null) {
             transferring || denied ? (
               <div className="space-y-2 px-3 pb-2 text-xs leading-relaxed wrap-anywhere">
                 <p>
-                  {threadSendFailureText(failure, m, isMove)}
+                  {threadSendFailureText(failure, m, isMove, send.repositoryUrl)}
                   {isMove || denied
                     ? null
                     : ` ${m(msg("Trying again sends the files as they are then."))}`}

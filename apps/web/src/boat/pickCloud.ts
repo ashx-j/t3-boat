@@ -86,9 +86,9 @@ export const cloudHostsAtom = Atom.make((get) => {
       ];
     },
   );
-  return (source: ScopedProjectRef) =>
+  return (source?: ScopedProjectRef) =>
     machines.map(({ settings, ...host }) => {
-      const projectId = source.environmentId === host.environmentId ? source.projectId : null;
+      const projectId = source?.environmentId === host.environmentId ? source.projectId : null;
       const agents = providerInstanceEntriesFor(
         providers.get(host.environmentId) ?? [],
         settings,
