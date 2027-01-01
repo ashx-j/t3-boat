@@ -80,19 +80,20 @@ function ThreadHandoffDialog({
   );
   const isAsking = canUseLinks && targets.data === null && targets.error === null;
   const start = useAtomCommand(threadHandoffEnvironment.start, { reportFailure: false });
-  const [picked, setPicked] = useState<
-    EnvironmentId | { startOnPick: EnvironmentId | null } | null
-  >(initialTarget ? { startOnPick: null } : null);
+  const [picked, setPicked] = useState<EnvironmentId | typeof CLOUD | null>(
+    initialTarget ? CLOUD : null,
+  );
   const options = targets.data?.options ?? [];
-  const selection = typeof picked === "object" ? picked : null;
-  const cloud = useCloudMove(threadRef, onClose, selection?.startOnPick ?? null, card);
-  const selectCloud = () => setPicked({ startOnPick: cloud?.startOnPick ?? null });
-  const toCloud =
-    cloud !== null &&
-    (selection !== null || (picked === null && !isAsking && options.length === 0));
+  const cloudSelected = picked === CLOUD || (picked === null && !isAsking && options.length === 0);
+  const cloud = useCloudMove(threadRef, onClose, cloudSelected, card);
+  const selectCloud = () => {
+    setPicked(CLOUD);
+    cloud?.onSelect();
+  };
+  const toCloud = cloud !== null && cloudSelected;
   const chosen = toCloud
     ? undefined
-    : defaultHandoffTarget(options, typeof picked === "string" ? picked : null);
+    : defaultHandoffTarget(options, picked as EnvironmentId | null);
   const thread = useThreadShell(threadRef);
   const blocked = chosen !== undefined && thread !== null && !threadCanMoveNow(thread);
   const needsProject = chosen?.projectSelectionRequired === true;
