@@ -45,7 +45,7 @@ export const environmentThreads = createEnvironmentThreadStateAtoms(connectionAt
 export const environmentThreadDetails = createEnvironmentThreadDetailAtoms(
   environmentThreads.stateAtom,
 );
-const movedSnapshotAtom = createMobileMoveSnapshots(connectionAtomRuntime, {
+const movedThreads = createMobileMoveSnapshots(connectionAtomRuntime, {
   connectionStateAtom: environmentCatalog.stateAtom,
   catalogValueAtom: environmentCatalog.catalogValueAtom,
   snapshotAtom: threadEnvironment.snapshotAtom,
@@ -56,11 +56,12 @@ const movedSnapshotAtom = createMobileMoveSnapshots(connectionAtomRuntime, {
 export const environmentThreadShells = createEnvironmentThreadShellAtoms({
   catalogValueAtom: environmentCatalog.catalogValueAtom,
   connectionPhaseAtom: environmentPresentations.connectionPhaseAtom,
-  snapshotAtom: movedSnapshotAtom,
+  snapshotAtom: movedThreads.snapshotAtom,
   shellStateAtom: environmentShell.stateValueAtom,
   threadFamilyAtom: threadFamilies.familyAtom,
   hiddenThreadTagsAtom: serverEnvironment.hiddenThreadTagsAtom,
   threadGroupsEnabledAtom: serverEnvironment.threadGroupsEnabledAtom,
+  groupOriginsAtom: movedThreads.groupOriginsAtom,
 });
 /** Counts the app's returns from the background; `App.tsx` adds them. */
 export const foregroundReturnsAtom = Atom.make(0).pipe(
@@ -87,7 +88,7 @@ const liveThreadRowView = mountedFlag("mobile-live-thread-row-view");
 const noViewAtom = Atom.make(null).pipe(Atom.keepAlive, Atom.withLabel("mobile-no-view"));
 const steadyShells = createSteadyShellAtoms({
   catalogValueAtom: environmentCatalog.catalogValueAtom,
-  snapshotAtom: movedSnapshotAtom,
+  snapshotAtom: movedThreads.snapshotAtom,
   shellStateAtom: environmentShell.stateValueAtom,
   rowActionsAtom: threadEnvironment.rowActionsAtom,
   connectionStateAtom: environmentCatalog.stateAtom,
@@ -138,6 +139,7 @@ const steadyNavigationShells = createEnvironmentThreadShellAtoms({
   threadFamilyAtom: threadFamilies.familyAtom,
   hiddenThreadTagsAtom: serverEnvironment.hiddenThreadTagsAtom,
   threadGroupsEnabledAtom: serverEnvironment.threadGroupsEnabledAtom,
+  groupOriginsAtom: movedThreads.groupOriginsAtom,
 });
 export const steadyNavigationThreadShellsAtom = steadyNavigationShells.navigationThreadShellsAtom;
 /** Search lists read the live rows, so a match that arrives while searching shows. */

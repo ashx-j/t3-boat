@@ -1,4 +1,6 @@
+import * as Cause from "effect/Cause";
 import * as Equal from "effect/Equal";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { type M, useMessages, msg } from "gt-react";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 
@@ -109,6 +111,8 @@ import {
   previewAnnotationContextReference,
   responseContextReference,
 } from "../../lib/composerContextRecords";
+import { readThreadShell } from "../../state/entities";
+import { threadHandoffSendBlockReason } from "./ThreadHandoffBanner";
 import { environmentServerConfigsAtom, serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { startComposerTurn, threadEnvironment } from "../../state/threads";
@@ -556,6 +560,13 @@ export function useComposerSend(input: ComposerSendInput) {
       return;
     }
 
+    const handoffBlock = () =>
+      activeThread && isServerThread
+        ? threadHandoffSendBlockReason(
+            readThreadShell(scopeThreadRef(environmentId, activeThread.id)),
+            m,
+          )
+        : null;
     const notifyDirectAnnotationAttached = () => {
       if (!directAnnotation) return;
       toastManager.add(
@@ -571,6 +582,7 @@ export function useComposerSend(input: ComposerSendInput) {
     if (
       !readCanOperateThreads(environmentId) ||
       !activeThread ||
+      handoffBlock() !== null ||
       // Saving a queued edit is fine; steering or restarting with it starts a turn.
       (input.workspaceMissing &&
         (!queuedRunEdit.isEditing || dispatchMode === "steer" || dispatchMode === "restart")) ||
@@ -1645,6 +1657,8 @@ export function useComposerSend(input: ComposerSendInput) {
 
     const turnAttachmentsResult = await settlePromise(async () => {
       const turnAttachments = await turnAttachmentsPromise;
+      const blocked = handoffBlock();
+      if (blocked !== null) throw new Error(blocked);
       const liveFileBlockReason = readLiveAttachmentCapabilities().fileBlockReason;
       if (liveFileBlockReason !== null) {
         throw new Error(liveFileBlockReason);
@@ -1681,6 +1695,9 @@ export function useComposerSend(input: ComposerSendInput) {
       });
       if (compactResult._tag === "Failure") {
         failure = compactResult;
+      } else {
+        const blocked = handoffBlock();
+        if (blocked !== null) failure = AsyncResult.failure(Cause.fail(new Error(blocked)));
       }
     }
 

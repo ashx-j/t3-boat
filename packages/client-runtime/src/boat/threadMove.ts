@@ -339,7 +339,11 @@ export function createMoveIndex(input: MoveSources) {
     Atom.make((get) => {
       const entry = get(input.catalogValueAtom).entries.get(hostId);
       const live = entry?.enabled && !entry.unsupportedReason ? get(input.cloudAtom(hostId)) : null;
-      return live ?? Option.getOrNull(get.self<BoatCloudState | null>());
+      if (live) return live;
+      const previous = Option.getOrNull(get.self<BoatCloudState | null>());
+      if (!previous || (entry?.enabled && !entry.unsupportedReason)) return previous;
+      // A switched-off starter cannot report that a pending send was cancelled elsewhere.
+      return { ...previous, sends: previous.sends.filter((send) => send.state.phase === "sent") };
     }),
   );
   const savedMovesAtom = input.cacheMoves?.(reportedAtom);
@@ -354,11 +358,11 @@ export function createMoveIndex(input: MoveSources) {
     ),
   );
 
-  /** By the key of the original. */
-  const movesAtom = Atom.make((get): ReadonlyMap<string, ThreadMove> => {
+  const indexAtom = Atom.make((get) => {
     const catalog = get(input.catalogValueAtom);
     const deleted = get(input.deletedAtom);
     const moves = new Map<string, ThreadMove>();
+    const originals = new Map<string, BoatOriginal>();
     for (const [hostId, entry] of catalog.entries) {
       if (isThreadMachine(entry)) continue;
       const cloud = get(reportedAtom(hostId));
@@ -377,13 +381,21 @@ export function createMoveIndex(input: MoveSources) {
         const { original, threadId } = target;
         // An offline starter still holds the move. Keep its cancellation on the original.
         if (target.delivered && deleted.includes(threadId)) continue;
+        if (target.delivered) originals.set(scopedThreadKey(target), original);
         const move = { hostId, ...target, send: sends.get(threadId) ?? null };
         const other = moves.get(scopedThreadKey(original));
         if (!other || isNewer(move, other)) moves.set(scopedThreadKey(original), move);
       }
     }
-    return moves;
-  }).pipe(Atom.withLabel("boat-moves"));
+    return { moves, originals };
+  });
+  const movesAtom = Atom.map(indexAtom, (index) => index.moves).pipe(Atom.withLabel("boat-moves"));
+  const originalsAtom = Atom.map(indexAtom, (index) => index.originals).pipe(
+    Atom.withEquality<ReadonlyMap<string, BoatOriginal>>(
+      (a, b) =>
+        a.size === b.size && [...a].every(([key, original]) => sameData(original, b.get(key))),
+    ),
+  );
 
   /** The last move of this original. */
   const moveAtom = Atom.family((threadKey: string) =>
@@ -393,7 +405,7 @@ export function createMoveIndex(input: MoveSources) {
   /** The moves that went on after the snapshot, as far as this client looked. */
   const wentOnAtom = Atom.make<ReadonlySet<string>>(new Set<string>()).pipe(Atom.keepAlive);
 
-  return { movesAtom, moveAtom, uncertainAtom, wentOnAtom };
+  return { movesAtom, originalsAtom, moveAtom, uncertainAtom, wentOnAtom };
 }
 
 export function createThreadMoveAtoms(

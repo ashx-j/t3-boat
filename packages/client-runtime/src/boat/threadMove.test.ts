@@ -311,7 +311,7 @@ describe("moves on the starter", () => {
     return { registry, cloudAtom, threadAtom, connected, moves, deletedAtom, target, starters };
   }
 
-  it("follows only an unchanged original with a listed, usable continuation", () => {
+  function setupShells() {
     const { registry, moves, cloudAtom, deletedAtom, target, starters } = setup(
       cloudOf({ sends: [moveSend({ phase: "delivering" })] }),
     );
@@ -325,10 +325,12 @@ describe("moves on the starter", () => {
       ),
     });
     const source = { ...v2ThreadShell, id: original.threadId };
-    const destination = { ...v2ThreadShell, id: inCloud.threadId };
+    const group = { id: "launch", name: "Launch week" };
+    const destination = { ...v2ThreadShell, id: inCloud.threadId, group };
+    const groups = Atom.family((id: EnvironmentId) => Atom.make(id === original.environmentId));
     const snapshots = Atom.family((_id: EnvironmentId) => Atom.make(v2ShellSnapshot));
     const gone = Atom.make(false);
-    const ordinal = Atom.make(2);
+    const ordinal = Atom.make<number | "pending" | "unavailable">(2);
     const hiddenThreadTagsAtom = () => Atom.make(null);
     const shells = createEnvironmentThreadShellAtoms({
       catalogValueAtom,
@@ -343,7 +345,8 @@ describe("moves on the starter", () => {
         (get) => get(ordinal),
       ),
       hiddenThreadTagsAtom,
-      threadGroupsEnabledAtom: () => Atom.make(true),
+      threadGroupsEnabledAtom: groups,
+      groupOriginsAtom: moves.originalsAtom,
       connectionPhaseAtom: () => Atom.make("connected" as const),
       shellStateAtom: () => Atom.make({ status: "live" as const, removedAt: new Map() }),
       threadFamilyAtom: () => Atom.make(AsyncResult.initial()),
@@ -352,6 +355,118 @@ describe("moves on the starter", () => {
     const handoff = () => registry.get(shells.threadShellAtom(original))?.handoff;
     registry.set(snapshots(original.environmentId), { ...v2ShellSnapshot, threads: [source] });
     registry.set(snapshots(inCloud.environmentId), { ...v2ShellSnapshot, threads: [] });
+    const arrived = cloudOf({ moves: [{ ...inCloud, original }] });
+    const listDestination = () =>
+      registry.set(snapshots(inCloud.environmentId), {
+        ...v2ShellSnapshot,
+        threads: [destination],
+      });
+    return {
+      registry,
+      moves,
+      cloudAtom,
+      deletedAtom,
+      target,
+      starters,
+      catalogValueAtom,
+      snapshots,
+      gone,
+      ordinal,
+      groups,
+      group,
+      shells,
+      rows,
+      handoff,
+      arrived,
+      listDestination,
+      source,
+    };
+  }
+
+  it("keeps a move closed during verification, but releases an unverified or advanced source", () => {
+    const {
+      registry,
+      cloudAtom,
+      snapshots,
+      ordinal,
+      rows,
+      handoff,
+      arrived,
+      listDestination,
+      source,
+    } = setupShells();
+    const failed = {
+      state: "failed" as const,
+      label: "Peer",
+      environmentId: hostId,
+      handoffId: "older",
+      lastError: "offline",
+    };
+    registry.set(snapshots(original.environmentId), {
+      ...v2ShellSnapshot,
+      threads: [{ ...source, handoff: failed }],
+    });
+    expect(handoff()?.state).toBe("departing");
+    registry.set(ordinal, "pending");
+    listDestination();
+    registry.set(cloudAtom, arrived);
+    expect(handoff()?.state).toBe("departed");
+    expect(rows()).toEqual([inCloud.threadId]);
+    registry.set(ordinal, "unavailable");
+    expect(handoff()).toEqual(failed);
+    expect(rows()).toEqual([original.threadId, inCloud.threadId]);
+    registry.set(ordinal, 2);
+    expect(rows()).toEqual([inCloud.threadId]);
+    registry.set(ordinal, "pending");
+    registry.set(snapshots(original.environmentId), {
+      ...v2ShellSnapshot,
+      threads: [{ ...source, latestRunId: RunId.make("newer") }],
+    });
+    expect(handoff()).toBeNull();
+    expect(rows()).toContain(original.threadId);
+  });
+
+  it("releases a pending move when the starter is switched off", () => {
+    const { registry, starters, target, handoff, cloudAtom } = setupShells();
+    expect(handoff()?.state).toBe("departing");
+    const enabled = registry.get(starters);
+    registry.set(starters, {
+      isReady: true,
+      entries: new Map([[hostId, { target, profile: Option.none(), enabled: false }]]),
+    });
+    expect(handoff()).toBeNull();
+    registry.set(cloudAtom, null);
+    registry.set(starters, enabled);
+    expect(handoff()).toBeNull();
+  });
+
+  it("shows a continuation's imported group according to the original machine's preference", () => {
+    const { registry, cloudAtom, arrived, listDestination, groups, group, shells } = setupShells();
+    listDestination();
+    registry.set(cloudAtom, arrived);
+    expect(registry.get(groups(inCloud.environmentId))).toBe(false);
+    expect(registry.get(shells.navigationThreadShellsAtom)[0]?.group).toEqual(group);
+    registry.set(groups(original.environmentId), false);
+    expect(registry.get(shells.navigationThreadShellsAtom).map((row) => row.group)).toEqual([
+      undefined,
+    ]);
+  });
+
+  it("follows only an unchanged original with a listed, usable continuation", () => {
+    const {
+      registry,
+      cloudAtom,
+      deletedAtom,
+      target,
+      starters,
+      catalogValueAtom,
+      gone,
+      ordinal,
+      rows,
+      handoff,
+      arrived,
+      listDestination,
+    } = setupShells();
     expect(handoff()?.state).toBe("departing");
     expect(threadHandoffClosesComposer(handoff())).toBe(true);
     registry.set(
@@ -362,11 +477,10 @@ describe("moves on the starter", () => {
     registry.set(cloudAtom, cloudOf({ cancelledMoves: [original] }));
     expect(handoff()).toBeNull();
 
-    const arrived = cloudOf({ moves: [{ ...inCloud, original }] });
     registry.set(cloudAtom, arrived);
     expect(rows()).toEqual([original.threadId]);
     expect(handoff()).toBeNull();
-    registry.set(snapshots(inCloud.environmentId), { ...v2ShellSnapshot, threads: [destination] });
+    listDestination();
     expect(handoff()).toMatchObject({ ...inCloud, state: "departed" });
     expect(rows()).toEqual([inCloud.threadId]);
     registry.set(cloudAtom, null);

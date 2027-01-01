@@ -990,8 +990,13 @@ Decided:
 - The original's machine may run the official server. It knows only about the settlement. The fork's
   clients use the starter's link to show the same handoff as a move between linked machines. They
   remember delivered links and the last position of each original while the starter is offline.
+  Switching the starter off releases pending moves because it can no longer report cancellations.
+- A client that saw the move start keeps the original closed while it checks delivery against the
+  same last run, provided it can show the continuation. If the check fails or times out, the original
+  is usable again. A failed check alone does not mean the user continued the original.
 - When the original is unchanged and the client lists the continuation, the cloud thread takes the
-  original's place. It keeps the title, group and pin. Opening the original follows the move, as does
+  original's place. It keeps the title, group and pin. The original machine's setting determines
+  whether the group appears. Opening the original follows the move, as does
   an unsent draft. Both mobile clients need the VM in their own list before they can follow it.
 - A new turn on the original, deleting the continuation or losing its VM or thread removes the
   handoff. The original is usable again, under Settled if it is still settled.
@@ -1384,6 +1389,9 @@ Decided:
 - A key with the actions that T3 asks for can delete only the sandboxes it created. A VM that another key
   started stays too, and T3 says so.
 - Boat's delete comes first. If it fails, nothing has changed and the user can try again.
+- When the user deletes a moved thread, the app returns its unsent draft to the original before
+  forgetting the VM. It handles an occupied composer as on cancellation. It remembers the original
+  with the draft because the starter can forget the move when the VM is lost.
 - Before that the app says what exists only on the VM. For a VM that sleeps, the copy has it. One that
   runs is asked, for at most 10 seconds. If neither can tell, the app says that. The same when the VM can
   have run since the copy, or can have the message although nobody confirmed it.

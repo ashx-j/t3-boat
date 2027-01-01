@@ -16,6 +16,7 @@ import { AVAILABLE_CONNECTION_STATE, type SupervisorConnectionState } from "../c
 import type { EnvironmentRegistry } from "../connection/registry.ts";
 import { parseScopedThreadKey, scopedThreadKey } from "../environment/scoped.ts";
 import type { EnvironmentCatalogState } from "../state/connections.ts";
+import { threadCanStartHandoff } from "../state/peerLinks.ts";
 import { persistQuery } from "../state/queryPersistence.ts";
 import {
   createEnvironmentQueryAtomFamily,
@@ -66,19 +67,29 @@ export function createMoveSnapshots<R, E>(
     staleTimeMs: Number.POSITIVE_INFINITY,
     persistence: persistQuery(Schema.Number),
     execute: ({ threadId }: { threadId: ThreadId; runId: RunId | null }) =>
-      readTurns(threadId).pipe(Effect.map(({ turns }) => lastTurnPosition(turns))),
-  });
-  return projectMoves(input, (get, move, thread) =>
-    AsyncResult.getOrElse(
-      get(
-        position({
-          environmentId: move.original.environmentId,
-          input: { threadId: thread.id, runId: thread.latestRunId },
-        }),
+      readTurns(threadId).pipe(
+        Effect.map(({ turns }) => lastTurnPosition(turns)),
+        Effect.retry({ times: 1 }),
+        Effect.timeout("15 seconds"),
       ),
-      () => null,
-    ),
-  );
+  });
+  // A query can wait for a connection without ever starting the RPC.
+  const deadline = Atom.family((_id: string) => Atom.make(Effect.sleep("15 seconds")));
+  return projectMoves(input, (get, move, thread) => {
+    const result = get(
+      position({
+        environmentId: move.original.environmentId,
+        input: { threadId: thread.id, runId: thread.latestRunId },
+      }),
+    );
+    if (
+      AsyncResult.isInitial(result) &&
+      AsyncResult.isInitial(get(deadline(move.original.handoffId)))
+    ) {
+      return "pending";
+    }
+    return AsyncResult.getOrElse(result, () => "unavailable" as const);
+  });
 }
 
 export function projectMoves(
@@ -87,7 +98,7 @@ export function projectMoves(
     get: Atom.AtomContext,
     move: ThreadMove,
     source: OrchestrationV2ThreadShell,
-  ) => number | null,
+  ) => number | "pending" | "unavailable",
 ) {
   const bySource = Atom.family((id: EnvironmentId) =>
     Atom.make((get) =>
@@ -121,7 +132,13 @@ export function projectMoves(
     move: ThreadMove,
     source: OrchestrationV2ThreadShell,
   ): OrchestrationV2ThreadShell["handoff"] => {
-    if (source.handoff || source.archivedAt || source.handoffBlocked || source.activeRunId) return;
+    if (
+      !threadCanStartHandoff(source.handoff) ||
+      source.archivedAt ||
+      source.handoffBlocked ||
+      source.activeRunId
+    )
+      return;
     const {
       environmentId,
       threadId,
@@ -132,7 +149,19 @@ export function projectMoves(
       return move.send?.state.phase === "failed" ? undefined : { ...target, state: "departing" };
     }
     if (get(input.moves.wentOnAtom).has(handoffId) || !get(listed(scopedThreadKey(move)))) return;
-    if (position(get, move, source) !== lastPosition) return;
+    const current = position(get, move, source);
+    if (current === "pending") {
+      // Only carry forward a move seen on this exact run. A cold read cannot assume it stayed put.
+      const previous = Option.getOrNull(
+        get.self<OrchestrationV2ShellSnapshot | null>(),
+      )?.threads.find((row) => row.id === source.id);
+      if (
+        previous?.latestRunId !== source.latestRunId ||
+        previous.handoff?.handoffId !== handoffId ||
+        (previous.handoff.state !== "departing" && previous.handoff.state !== "departed")
+      )
+        return;
+    } else if (current !== lastPosition) return;
     return { ...target, state: "departed", threadId };
   };
   return Atom.family((id: EnvironmentId) => {
@@ -205,5 +234,8 @@ export function createMobileMoveSnapshots<R, E>(
       );
     }),
   );
-  return createMoveSnapshots(runtime, { ...input, moves, goneAtom });
+  return {
+    snapshotAtom: createMoveSnapshots(runtime, { ...input, moves, goneAtom }),
+    groupOriginsAtom: moves.originalsAtom,
+  };
 }

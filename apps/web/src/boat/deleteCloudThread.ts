@@ -353,8 +353,8 @@ export async function deleteWithVm(target: ScopedThreadRef, input: VmDelete) {
       ? deleteInT3(target, takesVm)
       : deleteThroughBoat(target, title, hosts, startsOn));
     if (failure !== null) return showDeleteFailure(target, input, failure);
-    if (takesVm) await removeVmConnection(environmentId);
     onDeleted();
+    if (takesVm) await removeVmConnection(environmentId);
   });
 }
 
