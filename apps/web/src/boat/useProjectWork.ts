@@ -42,16 +42,15 @@ export function useProjectWork(cloud: CloudDraft | null, baseRef: string | null)
     status,
     cwd: canRead ? cwd : null,
     remoteName,
-    work:
-      !refs.isSuccess || !status.isSuccess
-        ? null
-        : projectLocalWork(
-            status.data,
-            baseRef,
-            cwd ?? "",
-            refs.data,
-            remoteName,
-            cloud?.project?.source === "files",
-          ),
+    work: !status.isSuccess
+      ? null
+      : projectLocalWork(
+          status.data,
+          baseRef,
+          cwd ?? "",
+          refs.isSuccess ? refs.data : null,
+          remoteName,
+          cloud?.project?.source === "files",
+        ),
   };
 }
