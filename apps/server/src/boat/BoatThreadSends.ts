@@ -1070,9 +1070,27 @@ const make = Effect.gen(function* () {
     yield* vms.start({ environmentId, projectId, files: true });
     yield* Effect.addFinalizer((exit) =>
       Exit.isFailure(exit)
-        ? vms
-            .remove(environmentId)
-            .pipe(Effect.ignore({ log: true }), Effect.forkIn(scope), Effect.asVoid)
+        ? vms.remove(environmentId).pipe(
+            Effect.retry({
+              times: 4,
+              while: ({ failure }) => {
+                if (failure.reason !== "boat") return false;
+                const { problem } = failure;
+                if (problem.reason === "limit-reached") {
+                  return Effect.as(
+                    Effect.sleep(Duration.seconds(Math.max(5, problem.retryAfterSeconds ?? 60))),
+                    true,
+                  );
+                }
+                return problem.reason === "unreachable" || problem.reason === "unexpected-answer"
+                  ? Effect.as(Effect.sleep("1 minute"), true)
+                  : false;
+              },
+            }),
+            Effect.ignore({ log: true }),
+            Effect.forkIn(scope),
+            Effect.asVoid,
+          )
         : Effect.void,
     );
   });

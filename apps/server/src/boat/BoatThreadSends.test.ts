@@ -362,6 +362,16 @@ it.effect("an agent starts a files VM before packing and can retry a rejected se
       files: true,
       launch: { ...message.launch, creationSource: "mcp" as const },
     };
+    let limited = true;
+    const removed = Effect.gen(function* () {
+      if (limited) {
+        limited = false;
+        return yield* new BoatDeleteThreadError({
+          failure: { reason: "boat", problem: { reason: "limit-reached", retryAfterSeconds: 60 } },
+        });
+      }
+      return { vm: "deleted" as const, keptBecause: null };
+    });
     const attempts: EnvironmentId[] = [];
     const beforePack = Effect.gen(function* () {
       attempts.push(Option.getOrThrow(yield* Queue.poll(starts)));
@@ -369,6 +379,10 @@ it.effect("an agent starts a files VM before packing and can retry a rejected se
     yield* Effect.gen(function* () {
       const sends = yield* BoatThreadSends.BoatThreadSends;
       assert.equal(yield* reasonOf(sends.send(request)), "attachment-unavailable");
+      assert.equal(yield* Queue.take(removals), attempts[0]);
+      yield* TestClock.adjust("30 seconds");
+      assert.deepStrictEqual(yield* Queue.clear(removals), []);
+      yield* TestClock.adjust("30 seconds");
       assert.equal(yield* Queue.take(removals), attempts[0]);
       yield* saveNotes;
       yield* sends.send(request);
@@ -381,7 +395,7 @@ it.effect("an agent starts a files VM before packing and can retry a rejected se
       Effect.provide(
         server(Effect.never, {
           beforePack,
-          removed: Effect.succeed({ vm: "deleted", keptBecause: null }),
+          removed,
         }),
       ),
     );
