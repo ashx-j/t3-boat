@@ -194,7 +194,7 @@ export function createPeerLinkEnvironmentAtoms<R, E>(
 /** Moving threads to linked environments, as one environment's server does it. */
 export function createThreadHandoffEnvironmentAtoms<R, E>(
   runtime: Atom.AtomRuntime<EnvironmentRegistry | R, E>,
-  pendingMoveAtom?: (environmentId: EnvironmentId, threadId: ThreadId) => Atom.Atom<boolean>,
+  pendingMoveAtom: (environmentId: EnvironmentId, threadId: ThreadId) => Atom.Atom<boolean>,
 ) {
   const sameThread = {
     mode: "singleFlight" as const,
@@ -222,7 +222,7 @@ export function createThreadHandoffEnvironmentAtoms<R, E>(
       concurrency: sameThread,
       // A move may start on another device while the picker is open or a project is cloning.
       execute: (input, registry, environmentId) =>
-        pendingMoveAtom && registry.get(pendingMoveAtom(environmentId, input.threadId))
+        registry.get(pendingMoveAtom(environmentId, input.threadId))
           ? Effect.interrupt
           : requestGuarded(WS_METHODS.threadHandoffStart, input),
       // The user who moved the thread makes it theirs where it landed, when this client has
