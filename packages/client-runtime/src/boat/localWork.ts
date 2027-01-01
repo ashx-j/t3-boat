@@ -17,6 +17,7 @@ import type { LocalWorkChoice } from "./cloudDraft.ts";
 export type ProjectWork = BoatLocalWork & {
   readonly changedPaths?: ReadonlyArray<string>;
   readonly detachedHead?: string;
+  readonly commitUnknown?: boolean;
   /** No folder has the base checked out. Nothing tells how many commits GitHub lacks. */
   readonly onlyCommits?: boolean;
   readonly notOnGitHub?: boolean;
@@ -25,8 +26,24 @@ export type ProjectWork = BoatLocalWork & {
 export const githubRemote = (identity: RepositoryIdentity | null | undefined) =>
   identity?.origin ? "origin" : (identity?.locator.remoteName ?? "origin");
 
-export const projectBase = (base: string | null, remote: string) =>
+export const projectRefQuery = (base: string | null, remote: string) =>
   base?.startsWith(remote + "/") ? base.slice(remote.length + 1) : base;
+
+/** Undefined means the list cannot rule out a literal local branch with this name. */
+export function projectBase(
+  base: string | null,
+  remote: string,
+  current?: string | null,
+  refs?: VcsListRefsResult | null,
+) {
+  if (
+    !base?.startsWith(remote + "/") ||
+    base === current ||
+    refs?.refs.some((ref) => !ref.isRemote && ref.name === base)
+  )
+    return base;
+  return refs?.nextCursor === null ? projectRefQuery(base, remote) : undefined;
+}
 
 /** Names what is checked out. Before 0.1.17 a server only tells whether any ref has moved, or nothing. */
 export function commitOf({ headSha, refName, refsDigest }: VcsRefreshStatusResult) {
@@ -43,7 +60,8 @@ export function projectLocalWork(
   files = false,
 ): ProjectWork | null {
   if (!status?.isRepo) return null;
-  const branch = projectBase(base, remote) ?? status.refName;
+  const branch = projectBase(base ?? status.refName, remote, status.refName, refs);
+  if (branch === undefined) return null;
   const local = refs?.refs.find((ref) => !ref.isRemote && ref.name === branch);
   const upstreamIsGitHub = local?.upstreamRef === "refs/remotes/" + remote + "/" + branch;
   const listsGitHub = refs?.refs.some((ref) => ref.isRemote && ref.name === remote + "/" + branch);
@@ -69,7 +87,12 @@ export function projectLocalWork(
     .sort((a, b) => Number(isLikelySecret(b)) - Number(isLikelySecret(a)))
     .slice(0, BOAT_LOCAL_WORK_MAX_PATHS);
   return {
-    ...(files && !status.headSha && refs?.refs.length === 0 && { unborn: true }),
+    ...(base && branch && { selectedBranch: branch }),
+    ...(files &&
+      !status.headSha &&
+      !elsewhere &&
+      !local &&
+      (refs?.refs.length === 0 ? { unborn: true } : { commitUnknown: true })),
     ...(branch === null && status.headSha && { detachedHead: status.headSha }),
     ...(onlyCommits && { onlyCommits }),
     ...(notOnGitHub && { notOnGitHub }),
@@ -93,6 +116,14 @@ export function projectLocalWork(
       submodulePaths: [],
     },
   };
+}
+
+/** Changes on a different branch than the one the project machine confirmed for this draft. */
+export function changesElsewhere(work: ProjectWork | null, status: VcsStatusResult | null) {
+  if (!work?.selectedBranch || !status?.refName || status.refName === work.selectedBranch)
+    return null;
+  const count = status.workingTree.fileCount ?? status.workingTree.files.length;
+  return count === 0 ? null : { branch: status.refName, count };
 }
 
 export const uncommittedFiles = ({ changedFiles, untrackedFiles }: BoatLocalWork) =>

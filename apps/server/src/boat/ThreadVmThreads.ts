@@ -121,6 +121,8 @@ export const makeThreadVmThreads = Effect.fn("ThreadVmThreads.make")(function* (
           (request.project.source === "files" &&
             (yield* find(cwd, ["config", "--local", "--bool", "t3boat.plain"])) === "true"),
         threadId: id,
+        allowFileFallback:
+          request.project.source === "github" && !!request.project.allowFileFallback,
         folder: request.project.source === "files" && !result ? null : folder,
         previous,
         ...(result && { result }),

@@ -21,6 +21,7 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
+import type * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import { mSource, msg, type M } from "gt-i18n";
 
 import { BearerConnectionProfile, type ConnectionCatalogEntry } from "../connection/catalog.ts";
@@ -700,8 +701,9 @@ export const needsNewVm = ({ reason }: BoatThreadSendFailure) =>
   reason === "vm-failed" || reason === "project-failed" || needsAgentSignIn({ reason });
 
 // A file checkout belongs to the discarded thread id. Other VMs can still have a usable agent.
-export const canReuseVmAfterEdit = ({ source, state }: BoatThreadSend) =>
+export const canReuseVmAfterEdit = ({ source, state, repositoryUrl, transfer }: BoatThreadSend) =>
   source !== "files" &&
+  !(repositoryUrl && transfer) &&
   (state.phase !== "failed" || !needsNewVm(state.failure) || needsAgentSignIn(state.failure));
 
 /** Whether the user can only solve it where Boat has the agents' sign-ins. */
@@ -732,6 +734,43 @@ export const threadSendFailureTitle = (
 
 export const needsGitHubAccess = (failure: BoatThreadSendFailure) =>
   failure.reason === "project-failed" && failure.githubAccess === true;
+
+/** A fallback can arrive before a reconnecting window knows its projects or terminal permissions. */
+export function watchFileTransfers(
+  registry: AtomRegistry.AtomRegistry,
+  sends: Atom.Atom<ReadonlyMap<EnvironmentId, CloudThreadSend>>,
+  available: (get: Atom.AtomContext, entry: CloudThreadSend) => boolean,
+  claim: (entry: CloudThreadSend, tryId: string) => void,
+) {
+  const ready = Atom.make((get) => {
+    const eligible = new Map<string, CloudThreadSend>();
+    for (const entry of get(sends).values()) {
+      const { source, repositoryUrl, state, transfer } = entry.send;
+      if (
+        source === "github" &&
+        repositoryUrl &&
+        state.phase === "waiting" &&
+        transfer?.from &&
+        !transfer.started &&
+        transfer.phase === "waiting" &&
+        available(get, entry)
+      )
+        eligible.set(transfer.tryId, entry);
+    }
+    return eligible;
+  });
+  let seen = new Set<string>();
+  return registry.subscribe(
+    ready,
+    (entries) => {
+      for (const [tryId, entry] of entries) {
+        if (!seen.has(tryId)) claim(entry, tryId);
+      }
+      seen = new Set(entries.keys());
+    },
+    { immediate: true },
+  );
+}
 
 const repositoryName = (url: string) =>
   url.replace(/^https:\/\/github\.com\//, "").replace(/\.git$/, "");

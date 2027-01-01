@@ -44,6 +44,7 @@ import {
   threadSendProgressText,
   createSentThreadAtoms,
   createThreadSendAtoms,
+  watchFileTransfers,
 } from "./threadSends.ts";
 import { isThreadMachine } from "./threadMachines.ts";
 
@@ -247,6 +248,36 @@ const standIn = [{ id: threadId, standsIn: true }];
 const real = [{ id: threadId, standsIn: false }];
 
 describe("a thread that its machine still sends", () => {
+  it("claims a fallback once the project and session reconnect without a new send", () => {
+    const registry = AtomRegistry.make();
+    const waiting = (tryId: string): BoatThreadSend => ({
+      ...send({ phase: "waiting", vm: "cloning" }),
+      source: "github",
+      repositoryUrl: "https://github.com/me/app",
+      transfer: { from: hostId, tryId, phase: "waiting", bytes: 0 },
+    });
+    const entries = (tryId: string) => new Map([[vmId, { hostId, send: waiting(tryId) }]]);
+    const sends = Atom.make(entries("first"));
+    const project = Atom.make(false);
+    const session = Atom.make(false);
+    const claims: string[] = [];
+    const stop = watchFileTransfers(
+      registry,
+      sends,
+      (get) => get(project) && get(session),
+      (_, tryId) => claims.push(tryId),
+    );
+    registry.set(project, true);
+    expect(claims).toEqual([]);
+    registry.set(session, true);
+    expect(claims).toEqual(["first"]);
+    registry.set(sends, entries("first"));
+    registry.set(sends, entries("second"));
+    stop();
+    registry.set(sends, entries("third"));
+    expect(claims).toEqual(["first", "second"]);
+  });
+
   it("shows bytes from the starter once its files start arriving", () => {
     const waiting = send({ phase: "waiting", vm: "starting" });
     const progress = (transfer: NonNullable<BoatThreadSend["transfer"]>) =>

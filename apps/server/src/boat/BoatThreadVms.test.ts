@@ -1072,6 +1072,7 @@ it.layer(layerProject)("BoatThreadVms", (it) => {
             title: "Web app",
             environmentId: vm("env-local"),
             source: "github",
+            allowFileFallback: true,
             repositoryUrl: "https://github.com/Me/App",
             subdirectory: "packages/web",
             scripts: [],
@@ -1118,7 +1119,11 @@ it.layer(layerProject)("BoatThreadVms", (it) => {
       yield* within(1, ready(external));
       const sandbox = sandboxes.get("box-1")!;
       const request = yield* decodeThreadVmRequest(sandbox.fork.env!.T3_BOAT_VM!);
-      assert.deepStrictEqual(request.project, { id: projectId, ...project });
+      assert.deepStrictEqual(request.project, {
+        id: projectId,
+        ...project,
+        allowFileFallback: true,
+      });
       assert.notDeepEqual(request.author, AUTHOR);
       assert.deepStrictEqual(sandbox.settings, ["external"]);
       const refused = yield* signIn({
@@ -1134,6 +1139,126 @@ it.layer(layerProject)("BoatThreadVms", (it) => {
       assert.deepStrictEqual(sandbox.settings, ["external", "external"]);
     }).pipe(Effect.provide(layer));
   });
+
+  it.effect("rejects a saved snapshot for another repository or folder before transfer", () => {
+    const { sandboxes, layer } = fakeBoat({ onServerStart: becomesReady });
+    return Effect.gen(function* () {
+      const vms = yield* BoatThreadVms.BoatThreadVms;
+      const request = input("vm-1");
+      const original = {
+        repositoryUrl: "https://github.com/Me/Original",
+        subdirectory: "packages/web",
+      };
+      const replacement = { ...request, expectedCheckout: original };
+      const fresh = yield* Effect.flip(vms.transferVm(replacement));
+      assert.equal(fresh.failure.reason, "project-failed");
+      assert.equal(sandboxes.size, 0);
+      yield* within(1, vms.ready(request));
+      const cached = yield* Effect.flip(vms.transferVm(replacement));
+      assert.equal(cached.failure.reason, "project-failed");
+      const folder = yield* Effect.flip(
+        vms.ready({
+          ...request,
+          expectedCheckout: { repositoryUrl: "https://github.com/Me/App", subdirectory: null },
+        }),
+      );
+      assert.equal(folder.failure.reason, "project-failed");
+      yield* vms.transferVm({
+        ...request,
+        expectedCheckout: { ...original, repositoryUrl: "https://github.com/me/app.git" },
+      });
+      assert.equal(sandboxes.size, 1);
+    }).pipe(Effect.provide(layer));
+  });
+
+  it.effect(
+    "a refused prewarm accepts files on its original VM without restarting the service",
+    () => {
+      const checkout = { repositoryUrl: "https://github.com/Me/App", subdirectory: "packages/web" };
+      const { sandboxes, calls, layer } = fakeBoat({
+        onServerStart: (box) => {
+          box.serving = true;
+          box.record = { phase: "cloning", source: "files", checkout };
+        },
+      });
+      return Effect.gen(function* () {
+        const vms = yield* BoatThreadVms.BoatThreadVms;
+        const request = input("vm-1");
+        yield* vms.start(request);
+        yield* awaitProjectRead("vm-1");
+        assert.deepEqual(yield* within(1, vms.ready(request)), checkout);
+        const box = sandboxes.get("box-1")!;
+        const files = { ...request, files: true, fallback: checkout };
+        const transfer = yield* vms.transferVm(files);
+        assert.equal(transfer.address, "https://box-1-3773.on.boat.dev");
+        assert.deepEqual(yield* transfer.ready, checkout);
+        box.record = {
+          ...box.record,
+          phase: "ready",
+          workspacePath: "/projects/project/packages/web",
+        };
+        yield* within(1, vms.ready(files));
+        assert.equal(sandboxes.size, 1);
+        assert.deepEqual(calls.resumes, []);
+        assert.isFalse(box.commands.some((command) => command.endsWith("service restart")));
+      }).pipe(Effect.provide(layer));
+    },
+  );
+
+  it.effect(
+    "a restarted starter verifies the saved GitHub checkout without reading the project again",
+    () => {
+      const checkout = { repositoryUrl: "https://github.com/Me/App", subdirectory: "packages/web" };
+      const { sandboxes, layer } = fakeBoat({
+        onServerStart: (box) => {
+          box.serving = true;
+          box.record = { phase: "cloning", source: "files", checkout };
+        },
+      });
+      const request = input("vm-1");
+      return Effect.gen(function* () {
+        const projects = yield* ProjectService.ProjectService;
+        yield* BoatThreadVms.BoatThreadVms.use((vms) =>
+          vms
+            .start(request)
+            .pipe(
+              Effect.andThen(awaitProjectRead("vm-1")),
+              Effect.andThen(within(1, vms.ready(request))),
+            ),
+        ).pipe(Effect.provide(layer));
+        const resume = BoatThreadVms.BoatThreadVms.use((vms) =>
+          within(
+            1,
+            vms
+              .transferVm({ ...request, files: true, fallback: checkout })
+              .pipe(Effect.flatMap((vm) => vm.ready)),
+          ),
+        ).pipe(
+          Effect.provide(layer),
+          Effect.provideService(ProjectService.ProjectService, {
+            ...projects,
+            getById: () => Effect.succeedNone,
+          }),
+        );
+        assert.deepEqual(yield* resume, checkout);
+        const box = sandboxes.get("box-1")!;
+        box.record = { ...box.record, checkout: { ...checkout, subdirectory: "old-folder" } };
+        const firstFallback = BoatThreadVms.BoatThreadVms.use((vms) =>
+          vms
+            .transferVm({ ...request, expectedCheckout: checkout })
+            .pipe(Effect.flatMap((vm) => within(1, vm.ready))),
+        ).pipe(Effect.provide(layer));
+        const mismatch = yield* Effect.flip(firstFallback);
+        assert.equal("failure" in mismatch && mismatch.failure.reason, "project-failed");
+        box.record = { ...box.record, checkout };
+        assert.deepEqual(yield* firstFallback, checkout);
+        sandboxes.get("box-1")!.labels = { "t3.repository": "Me/Other" };
+        const refused = yield* Effect.flip(resume);
+        assert.equal("failure" in refused && refused.failure.reason, "project-failed");
+        assert.equal(sandboxes.size, 1);
+      });
+    },
+  );
 
   it.effect("tries again on the same VM after a failure, while another VM hangs", () => {
     const { sandboxes, layer } = fakeBoat({

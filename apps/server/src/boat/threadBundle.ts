@@ -2,7 +2,7 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Stream from "effect/Stream";
 
-import { BUNDLE_REF } from "./ThreadVmLocalWork.ts";
+import { BUNDLE_REF, UNBORN_BUNDLE_REF } from "./ThreadVmLocalWork.ts";
 
 /** The commits that a bundle builds on come before its data. Each merge of GitHub's work adds one. */
 const MAX_BASES = 100;
@@ -10,7 +10,7 @@ const MAX_HEADER_BYTES = 64 * 1024;
 const OID = "[a-f0-9]{40}(?:[a-f0-9]{24})?";
 /** Each part can match in one way only. Otherwise a few bad lines keep the server busy for days. */
 const HEADER = new RegExp(
-  `^# v(?:2 git bundle|3 git bundle\\n@object-format=(?:sha1|sha256))\\n((?:-${OID}(?: [^\\n]*)?\\n){1,${MAX_BASES}})(${OID}) ${BUNDLE_REF.replaceAll(".", "\\.")}\\n\\n`,
+  `^# v(?:2 git bundle|3 git bundle\\n@object-format=(?:sha1|sha256))\\n((?:-${OID}(?: [^\\n]*)?\\n){0,${MAX_BASES}})(${OID}) (${BUNDLE_REF}|${UNBORN_BUNDLE_REF})\\n\\n`,
 );
 
 export interface ThreadBundle {
@@ -22,10 +22,7 @@ export interface ThreadBundle {
   readonly bases: ReadonlyArray<string>;
 }
 
-/**
- * Null unless the file is a Git bundle with exactly the one ref that a VM writes, on top of commits
- * that GitHub had. Git itself would take any number of refs under any name.
- */
+/** Only the ref for a project sent before its first commit can carry the entire history. */
 export const readBundleHeader = Effect.fn("threadBundle.readHeader")(function* (file: string) {
   const fs = yield* FileSystem.FileSystem;
   const start = yield* fs.stream(file, { bytesToRead: MAX_HEADER_BYTES }).pipe(
@@ -34,8 +31,9 @@ export const readBundleHeader = Effect.fn("threadBundle.readHeader")(function* (
       (text, chunk) => text + Buffer.from(chunk).toString("latin1"),
     ),
   );
-  const [header, bases, head] = HEADER.exec(start) ?? [];
+  const [header, bases, head, ref] = HEADER.exec(start) ?? [];
   if (header === undefined || bases === undefined || head === undefined) return null;
+  if ((ref === UNBORN_BUNDLE_REF) !== (bases.length === 0)) return null;
   return {
     // Each byte is one character of latin1.
     packStart: header.length,

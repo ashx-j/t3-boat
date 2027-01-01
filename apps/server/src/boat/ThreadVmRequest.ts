@@ -73,6 +73,7 @@ export const ThreadVmRequest = Schema.Struct({
     Schema.Struct({
       ...projectFields,
       source: Schema.optionalKey(Schema.Literal("github")),
+      allowFileFallback: Schema.optionalKey(Schema.Literal(true)),
       repositoryUrl: BoatGitHubRepositoryUrl,
       subdirectory: Schema.NullOr(BoatCheckoutSubdirectory),
     }),
