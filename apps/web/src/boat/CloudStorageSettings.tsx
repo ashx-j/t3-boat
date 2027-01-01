@@ -61,16 +61,13 @@ export function CloudStorageSettings({
     setFailed(false);
     setSaving(id);
     onSavingChange?.(true);
-    try {
-      const result = await update({
-        environmentId,
-        input: { patch: { boat: { storageEnvironmentId: id === environmentId ? null : id } } },
-      });
-      setFailed(result._tag === "Failure");
-    } finally {
-      onSavingChange?.(false);
-      setSaving(null);
-    }
+    const result = await update({
+      environmentId,
+      input: { patch: { boat: { storageEnvironmentId: id === environmentId ? null : id } } },
+    });
+    setFailed(result._tag === "Failure");
+    onSavingChange?.(false);
+    setSaving(null);
   };
   return (
     <SettingsSection title={gt`Thread storage`}>
