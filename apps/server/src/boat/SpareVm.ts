@@ -15,6 +15,7 @@ import * as Scope from "effect/Scope";
 import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 import * as SecureRandom from "effect/crypto/SecureRandom";
+import * as Hex from "effect/encoding/Hex";
 
 import * as ServerConfig from "../config.ts";
 import * as Settings from "../serverSettings.ts";
@@ -54,6 +55,23 @@ function matches(spare: Spare, template: Template, preferences: Preferences) {
     spare.preferences.machineSize === preferences.machineSize &&
     spare.preferences.setupCommands === preferences.setupCommands &&
     Equal.equals(spare.preferences.apiKey, preferences.apiKey)
+  );
+}
+
+const PIN_PREFIX = "T3_BOAT_PIN_";
+const pinVariable = (id: string, version: number) =>
+  `${PIN_PREFIX}${version}_${Hex.encode(id).toUpperCase()}`;
+
+// A user can upgrade an assigned VM. A different environment or an older version cannot satisfy the claim.
+export function hasExpectedEnvironment(vm: BoatApi.BoatSandbox) {
+  const pin = vm.variables?.find((key) => key.startsWith(PIN_PREFIX));
+  if (!pin) return true;
+  const version = Number(pin.slice(PIN_PREFIX.length).split("_")[0]);
+  return (
+    vm.environmentId != null &&
+    vm.environmentVersion != null &&
+    vm.environmentVersion >= version &&
+    pin === pinVariable(vm.environmentId, version)
   );
 }
 
@@ -140,7 +158,8 @@ export const makeSpareVm = Effect.gen(function* () {
   const confirmed = (vm: BoatApi.BoatSandbox | undefined, claim: Intent) =>
     vm?.labels[BOAT_LABEL.role] === "thread" &&
     vm.labels[BOAT_LABEL.environment] === claim.environmentId &&
-    claim.variables.every((key) => vm.variables?.includes(key));
+    claim.variables.every((key) => vm.variables?.includes(key)) &&
+    hasExpectedEnvironment(vm);
 
   const recentResumes = new Map<string, number>();
   const rememberResume = (id: string, at: number) => {
@@ -337,6 +356,22 @@ export const makeSpareVm = Effect.gen(function* () {
     yield* Fiber.join(yield* Effect.forkIn(reconcile(), scope));
   });
 
+  const makeRoom = Effect.gen(function* () {
+    nextCheck = (yield* Clock.currentTimeMillis) + 60_000;
+    return yield* discard().pipe(Effect.orElseSucceed(() => false));
+  });
+  // An in-flight claim owns the replacement until it has proved the assignment.
+  const releaseForThread = Effect.gen(function* () {
+    if (!spare) return false;
+    const current = yield* locate(spare.owner);
+    if (!current || !unassigned(current, spare.owner)) return false;
+    // If the stop just finished, the fork can retry without losing the spare.
+    return current.state === "archived" || (yield* makeRoom);
+  }).pipe(
+    lock.withPermit,
+    Effect.orElseSucceed(() => false),
+  );
+
   const claim = Effect.fn("SpareVm.claim")(
     function* (
       template: Template,
@@ -426,24 +461,17 @@ export const makeSpareVm = Effect.gen(function* () {
         labels: { ...thread.labels, [BOAT_LABEL.spare]: owner.marker },
       });
       const at = yield* Clock.currentTimeMillis;
-      const claim = { ...intent, resume: { at, replacementId } };
+      const pin = pinVariable(fresh.environmentId, fresh.environmentVersion);
+      const claim = { ...intent, variables: [...variables, pin], resume: { at, replacementId } };
       yield* save({ ...owner, claim });
-      const resume = boat
+      const resumed = yield* boat
         .resumeSandbox({
           sandboxId,
-          env: thread.env,
+          env: { ...thread.env, [pin]: "1" },
           ...(repin && { environment: template.environment }),
           ttlSeconds: thread.ttlSeconds,
         })
         .pipe(Effect.result);
-      let resumed = yield* resume;
-      // A concurrent start took the last slot. Free the replacement and retry the same VM under the original reservation.
-      const releaseReplacement =
-        Result.isFailure(resumed) &&
-        resumed.failure._tag === "BoatLimitReachedError" &&
-        resumed.failure.code === "limit_reached" &&
-        (yield* removeUnused(replacement));
-      if (releaseReplacement) resumed = yield* resume;
       if (
         Result.isFailure(resumed) &&
         resumed.failure._tag !== "BoatUnavailableError" &&
@@ -452,15 +480,17 @@ export const makeSpareVm = Effect.gen(function* () {
       ) {
         // A definite refusal leaves both machines unused.
         yield* save({ ...owner, claim: intent });
+        // Deleting the replacement releases the key. Only an ordinary keyed fork can now win.
+        if (
+          resumed.failure._tag === "BoatLimitReachedError" &&
+          resumed.failure.code === "limit_reached" &&
+          (yield* makeRoom)
+        )
+          return;
         return yield* resumed.failure;
       }
       const assigned = yield* locate(owner).pipe(
-        Effect.map(
-          (assigned) =>
-            confirmed(assigned, claim) &&
-            assigned?.environmentId === fresh.environmentId &&
-            assigned?.environmentVersion === fresh.environmentVersion,
-        ),
+        Effect.map((assigned) => confirmed(assigned, claim)),
         Effect.repeat({ until: Boolean, times: 4, schedule: Schedule.spaced("250 millis") }),
       );
       if (!assigned) {
@@ -468,16 +498,18 @@ export const makeSpareVm = Effect.gen(function* () {
         return yield* new BoatApi.BoatAnswerInvalidError({ operation: "resumeSandbox" });
       }
       yield* rememberResume(sandboxId, yield* Clock.currentTimeMillis);
-      if (releaseReplacement) yield* clear.pipe(Effect.mapError(unavailable));
-      else {
-        yield* save(replacement);
-        spare = { owner: replacement, template, preferences };
-      }
+      yield* save(replacement);
+      spare = { owner: replacement, template, preferences };
       return sandboxId;
     },
     lock.withPermitsIfAvailable(1),
     Effect.map(Option.getOrUndefined),
     (effect) => effect.pipe(Effect.ensuring(Effect.forkIn(check, scope))),
   );
-  return { noteActivity, claim, resumedAt: (id: string) => recentResumes.get(id) };
+  return {
+    noteActivity,
+    claim,
+    releaseForThread,
+    resumedAt: (id: string) => recentResumes.get(id),
+  };
 });

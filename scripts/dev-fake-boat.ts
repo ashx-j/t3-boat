@@ -81,6 +81,7 @@ const ForkBody = Schema.Struct({
 });
 const CreateBody = Schema.Struct({ ...NewSandboxFields, name: Schema.optionalKey(Schema.String) });
 const ResumeBody = Schema.Struct({
+  environment: Schema.optionalKey(Schema.Literal(ENVIRONMENT)),
   env: Schema.optionalKey(Variables),
   ttlSeconds: Schema.optionalKey(Ttl),
 });
@@ -339,6 +340,7 @@ const makeFakeBoat = Effect.fn("devFakeBoat.make")(function* (options: {
       dataExpiredAt: null,
       access: "owner",
       environment: ENVIRONMENT,
+      environmentVersion: 1,
       error: null,
       stop: sandbox.stop && { ...stopView(sandbox.stop, state), requestedAt: null },
     };
@@ -521,6 +523,11 @@ const makeFakeBoat = Effect.fn("devFakeBoat.make")(function* (options: {
     });
   });
 
+  const included = (sandbox: Sandbox, includes: ReadonlySet<string>) => ({
+    ...(includes.has("environmentId") ? { environmentId: "env_fake_base" } : {}),
+    ...(includes.has("variables") ? { variables: Object.keys(sandbox.env).sort() } : {}),
+  });
+
   const list = Effect.gen(function* () {
     yield* readKey;
     const { url } = yield* HttpServerRequest.HttpServerRequest;
@@ -545,7 +552,7 @@ const makeFakeBoat = Effect.fn("devFakeBoat.make")(function* (options: {
       sandboxes: yield* Effect.forEach(matching.slice(from, from + limit), (sandbox) =>
         Effect.map(view(sandbox), (seen) => ({
           ...seen,
-          ...(includes.has("variables") ? { variables: Object.keys(sandbox.env).sort() } : {}),
+          ...included(sandbox, includes),
           ...(includes.has("dataExpiresAt")
             ? {
                 dataExpiresAt:
@@ -617,7 +624,14 @@ const makeFakeBoat = Effect.fn("devFakeBoat.make")(function* (options: {
 
   const get = Effect.gen(function* () {
     yield* readKey;
-    return answer("sandbox.info", { sandbox: yield* view(yield* find) });
+    const sandbox = yield* find;
+    const { url } = yield* HttpServerRequest.HttpServerRequest;
+    const includes = new Set(
+      new URL(url, "http://localhost").searchParams.get("include")?.split(","),
+    );
+    return answer("sandbox.info", {
+      sandbox: { ...(yield* view(sandbox)), ...included(sandbox, includes) },
+    });
   });
 
   const resume = Effect.gen(function* () {

@@ -98,12 +98,17 @@ Proposed:
   machine for 10 minutes. Recent user activity can renew it. A send during preparation uses
   an ordinary fork. The starter checks for 2 free slots before preparing a spare or reserving
   a claim, leaving the last slot for the user's work. If a concurrent start takes that slot,
-  the starter gives up the unused replacement and retries the same resume once.
+  the starter drops the unused VMs after a definite refusal and forks the thread with the
+  shared key. Deleting a reservation releases the key, so another resume would be unsafe.
+  An ordinary fork that runs out of slots can give up an unused spare and retry once.
+  A claim in progress keeps its reservation until Boat confirms the assignment.
 - The replacement fork reserves the thread's account-wide idempotency key before the starter
   resumes a spare. Its pinned Boat environment id and version tell the starter what a new
   thread would get. The starter re-pins on a mismatch. A matching version needs only the new
   per-sandbox variables, which Boat accepts on resume. Boat does not guarantee a warm
-  machine for this operation. The starter checks the variables before handing over data.
+  machine for this operation. An immutable variable name records the Boat environment id and
+  minimum version. Every starter checks that proof before handing over data, including after
+  a restart. A user can still upgrade that same environment to a newer version.
 - After an uncertain resume, a label cannot prove which project a VM belongs to. The starter
   keeps the reservation across restarts until it sees the new variables or confirms that the
   old spare stayed stopped and unchanged after a grace period. It leaves an uncertain disk

@@ -21,35 +21,45 @@ const starters = Atom.make((get) =>
   }),
 );
 
+const reported = new Map<EnvironmentId, number>();
+let lastInput = -Infinity;
+const report = (ids: ReadonlyArray<EnvironmentId>) => {
+  if (Date.now() - lastInput > 5_000) return;
+  for (const environmentId of ids) {
+    if (lastInput - (reported.get(environmentId) ?? -Infinity) < 15_000) continue;
+    reported.set(environmentId, lastInput);
+    void runAtomCommand(
+      appAtomRegistry,
+      boatEnvironment.noteActivity,
+      { environmentId, input: {} },
+      { reportFailure: false, reportDefect: false },
+    );
+  }
+  for (const id of reported.keys()) if (!ids.includes(id)) reported.delete(id);
+};
+
 /** The connection can stay open overnight. Only a user action renews the spare. */
-export function followSpareActivity() {
-  const reported = new Map<EnvironmentId, number>();
-  let lastInput = -Infinity;
-  const report = (ids: ReadonlyArray<EnvironmentId>) => {
-    if (Date.now() - lastInput > 5_000) return;
-    for (const environmentId of ids) {
-      if (lastInput - (reported.get(environmentId) ?? -Infinity) < 15_000) continue;
-      reported.set(environmentId, lastInput);
-      void runAtomCommand(
-        appAtomRegistry,
-        boatEnvironment.noteActivity,
-        { environmentId, input: {} },
-        { reportFailure: false, reportDefect: false },
-      );
-    }
-    for (const id of reported.keys()) if (!ids.includes(id)) reported.delete(id);
-  };
+export function followSpareInput(owner: Document) {
   const input = (event: Event) => {
-    if (!event.isTrusted || document.hidden) return;
+    if (!event.isTrusted || owner.hidden) return;
     lastInput = Date.now();
     report(appAtomRegistry.get(starters));
   };
   const events = ["pointerdown", "keydown", "wheel", "input"] as const;
-  const unsubscribe = appAtomRegistry.subscribe(starters, report);
   for (const event of events)
-    document.addEventListener(event, input, { capture: true, passive: true });
+    owner.addEventListener(event, input, { capture: true, passive: true });
+  return () => {
+    for (const event of events) owner.removeEventListener(event, input, true);
+  };
+}
+
+export function followSpareActivity() {
+  const stop = followSpareInput(document);
+  const unsubscribe = appAtomRegistry.subscribe(starters, report);
   return () => {
     unsubscribe();
-    for (const event of events) document.removeEventListener(event, input, true);
+    stop();
+    reported.clear();
+    lastInput = -Infinity;
   };
 }

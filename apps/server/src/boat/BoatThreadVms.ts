@@ -70,7 +70,7 @@ import {
   threadVmProjectVariable,
   threadVmSourceVariable,
 } from "./ThreadVmRequest.ts";
-import { makeSpareVm } from "./SpareVm.ts";
+import { hasExpectedEnvironment, makeSpareVm } from "./SpareVm.ts";
 import { removeTransfer } from "./transfer.ts";
 import { connect, noAnswer } from "./VmClient.ts";
 
@@ -411,7 +411,7 @@ const make = Effect.gen(function* () {
    * development and installs do not see each other's VMs.
    */
   const listThreadVms = (wanted: Readonly<Record<string, string>>) =>
-    boat.listSandboxes({ ...wanted, [BOAT_LABEL.role]: "thread" }).pipe(
+    boat.listSandboxes({ ...wanted, [BOAT_LABEL.role]: "thread" }, "environmentId").pipe(
       Effect.mapError(fromBoat),
       Effect.flatMap((sandboxes) =>
         sandboxes.some(({ variables }) => variables === null)
@@ -498,9 +498,10 @@ const make = Effect.gen(function* () {
           if (!environmentId) continue;
           environmentIds.add(environmentId);
           if (gone.has(EnvironmentId.make(environmentId))) continue;
-          const power = powerOf(sandbox);
+          const usable = hasExpectedEnvironment(sandbox);
+          const power = usable ? powerOf(sandbox) : "failed";
           // A VM can change its own labels, so one of two could pose as the other.
-          if (powers.has(environmentId)) byEnvironment.delete(environmentId);
+          if (!usable || powers.has(environmentId)) byEnvironment.delete(environmentId);
           else byEnvironment.set(environmentId, sandbox);
           powers.set(environmentId, {
             environmentId: EnvironmentId.make(environmentId),
@@ -526,6 +527,7 @@ const make = Effect.gen(function* () {
       yield* Effect.logWarning("Several VMs on Boat claim one environment id", { environmentId });
       return yield* failed("vm-failed");
     }
+    if (sandbox && !hasExpectedEnvironment(sandbox)) return yield* failed("vm-failed");
     return sandbox;
   });
 
@@ -728,18 +730,27 @@ const make = Effect.gen(function* () {
       .pipe(
         Effect.mapError((error) => (error._tag === "BoatThreadVmError" ? error : fromBoat(error))),
       );
+    const ordinary = (
+      template.environment === null
+        ? boat.forkSandbox(newVm)
+        : boat.forkSandbox({ ...newVm, environment: template.environment })
+    ).pipe(
+      // The user renamed or deleted it since. Another key, because Boat binds one to its request.
+      Effect.catchIf(
+        (error) =>
+          error._tag === "BoatRequestRejectedError" && error.code === "unknown_environment",
+        () => boat.forkSandbox({ ...newVm, idempotencyKey: `${idempotencyKey}:own-environment` }),
+      ),
+    );
     const id =
       claimed ??
-      (yield* (
-        template.environment === null
-          ? boat.forkSandbox(newVm)
-          : boat.forkSandbox({ ...newVm, environment: template.environment })
-      ).pipe(
-        // The user renamed or deleted it since. Another key, because Boat binds one to its request.
+      (yield* ordinary.pipe(
         Effect.catchIf(
+          (error) => error._tag === "BoatLimitReachedError" && error.code === "limit_reached",
           (error) =>
-            error._tag === "BoatRequestRejectedError" && error.code === "unknown_environment",
-          () => boat.forkSandbox({ ...newVm, idempotencyKey: `${idempotencyKey}:own-environment` }),
+            spare.releaseForThread.pipe(
+              Effect.flatMap((released) => (released ? ordinary : Effect.fail(error))),
+            ),
         ),
         Effect.mapError((error) =>
           error._tag === "BoatNotFoundError" ? failed("template-missing") : fromBoat(error),

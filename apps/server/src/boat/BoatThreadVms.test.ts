@@ -73,6 +73,7 @@ type Fork = Parameters<BoatApi.BoatApi["Service"]["forkSandbox"]>[0];
 interface FakeVm {
   fork: Fork;
   state: string;
+  environmentId?: string;
   environmentVersion: number;
   /** Whether T3 Code on it answers. */
   serving: boolean;
@@ -121,6 +122,7 @@ const fakeBoat = (options: {
   readonly onClaim?: (vm: FakeVm) => Effect.Effect<void>;
   readonly beforeStop?: Effect.Effect<void>;
   readonly beforeResume?: Effect.Effect<void>;
+  readonly onForkLimit?: Effect.Effect<void>;
 }) => {
   const sandboxes = new Map<string, FakeVm>();
   const calls = {
@@ -157,7 +159,7 @@ const fakeBoat = (options: {
     stop: null,
     access: "owner",
     environment: "base",
-    environmentId: "environment-1",
+    environmentId: sandboxes.get(id)!.environmentId ?? "environment-1",
     environmentVersion: sandboxes.get(id)!.environmentVersion,
     variables: sandboxes.get(id)!.hidesVariables
       ? null
@@ -234,12 +236,20 @@ const fakeBoat = (options: {
           });
         }
         const prior = reservations.get(fork.idempotencyKey);
-        if (prior) {
+        if (prior && sandboxes.has(prior.id)) {
           if (NodeUtil.isDeepStrictEqual(fork, prior.fork)) return { id: prior.id };
           calls.conflicts++;
           return yield* new BoatApi.BoatConflictError({
             operation: "forkSandbox",
             code: "idempotency_key_reused",
+            retryAfterSeconds: null,
+          });
+        }
+        if (running() >= account.slots) {
+          yield* options.onForkLimit ?? Effect.void;
+          return yield* new BoatApi.BoatLimitReachedError({
+            operation: "forkSandbox",
+            code: "limit_reached",
             retryAfterSeconds: null,
           });
         }
@@ -596,13 +606,52 @@ it.layer(layerProject)("BoatThreadVms", (it) => {
       yield* within(1, awaitPhase("concurrent", "ready"));
       assert.deepStrictEqual(
         calls.resumes.map(({ sandboxId }) => sandboxId),
-        ["box-1", "box-1"],
+        ["box-1"],
       );
       assert.strictEqual(sandboxes.size, 1);
-      assert.strictEqual(sandboxes.get("box-1")?.handOvers, 1);
+      assert.strictEqual(sandboxes.get("box-3")?.fork.idempotencyKey, "concurrent:default");
+      assert.strictEqual(sandboxes.get("box-3")?.handOvers, 1);
       assert.strictEqual(calls.conflicts, 0);
     }).pipe(Effect.provide(layer.pipe(withSpare)));
   });
+
+  it.effect(
+    "retries a second fork only after the first claim no longer needs its reservation",
+    () =>
+      Effect.gen(function* () {
+        const claiming = yield* Deferred.make<void>();
+        const confirm = yield* Deferred.make<void>();
+        const limited = yield* Deferred.make<void>();
+        const { layer, sandboxes, account } = fakeBoat({
+          onServerStart: becomesReady,
+          onClaim: () =>
+            Deferred.succeed(claiming, undefined).pipe(Effect.andThen(Deferred.await(confirm))),
+          onForkLimit: Deferred.succeed(limited, undefined).pipe(Effect.asVoid),
+        });
+        account.slots = 2;
+        yield* Effect.gen(function* () {
+          const vms = yield* BoatThreadVms.BoatThreadVms;
+          yield* vms.noteActivity;
+          yield* vms.start(input("first"));
+          yield* Deferred.await(claiming);
+          const replacement = sandboxes.get("box-2")!;
+          replacement.state = "archiving";
+          yield* vms.start(input("second"));
+          yield* Deferred.await(limited);
+          assert.strictEqual(sandboxes.get("box-2"), replacement);
+          yield* Deferred.succeed(confirm, undefined);
+          yield* awaitProjectRead("first");
+          yield* awaitProjectRead("second");
+          yield* within(
+            1,
+            Effect.all([awaitPhase("first", "ready"), awaitPhase("second", "ready")]),
+          );
+          assert.strictEqual(sandboxes.size, 2);
+          assert.strictEqual(sandboxes.get("box-1")?.handOvers, 1);
+          assert.strictEqual(sandboxes.get("box-3")?.handOvers, 1);
+        }).pipe(Effect.provide(layer.pipe(withSpare)));
+      }),
+  );
 
   it.effect("renews only on recent activity and ignores a stale stopped time", () => {
     const { layer, sandboxes, calls } = fakeBoat({ onServerStart: becomesReady });
@@ -642,6 +691,55 @@ it.layer(layerProject)("BoatThreadVms", (it) => {
       yield* TestClock.adjust("15 minutes");
     }).pipe(Effect.provide(layer.pipe(withSpare)));
   });
+
+  it.effect("rejects a stale environment on assignment, retry and restart until upgraded", () =>
+    Effect.gen(function* () {
+      const resuming = yield* Deferred.make<void>();
+      const { layer, sandboxes, account } = fakeBoat({
+        onServerStart: becomesReady,
+        onClaim: (vm) =>
+          Effect.gen(function* () {
+            vm.environmentVersion = 1;
+            yield* Deferred.succeed(resuming, undefined);
+          }),
+      });
+      const starter = layer.pipe(withSpare);
+      yield* Effect.gen(function* () {
+        const vms = yield* BoatThreadVms.BoatThreadVms;
+        yield* vms.noteActivity;
+        account.version = 2;
+        yield* vms.start(input("stale"));
+        yield* Deferred.await(resuming);
+        yield* within(1, awaitPhase("stale", "failed"));
+        yield* vms.start(input("stale"));
+        yield* awaitPhase("stale", "failed");
+      }).pipe(Effect.provide(starter));
+      yield* Effect.gen(function* () {
+        const vms = yield* BoatThreadVms.BoatThreadVms;
+        yield* TestClock.adjust("3 minutes");
+        assert.isTrue(sandboxes.has("box-2"));
+        yield* vms.start(input("stale"));
+        yield* awaitPhase("stale", "failed");
+        const original = sandboxes.get("box-1")!;
+        assert.strictEqual(original.handOvers, 0);
+        assert.strictEqual((yield* vms.read)[0]?.power, "failed");
+        original.environmentVersion = 3;
+        original.environmentId = "another-owner";
+        yield* TestClock.adjust("1 minute");
+        yield* vms.start(input("stale"));
+        yield* awaitPhase("stale", "failed");
+        assert.isTrue(sandboxes.has("box-2"));
+        assert.strictEqual(original.handOvers, 0);
+        delete original.environmentId;
+        yield* TestClock.adjust("1 minute");
+        yield* vms.start(input("stale"));
+        yield* awaitProjectRead("stale");
+        yield* within(1, awaitPhase("stale", "ready"));
+        assert.strictEqual(original.handOvers, 1);
+        assert.strictEqual(sandboxes.size, 1);
+      }).pipe(Effect.provide(starter));
+    }),
+  );
 
   it.effect("recovers an abandoned claim after a restart without deleting the uncertain disk", () =>
     Effect.gen(function* () {
