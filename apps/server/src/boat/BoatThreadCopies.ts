@@ -843,7 +843,8 @@ const make = Effect.gen(function* () {
           stopId: sandbox.stop?.id ?? null,
           ...look,
         },
-        copy,
+        // A conclusive look consumes the upgrade retry even when we keep the previous copy.
+        copy: copy && { ...copy, checkedStandalone: true },
       };
       // The VM can have been woken during the download.
       const latest = yield* onBoat;
@@ -1007,7 +1008,6 @@ const make = Effect.gen(function* () {
         : held?.previousConversationFile;
     const copy = {
       ...details,
-      checkedStandalone: true,
       ...(partial &&
         previousConversation &&
         previousConversationFile &&

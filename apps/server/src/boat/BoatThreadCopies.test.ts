@@ -1453,6 +1453,21 @@ it.layer(Layer.merge(NodeServices.layer, NodeCryptoLayer.layer))("BoatThreadCopi
             }),
           );
         }).pipe(Effect.provide(layerServer));
+        if (ref === UNBORN_BUNDLE_REF) {
+          world.changeManifest = () => "{}";
+          yield* stop("vm-1", "first");
+          yield* Effect.gen(function* () {
+            yield* awaitCopy(({ unknownBecause }) => unknownBecause === "not-readable");
+            const fs = yield* FileSystem.FileSystem;
+            const record = yield* decodeThreadCopyRecord(
+              yield* fs.readFileString((yield* readFolder) + "/record.json"),
+            );
+            assert.isTrue(record.copy?.checkedStandalone);
+          }).pipe(Effect.provide(layerServer));
+          world.changeManifest = (text) => text;
+          yield* stop("vm-1", "first");
+          yield* TestClock.adjust("1 day");
+        }
         world.reads.length = 0;
         yield* Effect.gen(function* () {
           const copies = yield* BoatThreadCopies.BoatThreadCopies;
