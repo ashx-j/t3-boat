@@ -459,6 +459,8 @@ export const makeSpareVm = Effect.gen(function* () {
         readonly ttlSeconds: number;
         readonly idempotencyKey: string;
         readonly size: BoatApi.BoatSandboxSize;
+        /** False once the thread is deleted. */
+        readonly isWanted: Effect.Effect<boolean>;
       },
     ) {
       if (!needsCleanup) return;
@@ -505,6 +507,7 @@ export const makeSpareVm = Effect.gen(function* () {
       const latest = (yield* settings.getSettings.pipe(Effect.mapError(unavailable))).boat;
       const ttlSeconds = remaining(latest, yield* Clock.currentTimeMillis);
       if (ttlSeconds < 60 || !matches(spare, template, latest)) return;
+      if (!(yield* thread.isWanted)) return;
       // A resume has no idempotency key. Only the winner of the account-wide fork may assign a spare.
       const intent = { marker: yield* newMarker, environmentId, variables };
       yield* save({ ...owner, claim: intent });
