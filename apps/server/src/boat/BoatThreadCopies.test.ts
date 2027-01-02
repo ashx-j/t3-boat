@@ -372,6 +372,8 @@ const makeWorld = Effect.gen(function* () {
     transferVm: () => wakesOrChanges,
     clearTransfer: () => wakesOrChanges,
     signIn: () => wakesOrChanges,
+    signInIfAwake: () => wakesOrChanges,
+    forgotten: Stream.never,
     remove: () => wakesOrChanges,
     forget: (environmentId, options) =>
       SubscriptionRef.update(onBoat, (known) => {

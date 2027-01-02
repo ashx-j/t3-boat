@@ -196,6 +196,8 @@ export class BoatThreadVms extends Context.Service<
     readonly wake: (input: BoatWakeThreadVmInput) => Effect.Effect<void, BoatThreadVmError>;
     /** What the last answer to `read` listed. Null before the first. */
     readonly onBoat: Stream.Stream<ThreadVmsOnBoat | null>;
+    /** The VMs whose thread this server deleted or is deleting. One leaves when its deletion fails. */
+    readonly forgotten: Stream.Stream<ReadonlySet<EnvironmentId>>;
     /**
      * Wakes the VM if it sleeps and signs in there. Fails when the VM is gone, and never starts
      * another one. The sign-in ends with the scope, or after `ttlMinutes` if the VM cannot be told.
@@ -1628,6 +1630,7 @@ const make = Effect.gen(function* () {
       return sandbox !== undefined && !isLost(sandbox) && !(yield* isForgotten(environmentId));
     }),
     onBoat: SubscriptionRef.changes(onBoat),
+    forgotten: SubscriptionRef.changes(forgotten),
     wake,
     ready,
     transferVm,

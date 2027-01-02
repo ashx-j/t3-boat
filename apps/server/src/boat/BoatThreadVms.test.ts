@@ -1760,6 +1760,7 @@ it.layer(layerProject)("BoatThreadVms", (it) => {
       yield* startVm("vm-1");
       const sandbox = sandboxes.get("box-1")!;
       const waits: Array<number | undefined> = [];
+      const waiting = yield* Deferred.make<void>();
       const sends: Array<string | undefined> = [];
       const served = yield* serveVm({
         wait: ({ timeoutMs }) => {
@@ -1768,6 +1769,8 @@ it.layer(layerProject)("BoatThreadVms", (it) => {
             sandbox.state = "archived";
             return Effect.die("The VM is gone.");
           }
+          if (waits.length === 5)
+            return Effect.andThen(Deferred.succeed(waiting, undefined), Effect.never);
           return Effect.succeed({ ...waited, timedOut: waits.length === 1 });
         },
         send: ({ clientRequestId }) => {
@@ -1823,6 +1826,14 @@ it.layer(layerProject)("BoatThreadVms", (it) => {
       assert.lengthOf(issued(), 2);
       yield* TestClock.adjust("2 minutes");
       assert.include(sandbox.commands.at(-1)!, "auth session revoke 'session-1'");
+
+      const open = yield* Effect.forkChild(stateOf(tasks.wait(environmentId, look)));
+      yield* Deferred.await(waiting);
+      yield* vms.forget(environmentId);
+      assert.equal(yield* Fiber.join(open), "gone");
+      assert.include(sandbox.commands.at(-1)!, "auth session revoke 'session-1'");
+      assert.equal(yield* stateOf(tasks.read(environmentId, look)), "gone");
+      assert.lengthOf(issued(), 3);
       assert.notInclude(NodeUtil.inspect(seen, { depth: 12 }), TOKEN);
     }).pipe(
       Effect.provide(

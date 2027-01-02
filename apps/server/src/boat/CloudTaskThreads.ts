@@ -14,6 +14,7 @@ import {
   type OrchestratorMcpThreadSendResult,
   type OrchestratorMcpThreadWaitResult,
 } from "@t3tools/contracts/orchestratorMcp";
+import type * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Duration from "effect/Duration";
@@ -123,15 +124,37 @@ const make = Effect.gen(function* () {
       return RcMap.invalidate(connections, environmentId);
     });
 
+  /** Fails once this server deletes the thread, also if it has before. */
+  const whileKept = <A, E>(environmentId: EnvironmentId, effect: Effect.Effect<A, E>) =>
+    Effect.raceFirst(
+      vms.forgotten.pipe(
+        Stream.filter((ids) => ids.has(environmentId)),
+        Stream.runHead,
+        Effect.andThen(Effect.fail(new CloudVmAway({ state: "gone" }))),
+      ),
+      effect,
+    );
+  yield* vms.forgotten.pipe(
+    Stream.runForEach((ids) =>
+      Effect.forEach(ids, (id) => RcMap.invalidate(connections, id), {
+        concurrency: "unbounded",
+        discard: true,
+      }),
+    ),
+    Effect.forkScoped,
+  );
+
   const ask = Effect.fn("CloudTaskThreads.ask")(function* <A>(
     environmentId: EnvironmentId,
     call: (
       client: VmClient,
     ) => Effect.Effect<
       A,
-      OrchestratorMcpFailure | EnvironmentAuthorizationError | RpcClientError.RpcClientError
+      | OrchestratorMcpFailure
+      | EnvironmentAuthorizationError
+      | RpcClientError.RpcClientError
+      | Cause.TimeoutError
     >,
-    limit: Duration.Input = CALL_TIMEOUT,
   ) {
     const once = Effect.gen(function* () {
       let connection = yield* open(environmentId);
@@ -140,7 +163,6 @@ const make = Effect.gen(function* () {
         connection = yield* open(environmentId);
       }
       return yield* call(connection.client).pipe(
-        Effect.timeout(limit),
         Effect.catchTags({
           EnvironmentAuthorizationError: noAnswer,
           RpcClientError: noAnswer,
@@ -152,9 +174,12 @@ const make = Effect.gen(function* () {
       );
     }).pipe(Effect.scoped);
     // The new sign-in also finds out whether the VM went to sleep.
-    return yield* once.pipe(
-      Effect.catchTags({ ThreadDeliveryError: () => once }),
-      Effect.catchTags({ ThreadDeliveryError: unreachable }),
+    return yield* whileKept(
+      environmentId,
+      once.pipe(
+        Effect.catchTags({ ThreadDeliveryError: () => once }),
+        Effect.catchTags({ ThreadDeliveryError: unreachable }),
+      ),
     );
   });
 
@@ -169,52 +194,75 @@ const make = Effect.gen(function* () {
 
   return CloudTaskThreads.of({
     read: Effect.fn("CloudTaskThreads.read")((environmentId, input) =>
-      ask(environmentId, (client) => client[BOAT_WS_METHODS.readDelegate](input)),
+      ask(environmentId, (client) =>
+        client[BOAT_WS_METHODS.readDelegate](input).pipe(Effect.timeout(CALL_TIMEOUT)),
+      ),
     ),
     wait: Effect.fn("CloudTaskThreads.wait")(function* (environmentId, request) {
       const { timeoutMs = DEFAULT_WAIT_TIMEOUT_MS } = request.input;
       const until = (yield* Clock.currentTimeMillis) + timeoutMs;
-      let left = timeoutMs;
       while (true) {
-        const piece = Math.min(MAX_WAIT_TIMEOUT_MS, Math.max(1, left));
         const result = yield* ask(
           environmentId,
-          (client) =>
-            client[BOAT_WS_METHODS.waitDelegate]({
+          // Again for each attempt, because a new sign-in takes time too.
+          Effect.fnUntraced(function* (client: VmClient) {
+            const left = until - (yield* Clock.currentTimeMillis);
+            const piece = Math.min(MAX_WAIT_TIMEOUT_MS, Math.max(1, left));
+            return yield* client[BOAT_WS_METHODS.waitDelegate]({
               ...request,
               input: { ...request.input, timeoutMs: piece },
-            }),
-          Duration.sum(Duration.millis(piece), Duration.fromInputUnsafe(CALL_TIMEOUT)),
+            }).pipe(
+              Effect.timeout(
+                Duration.sum(Duration.millis(piece), Duration.fromInputUnsafe(CALL_TIMEOUT)),
+              ),
+            );
+          }),
         );
-        left = until - (yield* Clock.currentTimeMillis);
-        if (!result.timedOut || left <= 0) return result;
+        if (!result.timedOut || (yield* Clock.currentTimeMillis) >= until) return result;
       }
     }),
     interrupt: Effect.fn("CloudTaskThreads.interrupt")(function* (environmentId, request) {
       const input = yield* withRequestId(request.input);
       return yield* ask(environmentId, (client) =>
-        client[BOAT_WS_METHODS.interruptDelegate]({ ...request, input }),
+        client[BOAT_WS_METHODS.interruptDelegate]({ ...request, input }).pipe(
+          Effect.timeout(CALL_TIMEOUT),
+        ),
       );
     }),
     send: Effect.fn("CloudTaskThreads.send")(function* (environmentId, request) {
       const input = yield* withRequestId(request.input);
-      const send = ask(environmentId, (client) =>
-        client[BOAT_WS_METHODS.sendDelegate]({ ...request, input }),
-      );
+      let mayHaveArrived = false;
+      const notConfirmed = () =>
+        new OrchestratorMcpFailure({
+          code: "orchestration_error",
+          message: `The cloud VM stopped answering during the send, so it may have got the message. To repeat it without sending it twice, use clientRequestId "${input.clientRequestId}".`,
+        });
+      const send = ask(environmentId, (client) => {
+        mayHaveArrived = true;
+        return client[BOAT_WS_METHODS.sendDelegate]({ ...request, input }).pipe(
+          Effect.timeout(CALL_TIMEOUT),
+        );
+      });
       return yield* send.pipe(
         Effect.catchIf(
           (error) => error._tag === "CloudVmAway" && error.state === "asleep",
           () =>
             vms.wake({ environmentId, repairs: false }).pipe(
-              Effect.mapError(
-                ({ failure }) =>
-                  new OrchestratorMcpFailure({
-                    code: "orchestration_error",
-                    message: `The cloud VM did not wake (${failure.reason}), so it did not get the message.`,
-                  }),
+              Effect.mapError(({ failure }) =>
+                mayHaveArrived
+                  ? notConfirmed()
+                  : new OrchestratorMcpFailure({
+                      code: "orchestration_error",
+                      message: `The cloud VM did not wake (${failure.reason}), so it did not get the message.`,
+                    }),
               ),
               Effect.andThen(send),
             ),
+        ),
+        Effect.mapError((error) =>
+          error._tag === "CloudVmAway" && error.state !== "gone" && mayHaveArrived
+            ? notConfirmed()
+            : error,
         ),
       );
     }),
