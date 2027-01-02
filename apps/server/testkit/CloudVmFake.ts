@@ -80,6 +80,7 @@ export const make = Effect.fn("CloudVmFake.make")(function* (options?: {
   const sends = yield* Ref.make<
     ReadonlyMap<string | undefined, Effect.Success<ReturnType<Delegate["send"]>>>
   >(new Map());
+  const refusesRelease = yield* Ref.make(false);
   const withdraws = yield* Ref.make<"withdrawn" | "mayRun">("withdrawn");
 
   const called = Effect.fnUntraced(function* (name: CallName) {
@@ -136,7 +137,14 @@ export const make = Effect.fn("CloudVmFake.make")(function* (options?: {
           },
         };
       }),
-      release: () => called("release"),
+      release: Effect.fnUntraced(function* () {
+        yield* called("release");
+        if (!(yield* Ref.get(refusesRelease))) return;
+        return yield* new OrchestratorMcpFailure({
+          code: "orchestration_error",
+          message: "The disk is full.",
+        });
+      }),
       delivery: () =>
         until(vm, ({ delivery }) => delivery !== null).pipe(
           Effect.flatMap(({ delivery }) => Effect.fromNullishOr(delivery)),
@@ -230,13 +238,19 @@ export const make = Effect.fn("CloudVmFake.make")(function* (options?: {
           state.runs.find((run) =>
             runId === undefined ? run.messageId === input.messageId : run.runId === runId,
           );
+        if (runId === undefined && !waitedOn(yield* SubscriptionRef.get(vm))) {
+          return yield* new OrchestratorMcpFailure({
+            code: "run_not_found",
+            message: "The thread on the cloud VM has no such message.",
+          });
+        }
         const asksAnew = ({ pendingQuestions }: VmState) =>
           input.questionCursor !== undefined &&
           canonicalJsonDigest(pendingQuestions) !== input.questionCursor;
         const needsOtherApproval = ({ pendingApproval }: VmState) =>
           input.approvalCursor !== undefined &&
           (pendingApproval?.requestId ?? null) !== input.approvalCursor;
-        const waited = yield* until(vm, (state) => {
+        const isOver = (state: VmState) => {
           const run = waitedOn(state);
           return (
             state.away !== null ||
@@ -244,7 +258,12 @@ export const make = Effect.fn("CloudVmFake.make")(function* (options?: {
             needsOtherApproval(state) ||
             (run !== undefined && ended(run))
           );
-        }).pipe(Effect.timeoutOption(timeoutMs ?? 30_000));
+        };
+        // No test moves the clock for a wait that only looks.
+        const waited =
+          timeoutMs === 1
+            ? Option.liftPredicate(isOver)(yield* SubscriptionRef.get(vm))
+            : yield* until(vm, isOver).pipe(Effect.timeoutOption(timeoutMs ?? 30_000));
         const state = Option.isSome(waited) ? waited.value : yield* SubscriptionRef.get(vm);
         if (state.away !== null) {
           return yield* new CloudTaskThreads.CloudVmAway({ state: state.away });
@@ -308,6 +327,7 @@ export const make = Effect.fn("CloudVmFake.make")(function* (options?: {
     reconciled,
     during,
     interrupts,
+    refusesRelease,
     withdraws,
     /** Returns once a wait names `requestId` as the approval that its caller knows. */
     awaitKnownApproval: (requestId: RuntimeRequestId | null) =>
