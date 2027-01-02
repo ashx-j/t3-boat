@@ -359,7 +359,8 @@ export const make = Effect.fn("ThreadVmCopy.make")(function* (request: ThreadVmR
       Effect.timeout(MARK_LIMIT),
       Effect.catch((cause) =>
         Effect.logError("Could not mark the copy of the thread as an older one", { cause }).pipe(
-          Effect.andThen(removeManifest),
+          // One that is marked already is true, and can be all that names the results.
+          Effect.andThen(Effect.suspend(() => (written?.isLast ? removeManifest : Effect.void))),
         ),
       ),
     );
@@ -380,6 +381,12 @@ export const make = Effect.fn("ThreadVmCopy.make")(function* (request: ThreadVmR
       ...NO_THREAD,
       files: resultFiles,
     }).pipe(Effect.timeout(MARK_LIMIT), Effect.ignore({ log: true }));
+  });
+
+  /** So that they survive a stop that ends here, or a conversation that fills the disk. */
+  const nameResults = Effect.fn("ThreadVmCopy.nameResults")(function* ([file]: Results["files"]) {
+    const isNamed = written?.files.some(({ sha256 }) => sha256 === file?.sha256) === true;
+    if (file !== undefined && !isNamed) yield* noteFailure("not-finished", [file]);
   });
 
   const wentOn = Effect.suspend(() => (written?.isLast ? mark() : Effect.void));
@@ -413,6 +420,7 @@ export const make = Effect.fn("ThreadVmCopy.make")(function* (request: ThreadVmR
       const last = written;
       const startedAt = yield* Clock.currentTimeMillis;
       const { files, results } = yield* writeResults;
+      yield* nameResults(files);
       const leftMs = startedAt + WRITE_LIMIT_MS - (yield* Clock.currentTimeMillis);
       const exit = yield* writeCopy(startedAt, files).pipe(Effect.timeout(leftMs), Effect.exit);
       if (Exit.isSuccess(exit)) {

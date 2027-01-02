@@ -81,7 +81,7 @@ import {
   freshnessOf,
   isOfLastStop,
   isWorkComing,
-  RESULTS_FILE,
+  RESULTS_PREFIX,
   seenOnBoat,
   UNFINISHED_PREFIX,
   WORK_PREFIX,
@@ -194,6 +194,10 @@ export interface DelegatedResults {
   readonly copy: { readonly savedAt: string; readonly workSavedAt: string | null } | null;
 }
 
+type HeldResults = Pick<ThreadCopyRecord, "results" | "resultsWanted">;
+type WantedResults = NonNullable<HeldResults["resultsWanted"]>;
+type RecordOfResults = Omit<ThreadCopyRecord, "version">;
+
 export interface HeldThreadWork {
   /** Private to the caller, and goes with the scope. */
   readonly folder: string;
@@ -255,6 +259,11 @@ export class BoatThreadCopies extends Context.Service<
      * change. Asks Boat for nothing: the looks at the disks of stopped VMs bring it.
      */
     readonly delegatedResults: (input: ThreadInput) => Stream.Stream<DelegatedResults>;
+    /**
+     * Brings what a VM that sleeps left on its disk, unless it is here. Returns after half a minute at
+     * most, also when that failed.
+     */
+    readonly look: (environmentId: EnvironmentId) => Effect.Effect<void>;
     /** The thread's work, also an earlier version if a newer one does not come in time. */
     readonly takeWork: (
       input: ThreadInput,
@@ -533,10 +542,19 @@ const make = Effect.gen(function* () {
       );
   });
 
+  const resultsPath = (environmentId: EnvironmentId, sha256: string) =>
+    path.join(folderOf(environmentId), `${RESULTS_PREFIX}${sha256}.json`);
+  const removeResults = Effect.fn("BoatThreadCopies.removeResults")(function* (
+    folder: string,
+    kept: string | null,
+  ) {
+    for (const name of yield* fs.readDirectory(folder)) {
+      if (!name.startsWith(RESULTS_PREFIX) || name === `${RESULTS_PREFIX}${kept}.json`) continue;
+      yield* fs.remove(path.join(folder, name), { force: true });
+    }
+  });
   const removeAll = (folder: string) =>
-    removeFiles(folder, null).pipe(
-      Effect.andThen(fs.remove(path.join(folder, RESULTS_FILE), { force: true })),
-    );
+    removeFiles(folder, null).pipe(Effect.andThen(removeResults(folder, null)));
 
   /** Fails unless the file arrived whole. It then survives a crash. */
   const downloadFile = Effect.fn("BoatThreadCopies.downloadFile")(function* (
@@ -630,7 +648,7 @@ const make = Effect.gen(function* () {
 
   const readResults = Effect.fn("BoatThreadCopies.readResults")(
     function* (environmentId: EnvironmentId, { sha256 }: NonNullable<ThreadCopyRecord["results"]>) {
-      const text = yield* fs.readFileString(path.join(folderOf(environmentId), RESULTS_FILE));
+      const text = yield* fs.readFileString(resultsPath(environmentId, sha256));
       if (NodeCrypto.hash("sha256", text, "hex") !== sha256) return null;
       return (yield* decodeDelegatedResults(text)).results;
     },
@@ -643,30 +661,25 @@ const make = Effect.gen(function* () {
    * look goes on. An older disk never takes the place of a newer one.
    */
   const downloadResults = Effect.fn("BoatThreadCopies.downloadResults")(
-    function* (
-      snapshotId: string,
-      manifest: ThreadCopyManifest,
-      savedAt: DateTime.Utc,
-      record: Omit<ThreadCopyRecord, "version">,
-    ) {
-      const { environmentId, results: held } = record;
-      const file = manifest.files.find(({ kind }) => kind === "results");
-      if (file === undefined || manifest.environmentId !== environmentId) return held;
+    function* (snapshotId: string, { file, savedAt }: WantedResults, record: RecordOfResults) {
+      const { environmentId, results: held, resultsWanted: _wanted, ...rest } = record;
       if (held !== undefined) {
-        if (Date.parse(held.savedAt) > savedAt.epochMilliseconds) return held;
+        if (Date.parse(held.savedAt) > Date.parse(savedAt)) return { results: held };
         if (held.sha256 === file.sha256 && (yield* readResults(environmentId, held)) !== null)
-          return held;
+          return { results: held };
       }
-      if (file.bytes > MAX_RESULTS_BYTES) return held;
+      if (file.bytes > MAX_RESULTS_BYTES) return { ...(held && { results: held }) };
       const folder = yield* makeNewFolder(folderOf(environmentId));
       const arrived = path.join(folder, file.name);
       yield* downloadFile(snapshotId, file, arrived);
-      yield* fs.rename(arrived, path.join(folderOf(environmentId), RESULTS_FILE));
-      const results = { sha256: file.sha256, savedAt: DateTime.formatIso(savedAt) };
-      yield* save({ version: 1, ...record, results });
-      return results;
+      // The record still names the other file, so a crash between the two keeps that one.
+      yield* fs.rename(arrived, resultsPath(environmentId, file.sha256));
+      const results = { sha256: file.sha256, savedAt };
+      yield* save({ version: 1, ...rest, environmentId, results });
+      yield* removeResults(folderOf(environmentId), file.sha256).pipe(Effect.ignore({ log: true }));
+      return { results };
     },
-    (effect, _snapshotId, _manifest, _savedAt, { environmentId, results }) =>
+    (effect, _snapshotId, wanted, { environmentId, results }) =>
       effect.pipe(
         Effect.scoped,
         Effect.retry(retryOnce),
@@ -676,7 +689,7 @@ const make = Effect.gen(function* () {
             Effect.logWarning("The results of a cloud VM's tasks did not arrive whole", {
               environmentId,
               cause,
-            }).pipe(Effect.as(results)),
+            }).pipe(Effect.as({ ...(results && { results }), resultsWanted: wanted })),
         }),
       ),
   );
@@ -811,6 +824,7 @@ const make = Effect.gen(function* () {
       record.look === null ||
       !isOfLastStop(record.look, sandbox) ||
       isWorkComing(record.copy?.work) ||
+      record.resultsWanted !== undefined ||
       isWorthAnotherLook(record.look, now, LOOK_AGAIN_MS)
     );
   };
@@ -906,7 +920,11 @@ const make = Effect.gen(function* () {
       BoatThreadVms.powerOf(sandbox) === "asleep";
     if (!isDue(known, sandbox, now) && !looksAgain) return;
     const { stoppedAt } = sandbox;
-    let results = known?.sandboxId === sandbox.id ? known.results : undefined;
+    const before = known?.sandboxId === sandbox.id ? known : undefined;
+    let heldResults: HeldResults = {
+      ...(before?.results && { results: before.results }),
+      ...(before?.resultsWanted && { resultsWanted: before.resultsWanted }),
+    };
 
     const settle = Effect.fnUntraced(function* (
       look: Pick<NonNullable<ThreadCopyRecord["look"]>, "snapshotId" | "result" | "freshness">,
@@ -945,7 +963,7 @@ const make = Effect.gen(function* () {
         ...(known?.settlement &&
           (!copy || known.settlement.copyId === copy.copyId) && { settlement: known.settlement }),
         ...lossyStopIn(yield* recordOf(environmentId), sandbox),
-        ...(results && { results }),
+        ...heldResults,
         seen: seenOnBoat(record, latest, false),
       });
     });
@@ -957,15 +975,25 @@ const make = Effect.gen(function* () {
     }
     const snapshotId = snapshot.id;
     const isSameDisk = lastLook?.snapshotId === snapshotId && isOfLastStop(lastLook, sandbox);
+    if (isSameDisk && before?.resultsWanted) {
+      heldResults = yield* downloadResults(snapshotId, before.resultsWanted, before);
+    }
+    /** Fails so that the next try waits longer each time. */
+    const endRetry = Effect.suspend(() =>
+      heldResults.resultsWanted
+        ? Effect.fail(new ThreadCopyDamagedError({ file: "results" }))
+        : Effect.void,
+    );
     if (isSameDisk && lastLook.result === "copied" && isWorkComing(known?.copy?.work)) {
-      return yield* downloadWork(snapshotId, environmentId);
+      yield* downloadWork(snapshotId, environmentId);
+      return yield* endRetry;
     }
     if (
       isSameDisk &&
       !needsStandaloneCheck(known?.copy) &&
       !isWorthAnotherLook(lastLook, now, asked ? FIRST_PAUSE_MS : LOOK_AGAIN_MS)
     ) {
-      return;
+      return yield* endRetry;
     }
     const found = yield* readManifest(snapshotId).pipe(
       Effect.map((read) => ({ isReadable: true, read })),
@@ -1004,7 +1032,11 @@ const make = Effect.gen(function* () {
       Option.getOrElse(DateTime.make(snapshot.createdAt), () => DateTime.makeUnsafe(now)),
     );
     const isDeleted = known?.deleted.some(({ threadId }) => threadId === thread?.id) === true;
-    if (!isDeleted) {
+    const resultsFile = manifest.files.find(({ kind }) => kind === "results");
+    const { results } = heldResults;
+    // What an earlier disk had is out of reach.
+    heldResults = { ...(results && { results }) };
+    if (!isDeleted && resultsFile && manifest.environmentId === environmentId) {
       const { results: _results, ...current } = (yield* recordOf(environmentId)) ?? {
         address: addressOf(sandbox),
         deleted: [],
@@ -1012,12 +1044,11 @@ const make = Effect.gen(function* () {
         look: null,
         seen: NOT_SEEN,
       };
-      results = yield* downloadResults(snapshotId, manifest, savedAt, {
-        ...current,
-        environmentId,
-        sandboxId: sandbox.id,
-        ...(results && { results }),
-      });
+      heldResults = yield* downloadResults(
+        snapshotId,
+        { file: resultsFile, savedAt: DateTime.formatIso(savedAt) },
+        { ...current, environmentId, sandboxId: sandbox.id, ...(results && { results }) },
+      );
     }
     if (thread === null || isDeleted) {
       const result = thread === null && manifest.failure !== null ? "vm-failed" : "no-thread";
@@ -1796,7 +1827,9 @@ const make = Effect.gen(function* () {
     const copy = record?.copy?.threadId === threadId ? record.copy : null;
     const isUnread =
       !foreignFolders.has(folderOf(environmentId)) &&
-      (record === undefined || NOT_READ.has(record.seen.unknownBecause));
+      (record === undefined ||
+        record.resultsWanted !== undefined ||
+        NOT_READ.has(record.seen.unknownBecause));
     return {
       results: (all ?? []).filter((result) => result.threadId === threadId),
       missing:
@@ -2056,7 +2089,12 @@ const make = Effect.gen(function* () {
             if (!record?.copy || record.origin?.owner !== account.owner)
               return yield* new StorageMismatch();
             if (input.kind === "delete") {
-              const { settlement: _, results: _results, ...remaining } = record;
+              const {
+                settlement: _,
+                results: _results,
+                resultsWanted: _wanted,
+                ...remaining
+              } = record;
               yield* save({
                 ...remaining,
                 copy: null,
@@ -2160,6 +2198,13 @@ const make = Effect.gen(function* () {
           ),
         ),
       ),
+    look: Effect.fn("BoatThreadCopies.look")(function* (environmentId) {
+      yield* Deferred.await(loaded);
+      yield* refresh(environmentId).pipe(
+        Effect.flatMap(Fiber.join),
+        Effect.timeoutOption(NEWER_WORK_WAIT),
+      );
+    }),
     takeWork,
     get: Effect.fn("BoatThreadCopies.get")(function* (input) {
       yield* Deferred.await(loaded);

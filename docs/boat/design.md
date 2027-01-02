@@ -184,7 +184,8 @@ cloud threads. The plan calls out which decisions would change for delegates.
 - A result never changes once the VM wrote it. So it also counts in a copy that is no longer current or
   that outlived its VM, and a later turn of the thread cannot replace it. Without a result, the task of a
   VM that is gone ends as interrupted and names what the starter still has of the child.
-- A child that ended on a usage limit and goes on by itself has no result yet.
+- A child that ended on a usage limit and goes on by itself has no result yet. Its answer is then the one
+  of the run that went on.
 
 ## Boat access
 

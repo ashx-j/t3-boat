@@ -11,7 +11,6 @@ import {
 } from "@t3tools/contracts/baseSchemas";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
-import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
@@ -89,7 +88,7 @@ const readDisk = Effect.gen(function* () {
 /** A disk that can be full. */
 const makeDisk = Effect.gen(function* () {
   const fs = yield* FileSystem.FileSystem;
-  const space = { isFull: false, isFilledByWork: false };
+  const space = { isFull: false, isFilledByWork: false, isFilledByConversation: false };
   return {
     space,
     fileSystem: FileSystem.FileSystem.of({
@@ -102,6 +101,7 @@ const makeDisk = Effect.gen(function* () {
         ),
       open: (...input) =>
         Effect.map(fs.open(...input), (file) => {
+          space.isFull ||= space.isFilledByConversation && input[0].includes("conversation-");
           const writeAll: typeof file.writeAll = (data) =>
             space.isFull
               ? Effect.fail(
@@ -396,7 +396,7 @@ it.effect("keeps the result of a renamed project folder within its own worktree"
 );
 
 it.effect(
-  "leaves each delegated message's own result once its work settled, also without work",
+  "leaves each delegated message's own result once its work settled, also if nothing else fits",
   () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
@@ -473,12 +473,13 @@ it.effect(
             },
           ],
         });
-      const copy = yield* ThreadVmCopy.make(REQUEST);
+      const { space, fileSystem } = yield* makeDisk;
+      const copy = yield* ThreadVmCopy.make(REQUEST).pipe(
+        Effect.provideService(FileSystem.FileSystem, fileSystem),
+      );
       const resultsAtStop = Effect.gen(function* () {
-        const writing = yield* Effect.forkChild(copy.write, { startImmediately: true });
         // Work that goes on is looked at for a moment.
-        yield* TestClock.adjust("1 second");
-        yield* Fiber.join(writing);
+        yield* TestClock.withLive(copy.write);
         const { folder, manifest } = yield* readDisk;
         assert.equal(manifest?.work.state, "unreadable");
         const file = manifest?.files.find(({ kind }) => kind === "results");
@@ -495,6 +496,10 @@ it.effect(
       yield* answer("first", 1);
       assert.deepStrictEqual(yield* resultsAtStop, []);
       yield* nested("completed");
+      space.isFilledByConversation = true;
+      assert.deepStrictEqual(yield* resultsAtStop, [first]);
+      assert.isTrue(space.isFull);
+      space.isFilledByConversation = space.isFull = false;
       assert.deepStrictEqual(yield* resultsAtStop, [first]);
 
       yield* ask("second", 2, parent);
