@@ -13354,7 +13354,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     }
   });
 
-  /** Runs a pending remote task: the queued run there that carries it started. */
+  /** Runs a pending remote task: the run there that carries it started, or became known. */
   const dispatchRemoteDelegatedTaskStart = Effect.fn(
     "orchestrationV2.dispatch.remoteDelegatedTaskStart",
   )(function* (
@@ -13384,13 +13384,34 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         candidate.status === "pending" &&
         candidate.result === null,
     );
-    if (task === undefined) {
+    if (task?.remoteChild === undefined) {
       return yield* new OrchestratorDispatchError({
         commandId: command.commandId,
         commandType: command.type,
         cause: `Delegated task ${command.taskId} is not a pending remote task of thread ${command.parentThreadId}.`,
       });
     }
+    if (
+      command.remoteRunId !== undefined &&
+      task.remoteChild.runId !== undefined &&
+      task.remoteChild.runId !== command.remoteRunId
+    ) {
+      return yield* new OrchestratorDispatchError({
+        commandId: command.commandId,
+        commandType: command.type,
+        cause: `Delegated task ${command.taskId} already runs as ${task.remoteChild.runId}, not ${command.remoteRunId}.`,
+      });
+    }
+    const bound = {
+      status: "running" as const,
+      remoteChild:
+        command.remoteRunId === undefined
+          ? task.remoteChild
+          : { ...task.remoteChild, runId: command.remoteRunId },
+      ...(command.modelSelection === undefined
+        ? {}
+        : { providerInstanceId: command.modelSelection.instanceId }),
+    };
     const now = yield* DateTime.now;
     const emitEvent = emit(events, command);
     yield* emitEvent({
@@ -13400,7 +13421,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       nodeId: task.id,
       driver: task.driver,
       occurredAt: now,
-      payload: { ...task, status: "running", updatedAt: now },
+      payload: {
+        ...task,
+        ...bound,
+        ...(command.modelSelection === undefined
+          ? {}
+          : { model: command.modelSelection.model, modelSelection: command.modelSelection }),
+        updatedAt: now,
+      },
     });
     const node = parentProjection.nodes.find((candidate) => candidate.id === task.id);
     if (node !== undefined) {
@@ -13425,7 +13453,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ...(item.nodeId === null ? {} : { nodeId: item.nodeId }),
         driver: task.driver,
         occurredAt: now,
-        payload: { ...item, status: "running", updatedAt: now } as OrchestrationV2TurnItem,
+        payload: { ...item, ...bound, updatedAt: now } as OrchestrationV2TurnItem,
       });
     }
   });
