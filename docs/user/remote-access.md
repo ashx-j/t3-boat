@@ -64,7 +64,11 @@ Join both devices to a tailnet with [MagicDNS and HTTPS certificates](https://ta
 
 ### Balance new threads across machines
 
-On web and desktop with 2+ connected machines, enable **Settings → Environments → Load balancing** (per client) to auto-select a host for new threads in shared projects. Set each machine to **Prefer**, **Normal**, **Less often**, or **Manual only**.
+On web and desktop, enable **Settings → Environments → Load balancing** on each client that should pick a machine for new threads. Set each machine to **Prefer**, **Normal**, **Less often**, or **Manual only**.
+
+With Boat set up, you can balance even 1 machine against Cloud. Cloud starts on **Manual only**. The 3 weighted choices compare a fresh VM of your configured size with the free CPU and memory on your machines. Automatic Cloud launches use Boat credits and can upload local changes.
+
+Choose **Fallback only** for Cloud to use your machines first. When you send, every eligible connected machine must report at least 95% CPU usage or at most 5% available memory. A missing reading or an empty list of eligible machines won’t trigger fallback. Picking a machine or Cloud yourself overrides automatic routing.
 
 ### Machines that are often offline
 

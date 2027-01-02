@@ -276,7 +276,9 @@ it("moves an automatic draft off the preferred machine when it goes offline", as
 
 interface HarnessProps {
   input: Parameters<typeof useDraftEnvironmentRouting>[0];
-  onPrepared?: (ready: boolean | "changed" | null) => void;
+  onPrepared?: (
+    ready: Awaited<ReturnType<ReturnType<typeof useDraftEnvironmentRouting>["refreshBeforeSend"]>>,
+  ) => void;
 }
 
 function Harness(props: HarnessProps) {

@@ -221,6 +221,10 @@ Decided:
 
 Proposed:
 
+- Cloud has one load balancing preference per client, initially manual. A new VM has no load reading,
+  so the weighted choices use the CPU count of its configured size with all memory free. Fallback
+  needs a fresh reading showing saturation on every eligible machine and at least one such machine.
+  Automatic routing picks Cloud at send time so typing alone never spends credits on a draft.
 - T3 starts on a VM only when the fork request names it a thread VM. The template has the T3 service, and
   a systemd `ExecCondition` skips it when the request is missing. If T3 ever ran on the template, for
   example during an update, every fork would copy its identity. systemd counts a skipped service as

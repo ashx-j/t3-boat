@@ -60,7 +60,7 @@ import { recallCheckoutIsRepo, rememberCheckoutIsRepo } from "./ChatView.logic";
 import { isThreadMachine } from "@t3tools/client-runtime/boat/thread-machines";
 import { useCloudStartup, useMoveCard } from "../boat/CloudStartup";
 import { useCloudDraft } from "../boat/useCloudDraft";
-import { useCloudMachine } from "../boat/useCloudMachine";
+import { useCloudMachine, useCloudLoadTarget } from "../boat/useCloudMachine";
 import { GoneThreadBar } from "../boat/GoneThreadBar";
 import { isThreadGoneAtom } from "../boat/threadSends";
 import { useCloudMoveBanner } from "../boat/CloudMove";
@@ -1557,8 +1557,6 @@ export default function ChatView(props: ChatViewProps) {
     draft: draftThread,
   });
   const hasMultipleEnvironments = machines.length > 1;
-  const canAutoBalanceEnvironments =
-    logicalProjectEnvironments.length > 1 && !activeProjectIsScratch;
   const activeEnvironmentOption =
     machines.find((environment) => environment.environmentId === activeThread?.environmentId) ??
     null;
@@ -1660,10 +1658,49 @@ export default function ChatView(props: ChatViewProps) {
   const canChangeEnvironment =
     hasMultipleEnvironments && !machineLocked && draftId !== null && !draftThread?.promotedTo;
 
+  const providerInstanceEntries = providerInstanceEntriesFor(
+    providerStatuses,
+    settings,
+    remoteStarter ? null : (activeProject?.id ?? null),
+  );
+  const activeThreadModelInstanceId = activeThread?.modelSelection.instanceId;
+  const { selectedProviderEntry, requestedDriverKind } = resolveComposerProviderSelection({
+    entries: providerInstanceEntries,
+    candidateInstanceIds: [
+      selectedProviderByThreadId,
+      activeRuntime?.providerInstanceId,
+      activeThreadModelInstanceId,
+      activeProjectDefaultModelSelection?.instanceId,
+    ],
+    lockedProvider,
+    lockedInstanceId: activeRuntime?.providerInstanceId ?? activeThreadModelInstanceId,
+  });
+  const selectedProvider = selectedProviderEntry?.driverKind ?? requestedDriverKind;
+  const activeProviderInstanceId = selectedProviderEntry?.instanceId ?? null;
+  const activeProviderStatus = selectedProviderEntry?.snapshot ?? null;
+  const activeUsageModel =
+    [
+      composerModelSelectionApplies ? composerSelectedModelSelection : null,
+      activeThread?.modelSelection,
+    ].find((selection) => selection?.instanceId === activeProviderInstanceId)?.model ?? null;
   const loadBalancingSettings = useClientSettings((settings) => ({
+    cloudLoadPreference: settings.cloudLoadPreference,
     loadBalancingEnabled: settings.loadBalancingEnabled,
     loadBalancingWeights: settings.loadBalancingWeights,
   }));
+  const cloudLoadTarget = useCloudLoadTarget(
+    loadBalancingSettings.loadBalancingEnabled && multipleModelSelections === null
+      ? loadBalancingSettings.cloudLoadPreference
+      : 0,
+    draftId,
+    draftThread,
+    activeProject,
+    activeProviderInstanceId,
+    activeUsageModel,
+  );
+  const canAutoBalanceEnvironments =
+    !activeProjectIsScratch &&
+    (logicalProjectEnvironments.length > 1 || cloudLoadTarget !== undefined);
   const canAutoBalanceDraft = Boolean(
     draftId &&
     !machineLocked &&
@@ -1712,31 +1749,6 @@ export default function ChatView(props: ChatViewProps) {
     automaticEnvironment,
     autoUpdateEnvironments,
   });
-  const providerInstanceEntries = providerInstanceEntriesFor(
-    providerStatuses,
-    settings,
-    remoteStarter ? null : (activeProject?.id ?? null),
-  );
-  const activeThreadModelInstanceId = activeThread?.modelSelection.instanceId;
-  const { selectedProviderEntry, requestedDriverKind } = resolveComposerProviderSelection({
-    entries: providerInstanceEntries,
-    candidateInstanceIds: [
-      selectedProviderByThreadId,
-      activeRuntime?.providerInstanceId,
-      activeThreadModelInstanceId,
-      activeProjectDefaultModelSelection?.instanceId,
-    ],
-    lockedProvider,
-    lockedInstanceId: activeRuntime?.providerInstanceId ?? activeThreadModelInstanceId,
-  });
-  const selectedProvider = selectedProviderEntry?.driverKind ?? requestedDriverKind;
-  const activeProviderInstanceId = selectedProviderEntry?.instanceId ?? null;
-  const activeProviderStatus = selectedProviderEntry?.snapshot ?? null;
-  const activeUsageModel =
-    [
-      composerModelSelectionApplies ? composerSelectedModelSelection : null,
-      activeThread?.modelSelection,
-    ].find((selection) => selection?.instanceId === activeProviderInstanceId)?.model ?? null;
   const conversationProviderStatus =
     providerStatuses.find((status) => status.instanceId === activeRuntime?.providerInstanceId) ??
     activeProviderStatus;
@@ -2301,6 +2313,7 @@ export default function ChatView(props: ChatViewProps) {
     environmentById,
     providersByEnvironment,
     loadBalancingSettings,
+    cloudLoadTarget: referencedThreadContexts.length === 0 ? cloudLoadTarget : undefined,
     referencedThreadContexts,
     activeProviderInstanceId,
     selectedProvider,

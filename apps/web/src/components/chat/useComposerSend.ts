@@ -2115,6 +2115,13 @@ export function useComposerSend(input: ComposerSendInput) {
     const { result, draftReady } = await waitBeforeSend(refresh);
     if (!draftReady) return;
     if (result === "changed" || !isStillOpen()) return reportDraftChangedBeforeSend();
+    if (typeof result === "object") {
+      const context = composerRef.current?.getSendContext();
+      if (!context || context.multipleModelSelections) return reportDraftChangedBeforeSend();
+      const restore = result.place(context.selectedModelSelection, runtimeMode);
+      if (!restore) return reportDraftChangedBeforeSend();
+      return onSendLatest(...args).finally(restore);
+    }
     if (result) return onSendLatest(...args);
   };
   const sendWithEnvironmentRefreshLatest = useStableCallback(sendWithEnvironmentRefresh);
