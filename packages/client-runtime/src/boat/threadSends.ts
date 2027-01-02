@@ -846,17 +846,21 @@ export function fileSources(
   canUseTerminal: (id: EnvironmentId) => boolean,
 ) {
   const home = send.projectEnvironmentId ?? hostId;
+  const failure = send.state.phase === "failed" ? send.state.failure : null;
+  const isGone = failure?.reason === "project-failed" && failure.folderGone === true;
   let needsPermission = false;
   const sources = projects.filter((project) => {
     const { environmentId, id } = project;
+    const isOwn = environmentId === home && id === send.projectId;
     if (
+      (isGone && isOwn) ||
       project.threadMachine ||
       project.isScratch ||
       project.archivedAt ||
       !connected.has(environmentId) ||
       !send.repositoryUrl ||
       !matchesSendRepository(project, send.repositoryUrl) ||
-      (send.original && (environmentId !== home || id !== send.projectId))
+      (send.original && !isOwn)
     )
       return false;
     if (environmentId === hostId || canUseTerminal(environmentId)) return true;

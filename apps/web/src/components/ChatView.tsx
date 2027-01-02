@@ -446,7 +446,7 @@ import { useThreadLinkedPullRequest } from "./pullRequest/useThreadLinkedPullReq
 import { useProactivePanels } from "../hooks/useProactivePanels";
 import { useIncrementalTimelineEntries } from "../hooks/useIncrementalTimelineEntries";
 import { useRightPanelSurfaceClose } from "../hooks/useRightPanelSurfaceClose";
-import { useIsFirstConnection, useWakeForThread } from "./machineSleep";
+import { isConnectingBanner, useIsFirstConnection, useWakeForThread } from "./machineSleep";
 import { useCanOperateThreads } from "../state/machineSleep";
 import { canSendToMachine, readCanOperateThreads } from "../state/threadPermission";
 import { ComposerBannerStack, type ComposerBannerStackItem } from "./chat/ComposerBannerStack";
@@ -3383,7 +3383,13 @@ export default function ChatView(props: ChatViewProps) {
         : [];
     const systemItems = cloudSend.isUnsent
       ? []
-      : [...cloudSend.agentFilesNotice, ...systemComposerBannerItems];
+      : [
+          ...cloudSend.agentFilesNotice,
+          // The startup card already has the first connection as a step.
+          ...(cloudStartup?.isConnecting
+            ? systemComposerBannerItems.filter((item) => !isConnectingBanner(item))
+            : systemComposerBannerItems),
+        ];
     if (!localCheckoutBranchMismatch || !showBranchMismatchBanner || !activeBranchMismatchKey) {
       return [
         ...feedbackBannerItems,

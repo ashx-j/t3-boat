@@ -1,14 +1,16 @@
 import type { ExecutionEnvironmentPlatformOs } from "@t3tools/contracts/environment";
-import type {
-  TerminalAttachInput,
-  TerminalAttachStreamEvent,
-  TerminalCloseInput,
-  TerminalOpenInput,
-  TerminalSessionSnapshot,
-  TerminalWriteInput,
+import {
+  type TerminalAttachInput,
+  type TerminalAttachStreamEvent,
+  type TerminalCloseInput,
+  TerminalCwdNotFoundError,
+  type TerminalOpenInput,
+  type TerminalSessionSnapshot,
+  type TerminalWriteInput,
 } from "@t3tools/contracts/terminal";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 
 import {
@@ -41,6 +43,8 @@ interface Terminal<R> {
   readonly write: (input: TerminalWriteInput) => Effect.Effect<unknown, Error, R>;
   readonly close: (input: TerminalCloseInput) => Effect.Effect<unknown, Error, R>;
 }
+
+const isFolderMissing = Schema.is(TerminalCwdNotFoundError);
 
 // ConPTY redraws lines with cursor sequences, sometimes inside the marker.
 const terminalText = (history: string) =>
@@ -82,7 +86,10 @@ export const runTransferTerminal = Effect.fn("Boat.runTransferTerminal")(
       const env = transferEnvironment(action, windows);
       if (!env) return { status: "unavailable" } as const;
       if (isResult) yield* Effect.addFinalizer(() => close);
-      const opened = yield* terminal.open({ ...session, cwd, cols: 200, rows: 50, env });
+      const opened = yield* terminal
+        .open({ ...session, cwd, cols: 200, rows: 50, env })
+        .pipe(Effect.catchIf(isFolderMissing, () => Effect.succeed(null)));
+      if (opened === null) return { status: "missing-checkout" } as const;
       // macOS drops input sent before the shell's first output.
       const ready =
         opened.history !== "" ||
