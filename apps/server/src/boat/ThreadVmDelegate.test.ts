@@ -3,6 +3,7 @@ import {
   AuthSessionId,
   CommandId,
   EnvironmentId,
+  EventId,
   MessageId,
   ProjectId,
   ThreadId,
@@ -22,6 +23,7 @@ import {
 } from "../../testkit/McpToolkitSupport.ts";
 import * as ServerConfig from "../config.ts";
 import { CodexProviderCapabilities } from "../orchestration-v2/Adapters/CodexAdapterSupport.ts";
+import * as EventSink from "../orchestration-v2/EventSink.ts";
 import * as EventStore from "../orchestration-v2/EventStore.ts";
 import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
@@ -148,7 +150,7 @@ it.effect("launches a delegated task once and answers a repeat with its first ru
         ...delegate,
         launch: {
           ...launch,
-          initialMessage: { ...launch.initialMessage, messageId: MessageId.make("other") },
+          initialMessage: { ...launch.initialMessage, messageId: followUp.messageId },
         },
       },
     ]) {
@@ -219,5 +221,66 @@ it.effect("serves a task to its own parent only, and a look at it is no activity
       FOLLOWER,
     );
     assert.equal(stopped.runId, followUp.runId);
+  }).pipe(Effect.provide(layer)),
+);
+
+it.effect("prepares a launch that stopped after its run, and ends a wait when that fails", () =>
+  Effect.gen(function* () {
+    const { delegates, threads, runs } = yield* setUp;
+    const { launch } = delegate;
+    // The project is no repository, so this workspace cannot be prepared.
+    const workspaceStrategy = { type: "worktree", baseRef: "main" } as const;
+    yield* threads.dispatch({
+      ...launch,
+      type: "thread.create",
+      branch: null,
+      worktreePath: null,
+      createdBy: "agent",
+      creationSource: "mcp",
+      delegatedFrom: parent,
+      initialMessage: { ...launch.initialMessage, workspaceStrategy },
+    });
+    const wait = (messageId: MessageId) =>
+      delegates.wait(
+        {
+          parent,
+          messageId,
+          input: { threadId: THREAD, timeoutMs: 1000, untilDelegatedWorkSettled: true },
+        },
+        FOLLOWER,
+      );
+    const waiting = yield* Effect.forkChild(wait(MESSAGE), { startImmediately: true });
+
+    const receipt = yield* delegates.launch(
+      { ...delegate, launch: { ...launch, workspaceStrategy } },
+      DELIVERY,
+    );
+    const ended = yield* Fiber.join(waiting);
+    assert.isFalse(ended.timedOut);
+    assert.equal(ended.status, "failed");
+    assert.equal(ended.runId, receipt.runId);
+    assert.lengthOf(yield* runs, 1);
+
+    const { messages } = yield* threads.getThreadRecords(THREAD, ["messages"]);
+    const unstarted = { ...messages[0]!, id: MessageId.make("unstarted"), runId: null };
+    yield* (yield* EventSink.EventSinkV2).write({
+      events: [
+        {
+          id: EventId.make("unstarted"),
+          type: "message.updated",
+          threadId: THREAD,
+          occurredAt: unstarted.updatedAt,
+          payload: unstarted,
+        },
+      ],
+    });
+    const early = yield* Effect.forkChild(wait(unstarted.id), { startImmediately: true });
+    yield* TestClock.adjust("1 second");
+    assert.deepStrictEqual(yield* Fiber.join(early), {
+      threadId: THREAD,
+      runId: null,
+      status: "queued",
+      timedOut: true,
+    });
   }).pipe(Effect.provide(layer)),
 );

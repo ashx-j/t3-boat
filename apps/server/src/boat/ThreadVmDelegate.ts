@@ -1,4 +1,4 @@
-import type { AuthSessionId, MessageId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { AuthSessionId, CommandId, MessageId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type {
   BoatDelegateParent,
   BoatDelegateReceipt,
@@ -8,6 +8,7 @@ import type {
   BoatSendDelegateInput,
   BoatWaitDelegateInput,
 } from "@t3tools/contracts/boat/delegate";
+import type { OrchestrationV2Run } from "@t3tools/contracts/orchestrationV2";
 import {
   OrchestratorMcpFailure,
   type OrchestratorMcpThreadInterruptResult,
@@ -15,6 +16,7 @@ import {
   type OrchestratorMcpThreadSendResult,
   type OrchestratorMcpThreadWaitResult,
 } from "@t3tools/contracts/orchestratorMcp";
+import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -22,11 +24,12 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";
+import * as Stream from "effect/Stream";
 
 import * as ServerConfig from "../config.ts";
 import type { McpInvocationScope } from "../mcp/McpInvocationContext.ts";
 import * as OrchestratorMcp from "../mcp/OrchestratorMcpService.ts";
-import { unavailable } from "../mcp/threadAccess.ts";
+import { DEFAULT_WAIT_TIMEOUT_MS, MAX_WAIT_TIMEOUT_MS, unavailable } from "../mcp/threadAccess.ts";
 import * as CommandReceiptStore from "../orchestration-v2/CommandReceiptStore.ts";
 import { ProjectionStoreThreadNotFoundError } from "../orchestration-v2/ProjectionStore.ts";
 import * as ThreadLaunch from "../orchestration-v2/ThreadLaunchService.ts";
@@ -99,39 +102,31 @@ const make = Effect.gen(function* () {
     | DocumentText.DocumentText
   >();
 
-  /** Never the latest run, which can be the user's own or a follow-up. */
-  const runOf = (threadId: ThreadId, messageId: MessageId) =>
-    threads.getThreadRecords(threadId, ["runs"], { runForMessageId: messageId }).pipe(
-      Effect.map(({ runs }) => runs[0]),
-      Effect.mapError(unavailable),
-    );
-
   /** What an earlier launch of this thread left, or null without one. Fails if it was another one. */
   const findLaunched = Effect.fn("ThreadVmDelegate.findLaunched")(function* ({
     parent,
     launch: { commandId, threadId, projectId, initialMessage },
   }: BoatLaunchDelegateInput) {
-    const { messageId } = initialMessage;
-    const found = yield* threads
-      .getThreadRecords(threadId, ["messages"], { messageIds: [messageId] })
-      .pipe(
-        Effect.catchTags({
-          OrchestratorProjectionError: (error) =>
-            isThreadNotFound(error.cause) ? Effect.succeed(null) : Effect.fail(error),
-        }),
-        Effect.mapError(unavailable),
-      );
+    const found = yield* threads.getThreadRecords(threadId, ["runs"]).pipe(
+      Effect.catchTags({
+        OrchestratorProjectionError: (error) =>
+          isThreadNotFound(error.cause) ? Effect.succeed(null) : Effect.fail(error),
+      }),
+      Effect.mapError(unavailable),
+    );
     if (found === null) return null;
-    const { thread, messages } = found;
+    const { thread, runs } = found;
     const receipt = yield* receipts
       .getByCommandId(commandId)
       .pipe(Effect.mapError(unavailable), Effect.map(Option.getOrUndefined));
+    // The run that the thread started with. A later one is the user's own or a follow-up.
+    const run = runs.find(({ ordinal }) => ordinal === 1);
     if (
       !isParent(parent, thread.delegatedFrom) ||
       thread.projectId !== projectId ||
       receipt?.status !== "accepted" ||
       receipt.threadId !== threadId ||
-      !messages.some(({ id }) => id === messageId)
+      (run && run.userMessageId !== initialMessage.messageId)
     ) {
       return yield* otherLaunch();
     }
@@ -141,13 +136,32 @@ const make = Effect.gen(function* () {
         message: "The thread was deleted on the cloud VM.",
       });
     }
-    const run = yield* runOf(threadId, messageId);
-    return {
-      threadId,
-      messageId,
-      runId: run?.id ?? null,
-      modelSelection: run?.modelSelection ?? thread.modelSelection,
-    } satisfies BoatDelegateReceipt;
+    return run ?? null;
+  });
+
+  const receiptFor = ({
+    threadId,
+    userMessageId,
+    id,
+    modelSelection,
+  }: OrchestrationV2Run): BoatDelegateReceipt => ({
+    threadId,
+    messageId: userMessageId,
+    runId: id,
+    modelSelection,
+  });
+
+  /** An earlier launch can have failed between the run and its preparation, which nothing else starts. */
+  const resume = Effect.fn("ThreadVmDelegate.resume")(function* (
+    commandId: CommandId,
+    run: OrchestrationV2Run,
+  ) {
+    if (run.status === "preparing") {
+      yield* newWork.await;
+      // Does nothing while the first launch still prepares it.
+      yield* launches.prepareRun({ commandId, threadId: run.threadId, runId: run.id });
+    }
+    return receiptFor(run);
   });
 
   const launch = Effect.fn("ThreadVmDelegate.launch")(function* (
@@ -165,12 +179,12 @@ const make = Effect.gen(function* () {
     ) {
       return yield* refused("Only the starter's delivery session can delegate to this VM.");
     }
+    const { commandId } = launch;
     const earlier = yield* findLaunched(input);
-    if (earlier !== null) return earlier;
+    if (earlier !== null) return yield* resume(commandId, earlier);
 
     yield* newWork.await;
-    const { commandId, threadId, projectId, title, modelSelection, runtimeMode, interactionMode } =
-      launch;
+    const { threadId, projectId, title, modelSelection, runtimeMode, interactionMode } = launch;
     return yield* Effect.gen(function* () {
       const workspaceStrategy = yield* launches.resolveClientWorkspaceStrategy(launch);
       yield* launches.checkWorktreeBase({ commandId, projectId, workspaceStrategy });
@@ -192,15 +206,17 @@ const make = Effect.gen(function* () {
         creationSource: "mcp",
         delegatedFrom: parent,
       }).pipe(Effect.provide(intake));
-      return yield* findLaunched(input);
+      const run = yield* findLaunched(input);
+      return run && receiptFor(run);
     }).pipe(
       // It can fail after the thread is there, or because the same launch ran at the same time.
       Effect.catch((error) =>
         findLaunched(input).pipe(
           Effect.filterOrFail(
-            (found) => found !== null,
+            (run) => run !== null,
             () => launchFailure(error),
           ),
+          Effect.flatMap((run) => resume(commandId, run)),
         ),
       ),
       Effect.filterOrFail((receipt) => receipt !== null, unavailable),
@@ -239,6 +255,44 @@ const make = Effect.gen(function* () {
     } satisfies McpInvocationScope;
   });
 
+  /** The run of this message, or undefined if it gets none within the time. */
+  const awaitRunOf = Effect.fn("ThreadVmDelegate.awaitRunOf")(function* (
+    threadId: ThreadId,
+    messageId: MessageId,
+    timeoutMs: number,
+  ) {
+    const afterSequence = yield* threads
+      .getThreadEventSequence(threadId)
+      .pipe(Effect.mapError(unavailable));
+    const read = threads
+      .getThreadRecords(threadId, ["messages", "runs"], {
+        messageIds: [messageId],
+        runForMessageId: messageId,
+      })
+      .pipe(Effect.mapError(unavailable));
+    const { messages, runs } = yield* read;
+    if (messages.length === 0) {
+      return yield* new OrchestratorMcpFailure({
+        code: "run_not_found",
+        message: "The thread on the cloud VM has no such message.",
+      });
+    }
+    if (runs[0]) return runs[0].id;
+    return yield* threads.streamStoredEventsFrom({ threadId, afterSequence }).pipe(
+      Stream.mapError(unavailable),
+      Stream.filter(
+        ({ event }) => event.type === "run.created" || event.type === "message.updated",
+      ),
+      Stream.mapEffect(() => read),
+      Stream.map(({ runs }) => runs[0]?.id),
+      Stream.filter((runId) => runId !== undefined),
+      Stream.runHead,
+      Effect.timeoutOption(timeoutMs),
+      Effect.map(Option.flatten),
+      Effect.map(Option.getOrUndefined),
+    );
+  });
+
   return ThreadVmDelegate.of({
     launch,
     read: Effect.fn("ThreadVmDelegate.read")(function* ({ parent, input }, sessionId) {
@@ -249,22 +303,23 @@ const make = Effect.gen(function* () {
         .pipe(Effect.filterOrFail(isReadResult, unavailable));
     }),
     wait: Effect.fn("ThreadVmDelegate.wait")(function* (
-      { parent, messageId, input, questionCursor },
+      { parent, messageId, input, questionCursor, approvalCursor },
       sessionId,
     ) {
       const scope = yield* authorize(parent, input.threadId, sessionId);
-      const runId =
-        input.runId ??
-        (messageId === undefined ? undefined : (yield* runOf(input.threadId, messageId))?.id);
-      if (messageId !== undefined && runId === undefined) {
-        return yield* new OrchestratorMcpFailure({
-          code: "run_not_found",
-          message: "The thread on the cloud VM has no run for this message.",
-        });
+      let { runId, timeoutMs = DEFAULT_WAIT_TIMEOUT_MS } = input;
+      if (runId === undefined && messageId !== undefined) {
+        timeoutMs = Math.min(MAX_WAIT_TIMEOUT_MS, Math.max(1, timeoutMs));
+        const until = (yield* Clock.currentTimeMillis) + timeoutMs;
+        runId = yield* awaitRunOf(input.threadId, messageId, timeoutMs);
+        if (runId === undefined) {
+          return { threadId: input.threadId, runId: null, status: "queued", timedOut: true };
+        }
+        timeoutMs = until - (yield* Clock.currentTimeMillis);
       }
       return yield* orchestrator.waitForThread(
-        { ...scope, questionCursor },
-        { ...input, ...(runId && { runId }) },
+        { ...scope, questionCursor, approvalCursor },
+        { ...input, timeoutMs, ...(runId && { runId }) },
       );
     }),
     send: Effect.fn("ThreadVmDelegate.send")(function* ({ parent, input }, sessionId) {
