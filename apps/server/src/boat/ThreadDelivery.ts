@@ -1,5 +1,6 @@
 import { CommandId, type ProjectId } from "@t3tools/contracts/baseSchemas";
 import { ATTACHMENT_UPLOAD_URL_TTL_MS } from "@t3tools/contracts/assets";
+import type { BoatLaunchDelegateInput } from "@t3tools/contracts/boat/delegate";
 import type { BoatConversation, BoatImportThreadInput } from "@t3tools/contracts/boat/threadMove";
 import { BOAT_WS_METHODS } from "@t3tools/contracts/boat/rpc";
 import { threadMoveMessageId } from "@t3tools/contracts/orchestratorMcp";
@@ -9,6 +10,7 @@ import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import {
   ORCHESTRATION_V2_WS_METHODS,
   type OrchestrationV2Command,
+  type OrchestrationV2DelegatedFrom,
   type OrchestrationV2ThreadLaunchError,
 } from "@t3tools/contracts/orchestrationV2";
 import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
@@ -276,12 +278,9 @@ export const takeOnVm = Effect.fn("ThreadDelivery.takeOnVm")(function* (
   );
 });
 
-const importOnVm = Effect.fn("ThreadDelivery.importOnVm")(function* (
-  client: VmClient,
+/** Lets the VM take a thread from this session, and from no other. */
+const registerDelivery = Effect.fn("ThreadDelivery.registerDelivery")(function* (
   session: BoatVmSession,
-  input: BoatImportThreadInput,
-  threadId: BoatKeptLaunch["threadId"],
-  beforeLaunch: Effect.Effect<void, ThreadDeliveryError> = Effect.void,
 ) {
   const registered = yield* session
     .run(
@@ -289,6 +288,33 @@ const importOnVm = Effect.fn("ThreadDelivery.importOnVm")(function* (
     )
     .pipe(Effect.mapError(({ failure }) => new ThreadDeliveryError({ failure })));
   if (registered.exitCode !== 0 || registered.timedOut) return yield* noAnswer(null);
+});
+
+const delegateOnVm = Effect.fn("ThreadDelivery.delegateOnVm")(function* (
+  client: VmClient,
+  session: BoatVmSession,
+  input: BoatLaunchDelegateInput,
+) {
+  yield* registerDelivery(session);
+  return yield* client[BOAT_WS_METHODS.launchDelegate](input).pipe(
+    Effect.timeout(LAUNCH_TIMEOUT),
+    Effect.catchTags({
+      OrchestratorMcpFailure: ({ message }) => Effect.fail(refused(message)),
+      EnvironmentAuthorizationError: ({ message }) => Effect.fail(refused(message)),
+      RpcClientError: noAnswer,
+      TimeoutError: noAnswer,
+    }),
+  );
+});
+
+const importOnVm = Effect.fn("ThreadDelivery.importOnVm")(function* (
+  client: VmClient,
+  session: BoatVmSession,
+  input: BoatImportThreadInput,
+  threadId: BoatKeptLaunch["threadId"],
+  beforeLaunch: Effect.Effect<void, ThreadDeliveryError> = Effect.void,
+) {
+  yield* registerDelivery(session);
   yield* beforeLaunch;
   const confirmed = yield* client[BOAT_WS_METHODS.importThread](input).pipe(
     Effect.timeout(LAUNCH_TIMEOUT),
@@ -304,7 +330,8 @@ const importOnVm = Effect.fn("ThreadDelivery.importOnVm")(function* (
 
 /**
  * Gives the VM the thread, as the app does on any machine: uploads first, then the launch. Returns
- * once the VM has the thread, also when an earlier call brought it there.
+ * once the VM has the thread, also when an earlier call brought it there. With a `parent` the thread
+ * is its delegated task, and the VM's receipt for it comes back.
  */
 export const deliver = Effect.fn("ThreadDelivery.deliver")(
   function* (input: {
@@ -312,6 +339,7 @@ export const deliver = Effect.fn("ThreadDelivery.deliver")(
     readonly projectId: ProjectId;
     readonly launch: BoatKeptLaunch;
     readonly conversation?: BoatConversation;
+    readonly parent?: OrchestrationV2DelegatedFrom;
     readonly driver: string | null;
     readonly files: ReadonlyArray<DeliveryFile>;
     /** Brings the source's settings to the VM, or notes that it did not work. */
@@ -322,7 +350,7 @@ export const deliver = Effect.fn("ThreadDelivery.deliver")(
       conversation?: BoatConversation,
     ) => Effect.Effect<void, ThreadDeliveryError>;
   }) {
-    const { localWork, projectId, session } = input;
+    const { localWork, parent, projectId, session } = input;
     const { pullRequest, ...launch } = input.launch;
     const client = yield* connect(session);
     const link = pullRequest
@@ -342,6 +370,30 @@ export const deliver = Effect.fn("ThreadDelivery.deliver")(
     if (plain && (!conversation || !folder)) return yield* ThreadTransfer.failure("snapshot-lost");
     if (plain && !(yield* readVmConfig(client)).environment.capabilities.boatFolderMoves)
       return yield* ThreadTransfer.failure("update-vm");
+    if (parent && !(yield* readVmConfig(client)).environment.capabilities.boatDelegates) {
+      return yield* refused(
+        "T3 Code on this cloud VM is too old for delegated tasks. Update Cloud in the settings, then delegate again.",
+      );
+    }
+    if (existing && parent) {
+      const { modelSelection, runtimeMode } = launch;
+      if (modelSelection === null || runtimeMode === null) {
+        return yield* refused("A delegated task needs a model and a runtime mode.");
+      }
+      // The VM launches nothing again. It checks that the thread is this task and says what runs it.
+      const receipt = yield* delegateOnVm(client, session, {
+        parent,
+        launch: {
+          ...launch,
+          modelSelection,
+          runtimeMode,
+          projectId,
+          workspaceStrategy: { type: "root" },
+        },
+      });
+      yield* link;
+      return receipt;
+    }
     if (existing) {
       if (!conversation) return yield* link;
       return yield* importOnVm(
@@ -439,8 +491,7 @@ export const deliver = Effect.fn("ThreadDelivery.deliver")(
           )).prompt,
         )
       : message.text;
-    yield* input.beforeLaunch();
-    yield* client[ORCHESTRATION_V2_WS_METHODS.launchThread]({
+    const onVmLaunch: BoatLaunchDelegateInput["launch"] = {
       ...launch,
       ...choice,
       projectId,
@@ -456,7 +507,14 @@ export const deliver = Effect.fn("ThreadDelivery.deliver")(
                 (workspaceStrategy.startFromOrigin ?? config.settings.newWorktreesStartFromOrigin),
             },
       initialMessage: { ...message, text, attachments, ...(onVm && { context: onVm }) },
-    }).pipe(
+    };
+    yield* input.beforeLaunch();
+    if (parent) {
+      const receipt = yield* delegateOnVm(client, session, { parent, launch: onVmLaunch });
+      yield* link;
+      return receipt;
+    }
+    yield* client[ORCHESTRATION_V2_WS_METHODS.launchThread](onVmLaunch).pipe(
       Effect.timeout(LAUNCH_TIMEOUT),
       Effect.catchTags({
         // The only thread with this id is the one that an earlier launch of this send made.
@@ -469,7 +527,7 @@ export const deliver = Effect.fn("ThreadDelivery.deliver")(
         TimeoutError: noAnswer,
       }),
     );
-    yield* link;
+    return yield* link;
   },
   Effect.scoped,
   // A lost connection reaches some calls as a defect.
