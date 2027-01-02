@@ -8,6 +8,7 @@ import { projectedSubagentsToRuntime } from "@t3tools/client-runtime/state/subag
 import { use, type ReactNode } from "react";
 import { useThreadShell, useProject } from "../../state/entities";
 import type { SideThreadOpenIntent } from "@t3tools/client-runtime/side-thread";
+import { useKeptFocus } from "../../hooks/useKeptFocus";
 import { SideThreadsOpenContext, useSideThreadTrigger } from "../../hooks/useSideThreadTrigger";
 import { useLinkedThreadOpener } from "../../state/linkedThreadView";
 import { ThreadDetailsControl } from "./ThreadDetailsControl";
@@ -561,6 +562,7 @@ function SubagentTimelineLink(props: {
     props.title,
   );
   const trigger = useSideThreadTrigger();
+  const rowRef = useKeptFocus();
   const canOpen = use(SideThreadsOpenContext);
   const open = !canOpen
     ? null
@@ -626,6 +628,7 @@ function SubagentTimelineLink(props: {
     return (
       <Tooltip>
         <TooltipTrigger
+          ref={rowRef}
           render={
             <ThreadDetailsControl
               part="backgroundAgent"
@@ -763,6 +766,7 @@ function SubagentTimelineLink(props: {
   return (
     <Tooltip>
       <TooltipTrigger
+        ref={rowRef}
         delay={200}
         render={
           open === null ? (

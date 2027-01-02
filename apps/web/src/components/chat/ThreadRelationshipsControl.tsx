@@ -97,6 +97,7 @@ import { AgentElapsed } from "./AgentElapsed";
 import { ThreadRelationshipIcon, threadRelationshipStatusLabel } from "./ThreadRelationshipIcon";
 import { ThreadLineageWorkflowRow } from "./ThreadLineageWorkflowRow";
 import { reconcileProjectedSubagent } from "./threadSubagentsPanel.logic";
+import { useKeptFocus } from "../../hooks/useKeptFocus";
 import { useSideThreadTrigger } from "../../hooks/useSideThreadTrigger";
 import { useStableCallback } from "../../hooks/useStableCallback";
 import { useOwnerWindow } from "../../lib/ownerWindow";
@@ -374,10 +375,12 @@ function RemoteSubagentRow(props: {
     title,
   );
   const trigger = useSideThreadTrigger();
+  const rowRef = useKeptFocus();
   return (
     <li className="group relative flex h-8 items-center rounded-lg">
       <Tooltip>
         <TooltipTrigger
+          ref={rowRef}
           delay={200}
           render={
             <ThreadDetailsControl
