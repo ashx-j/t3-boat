@@ -6,7 +6,7 @@ import { mSource, type M } from "gt-i18n";
 import { describe, expect, it } from "vite-plus/test";
 
 import type { EnvironmentProject } from "./models.ts";
-import { chooseLoadBalancedEnvironment } from "../load-balancing.ts";
+import { CLOUD, chooseLoadBalancedEnvironment } from "../load-balancing.ts";
 import { projectHasReadyProvider, resolveNewThreadProject } from "./newThreadProject.ts";
 import {
   buildProjectGroups,
@@ -38,6 +38,41 @@ describe("load balancing shared project machines", () => {
     ];
     expect(chooseLoadBalancedEnvironment(candidates, now)).toBe("preferred");
     expect(chooseLoadBalancedEnvironment(candidates.slice(0, 2), now)).toBe("idle");
+  });
+
+  it("requires confirmed saturation on every eligible machine for Cloud fallback", () => {
+    const full = {
+      environmentId: "desktop",
+      weight: 50,
+      resources: { ...resources, cpuUtilization: 0.95 },
+    };
+    const laptop = { environmentId: "laptop", weight: 25, alwaysOn: false, resources };
+    const cloud = { preference: "fallback", cpuCount: 4 } as const;
+    expect(chooseLoadBalancedEnvironment([full, laptop], now, cloud)).toBe("laptop");
+    expect(
+      chooseLoadBalancedEnvironment([full, { ...laptop, resources: null }], now, cloud),
+    ).toBeNull();
+    expect(chooseLoadBalancedEnvironment([], now, cloud)).toBeNull();
+    expect(
+      chooseLoadBalancedEnvironment(
+        [full, { ...laptop, resources: { ...resources, availableMemoryBytes: 800 } }],
+        now,
+        cloud,
+      ),
+    ).toBe(CLOUD);
+    expect(chooseLoadBalancedEnvironment([full], now, { ...cloud, preference: 0 })).toBeNull();
+  });
+
+  it("weighs a fresh VM against free machine capacity and keeps ties on the machine", () => {
+    const machines = [
+      { environmentId: "desktop", weight: 50, resources: { ...resources, cpuUtilization: 0.5 } },
+    ];
+    expect(chooseLoadBalancedEnvironment(machines, now, { preference: 25, cpuCount: 4 })).toBe(
+      "desktop",
+    );
+    expect(chooseLoadBalancedEnvironment(machines, now, { preference: 50, cpuCount: 4 })).toBe(
+      CLOUD,
+    );
   });
 
   it("rejects stale, unknown, excluded and saturated machines", () => {

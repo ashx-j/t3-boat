@@ -1,3 +1,4 @@
+import { CloudLoadPreference } from "../../boat/CloudLoadPreference";
 import { resolveEnvironmentMachineKind } from "@t3tools/contracts/server";
 import { msg, T, useGT, useMessages } from "gt-react";
 
@@ -56,6 +57,7 @@ export function LoadBalancingSettings({
 }) {
   const searchableSetting = useSearchableSetting();
   const settings = useClientSettings((current) => ({
+    cloudLoadPreference: current.cloudLoadPreference,
     loadBalancingEnabled: current.loadBalancingEnabled,
     loadBalancingWeights: current.loadBalancingWeights,
   }));
@@ -64,7 +66,10 @@ export function LoadBalancingSettings({
   const m = useMessages();
   const items = preferences.map((entry) => ({ ...entry, label: m(entry.label) }));
 
-  if (environments.length < 2) return null;
+  const hasCloud = environments.some(
+    (env) => env.serverConfig?.environment.capabilities.boatThreadProjects,
+  );
+  if (environments.length < 2 && !hasCloud) return null;
 
   const { id, title } = searchableSetting("load-balancing");
   return (
@@ -131,6 +136,13 @@ export function LoadBalancingSettings({
           </Select>
         </EnvironmentRow>
       ))}
+      {hasCloud && (
+        <CloudLoadPreference
+          items={items}
+          value={settings.cloudLoadPreference}
+          disabled={!settingsHydrated || !settings.loadBalancingEnabled}
+        />
+      )}
     </FoldedSettingsSection>
   );
 }

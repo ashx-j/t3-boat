@@ -10,6 +10,7 @@ import {
 import { isThreadMachine } from "@t3tools/client-runtime/boat/thread-machines";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import { AuthProvidersManageScope } from "@t3tools/contracts/auth";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedProjectRef } from "@t3tools/contracts/environment";
 import { isManagedSettingPath } from "@t3tools/contracts/managedPolicy";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
@@ -58,6 +59,7 @@ export const cloudHostsAtom = Atom.make((get) => {
         {
           environmentId,
           isPrimary: environmentId === primary,
+          machineSize: config.settings.boat.machineSize,
           vmStartup: config.environment.capabilities.boatVmStartup
             ? config.settings.boat.vmStartup
             : ("compose" as const),
@@ -139,6 +141,7 @@ export function putDraftInCloud(
   draftId: DraftId,
   project: EnvironmentProject,
   choice: Pick<CloudDraft, "localWork">,
+  automaticStarter?: EnvironmentId,
 ) {
   const store = useComposerDraftStore.getState();
   const draft = store.getDraftSession(draftId);
@@ -159,6 +162,11 @@ export function putDraftInCloud(
     ...placement,
     starterId: null,
   });
+  if (
+    automaticStarter &&
+    (host?.environmentId !== automaticStarter || cloudSetupStep(host, placement) !== "ready")
+  )
+    return;
   const cloud: CloudDraft = {
     ...placement,
     starterId: host?.environmentId ?? null,
@@ -170,7 +178,7 @@ export function putDraftInCloud(
     environmentSelection: "manual",
     loadBalancedEnvironmentId: null,
   });
-  pickCloudModel(draftId, cloud);
+  if (!automaticStarter) pickCloudModel(draftId, cloud);
   return { id: cloud.environmentId, starterId: cloud.starterId, mode: host?.vmStartup };
 }
 

@@ -2,6 +2,8 @@ import { useMessages, msg, useGT } from "gt-react";
 import { pastedSecretReferenceFiles } from "@t3tools/client-runtime/secret-request";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 
+import { CLOUD } from "@t3tools/client-runtime/load-balancing";
+import type { useCloudLoadTarget } from "../../boat/useCloudMachine";
 import { useLoadBalancedEnvironment } from "../../hooks/useLoadBalancedEnvironment";
 import { useLogicalProjectEnvironments } from "../../hooks/useLogicalProjectEnvironments";
 import { useScratchProject } from "../../hooks/useScratchProject";
@@ -55,6 +57,7 @@ interface DraftEnvironmentRoutingInput {
   readonly logicalProjectEnvironments: ReturnType<typeof useLogicalProjectEnvironments>;
   readonly environmentById: ReadonlyMap<EnvironmentId, EnvironmentPresentation>;
   readonly providersByEnvironment: ReturnType<typeof useEnvironmentProviders>;
+  readonly cloudLoadTarget?: ReturnType<typeof useCloudLoadTarget>;
   readonly loadBalancingSettings: {
     readonly loadBalancingWeights: Readonly<Record<string, number>>;
   };
@@ -188,6 +191,7 @@ export function useDraftEnvironmentRouting(input: DraftEnvironmentRoutingInput) 
   const loadBalancing = useLoadBalancedEnvironment(
     needsLoadBalancing ? loadBalancingCandidates : [],
     loadBalancingSettings.loadBalancingWeights,
+    input.cloudLoadTarget,
   );
   const mountedRoutingScope = useRef<object | null>(null);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- invalidates send preparation when the draft or project scope closes
@@ -236,7 +240,7 @@ export function useDraftEnvironmentRouting(input: DraftEnvironmentRoutingInput) 
     if (!originalDraft || originalDraft.promotedTo || !scope) return null;
     const shouldBalance =
       automaticEnvironment &&
-      originalDraft.loadBalancedEnvironmentId != null &&
+      (originalDraft.loadBalancedEnvironmentId != null || input.cloudLoadTarget !== undefined) &&
       !composerHasAttachments;
     if (
       !shouldBalance &&
@@ -307,9 +311,21 @@ export function useDraftEnvironmentRouting(input: DraftEnvironmentRoutingInput) 
         return true;
       });
     }
+    const cloud = input.cloudLoadTarget;
     return loadBalancing.refreshSelection(loadBalancingCandidates).then(async (environmentId) => {
       const current = readCurrentRouting();
       if (!current) return "changed";
+      if (environmentId === CLOUD) {
+        const latest = current.input.cloudLoadTarget;
+        if (
+          !latest ||
+          latest.preference !== cloud?.preference ||
+          latest.starterId !== cloud.starterId ||
+          latest.cpuCount !== cloud.cpuCount
+        )
+          return "changed";
+        return latest;
+      }
       const target = current.input.logicalProjectEnvironments.find(
         (candidate) => candidate.environmentId === environmentId,
       );
