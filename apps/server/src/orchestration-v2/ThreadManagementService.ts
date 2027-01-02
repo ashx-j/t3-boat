@@ -1760,6 +1760,12 @@ const make = Effect.gen(function* () {
           if (wakesAreOthers) dropped.add(run.id);
           continue;
         }
+        // It goes on with the work of a run that a usage limit ended.
+        if (run.usageLimitContinuationOfRunId !== undefined) {
+          if (dropped.has(run.usageLimitContinuationOfRunId)) dropped.add(run.id);
+          else wakesAreOthers = false;
+          continue;
+        }
         const own = messagesByRun.get(run.id) ?? [];
         const wakes = own.flatMap((message) => {
           if (message.delegatedCompletion !== undefined) {

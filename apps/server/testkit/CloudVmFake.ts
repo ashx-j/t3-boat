@@ -23,6 +23,8 @@ import * as SubscriptionRef from "effect/SubscriptionRef";
 
 import type { OpenFollowUp } from "../src/boat/BoatThreadSends.ts";
 import { requestNamespaceOf } from "../src/boat/CloudFollowUps.ts";
+import type * as BoatThreadCopies from "../src/boat/BoatThreadCopies.ts";
+import * as CloudTaskResults from "../src/boat/CloudTaskResults.ts";
 import * as CloudTasks from "../src/boat/CloudTasks.ts";
 import * as CloudTaskThreads from "../src/boat/CloudTaskThreads.ts";
 import { stableOperationMessageId } from "../src/mcp/OrchestratorMcpService.ts";
@@ -38,7 +40,8 @@ type CallName =
   | "sendAgain"
   | "answer"
   | "interrupt"
-  | "awaitAwake";
+  | "awaitAwake"
+  | "look";
 
 interface FakeRun {
   readonly runId: RunId;
@@ -122,7 +125,21 @@ export const make = Effect.fn("CloudVmFake.make")(function* (options?: {
     return request;
   });
 
-  const layer = Layer.merge(
+  /** What this server brought from the disk of the VM. */
+  const left = yield* SubscriptionRef.make<BoatThreadCopies.DelegatedResults>({
+    results: [],
+    missing: "not-read",
+    copy: null,
+  });
+
+  const layer = Layer.mergeAll(
+    Layer.succeed(
+      CloudTaskResults.CloudTaskResults,
+      CloudTaskResults.make({
+        delegatedResults: () => SubscriptionRef.changes(left),
+        look: () => called("look"),
+      }),
+    ),
     Layer.succeed(CloudTasks.CloudTasks, {
       capability: Effect.succeed(
         options?.hasKey === false
@@ -359,6 +376,7 @@ export const make = Effect.fn("CloudVmFake.make")(function* (options?: {
   return {
     layer,
     vm,
+    left,
     calls,
     staged,
     reconciled,

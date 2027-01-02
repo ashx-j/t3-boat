@@ -50,8 +50,11 @@ import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import { projectsWithRepository } from "@t3tools/shared/repositoryProjects";
 
+import type * as BoatThreadCopies from "../boat/BoatThreadCopies.ts";
 import * as CloudTasks from "../boat/CloudTasks.ts";
+import * as CloudTaskResults from "../boat/CloudTaskResults.ts";
 import * as CloudTaskThreads from "../boat/CloudTaskThreads.ts";
+import type { DelegatedResult } from "../boat/ThreadCopyFormat.ts";
 import type * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import { type ProjectListRow, ProjectToolkit } from "../mcp/toolkits/project/tools.ts";
 import {
@@ -140,6 +143,8 @@ export interface CloudTaskState {
   readonly asleep: boolean;
   /** The send broke off, and nobody could ask the VM since whether it has the message. */
   readonly unconfirmed: boolean;
+  /** Of a VM that sleeps: why its disk shows no result for the task. Null once it shows one. */
+  readonly unproven: Extract<CloudTaskResults.CloudTaskResult, { state: "none" }>["reason"] | null;
   readonly pendingQuestions: number;
   /** Requests of any kind, questions included. */
   readonly pendingRequests: number;
@@ -263,8 +268,11 @@ const make = Effect.gen(function* () {
       else next.set(taskId, approval);
       return next;
     });
+  /** The cloud tasks of an earlier start of this server that nobody followed yet. */
+  const foundOpen = new Set<NodeId>();
   const cloudTasks = yield* CloudTasks.CloudTasks;
   const cloudThreads = yield* CloudTaskThreads.CloudTaskThreads;
+  const cloudResults = yield* CloudTaskResults.CloudTaskResults;
 
   const overLink: Transport = {
     read: (scope, { environmentId, threadId }, input) =>
@@ -1239,8 +1247,66 @@ const make = Effect.gen(function* () {
     });
 
   /**
-   * A VM that sleeps holds its task, so this waits until someone wakes it. Only a VM that is gone
-   * ends the task.
+   * Completes the task with the answer of `run` there. Promoting queued sends can give several tasks
+   * one answer. Serialize only that answer through the first commit so late followers (including
+   * after restart) can reuse it.
+   */
+  const completeWithAnswer = <E>(
+    parentThreadId: ThreadId,
+    taskId: NodeId,
+    remote: OrchestrationV2RemoteTaskChild,
+    { runId, status }: Pick<OrchestratorMcpThreadRun, "runId" | "status">,
+    readReply: Effect.Effect<
+      { readonly text: string | undefined; readonly executedModel: string | undefined },
+      E
+    >,
+  ) => {
+    const { environmentId, threadId } = remote;
+    return resultLocks.withLock(
+      canonicalJsonDigest([parentThreadId, environmentId, threadId, runId]),
+      Effect.gen(function* () {
+        const {
+          subagents: [owner],
+        } = yield* projections.getThreadRecords(parentThreadId, ["subagents"], {
+          subagentRemoteResult: { environmentId, threadId, runId },
+        });
+        const reply =
+          owner?.result == null
+            ? yield* readReply
+            : { text: owner.result, executedModel: owner.executedModel };
+        yield* complete(
+          parentThreadId,
+          taskId,
+          terminalStatus(status),
+          reply.text ?? noReply(remote),
+          "ran-out",
+          undefined,
+          { runId, executedModel: reply.executedModel },
+        );
+      }),
+    );
+  };
+
+  /** What the VM of a task left about it before it stopped, which ends the task like an answer. */
+  const completeRecovered = Effect.fn("RemoteDelegation.completeRecovered")(function* (
+    parentThreadId: ThreadId,
+    taskId: NodeId,
+    remote: OrchestrationV2RemoteTaskChild,
+    { executedModel, launchRunId, resultRunId, status, text }: DelegatedResult,
+  ) {
+    if (remote.runId === undefined) {
+      const bound = { runId: launchRunId, modelSelection: undefined };
+      yield* startHere(parentThreadId, taskId, remote, bound);
+    }
+    const answer = { runId: resultRunId, status };
+    const reply = Effect.succeed({ text, executedModel });
+    yield* completeWithAnswer(parentThreadId, taskId, remote, answer, reply);
+    return yield* settled(parentThreadId, taskId);
+  });
+
+  /**
+   * A VM that sleeps holds its task until it wakes or its disk shows the result. Only a VM that is
+   * gone ends the task without one. A task that ended here waits for the VM, which it owes a stop.
    */
   const followAway = Effect.fn("RemoteDelegation.followAway")(function* (
     parentThreadId: ThreadId,
@@ -1251,18 +1317,30 @@ const make = Effect.gen(function* () {
     if (away.state === "asleep") {
       const { task } = yield* readTask(parentThreadId, taskId);
       if (task?.remoteChild === undefined) return true;
-      const woken = yield* cloudThreads.awaitAwake(task.remoteChild.environmentId);
-      if (woken === "awake") return false;
+      const { remoteChild } = task;
+      const next = yield* Effect.raceFirst(
+        cloudThreads.awaitAwake(remoteChild.environmentId),
+        task.result === null ? cloudResults.await(remoteChild) : Effect.never,
+      );
+      if (next === "awake") return false;
+      if (next !== "gone") {
+        return yield* completeRecovered(parentThreadId, taskId, remoteChild, next);
+      }
     }
     const { task } = yield* readTask(parentThreadId, taskId);
-    if (task === undefined) return true;
+    if (task?.remoteChild === undefined) return true;
+    const { remoteChild, result } = task;
+    const left = result === null ? yield* cloudResults.find(remoteChild) : undefined;
+    if (left?.state === "verified") {
+      return yield* completeRecovered(parentThreadId, taskId, remoteChild, left.result);
+    }
     yield* complete(
       parentThreadId,
       taskId,
-      task.result === null ? "interrupted" : terminalStatus(task.status),
-      task.result ?? "The cloud VM no longer exists, so the task ended without its result.",
+      result === null ? "interrupted" : terminalStatus(task.status),
+      result ?? goneWithoutResult(left?.copy ?? null),
       "stopped",
-      task.remoteChild?.stopCount,
+      remoteChild.stopCount,
     );
     return yield* settled(parentThreadId, taskId);
   });
@@ -1402,10 +1480,23 @@ const make = Effect.gen(function* () {
       return false;
     }
     if (unbound) {
+      // The VM can have the message although this server stopped before it knew. A delivery wakes it.
+      if (foundOpen.delete(taskId)) {
+        const left = yield* cloudResults.findOnDisk(remote).pipe(Effect.raceFirst(endedHere));
+        if ("endedHere" in left) return false;
+        if (left.state === "verified") {
+          return yield* completeRecovered(parentThreadId, taskId, remote, left.result);
+        }
+      }
       yield* cloudTasks.release(remote);
       const delivery = yield* cloudTasks.delivery(remote).pipe(Effect.raceFirst(endedHere));
       if ("endedHere" in delivery) return false;
       if (delivery.state !== "launched") {
+        // A result for the message proves that it arrived, whatever the delivery knows.
+        const left = yield* cloudResults.find(remote);
+        if (left.state === "verified") {
+          return yield* completeRecovered(parentThreadId, taskId, remote, left.result);
+        }
         if (delivery.state === "failed" && delivery.mayRun) {
           // An interrupted task without a confirmed stop owes one, also after a crash right here.
           const result = `${delivery.message} This server stops it there as soon as the VM answers.`;
@@ -1517,32 +1608,13 @@ const make = Effect.gen(function* () {
       waited.resultRun !== undefined && !sharedThread
         ? waited.resultRun
         : { runId: waited.runId, status: waited.status };
-    // Promoting queued sends can give several tasks one answer. Serialize only that answer
-    // through the first commit so late followers (including after restart) can reuse it.
-    const { environmentId, threadId } = remote;
     const { runId, status } = resultRun;
-    yield* resultLocks.withLock(
-      canonicalJsonDigest([parentThreadId, environmentId, threadId, runId]),
-      Effect.gen(function* () {
-        const {
-          subagents: [owner],
-        } = yield* projections.getThreadRecords(parentThreadId, ["subagents"], {
-          subagentRemoteResult: { environmentId, threadId, runId },
-        });
-        const reply =
-          owner?.result == null
-            ? yield* lastReply(scope, remote, runId, status === "failed", status === "completed")
-            : { text: owner.result, executedModel: owner.executedModel };
-        yield* complete(
-          parentThreadId,
-          taskId,
-          terminalStatus(status),
-          reply.text ?? noReply(remote),
-          "ran-out",
-          undefined,
-          { runId, executedModel: reply.executedModel },
-        );
-      }),
+    yield* completeWithAnswer(
+      parentThreadId,
+      taskId,
+      remote,
+      resultRun,
+      lastReply(scope, remote, runId, status === "failed", status === "completed"),
     );
     return yield* settled(parentThreadId, taskId);
   });
@@ -1743,6 +1815,7 @@ const make = Effect.gen(function* () {
     status: null,
     asleep: false,
     unconfirmed: false,
+    unproven: null,
     pendingQuestions: 0,
     pendingRequests: 0,
     pendingApproval: null,
@@ -1760,23 +1833,25 @@ const make = Effect.gen(function* () {
         status: recentRuns.find((run) => run.runId === remote.runId)?.status ?? null,
         asleep: false,
         unconfirmed,
+        unproven: null,
         pendingQuestions: thread.pendingQuestionRequestIds?.length ?? 0,
         pendingRequests: thread.pendingRequestCount,
         pendingApproval: (yield* SubscriptionRef.get(approvals)).get(task.id) ?? null,
       };
     },
-    (effect, _scope, task) =>
-      effect.pipe(
-        Effect.catchTags({
-          CloudVmAway: ({ state }) =>
-            Effect.succeed({
-              ...unknownState,
-              asleep: state === "asleep",
-              unconfirmed: task.remoteChild?.runId === undefined,
-            }),
-          OrchestratorMcpFailure: () => Effect.succeed(unknownState),
+    (effect, _scope, { remoteChild }) =>
+      Effect.catchTags(effect, {
+        CloudVmAway: Effect.fnUntraced(function* ({ state }) {
+          const unconfirmed = remoteChild !== undefined && remoteChild.runId === undefined;
+          if (state !== "asleep" || remoteChild === undefined) {
+            return { ...unknownState, unconfirmed };
+          }
+          const left = yield* cloudResults.find(remoteChild);
+          const unproven = left.state === "none" ? left.reason : null;
+          return { ...unknownState, asleep: true, unconfirmed, unproven };
         }),
-      ),
+        OrchestratorMcpFailure: () => Effect.succeed(unknownState),
+      }),
   );
 
   const start: RemoteDelegation["Service"]["start"] = () =>
@@ -1832,6 +1907,7 @@ const make = Effect.gen(function* () {
         const cloud = yield* readCloudTasks(open);
         if (cloud === undefined) return yield* followOpen(open);
         const cloudIds = new Set(cloud.map(({ id }) => id));
+        for (const id of cloudIds) foundOpen.add(id);
         yield* Effect.all(
           [
             // A VM that does not answer must not hold up the linked environments.
@@ -1897,6 +1973,15 @@ export const NEVER_ARRIVED =
 
 const DELIVERY_LOST =
   "This server no longer has the files of the task, so it never started. Delegate it again with a new clientRequestId.";
+
+const goneWithoutResult = (copy: BoatThreadCopies.DelegatedResults["copy"]) => {
+  const gone = "The cloud VM no longer exists, so the task ended without its result.";
+  if (copy === null) return `${gone} This server has nothing of the child.`;
+  const saved = `${gone} This server still has the child's conversation as of ${copy.savedAt}`;
+  return copy.workSavedAt === null
+    ? `${saved}, but no files of it.`
+    : `${saved} and its work as of ${copy.workSavedAt}. The user gets both in the child's thread.`;
+};
 
 const isTerminal = (status: string) =>
   status === "completed" ||

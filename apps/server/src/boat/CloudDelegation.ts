@@ -32,8 +32,8 @@ import * as CloudTasks from "./CloudTasks.ts";
 import { ThreadVm } from "./ThreadVm.ts";
 
 /**
- * Whether agents here may ask for a cloud child. Off until results survive a server that was closed
- * and the apps show such a child. See docs/boat/delegation.md.
+ * Whether agents here may ask for a cloud child. Off until the apps show such a child. See
+ * docs/boat/delegation.md.
  */
 export const enabled = Effect.gen(function* () {
   // A VM has no Boat key, so it cannot start another one.

@@ -3373,7 +3373,7 @@ it.effect("a restarted laptop goes on with a cloud task that was not launched ye
       yield* SubscriptionRef.set(cloud.calls, []);
       yield* a.remote.start();
       yield* cloud.awaitCall("release");
-      expect(yield* SubscriptionRef.get(cloud.calls)).toEqual(["reconcile", "release"]);
+      expect(yield* SubscriptionRef.get(cloud.calls)).toEqual(["reconcile", "look", "release"]);
       expect(yield* Ref.get(cloud.reconciled)).toEqual([new Set([remoteChild.threadId])]);
       yield* launchOnVm(cloud, "completed", "No findings.");
       expect(yield* taskResult(a, taskId)).toMatchObject({ result: "No findings." });
@@ -3633,16 +3633,127 @@ it.effect("a cloud child's question reaches its parent although the log refused 
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
-it.effect("a cloud task ends as interrupted once its VM is gone", () =>
+/** What the VM's disk says of the message with this id. */
+const leftOnVm = (child: CloudDelegated["remoteChild"], messageId: string, text: string) => ({
+  threadId: child.threadId,
+  messageId: MessageId.make(messageId),
+  launchRunId: vmRunId,
+  resultRunId: vmRunId,
+  status: "completed" as const,
+  text,
+});
+
+it.effect(
+  "a cloud child that finished while this server was off answers once, without a wake",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { cloud, openLaptop, a } = yield* setupCloud;
+        const first = yield* Scope.fork(yield* Effect.scope);
+        const before = yield* openLaptop.pipe(Scope.provide(first));
+        const { taskId, remoteChild } = acceptedByCloud(yield* delegateToCloud(before));
+        yield* launchOnVm(cloud, "running");
+        const bound = yield* taskWhen(before, (task) => task.remoteChild?.runId === vmRunId);
+        yield* Scope.close(first, Exit.void);
+
+        yield* finishOnVm(cloud, "No findings.");
+        yield* SubscriptionRef.update(cloud.vm, (state) => ({ ...state, away: "asleep" as const }));
+        // A newer reply of the thread and its copy say nothing about this task.
+        yield* SubscriptionRef.set(cloud.left, {
+          results: [leftOnVm(remoteChild, "message:follow-up", "Another answer.")],
+          missing: "no-proof",
+          copy: { savedAt: "2026-12-01T10:00:00.000Z", workSavedAt: null },
+        });
+        yield* SubscriptionRef.set(cloud.calls, []);
+        yield* a.remote.start();
+        yield* cloud.awaitCall("awaitAwake");
+        const open = yield* a.call("task_status", { taskId }, cloudScope);
+        expect(open.structuredContent).toMatchObject({
+          status: "running",
+          summary: null,
+          next: expect.stringContaining("shows no result"),
+        });
+
+        yield* SubscriptionRef.update(cloud.left, (left) => ({
+          ...left,
+          results: [
+            ...left.results,
+            leftOnVm(remoteChild, bound.remoteChild!.cloud!.messageId, "No findings."),
+          ],
+        }));
+        expect(yield* taskResult(a, taskId)).toMatchObject({
+          status: "completed",
+          result: "No findings.",
+          remoteResultRunId: vmRunId,
+          remoteChild: { stoppedThere: true },
+        });
+        expect(new Set(yield* SubscriptionRef.get(cloud.calls))).toEqual(
+          new Set(["reconcile", "wait", "awaitAwake", "read"]),
+        );
+
+        // A VM that runs again and a later start find nothing left to do.
+        yield* SubscriptionRef.update(cloud.vm, (state) => ({ ...state, away: null }));
+        const again = yield* openLaptop;
+        expect(yield* again.projections.getOpenRemoteDelegatedTasks).toEqual([]);
+        const { runs } = yield* again.projections.getThreadRecords(parentThreadId, ["runs"]);
+        expect(runs.flatMap((run) => run.delegatedCompletion?.delivery?.taskIds ?? [])).toEqual([
+          taskId,
+        ]);
+      }),
+    ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect("a cloud task whose launch never answered takes its saved result after a restart", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { cloud, openLaptop, a } = yield* setupCloud;
+      const first = yield* Scope.fork(yield* Effect.scope);
+      const before = yield* openLaptop.pipe(Scope.provide(first));
+      const { taskId, remoteChild } = acceptedByCloud(yield* delegateToCloud(before));
+      yield* cloud.awaitCall("release");
+      yield* Scope.close(first, Exit.void);
+
+      const [request] = (yield* Ref.get(cloud.staged)).values();
+      // Nothing of the disk is here until this server looks at it.
+      const arrives = SubscriptionRef.update(cloud.left, (left) => ({
+        ...left,
+        results: [leftOnVm(remoteChild, request!.ids.messageId, "No findings.")],
+      }));
+      yield* Ref.set(cloud.during, { look: arrives });
+      yield* SubscriptionRef.set(cloud.calls, []);
+      yield* a.remote.start();
+      expect(yield* taskResult(a, taskId)).toMatchObject({
+        status: "completed",
+        result: "No findings.",
+        remoteResultRunId: vmRunId,
+        remoteChild: { runId: vmRunId },
+      });
+      // A delivery would wake the VM.
+      expect(yield* SubscriptionRef.get(cloud.calls)).toEqual(["reconcile", "look"]);
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect.each([
+  { left: "Only a style issue.", status: "completed", result: "Only a style issue." },
+  { left: null, status: "interrupted", result: "work as of 2026-12-02" },
+] as const)("a cloud task whose VM is gone ends as $status", ({ left, result, status }) =>
   Effect.scoped(
     Effect.gen(function* () {
       const { cloud, a } = yield* setupCloud;
-      const { taskId } = acceptedByCloud(yield* delegateToCloud(a));
+      const { taskId, remoteChild } = acceptedByCloud(yield* delegateToCloud(a));
       yield* launchOnVm(cloud, "running");
       yield* cloud.awaitCall("wait");
+      const [request] = (yield* Ref.get(cloud.staged)).values();
+      yield* SubscriptionRef.set(cloud.left, {
+        results: left === null ? [] : [leftOnVm(remoteChild, request!.ids.messageId, left)],
+        missing: "no-proof",
+        copy: { savedAt: "2026-12-03T10:00:00.000Z", workSavedAt: "2026-12-02T10:00:00.000Z" },
+      });
       yield* SubscriptionRef.update(cloud.vm, (state) => ({ ...state, away: "gone" as const }));
       expect(yield* taskResult(a, taskId)).toMatchObject({
-        status: "interrupted",
+        status,
+        result: expect.stringContaining(result),
         remoteChild: { stoppedThere: true },
       });
     }),

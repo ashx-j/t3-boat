@@ -174,6 +174,18 @@ cloud threads. The plan calls out which decisions would change for delegates.
   messages leaves it out, because a retry or a take-back there would change what the task is bound to.
 - A delegate that fails before the VM has its message gives the VM back at once, since nobody tries
   it again. A VM that may have the message stays.
+- Before a VM sleeps, it writes how the work of each delegated message ended into a file of its copy,
+  once that work and the tasks nested in it settled. It writes this first and from its log, so a copy
+  without the conversation or the files still has it, and a crash loses nothing. The starter collects it
+  with its own copies, also when another machine stores the conversations.
+- Only a result for the task's own message ends the task. An idle thread, a newer reply or a copy
+  without that result is no proof, so the task of a sleeping VM then stays open and `task_status` says
+  why. Nothing wakes the VM for it. An older VM writes no results, so its tasks also wait for a wake.
+- A result never changes once the VM wrote it. So it also counts in a copy that is no longer current or
+  that outlived its VM, and a later turn of the thread cannot replace it. Without a result, the task of a
+  VM that is gone ends as interrupted and names what the starter still has of the child.
+- A child that ended on a usage limit and goes on by itself has no result yet. Its answer is then the one
+  of the run that went on.
 
 ## Boat access
 
