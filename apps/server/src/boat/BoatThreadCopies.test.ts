@@ -449,7 +449,7 @@ const makeWorld = Effect.gen(function* () {
         release: () => wakesOrChanges,
         outcomeOf: () => wakesOrChanges,
         withdraw: () => wakesOrChanges,
-        dropStaged: () => wakesOrChanges,
+        reconcile: () => wakesOrChanges,
       }),
     ),
     Layer.provideMerge(layerServer),

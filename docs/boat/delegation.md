@@ -347,7 +347,9 @@ does not give a grandchild control over its parent's other VMs. No user-facing g
   clean shared path on the first shared join. Never expose the first child's private worktree.
   A new Cloud request is how the parent sends a newer snapshot.
 - Cancelling the first child during boot leaves the reservation alive for accepted siblings.
-  Serialize the last cancellation against new joins. Sleep only when the VM's existing activity
+  Serialize the last cancellation against new joins. The VM can answer that it has no such thread
+  while it still processes the launch, so once siblings share a VM, a cancellation may not delete
+  the VM on that answer. Sleep only when the VM's existing activity
   checks and all children permit it. Retain access for follow-ups. A missing, foreign, deleted
   or incompatible id fails explicitly. Do not select another VM based on load.
 

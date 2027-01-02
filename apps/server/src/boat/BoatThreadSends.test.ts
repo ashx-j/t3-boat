@@ -1903,14 +1903,14 @@ it.effect("pays for a delegate only once its parent recorded it, and drops any o
       const changed = sends.stage({ ...request, fingerprint: "another" });
       assert.equal(yield* reasonOf(changed), "other-send");
       // That call came after the start, so its task can be on its way into the parent's log.
-      yield* sends.dropStaged(new Set());
+      yield* sends.reconcile(new Set());
       assert.isTrue(yield* fs.exists(sendFolder));
       const listed = yield* sends.changes.pipe(Stream.runHead, Effect.map(Option.getOrThrow));
       assert.deepEqual(listed.sends, []);
     }).pipe(Effect.provide(server(Effect.never)));
     yield* Effect.gen(function* () {
       const sends = yield* BoatThreadSends.BoatThreadSends;
-      yield* sends.dropStaged(new Set());
+      yield* sends.reconcile(new Set());
       assert.isFalse(yield* fs.exists(sendFolder));
       yield* sends.release(target);
       assert.deepEqual(yield* sends.outcomeOf(target), { state: "lost" });
@@ -1935,7 +1935,7 @@ it.effect("delivers a released delegate once across a restart, also if GitHub de
     );
     yield* Effect.gen(function* () {
       const sends = yield* BoatThreadSends.BoatThreadSends;
-      yield* sends.dropStaged(new Set([target.threadId]));
+      yield* sends.reconcile(new Set([target.threadId]));
       yield* sends.release(target);
       assert.equal(yield* Queue.take(calls), "start");
     }).pipe(Effect.provide(server(Effect.never)));
@@ -1961,6 +1961,7 @@ it.effect("delivers a released delegate once across a restart, also if GitHub de
     const launched = { state: "launched" as const, receipt: receiptOf(request) };
     yield* Effect.gen(function* () {
       const sends = yield* BoatThreadSends.BoatThreadSends;
+      yield* sends.release(target);
       assert.deepEqual(yield* sends.outcomeOf(target), launched);
       yield* sends.release(target);
       assert.equal(yield* sends.withdraw(target), "mayRun");
@@ -1976,6 +1977,143 @@ it.effect("delivers a released delegate once across a restart, also if GitHub de
     assert.isTrue(delivery.localWork.prepared);
     assert.equal(delivery.launch.commandId, request.launch.commandId);
     assert.deepEqual([...new Set(yield* Queue.clear(sizes))], ["small"]);
+  }).pipe(Effect.provide(layerServerDisk)),
+);
+
+it.effect("resumes a delivery after a restart only once its parent still wants it", () =>
+  Effect.gen(function* () {
+    const { server, calls, removals } = yield* fakeVms;
+    const open = delegateRequest("open");
+    const stopped = delegateRequest("stopped");
+    yield* Effect.gen(function* () {
+      const sends = yield* BoatThreadSends.BoatThreadSends;
+      for (const request of [open, stopped]) {
+        yield* sends.stage(request);
+        yield* sends.release(targetOf(request));
+        yield* Queue.take(calls);
+      }
+    }).pipe(Effect.provide(server(Effect.never)));
+    yield* Effect.gen(function* () {
+      const sends = yield* BoatThreadSends.BoatThreadSends;
+      yield* sends.reconcile(new Set([open.launch.threadId]));
+      assert.equal(yield* Queue.take(removals), stopped.environmentId);
+      assert.deepEqual(yield* sends.outcomeOf(targetOf(stopped)), {
+        state: "failed",
+        failure: null,
+        mayRun: false,
+      });
+      assert.deepEqual(yield* Queue.clear(calls), []);
+      yield* sends.release(targetOf(open));
+      yield* Queue.take(calls);
+      yield* sends.release(targetOf(open));
+      yield* TestClock.adjust("1 minute");
+      assert.deepEqual(yield* Queue.clear(calls), []);
+    }).pipe(Effect.provide(server(Effect.never)));
+  }).pipe(Effect.provide(layerServerDisk)),
+);
+
+it.effect("neither pays for a delegate nor calls it withdrawn before that is on disk", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const { server, calls, removals } = yield* fakeVms;
+    const request = delegateRequest();
+    const target = targetOf(request);
+    yield* Effect.gen(function* () {
+      const sends = yield* BoatThreadSends.BoatThreadSends;
+      yield* sends.stage(request);
+      const record = `${yield* folder}/send.json`;
+      // No file can replace a folder.
+      const breakDisk = Effect.andThen(
+        fs.rename(record, `${record}.old`),
+        fs.makeDirectory(record),
+      );
+      const repairDisk = Effect.andThen(
+        fs.remove(record, { recursive: true }),
+        fs.rename(`${record}.old`, record),
+      );
+      yield* breakDisk;
+      yield* sends.release(target);
+      yield* TestClock.adjust("1 minute");
+      assert.deepEqual(yield* Queue.clear(calls), []);
+      yield* repairDisk;
+      yield* sends.release(target);
+      yield* Queue.take(calls);
+
+      yield* breakDisk;
+      assert.equal(yield* sends.withdraw(target), "mayRun");
+      yield* sends.release(target);
+      yield* TestClock.adjust("1 minute");
+      assert.deepEqual(yield* Queue.clear(calls), []);
+      assert.deepEqual(yield* Queue.clear(removals), []);
+      yield* repairDisk;
+      assert.equal(yield* sends.withdraw(target), "withdrawn");
+      assert.equal(yield* Queue.take(removals), request.environmentId);
+    }).pipe(Effect.provide(server(Effect.never)));
+  }).pipe(Effect.provide(layerServerDisk)),
+);
+
+it.effect("asks the VM for the receipt after a failure, also when the files are gone", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const { server } = yield* fakeVms;
+    const request = delegateRequest();
+    const target = targetOf(request);
+    const failure = { reason: "vm-failed" as const };
+    using delivered = vi
+      .spyOn(ThreadDelivery, "deliver")
+      .mockImplementationOnce(({ beforeLaunch }) =>
+        Effect.andThen(beforeLaunch(), Effect.fail(new ThreadDeliveryError({ failure }))),
+      )
+      .mockReturnValue(Effect.succeed(receiptOf(request)));
+    using _asked = vi.spyOn(ThreadDelivery, "hasThread").mockReturnValue(Effect.succeed(true));
+    const options = { ready: Effect.void, signIn: Effect.succeed(session) };
+    yield* Effect.gen(function* () {
+      const sends = yield* BoatThreadSends.BoatThreadSends;
+      yield* sends.stage(request);
+      yield* sends.release(target);
+      const failed = { state: "failed" as const, failure, mayRun: true };
+      assert.deepEqual(yield* sends.outcomeOf(target), failed);
+    }).pipe(Effect.provide(server(Effect.never, options)));
+    yield* fs.remove(`${yield* folder}/attachments`, { recursive: true });
+    yield* Effect.gen(function* () {
+      const sends = yield* BoatThreadSends.BoatThreadSends;
+      yield* sends.release(target);
+      const receipt = receiptOf(request);
+      assert.deepEqual(yield* sends.outcomeOf(target), { state: "launched", receipt });
+    }).pipe(Effect.provide(server(Effect.never, options)));
+    assert.lengthOf(delivered.mock.calls, 2);
+  }).pipe(Effect.provide(layerServerDisk)),
+);
+
+it.effect("looks for a day for a delegate's VM that Boat did not know yet", () =>
+  Effect.gen(function* () {
+    const { server, calls, removals } = yield* fakeVms;
+    const request = delegateRequest();
+    const removed = Effect.succeed({ vm: "not-found" as const, keptBecause: null });
+    const restart = Effect.gen(function* () {
+      const sends = yield* BoatThreadSends.BoatThreadSends;
+      const asked = yield* Queue.take(removals);
+      // Waits for the lock, so for what the answer changes on disk.
+      yield* sends.release(targetOf(request));
+      return asked;
+    }).pipe(Effect.provide(server(Effect.never, { removed })));
+    yield* Effect.gen(function* () {
+      const sends = yield* BoatThreadSends.BoatThreadSends;
+      yield* sends.stage(request);
+      yield* sends.release(targetOf(request));
+      yield* Queue.take(calls);
+      assert.equal(yield* sends.withdraw(targetOf(request)), "withdrawn");
+      assert.equal(yield* Queue.take(removals), request.environmentId);
+    }).pipe(Effect.provide(server(Effect.never, { removed })));
+    assert.equal(yield* restart, request.environmentId);
+    yield* TestClock.adjust("25 hours");
+    assert.equal(yield* restart, request.environmentId);
+    yield* Effect.gen(function* () {
+      const sends = yield* BoatThreadSends.BoatThreadSends;
+      yield* sends.release(targetOf(request));
+      yield* TestClock.adjust("2 hours");
+      assert.deepEqual(yield* Queue.clear(removals), []);
+    }).pipe(Effect.provide(server(Effect.never, { removed })));
   }).pipe(Effect.provide(layerServerDisk)),
 );
 
