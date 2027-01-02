@@ -1122,11 +1122,16 @@ it.layer(layerProject)("BoatThreadVms", (it) => {
       });
       NodeFS.rmdirSync(workspaceRoot);
       const request = { ...input("vm-1"), projectId };
-      // The draft's own start cannot know what to clone, and must not leave a VM that waits for files.
-      const draft = yield* Effect.flip(vms.ready(request));
+      // The draft's own start cannot know what to clone. The send can come while it still runs.
+      const [draft] = yield* Effect.all(
+        [
+          Effect.flip(vms.ready(request)),
+          within(1, vms.ready({ ...request, expectedCheckout: checkout })),
+        ],
+        { concurrency: "unbounded" },
+      );
       assert.equal(draft.failure.reason, "project-not-found");
-      assert.equal(sandboxes.size, 0);
-      yield* within(1, vms.ready({ ...request, expectedCheckout: checkout }));
+      assert.equal(sandboxes.size, 1);
       const { project } = yield* decodeThreadVmRequest(
         sandboxes.get("box-1")!.fork.env!.T3_BOAT_VM!,
       );

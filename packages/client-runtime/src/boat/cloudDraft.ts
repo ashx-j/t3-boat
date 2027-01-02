@@ -420,7 +420,8 @@ export async function cloudThreadSend(input: {
           subdirectory: project.subdirectory ?? null,
         },
       }),
-    ...(remote && takesLocalWork(cloud) && { localWorkChoice: cloud.localWork ?? "all" }),
+    ...((remote || input.work === "gone") &&
+      takesLocalWork(cloud) && { localWorkChoice: cloud.localWork ?? "all" }),
     ...(choice === "none" || !needsSnapshot
       ? {}
       : {

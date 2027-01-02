@@ -1496,6 +1496,17 @@ const make = Effect.gen(function* () {
     }
   });
 
+  /** A send can join the start of its draft, which does not know what to clone without the folder. */
+  const readyForSend = Effect.fn("BoatThreadVms.readyForSend")((input: VmRequest) =>
+    ready(input).pipe(
+      Effect.retry({
+        times: 1,
+        while: ({ failure }) =>
+          input.expectedCheckout !== undefined && failure.reason === "project-not-found",
+      }),
+    ),
+  );
+
   const transferVm = Effect.fn("BoatThreadVms.transferVm")(function* (input: VmRequest) {
     const { environmentId } = input;
     yield* start(input);
@@ -1687,7 +1698,7 @@ const make = Effect.gen(function* () {
     }),
     onBoat: SubscriptionRef.changes(onBoat),
     wake,
-    ready,
+    ready: readyForSend,
     transferVm,
     clearTransfer,
     signIn,

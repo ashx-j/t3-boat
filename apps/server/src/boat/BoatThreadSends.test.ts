@@ -87,11 +87,12 @@ const LOCAL_WORK: BoatLocalWork = {
   githubBranch: "main",
   leftBehind: { ignoredFiles: 1, ignoredPaths: [".env"], lfsPaths: [], submodulePaths: [] },
 };
-const layerLocalWork = (beforePack: Effect.Effect<void>) =>
+const layerLocalWork = (beforePack: Effect.Effect<void>, isFolderGone: boolean) =>
   Layer.effect(
     LocalWork.LocalWork,
     Effect.map(FileSystem.FileSystem, (fs) => ({
       githubCheckout: () => Effect.succeed(fallback),
+      missingFolderCheckout: () => Effect.succeed(isFolderGone ? fallback : null),
       completeSnapshot: ({ baseRef }) =>
         Effect.gen(function* () {
           yield* beforePack;
@@ -143,6 +144,7 @@ const fakeVms = Effect.gen(function* () {
       transferVm = () => Effect.never,
       clearTransfer = () => Effect.void,
       beforePack = Effect.void,
+      isFolderGone = false,
       removed = Effect.never,
       onBoat = null,
       exists = () => Effect.succeed(true),
@@ -152,6 +154,7 @@ const fakeVms = Effect.gen(function* () {
       readonly transferVm?: BoatThreadVms.BoatThreadVms["Service"]["transferVm"];
       readonly clearTransfer?: BoatThreadVms.BoatThreadVms["Service"]["clearTransfer"];
       readonly beforePack?: Effect.Effect<void>;
+      readonly isFolderGone?: boolean;
       readonly removed?: ReturnType<BoatThreadVms.BoatThreadVms["Service"]["remove"]>;
       readonly exists?: BoatThreadVms.BoatThreadVms["Service"]["exists"];
       readonly onBoat?: Stream.Success<BoatThreadVms.BoatThreadVms["Service"]["onBoat"]>;
@@ -202,7 +205,7 @@ const fakeVms = Effect.gen(function* () {
           createNamedProject: () => Effect.never,
         }),
       ),
-      Layer.provide(layerLocalWork(beforePack)),
+      Layer.provide(layerLocalWork(beforePack, isFolderGone)),
     );
   return { calls, starts, removals, branches, server };
 });
@@ -1056,6 +1059,32 @@ const move = {
   project: { source: "empty" as const, title: "No project", environmentId: source },
   conversation,
 };
+
+it.effect("starts an agent's thread from GitHub when the project's folder is gone", () =>
+  Effect.gen(function* () {
+    yield* saveNotes;
+    const { server } = yield* fakeVms;
+    const fs = yield* FileSystem.FileSystem;
+    yield* Effect.gen(function* () {
+      const sends = yield* BoatThreadSends.BoatThreadSends;
+      const request = input();
+      yield* sends.deliver({
+        ...request,
+        localWork: { includeUncommitted: true },
+        launch: { ...request.launch, creationSource: "mcp" },
+      });
+      assert.deepInclude(yield* sends.detailsOf(THREAD), { localWork: null, folderGone: true });
+      const { checkout } = yield* decodeThreadSendRecord(
+        yield* fs.readFileString((yield* folder) + "/send.json"),
+      );
+      assert.deepStrictEqual(checkout, fallback);
+    }).pipe(
+      Effect.provide(
+        server(templateMissing, { isFolderGone: true, beforePack: Effect.die("packed") }),
+      ),
+    );
+  }).pipe(Effect.provide(layerServerDisk)),
+);
 
 it.effect("a files retry packs the agent's original worktree branch even without local work", () =>
   Effect.gen(function* () {
