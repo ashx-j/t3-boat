@@ -186,9 +186,10 @@ cloud threads. The plan calls out which decisions would change for delegates.
   VM that is gone ends as interrupted and names what the starter still has of the child.
 - A child that ended on a usage limit and goes on by itself has no result yet. Its answer is then the one
   of the run that went on.
-- With the result, the VM names the version of its checkout and the commit that the work starts from. It
-  does so only while the thread was asked for nothing else. The version is the one that the copies and a
-  direct fetch compute too, so all three can be compared.
+- The VM names the version of its checkout and the commit that the work starts from once, right when the
+  task settles, and saves both. A later look could find what a terminal or a background process changed
+  since. The version is the one that the copies and a direct fetch compute too, so all three can be
+  compared, and a copy belongs to a result only if its version is the same.
 - The parent's agent brings the work back with `t3_cloud_get_task_work`. It names only the task and gets a
   new branch or a new folder. Nothing is merged, pushed or switched, so the agent decides what to use.
 - Work comes back only if its version is the task's. Work of a later turn, or of a VM that did not name the
@@ -196,8 +197,12 @@ cloud threads. The plan calls out which decisions would change for delegates.
 - A complete copy with the right version is used first, and then the VM stays asleep. Otherwise the call
   wakes it, because the agent asked for the files. When the VM is gone, an incomplete copy still comes
   back and is marked as partial.
-- The same request gives the same branch or folder for as long as it exists. An import goes on when its
-  caller goes away, and the next call with the same request gets its result.
+- The same request gives the same branch or folder for as long as it exists. A branch counts while it
+  still has the imported commit. A new request always gets its own, because the parent can have added
+  commits to the first. An import goes on when its caller goes away, and the next call with the same
+  request gets its result.
+- Work that no branch can carry, such as a repository inside the checkout, is named with the task and by
+  the import. A problem on this machine, such as a full disk, never wakes the VM.
 - The result lists which files still have the parent's own uncommitted edits, and which of them the child
   changed further. Those edits are in the branch too, so a parent could otherwise take them for the
   child's work.

@@ -49,6 +49,7 @@ import { makeCheckouts, PROJECT } from "./checkouts.testkit.ts";
 import { ThreadVm } from "./ThreadVm.ts";
 import * as ThreadVmLosses from "./ThreadVmLosses.ts";
 import { BUNDLE_REF, startRef } from "./ThreadVmLocalWork.ts";
+import * as ThreadVmCheckouts from "./ThreadVmCheckouts.ts";
 import * as ThreadVmCopy from "./ThreadVmCopy.ts";
 import { makeThreadVmThreads, readThreadPresence } from "./ThreadVmThreads.ts";
 
@@ -531,17 +532,32 @@ it.effect(
         ],
       });
       yield* ask("third", 4, parent);
+      const checkouts = yield* ThreadVmCheckouts.make(REQUEST);
+      const third = RunId.make("run:third");
+      yield* checkouts.watch(THREAD, third);
       yield* answer("third", 4);
-      yield* TestClock.withLive(copy.write);
-      const { folder, manifest } = yield* readDisk;
-      const file = manifest!.files.find(({ kind }) => kind === "results")!;
-      const { results } = yield* fs
-        .readFileString(`${folder}/${file.name}`)
-        .pipe(Effect.flatMap(decodeDelegatedResults));
+      const left = yield* checkouts.of(third);
       const base = (yield* read(worktreePath, ["rev-parse", "HEAD"])).trim();
-      assert.deepStrictEqual(
-        results.map(({ checkout }) => checkout),
-        [undefined, undefined, { version: manifest!.work.fingerprint!, base }],
-      );
+      assert.equal(left?.base, base);
+      const workAtStop = Effect.gen(function* () {
+        yield* TestClock.withLive(copy.write);
+        const { folder, manifest } = yield* readDisk;
+        const file = manifest!.files.find(({ kind }) => kind === "results")!;
+        const { results } = yield* fs
+          .readFileString(`${folder}/${file.name}`)
+          .pipe(Effect.flatMap(decodeDelegatedResults));
+        assert.deepStrictEqual(
+          results.map(({ checkout }) => checkout),
+          [undefined, undefined, left],
+        );
+        assert.isTrue(results.slice(0, 2).every(({ work }) => work === undefined));
+        return [results.at(-1)?.work?.fingerprint, manifest?.work.fingerprint];
+      });
+      yield* fs.writeFileString(`${worktreePath}/new`, "by a terminal, after the task");
+      const [unnamed, later] = yield* workAtStop;
+      assert.isUndefined(unnamed);
+      assert.notEqual(later, left?.version);
+      yield* fs.writeFileString(`${worktreePath}/new`, "1");
+      assert.deepStrictEqual(yield* workAtStop, [left?.version, left?.version]);
     }).pipe(Effect.scoped, Effect.provide(makeMcpTestBaseLayer({ prefix: "thread-vm-results-" }))),
 );

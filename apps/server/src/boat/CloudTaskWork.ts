@@ -18,6 +18,7 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
@@ -42,7 +43,7 @@ import * as CheckoutWork from "./CheckoutWork.ts";
 import { assertMayUseCloud } from "./CloudDelegation.ts";
 import * as CloudTaskResults from "./CloudTaskResults.ts";
 import * as CloudTaskThreads from "./CloudTaskThreads.ts";
-import { checkoutOf } from "./ThreadCopyRecord.ts";
+import { checkoutOf, isLeftBehind } from "./ThreadCopyRecord.ts";
 import { readBundleHeader } from "./threadBundle.ts";
 
 /** In the state folder, with one file for each finished import. */
@@ -56,8 +57,13 @@ const Details = {
   omitted: BoatThreadWork.fields.leftOut,
   inherited: BoatThreadWork.fields.inherited,
 };
-/** Has no path, because the project tells where a folder is. */
-const Import = Schema.Struct({ name: Schema.String, ...Details });
+/** Written once it is there. Has no path, because the project tells where a folder is. */
+const Import = Schema.Struct({
+  name: Schema.String,
+  /** The commit of the branch, or `identityOf` the folder. A later one of the same name is another. */
+  made: Schema.String,
+  ...Details,
+});
 type Import = typeof Import.Type;
 const ImportJson = Schema.fromJsonString(Import);
 const encodeImport = Schema.encodeEffect(ImportJson);
@@ -105,13 +111,26 @@ export class CloudTaskWork extends Context.Service<
   }
 >()("t3/boat/CloudTaskWork") {}
 
+const decodeOmitted = Schema.decodeUnknownOption(BoatThreadWork.fields.leftOut.value);
 const invalid = (message: string) =>
   new OrchestratorMcpFailure({ code: "invalid_request", message });
 const isBranchError = Schema.is(BoatThreadBranchError);
 const isVmError = Schema.is(BoatThreadVmError);
 
-/** What stays behind in almost every checkout, or is no loss. */
-const EXPECTED = new Set(["files", "ignored"]);
+/** Of a copy that lacks the work or cannot be used. Anything else would fail with the VM's too. */
+const NEEDS_VM: ReadonlySet<BoatThreadBranchError["failure"]["reason"]> = new Set([
+  "no-work",
+  "not-here-yet",
+  "only-on-vm",
+  "not-accepted",
+  "base-missing",
+  "github-unreachable",
+]);
+const MAX_FOLDERS_OF_A_NAME = 100;
+
+/** A folder that somebody put in the place of this one has another. */
+const identityOf = ({ birthtime, dev, ino }: FileSystem.File.Info) =>
+  [dev, Option.getOrNull(ino), Option.getOrNull(birthtime)?.getTime()].join(":");
 
 const detailsOf = (
   { base, inherited, leftOut }: BoatThreadWork,
@@ -124,12 +143,14 @@ const detailsOf = (
   return {
     base: base ?? null,
     omitted,
-    partial: omitted.some(({ reason }) => !EXPECTED.has(reason)),
+    partial: omitted.some(isLeftBehind),
     ...(inherited && { inherited }),
-  } satisfies Omit<Import, "name">;
+  } satisfies Omit<Import, "name" | "made">;
 };
 
 const NOTHING = "The task left no files that are not here already.";
+const ONLY_THERE =
+  "What `omitted` lists is only on the cloud VM, and no branch can bring it here. The user can open the child and get it there.";
 const UNKNOWN_VERSION =
   "Nothing proves that what the cloud VM has now is the work of this task, so it was not brought here. The user can open the child and bring back what is there.";
 const CHANGED =
@@ -138,8 +159,16 @@ const NO_SOURCE =
   "This server does not know how the project got to the cloud VM, so it cannot fetch the work. The user can open the child and bring it back there.";
 const TRY_AGAIN = "task_status still has the answer of the task. The same call tries again.";
 
-type Refusal = Pick<CloudTaskWorkResult, "status" | "next">;
+type Refusal = Pick<CloudTaskWorkResult, "status" | "omitted" | "next">;
 const refused = (status: Refusal["status"], next: string): Refusal => ({ status, next });
+const nothing = (omitted: BoatThreadWork["leftOut"]): Refusal =>
+  omitted.length === 0
+    ? refused("nothing", NOTHING)
+    : { ...refused("nothing", ONLY_THERE), omitted };
+
+/** The log has the reasons as plain texts, which this version may not know. */
+const omittedIn = ({ omitted = [] }: OrchestrationV2RemoteCheckout) =>
+  omitted.flatMap((entry) => Option.toArray(decodeOmitted(entry)));
 
 const reasonOf = (error: unknown) => {
   if (isBranchError(error)) {
@@ -154,7 +183,7 @@ const readyAnswer = (
   taskId: NodeId,
   as: CloudTaskWorkInput["as"],
   folder: string,
-  { name, ...details }: Import,
+  { made, name, ...details }: Import,
 ): CloudTaskWorkResult => {
   const next = [
     as === "folder"
@@ -162,7 +191,7 @@ const readyAnswer = (
       : "Your checkout did not change.",
   ];
   if (as === "branch" && details.base)
-    next.push(`See it with \`git diff ${details.base} ${name}\`.`);
+    next.push(`See it with \`git diff ${details.base} ${made}\`.`);
   if (details.inherited?.count) {
     next.push(
       "`inherited` are uncommitted edits that went along from here, so they are not the child's work. It changed the ones in `inherited.edited` further.",
@@ -215,7 +244,7 @@ const SAFE_FETCH = [
 interface Cloud {
   readonly sends: Pick<BoatThreadSends.BoatThreadSends["Service"], "sourceOf">;
   readonly copies: Pick<BoatThreadCopies.BoatThreadCopies["Service"], "takeWork">;
-  readonly results: Pick<BoatThreadResults.BoatThreadResults["Service"], "get" | "take">;
+  readonly results: Pick<BoatThreadResults.BoatThreadResults["Service"], "get" | "take" | "drop">;
   readonly taskResults: Pick<CloudTaskResults.CloudTaskResults["Service"], "find">;
   readonly taskThreads: Pick<CloudTaskThreads.CloudTaskThreads["Service"], "wait">;
 }
@@ -254,12 +283,18 @@ export const make = Effect.fn("CloudTaskWork.make")(function* ({
       return yield* new BoatThreadBranchError({ failure: { reason: "project-not-found" } });
     const cwd = project.workspaceRoot;
     const slug = branchNameFromTitle(task.title ?? "") || "task";
+    const parent = source?.folder === "home" ? home : path.dirname(cwd);
+    let folderName = `t3code-${slug}-${key.slice(0, 12)}`;
+    // Nothing tells what is in one that is there already, such as after a crash right after the move.
+    for (let n = 2; n <= MAX_FOLDERS_OF_A_NAME; n++) {
+      if (as === "branch" || !(yield* fs.exists(path.join(parent, folderName)))) break;
+      folderName = `t3code-${slug}-${key.slice(0, 12)}-${n}`;
+    }
     return {
       cwd,
       source,
-      parent: source?.folder === "home" ? home : path.dirname(cwd),
-      /** Known before the folder is there, so a crash right after the move loses nothing. */
-      folderName: `t3code-${slug}-${key.slice(0, 12)}`,
+      parent,
+      folderName,
       as,
       recordPath: path.join(stateDir, IMPORTS_FOLDER, `${key}.json`),
     };
@@ -276,24 +311,35 @@ export const make = Effect.fn("CloudTaskWork.make")(function* ({
     return made;
   }, Effect.provideContext(services));
 
-  /** What an earlier call with the same request made, unless the user removed it since. */
-  const findEarlier = Effect.fn("CloudTaskWork.findEarlier")(function* ({
-    as,
-    cwd,
-    parent,
-    recordPath,
-  }: Place) {
-    const made = yield* fs.readFileString(recordPath).pipe(
+  const identifyFolder = ({ parent }: Place, name: string) =>
+    Effect.map(fs.stat(path.join(parent, name)), identityOf);
+  const readTip = ({ cwd }: Place, branch: string) =>
+    find(cwd, ["rev-parse", "--verify", "--quiet", `refs/heads/${branch}^{commit}`]).pipe(
+      Effect.map((tip) => tip?.trim() ?? null),
+    );
+
+  /**
+   * What an earlier call with the same request made, unless the user removed it since. A branch may
+   * have more commits by now, and a folder other files.
+   */
+  const findEarlier = Effect.fn("CloudTaskWork.findEarlier")(function* (place: Place) {
+    const earlier = yield* fs.readFileString(place.recordPath).pipe(
       Effect.flatMap(decodeImport),
       Effect.orElseSucceed(() => null),
     );
-    if (made === null) return null;
-    const isThere =
-      as === "folder"
-        ? yield* fs.exists(path.join(parent, made.name))
-        : (yield* find(cwd, ["rev-parse", "--verify", "--quiet", `refs/heads/${made.name}`])) !==
-          null;
-    return isThere ? made : null;
+    if (earlier === null) return null;
+    const { made, name } = earlier;
+    if (place.as === "folder") {
+      const found = yield* identifyFolder(place, name).pipe(Effect.orElseSucceed(() => null));
+      return found === made ? earlier : null;
+    }
+    if ((yield* readTip(place, name)) === null) return null;
+    const { exitCode } = yield* execute(
+      place.cwd,
+      ["merge-base", "--is-ancestor", made, `refs/heads/${name}`],
+      { allowNonZeroExit: true },
+    );
+    return exitCode === 0 ? earlier : null;
   });
 
   const keep = Effect.fn("CloudTaskWork.keep")(function* <E, R>(
@@ -301,15 +347,18 @@ export const make = Effect.fn("CloudTaskWork.make")(function* ({
     work: BoatThreadWork,
     take: Effect.Effect<Taken, E, R>,
   ) {
-    const { as, folderName } = place;
-    if (as === "folder") yield* remember(place, { name: folderName, ...detailsOf(work) });
-    const made = yield* take;
-    return yield* remember(
-      place,
-      "branch" in made
-        ? { name: made.branch, ...detailsOf(work) }
-        : { name: folderName, ...detailsOf(work, made.skipped) },
-    );
+    const taken = yield* take;
+    if (!("branch" in taken)) {
+      const made = yield* identifyFolder(place, place.folderName);
+      return yield* remember(place, {
+        name: place.folderName,
+        made,
+        ...detailsOf(work, taken.skipped),
+      });
+    }
+    const made = yield* readTip(place, taken.branch);
+    if (made === null) return yield* new BoatThreadBranchError({ failure: { reason: "unknown" } });
+    return yield* remember(place, { name: taken.branch, made, ...detailsOf(work) });
   });
 
   /** The bundle of a project that was sent as files builds on nothing, so Git can fetch it as it is. */
@@ -348,8 +397,7 @@ export const make = Effect.fn("CloudTaskWork.make")(function* ({
           ...(source?.unbornFolder && { unbornFolder: source.unbornFolder }),
         },
         as,
-        source?.folder === "home",
-        true,
+        { inHome: source?.folder === "home", isLocal: true, isNew: true },
       );
     },
     Effect.catchTags({
@@ -400,12 +448,22 @@ export const make = Effect.fn("CloudTaskWork.make")(function* ({
           Effect.map(({ checkout }) => checkout),
           Effect.orElseSucceed(() => undefined),
         ));
-    if (!wanted) return refused("unavailable", UNKNOWN_VERSION);
-    if (wanted.version === null) return refused("nothing", NOTHING);
-    if (checkoutOf(fetched.work)?.version !== wanted.version) return refused("changed", CHANGED);
-    if (!fetched.ticket) return refused("nothing", NOTHING);
-    const take = results.take({ tryId: fetched.ticket.tryId }, true, folderName);
-    return yield* keep(place, fetched.work, take);
+    const { ticket, work } = fetched;
+    const refusal = !wanted
+      ? refused("unavailable", UNKNOWN_VERSION)
+      : wanted.version === null
+        ? nothing(omittedIn(wanted))
+        : checkoutOf(work)?.version !== wanted.version
+          ? refused("changed", CHANGED)
+          : ticket === null
+            ? nothing(work.leftOut.filter(isLeftBehind))
+            : null;
+    if (ticket === null || refusal !== null) {
+      if (ticket) yield* results.drop({ tryId: ticket.tryId });
+      return refusal ?? refused("nothing", NOTHING);
+    }
+    const take = results.take({ tryId: ticket.tryId }, true, { folderName, isNew: true });
+    return yield* keep(place, work, take);
   });
 
   const importWork = Effect.fn("CloudTaskWork.importWork")(function* (
@@ -426,7 +484,7 @@ export const make = Effect.fn("CloudTaskWork.make")(function* ({
     const saved = yield* taskResults.find(child);
     const known =
       task.remoteCheckout ?? (saved.state === "verified" ? saved.result.checkout : undefined);
-    if (known?.version === null) return answer(refused("nothing", NOTHING));
+    if (known?.version === null) return answer(nothing(omittedIn(known)));
 
     const held = known ? yield* Effect.option(copies.takeWork(child)) : Option.none();
     const copy = Option.getOrUndefined(held);
@@ -439,12 +497,19 @@ export const make = Effect.fn("CloudTaskWork.make")(function* ({
             copy.work,
             source?.folder || source?.baseCommit
               ? takeBundle(place, copy)
-              : branches.createFrom(projectId, copy),
+              : branches.createFrom(projectId, copy, true),
           )
         : undefined;
     const isWhole = copy?.fingerprint !== undefined;
     const copied = fromCopy && isWhole ? yield* Effect.result(fromCopy) : undefined;
     if (copied && Result.isSuccess(copied)) return answer(copied.success);
+    const problem = copied?.failure;
+    if (problem && !(isBranchError(problem) && NEEDS_VM.has(problem.failure.reason))) {
+      yield* Effect.logWarning("Could not write the saved work of a cloud task", {
+        cause: problem,
+      });
+      return answer(refused("unavailable", `${reasonOf(problem)} ${TRY_AGAIN}`));
+    }
 
     return yield* takeLive(finished, place, known).pipe(
       // The VM can be gone. What the copy lacks is then lost, and the rest is still of use.
@@ -456,11 +521,7 @@ export const make = Effect.fn("CloudTaskWork.make")(function* ({
         Effect.succeed(
           refused(
             "unavailable",
-            [
-              ...(copied && isBranchError(copied.failure) ? [copied.failure.message] : []),
-              reasonOf(error),
-              TRY_AGAIN,
-            ].join(" "),
+            [...(problem ? [problem.message] : []), reasonOf(error), TRY_AGAIN].join(" "),
           ),
         ),
       ),
@@ -538,7 +599,10 @@ export const make = Effect.fn("CloudTaskWork.make")(function* ({
       key,
       Effect.suspend(() => {
         const running = imports.get(key);
-        return running ? Effect.succeed(running) : Effect.uninterruptible(start);
+        // What a finished one made can be gone by now, and the next one finds it if it is not.
+        const ended = running?.pollUnsafe();
+        const isMade = ended && Exit.isSuccess(ended) && ended.value.status === "ready";
+        return running && !isMade ? Effect.succeed(running) : Effect.uninterruptible(start);
       }),
     );
     const answer = yield* Fiber.join(fiber).pipe(Effect.timeoutOption(MAX_WAIT_TIMEOUT_MS));

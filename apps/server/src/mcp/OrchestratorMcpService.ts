@@ -754,7 +754,11 @@ function cloudTaskNext(state: RemoteDelegation.CloudTaskState) {
 
 /** Says where the files of a finished cloud task are, or undefined when it left none. */
 function cloudWorkNext({ id, remoteCheckout }: OrchestrationV2Subagent) {
-  if (remoteCheckout?.version === null) return undefined;
+  if (remoteCheckout?.version === null) {
+    return remoteCheckout.omitted === undefined
+      ? undefined
+      : `What the task left is only on its cloud VM, and no branch can bring it here. t3_cloud_get_task_work with taskId ${JSON.stringify(id)} names it.`;
+  }
   const call = `t3_cloud_get_task_work with taskId ${JSON.stringify(id)} brings them here as a new branch or folder.`;
   return remoteCheckout === undefined
     ? `If the task changed files, they are on its cloud VM. ${call}`

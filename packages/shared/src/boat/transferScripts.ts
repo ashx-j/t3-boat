@@ -584,7 +584,7 @@ if [ "$T3B_MODE" = branch ]; then
   found=
   created=0
   # The first entry of a branch's log says what it was made of. The user can have added commits.
-  if git cat-file -e "$head" 2>/dev/null; then
+  if [ "$T3B_NEW" = 0 ] && git cat-file -e "$head" 2>/dev/null; then
     for ref in $(git for-each-ref --format='%(refname)' --contains="$head" refs/heads/t3code/cloud/); do
       if [ "$(git rev-parse "$ref")" = "$head" ] ||
         [ "$(git rev-list --walk-reflogs "$ref" -- 2>/dev/null | tail -n 1)" = "$head" ]; then found=$ref; break; fi
@@ -600,6 +600,14 @@ if [ "$T3B_MODE" = branch ]; then
       [ "$n" -le 100 ] || refuse branch-exists
       found="refs/heads/$T3B_NAME-$n"
     done
+    # Git 2.54 and later also run hooks that the configuration names, whatever hooksPath says.
+    git config --name-only --get-regexp '^hook\..+\.(command|event)$' >"$tmp/hooks" || [ $? = 1 ] || refuse failed
+    n=$GIT_CONFIG_COUNT
+    while IFS= read -r key; do
+      export "GIT_CONFIG_KEY_$n=${"${key%.*}"}.enabled" "GIT_CONFIG_VALUE_$n=false"
+      n=$((n+1))
+    done <"$tmp/hooks"
+    export GIT_CONFIG_COUNT=$n
     size=$(du -sk "$g/objects" | awk '{printf "%.0f\n",$1 * 1024}')
     [ "$(space "$(git rev-parse --path-format=absolute --git-path objects)")" -gt "$size" ] || refuse no-space
     git -c core.hooksPath=/dev/null -c fetch.fsckObjects=true -c fetch.unpackLimit=1 -c transfer.unpackLimit=1 fetch -q --no-tags --no-recurse-submodules --no-write-fetch-head --no-auto-gc "$g" refs/t3b/result ||

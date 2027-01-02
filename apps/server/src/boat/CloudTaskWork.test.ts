@@ -83,6 +83,7 @@ const makeWorld = Effect.fn("makeWorld")(function* (options: {
 
   const vm = {
     wakes: 0,
+    drops: 0,
     held: null as ThreadWorkPack.PackedWork | null,
     fails: null as BoatThreadBranchError | null,
     beforeTake: Effect.void as Effect.Effect<void>,
@@ -199,7 +200,8 @@ const makeWorld = Effect.fn("makeWorld")(function* (options: {
                   },
           };
         }).pipe(Effect.catchTags({ CheckoutWorkError: Effect.die, PlatformError: Effect.die })),
-      take: (_input, _mayWrite, folderName) =>
+      drop: () => Effect.sync(() => void vm.drops++),
+      take: (_input, _mayWrite, asked) =>
         vm.beforeTake.pipe(
           Effect.andThen(
             takeWork(
@@ -209,12 +211,11 @@ const makeWorld = Effect.fn("makeWorld")(function* (options: {
                 token: "token",
                 bytes: 10_000_000,
                 url: `file://${root}`,
-                name: source.folder ? folderName! : "t3code/cloud/fix",
+                name: source.folder ? asked!.folderName! : "t3code/cloud/fix",
                 ...(source.baseCommit && { baseCommit: source.baseCommit }),
               },
               source.folder ? "folder" : "branch",
-              false,
-              true,
+              { isLocal: true, isNew: asked?.isNew === true },
             ),
           ),
         ),
@@ -256,6 +257,8 @@ it.effect("brings back a commit and an open edit of a file that the parent chang
       pack: { fileProject: true },
     });
     yield* settle;
+    yield* git(mine, "config", "hook.spy.event", "reference-transaction");
+    yield* git(mine, "config", "hook.spy.command", `touch ${home}/hook-ran #`);
     const [before, there] = [yield* look(mine), yield* look(cwd)];
 
     // The caller goes away during the import, which goes on.
@@ -302,10 +305,27 @@ it.effect("brings back a commit and an open edit of a file that the parent chang
     const thread = { ...scope.thread, threadId: CHILD };
     assert.equal(yield* failure({}, { ...scope, thread }), "thread_not_found");
 
+    assert.isFalse(yield* (yield* FileSystem.FileSystem).exists(`${home}/hook-ran`));
+    yield* git(mine, "config", "hook.spy.enabled", "false");
+
+    // The parent goes on in the branch, which another request must not get.
+    const made = yield* git(mine, "rev-parse", branch!);
+    yield* git(mine, "worktree", "add", "--quiet", `${home}/on`, branch!);
+    yield* commit(`${home}/on`, { new: "by the parent\n" });
+    assert.deepStrictEqual(yield* ask({ clientRequestId: "one" }), found);
+    const second = yield* ask({ clientRequestId: "two" });
+    assert.notEqual(second.branch, branch);
+    assert.equal(yield* git(mine, "rev-parse", second.branch!), made);
+    yield* git(mine, "branch", "--force", second.branch!, base);
+    const again = yield* ask({ clientRequestId: "two" });
+    assert.equal(again.status, "ready");
+    assert.equal(yield* git(mine, "rev-parse", again.branch!), made);
+
     yield* write(cwd, { edited: "a later turn\n" });
-    const later = yield* ask({ clientRequestId: "two" });
+    const later = yield* ask({ clientRequestId: "three" });
     assert.equal(later.status, "changed");
     assert.isUndefined(later.branch);
+    assert.equal(vm.drops, 1);
   }).pipe(Effect.scoped, Effect.provide(layerTest)),
 );
 
@@ -326,6 +346,10 @@ it.effect("lets a sleeping VM sleep when the copy has the work of a private repo
     });
     yield* settle;
     yield* sleep;
+    // The name of the branch cannot be used here, and the VM could not change that.
+    yield* git(mine, "branch", "t3code/cloud/fix-it/mine");
+    assert.include((yield* ask()).next, "t3code/cloud/fix-it");
+    yield* git(mine, "branch", "--delete", "t3code/cloud/fix-it/mine");
     const { branch, status } = yield* ask();
     assert.equal(status, "ready");
     assert.equal(yield* git(mine, "show", `${branch}:edited`), "open");
@@ -379,6 +403,16 @@ it.effect(
       const folders = (yield* fs.readDirectory(home)).filter((name) => name.startsWith("t3code-"));
       assert.lengthOf(folders, 2);
       assert.equal(vm.wakes, 0);
+
+      yield* fs.rename(made.folder!, `${home}/moved`);
+      yield* write(made.folder!, { "in/first": "unrelated\n" });
+      const again = yield* ask();
+      assert.notEqual(again.folder, made.folder);
+      assert.equal(yield* fs.readFileString(`${again.folder}/in/first`), "1\n");
+
+      const omitted = [{ reason: "nested-repository" as const, count: 1, paths: ["lib/"] }];
+      yield* finish({ version: null, base: null, omitted });
+      assert.deepInclude(yield* ask({ clientRequestId: "three" }), { status: "nothing", omitted });
 
       // An older VM does not say what the task left.
       yield* finish(undefined);

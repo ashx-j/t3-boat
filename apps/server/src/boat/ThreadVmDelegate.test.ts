@@ -18,6 +18,7 @@ import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 
 import {
@@ -119,7 +120,7 @@ const setUp = Effect.gen(function* () {
   };
 });
 
-it.effect("names what a task left only while nobody asked its thread for anything else", () =>
+it.effect("names what a task left once, whatever changes its files afterwards", () =>
   Effect.gen(function* () {
     const { delegates, runs } = yield* setUp;
     const { run } = yield* ProcessRunner.ProcessRunner;
@@ -156,13 +157,12 @@ it.effect("names what a task left only while nobody asked its thread for anythin
     assert.isString(checkout?.version);
     assert.equal(checkout?.base, (yield* git("rev-parse", "HEAD")).stdout.trim());
 
+    yield* fs.writeFileString(`${cwd}/new`, "by a terminal");
     yield* delegates.send(
       { parent, input: { threadId: THREAD, message: "Also the tests.", mode: "queue" } },
       FOLLOWER,
     );
-    const [sameRunId, unnamed] = yield* left;
-    assert.equal(sameRunId, runId);
-    assert.isUndefined(unnamed);
+    assert.deepStrictEqual(yield* left, [runId!, checkout]);
   }).pipe(Effect.provide(layer)),
 );
 
@@ -253,6 +253,10 @@ it.effect("serves a task to its own parent only, and a look at it is no activity
       creationSource: "web",
     });
 
+    // The preparation of the launch goes on by itself until here.
+    yield* threads
+      .streamStoredEventsFrom({ threadId: THREAD, afterSequence: 0, eventType: "run.updated" })
+      .pipe(Stream.runHead);
     // What `ThreadVmSleep` takes for output is an event.
     const before = yield* lastEvent;
     for (const [from, threadId] of [

@@ -1,10 +1,4 @@
-import type {
-  AuthSessionId,
-  CommandId,
-  MessageId,
-  RunId,
-  ThreadId,
-} from "@t3tools/contracts/baseSchemas";
+import type { AuthSessionId, CommandId, MessageId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type {
   BoatDelegateParent,
   BoatDelegateReceipt,
@@ -43,15 +37,11 @@ import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.t
 import * as ThreadMessageIntake from "../orchestration-v2/ThreadMessageIntake.ts";
 import * as DocumentText from "../provider/DocumentText.ts";
 import * as CloudFollowUps from "./CloudFollowUps.ts";
-import { checkoutOf } from "./ThreadCopyRecord.ts";
+import { forkParked } from "../serverActivation.ts";
 import * as ThreadVm from "./ThreadVm.ts";
+import * as ThreadVmCheckouts from "./ThreadVmCheckouts.ts";
 import { makeIsDeliverySession } from "./ThreadVmImport.ts";
 import { ThreadVmNewWork } from "./ThreadVmNewWork.ts";
-import { askedRuns } from "./ThreadVmResults.ts";
-import { makeThreadVmThreads } from "./ThreadVmThreads.ts";
-
-/** The parent waits for the answer, which must not wait long for a large checkout. */
-const CHECKOUT_LIMIT = "10 seconds";
 
 type Call<Input, Result> = (
   input: Input,
@@ -101,7 +91,7 @@ const isParent = (
 
 const make = Effect.gen(function* () {
   const request = yield* ThreadVm.ThreadVm;
-  const vm = request && (yield* makeThreadVmThreads(request));
+  const checkouts = request && (yield* ThreadVmCheckouts.make(request));
   const newWork = yield* ThreadVmNewWork;
   const threads = yield* ThreadManagement.ThreadManagementService;
   const launches = yield* ThreadLaunch.ThreadLaunchService;
@@ -221,6 +211,7 @@ const make = Effect.gen(function* () {
         delegatedFrom: parent,
       }).pipe(Effect.provide(intake));
       const run = yield* findLaunched(input);
+      if (run && checkouts) yield* checkouts.watch(threadId, run.id);
       return run && receiptFor(run);
     }).pipe(
       // It can fail after the thread is there, or because the same launch ran at the same time.
@@ -306,30 +297,7 @@ const make = Effect.gen(function* () {
     );
   });
 
-  /** What a settled run left, or undefined once the thread was asked for anything else. */
-  const readCheckout = Effect.fn("ThreadVmDelegate.readCheckout")(
-    function* (threadId: ThreadId, runId: RunId) {
-      const isNewest = threads
-        .getThreadRecords(threadId, ["messages", "runs"], { messageRoles: ["user"] })
-        .pipe(
-          Effect.map(({ messages, runs }) => {
-            const asked = askedRuns(messages, runs);
-            const { messageId } = asked.find(({ launchRunId }) => launchRunId === runId) ?? {};
-            return messageId !== undefined && messageId === asked.at(-1)?.messageId;
-          }),
-        );
-      const thread = yield* threads.getThreadShell(threadId);
-      if (!vm || !thread || !(yield* isNewest)) return undefined;
-      const { work } = yield* vm.readWork(thread, null, null);
-      return (yield* isNewest) ? checkoutOf(work) : undefined;
-    },
-    Effect.timeout(CHECKOUT_LIMIT),
-    Effect.catch((cause) =>
-      Effect.logWarning("Could not name the work of a delegated task", { cause }).pipe(
-        Effect.as(undefined),
-      ),
-    ),
-  );
+  if (checkouts) yield* forkParked(checkouts.watchAll);
 
   return ThreadVmDelegate.of({
     launch,
@@ -361,14 +329,19 @@ const make = Effect.gen(function* () {
       );
       const checkout =
         waited.resultRun && waited.runId !== null
-          ? yield* readCheckout(input.threadId, waited.runId)
+          ? yield* checkouts?.of(waited.runId) ?? Effect.undefined
           : undefined;
       return { ...waited, ...(checkout && { checkout }) };
     }),
     send: Effect.fn("ThreadVmDelegate.send")(function* ({ parent, input }, sessionId) {
       const scope = yield* authorize(parent, input.threadId, sessionId);
       yield* newWork.await;
-      return yield* orchestrator.sendToThread(scope, input);
+      const sent = yield* orchestrator.sendToThread(scope, input);
+      // A repeated call can be about a run that ended long ago.
+      if (checkouts && !ThreadManagement.isTerminalRunStatus(sent.status)) {
+        yield* checkouts.watch(input.threadId, sent.runId);
+      }
+      return sent;
     }),
     interrupt: Effect.fn("ThreadVmDelegate.interrupt")(function* ({ parent, input }, sessionId) {
       const scope = yield* authorize(parent, input.threadId, sessionId);

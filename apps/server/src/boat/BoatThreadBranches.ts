@@ -60,10 +60,14 @@ export class BoatThreadBranches extends Context.Service<
     readonly create: (
       input: BoatCreateThreadBranchInput,
     ) => Effect.Effect<BoatCreateThreadBranchResult, BoatThreadBranchError>;
-    /** The same of work that the caller took from the copies already. */
+    /**
+     * The same of work that the caller took from the copies already. With `isNew`, a branch that an
+     * earlier call made of it is left alone, because the user can have added commits there.
+     */
     readonly createFrom: (
       projectId: ProjectId,
       work: BoatThreadCopies.HeldThreadWork,
+      isNew?: boolean,
     ) => Effect.Effect<BoatCreateThreadBranchResult, BoatThreadBranchError>;
   }
 >()("t3/boat/BoatThreadBranches") {}
@@ -341,7 +345,7 @@ const make = Effect.gen(function* () {
   });
 
   const createFrom = Effect.fn("BoatThreadBranches.createFrom")(
-    function* (projectId: ProjectId, work: BoatThreadCopies.HeldThreadWork) {
+    function* (projectId: ProjectId, work: BoatThreadCopies.HeldThreadWork, isNew = false) {
       const { cwd, remotes, repository } = yield* readProject(projectId);
       if (work.repository.toLowerCase() !== repository.toLowerCase()) {
         return yield* failed("other-repository");
@@ -361,7 +365,7 @@ const make = Effect.gen(function* () {
       return yield* locks.withLock(
         commonDir,
         Effect.gen(function* () {
-          const existing = yield* findBranch(cwd, bundle.head);
+          const existing = isNew ? undefined : yield* findBranch(cwd, bundle.head);
           if (existing !== undefined) return { branch: existing, created: false, ...saved };
           const store = yield* makeStore(cwd, work.folder);
           const missing = yield* fetchBases(cwd, store, remotes, bundle.bases);

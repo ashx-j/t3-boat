@@ -30,6 +30,8 @@ export type TransferAction =
   | (TransferRemote & {
       readonly mode: "branch" | "folder";
       readonly inHome?: boolean;
+      /** Leaves a branch alone that an earlier try made of the same work. */
+      readonly isNew?: boolean;
       readonly baseCommit?: string;
       readonly unbornFolder?: string;
       readonly name: string;
@@ -51,6 +53,7 @@ export function transferEnvironment(action: TransferAction, windows: boolean, al
     T3B_ACTION: isSend ? sendScript : takeScript,
     T3B_REST: isSend ? sendRestScript : action.mode === "folder" ? takeFolderScript : "",
     T3B_HOME: "inHome" in action && action.inHome ? "1" : "0",
+    T3B_NEW: "isNew" in action && action.isNew ? "1" : "0",
     T3B_MODE: action.mode,
     T3B_FILES: action.mode === "send" && !action.includeUncommitted ? "0" : "1",
     T3B_BRANCH_ONLY: action.mode === "send" && action.githubBranchOnly ? "1" : "0",

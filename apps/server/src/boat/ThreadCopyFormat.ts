@@ -127,14 +127,14 @@ export const DelegatedResult = Schema.Struct({
   status: Schema.Literals(["completed", "failed", "cancelled", "interrupted"]),
   text: Schema.String,
   executedModel: Schema.optionalKey(Schema.String),
-  /** The checkout's work in the copy, unless the thread was asked for something else before it. */
+  /** The work in a copy, if it is exactly what `checkout` names. */
   work: Schema.optionalKey(
     Schema.Struct({
       sha256: ThreadCopyFile.fields.sha256,
       fingerprint: ThreadCopyWork.fields.fingerprint,
     }),
   ),
-  /** Under the same condition, also when the work did not fit in the copy. */
+  /** From right after the task settled. Absent when nobody could name it then. */
   checkout: Schema.optionalKey(OrchestrationV2RemoteCheckout),
 });
 export type DelegatedResult = typeof DelegatedResult.Type;

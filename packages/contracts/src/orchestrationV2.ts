@@ -1221,6 +1221,16 @@ export const OrchestrationV2RemoteCheckout = Schema.Struct({
   version: Schema.NullOr(Schema.String),
   /** The commit that the work starts from. Null for a folder without Git. */
   base: Schema.NullOr(Schema.String),
+  /** With a null `version`: what no branch can bring, as `BoatThreadWork.leftOut` names it. */
+  omitted: Schema.optionalKey(
+    Schema.Array(
+      Schema.Struct({
+        reason: Schema.String,
+        count: NonNegativeInt,
+        paths: Schema.Array(Schema.String),
+      }),
+    ),
+  ),
 });
 export type OrchestrationV2RemoteCheckout = typeof OrchestrationV2RemoteCheckout.Type;
 
