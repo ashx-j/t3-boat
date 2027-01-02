@@ -1583,11 +1583,16 @@ const make = Effect.gen(function* () {
           payload.transfer?.previous ||
           payload.transfer?.lastActivity !== undefined ||
           record.transfer?.phase === "arrived";
+        // The machine without its folder had a ticket, but sent nothing while the VM waited.
+        const sentNothing =
+          state.failure.reason === "project-failed" &&
+          state.failure.folderGone &&
+          record.transfer?.phase === "waiting";
         const denied =
           state.failure.reason === "project-failed" &&
           state.failure.githubAccess &&
           !payload.localWork?.start?.transfer &&
-          payload.transfer?.lastActivity === undefined &&
+          (payload.transfer?.lastActivity === undefined || sentNothing) &&
           record.transfer?.phase !== "arrived";
         if (
           input.filesFrom &&
@@ -1596,7 +1601,7 @@ const make = Effect.gen(function* () {
           return yield* failed("invalid-workspace");
         if (isMoved) {
           if (payload.launched) return yield* failed("may-be-sent");
-          // A refused clone never registered the ticket, so there is no snapshot on that VM.
+          // After a refused clone without files there is no snapshot on that VM.
           if (needsSnapshot && issued && !denied) return yield* failed("invalid-workspace");
           const all = [...(yield* SubscriptionRef.get(sends)).values()];
           const isTaken = all.some(
@@ -1609,15 +1614,18 @@ const make = Effect.gen(function* () {
           }
         }
         const original = record;
-        const { fileFallback, ...fresh } = payload;
+        const { fileFallback, ...withFiles } = payload;
+        let fresh: Payload = withFiles;
         // A replacement for a broken VM gets its own chance to clone.
         if (isMoved && fileFallback === "github-branch") {
-          record = withoutTransfer({ ...record, payload: fresh }, record.localWork);
+          const replaced = withoutTransfer({ ...record, payload: fresh }, record.localWork);
+          fresh = replaced.payload;
+          record = replaced;
         }
         const currentTry = record.transfer;
         if (input.filesFrom) {
           if (localRetry) yield* startForPacking(environmentId, input.filesFrom.projectId);
-          record = yield* retryWithFiles(record, payload, input.filesFrom);
+          record = yield* retryWithFiles(record, fresh, input.filesFrom);
         } else if (input.githubInsteadOf !== undefined) {
           if (
             !currentTry ||
@@ -1652,7 +1660,7 @@ const make = Effect.gen(function* () {
                   token: next.token,
                   ...(payload.transfer?.local && { local: payload.transfer.local }),
                   ...(!isMoved &&
-                    (!needsSnapshot || issued) && {
+                    (!needsSnapshot || (issued && !sentNothing)) && {
                       previous: payload.transfer?.previous ?? currentTry.tryId,
                     }),
                 },

@@ -51,9 +51,12 @@ export function CloudStorageSettings({
     owner && owners.get(value) === owner ? [{ value, label }] : [],
   );
   const isListed = items.some(({ value }) => value === selected);
-  // Until the account is known, a connected machine counts as available.
+  // Until the account is known, a connected machine counts as available, unless its own check failed.
   const offline =
-    !isListed && (owner !== undefined || !online.some(({ environmentId: id }) => id === selected));
+    !isListed &&
+    (owner !== undefined ||
+      owners.get(selected) === null ||
+      !online.some(({ environmentId: id }) => id === selected));
   if (!isListed)
     items.push({
       value: selected,
