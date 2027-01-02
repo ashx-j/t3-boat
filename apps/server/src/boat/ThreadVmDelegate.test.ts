@@ -34,6 +34,8 @@ import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.t
 import * as ProcessRunner from "../processRunner.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as DocumentText from "../provider/DocumentText.ts";
+import { stableOperationMessageId } from "../mcp/OrchestratorMcpService.ts";
+import { requestNamespaceOf } from "./CloudFollowUps.ts";
 import * as ThreadVm from "./ThreadVm.ts";
 import * as ThreadVmDelegate from "./ThreadVmDelegate.ts";
 import { DELIVERY_SESSION_FILE } from "./ThreadVmImport.ts";
@@ -219,10 +221,22 @@ it.effect("serves a task to its own parent only, and a look at it is no activity
   Effect.gen(function* () {
     const { delegates, threads, lastEvent } = yield* setUp;
     const receipt = yield* delegates.launch(delegate, DELIVERY);
-    const followUp = yield* delegates.send(
-      { parent, input: { threadId: THREAD, message: "Also the tests.", mode: "queue" } },
+    const clientRequestId = "follow-up";
+    const sendFollowUp = delegates.send(
+      {
+        parent,
+        input: { threadId: THREAD, message: "Also the tests.", mode: "queue", clientRequestId },
+      },
       FOLLOWER,
     );
+    const followUp = yield* sendFollowUp;
+    // The starter asks for the message by this id after it lost the answer.
+    const expected = stableOperationMessageId({
+      scope: { requestNamespace: requestNamespaceOf(parent, THREAD) },
+      requestKey: clientRequestId,
+      operation: "thread-send",
+    });
+    assert.equal(followUp.messageId, expected);
     const own = ThreadId.make("users-own");
     yield* threads.dispatch({
       type: "thread.create",
@@ -268,6 +282,7 @@ it.effect("serves a task to its own parent only, and a look at it is no activity
     assert.isTrue(waited.timedOut);
     assert.equal(waited.runId, receipt.runId);
     assert.notEqual(waited.runId, followUp.runId);
+    assert.deepStrictEqual(yield* sendFollowUp, followUp);
     assert.equal(yield* lastEvent, before);
 
     const stopped = yield* delegates.interrupt(

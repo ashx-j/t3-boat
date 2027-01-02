@@ -16,6 +16,7 @@ import {
   type OrchestratorMcpPendingApproval,
   type OrchestratorMcpThreadReadResult,
 } from "@t3tools/contracts/orchestratorMcp";
+import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -23,10 +24,13 @@ import * as Ref from "effect/Ref";
 import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 
+import type { OpenFollowUp } from "../src/boat/BoatThreadSends.ts";
+import { requestNamespaceOf } from "../src/boat/CloudFollowUps.ts";
 import type * as BoatThreadCopies from "../src/boat/BoatThreadCopies.ts";
 import * as CloudTaskResults from "../src/boat/CloudTaskResults.ts";
 import * as CloudTasks from "../src/boat/CloudTasks.ts";
 import * as CloudTaskThreads from "../src/boat/CloudTaskThreads.ts";
+import { stableOperationMessageId } from "../src/mcp/OrchestratorMcpService.ts";
 
 type CallName =
   | "stage"
@@ -36,6 +40,8 @@ type CallName =
   | "read"
   | "wait"
   | "send"
+  | "sendAgain"
+  | "answer"
   | "interrupt"
   | "awaitAwake"
   | "look";
@@ -89,6 +95,8 @@ export const make = Effect.fn("CloudVmFake.make")(function* (options?: {
     ReadonlyMap<string | undefined, Effect.Success<ReturnType<Delegate["send"]>>>
   >(new Map());
   const refusesRelease = yield* Ref.make(false);
+  const followUps = yield* SubscriptionRef.make<ReadonlyMap<MessageId, OpenFollowUp>>(new Map());
+  const followUpLocks = yield* KeyedLock.make<MessageId>();
   const withdraws = yield* Ref.make<"withdrawn" | "mayRun">("withdrawn");
 
   const called = Effect.fnUntraced(function* (name: CallName) {
@@ -175,6 +183,19 @@ export const make = Effect.fn("CloudVmFake.make")(function* (options?: {
       withdraw: () => called("withdraw").pipe(Effect.andThen(Ref.get(withdraws))),
       reconcile: (open) =>
         Ref.update(reconciled, (seen) => [...seen, open]).pipe(Effect.andThen(called("reconcile"))),
+      followUps: {
+        save: (open) =>
+          SubscriptionRef.update(followUps, (all) =>
+            new Map(all).set(open.followUp.messageId, open),
+          ),
+        end: (_child, messageId) =>
+          SubscriptionRef.update(
+            followUps,
+            (all) => new Map([...all].filter(([ended]) => ended !== messageId)),
+          ),
+        open: Effect.map(SubscriptionRef.get(followUps), (all) => [...all.values()]),
+        withLock: followUpLocks.withLock,
+      },
     }),
     Layer.succeed(CloudTaskThreads.CloudTaskThreads, {
       read: Effect.fnUntraced(function* (_environmentId, input) {
@@ -310,15 +331,30 @@ export const make = Effect.fn("CloudVmFake.make")(function* (options?: {
           status: "interrupt_requested" as const,
         };
       }),
-      send: Effect.fnUntraced(function* (_environmentId, input) {
+      sendAgain: Effect.fnUntraced(function* (_environmentId, input) {
+        yield* onVm("sendAgain", input);
+        return yield* Effect.fromNullishOr(
+          (yield* Ref.get(sends)).get(input.input.clientRequestId),
+        ).pipe(Effect.orDie);
+      }),
+      send: Effect.fnUntraced(function* (
+        _environmentId,
+        input,
+        beforeContact: Parameters<Delegate["send"]>[2] = Effect.void,
+      ) {
         yield* onVm("send", input);
+        yield* beforeContact;
         const { clientRequestId, threadId } = input.input;
         const earlier = (yield* Ref.get(sends)).get(clientRequestId);
         if (earlier !== undefined) return earlier;
         const { runs } = yield* SubscriptionRef.get(vm);
         const isBusy = runs.some((run) => !ended(run));
         const status = isBusy ? ("queued" as const) : ("running" as const);
-        const messageId = MessageId.make(`message:vm-${runs.length + 1}`);
+        const messageId = stableOperationMessageId({
+          scope: { requestNamespace: requestNamespaceOf(input.parent, threadId) },
+          requestKey: clientRequestId ?? "none",
+          operation: "thread-send",
+        });
         const runId = RunId.make(`run:vm-${runs.length + 1}`);
         yield* SubscriptionRef.update(vm, (state) => ({
           ...state,
@@ -332,6 +368,7 @@ export const make = Effect.fn("CloudVmFake.make")(function* (options?: {
           delivery: isBusy ? ("queued" as const) : ("started" as const),
         };
         yield* Ref.update(sends, (seen) => new Map(seen).set(clientRequestId, sent));
+        yield* called("answer");
         return sent;
       }),
       awaitAwake: () =>
@@ -352,7 +389,10 @@ export const make = Effect.fn("CloudVmFake.make")(function* (options?: {
     during,
     interrupts,
     refusesRelease,
+    sends,
     withdraws,
+    /** Returns once the parent's log has every message, or the laptop knows that none is needed. */
+    followUpsSettled: until(followUps, ({ size }) => size === 0),
     /** Returns once a wait names `requestId` as the approval that its caller knows. */
     awaitKnownApproval: (requestId: RuntimeRequestId | null) =>
       until(knownApproval, (known) => known === requestId),

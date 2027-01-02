@@ -110,6 +110,7 @@ import { sourceControlDefinitions } from "./sourceControl/sourceControlDefinitio
 import * as TextGeneration from "./textGeneration/TextGeneration.ts";
 import * as BoatLive from "./boat/BoatLive.ts";
 import * as CloudDelegation from "./boat/CloudDelegation.ts";
+import * as CloudFollowUps from "./boat/CloudFollowUps.ts";
 import * as CloudTaskCalls from "./boat/CloudTaskCalls.ts";
 import * as ThreadVmDelegate from "./boat/ThreadVmDelegate.ts";
 import * as SecretCheck from "./secrets/SecretCheck.ts";
@@ -1111,9 +1112,14 @@ const layerMakeRoutes = Layer.mergeAll(
   // delegate_task to a linked environment or a cloud VM, from /mcp and the follower above, and what
   // t3_thread_launch owes its caller when the launch ends.
   Layer.provide(
-    Layer.mergeAll(CloudDelegation.layer, CloudTaskCalls.layer, LaunchNotices.layer).pipe(
-      Layer.provideMerge(RemoteDelegation.layer.pipe(Layer.provide(ProjectionStoreV2.layer))),
-    ),
+    Layer.mergeAll(
+      CloudDelegation.layer,
+      CloudTaskCalls.layer.pipe(
+        Layer.provide(CloudFollowUps.layer),
+        Layer.provide(ProjectionStoreV2.layer),
+      ),
+      LaunchNotices.layer,
+    ).pipe(Layer.provideMerge(RemoteDelegation.layer.pipe(Layer.provide(ProjectionStoreV2.layer)))),
   ),
   // Links agents ask for: shown in a thread from /mcp, answered over WebSocket.
   Layer.provide(PeerLinkRequests.layer),

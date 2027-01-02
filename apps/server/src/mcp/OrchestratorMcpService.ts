@@ -728,6 +728,9 @@ function taskStatusForRun(
 }
 
 function cloudTaskNext(state: RemoteDelegation.CloudTaskState) {
+  if (state.asleep && state.unconfirmed) {
+    return "The send of this message broke off, and the cloud VM is asleep, so it is not known yet whether the child got it. Once the user opens the child, or a t3_thread_send to `remoteChild` wakes it, this task goes on or says that the message never arrived.";
+  }
   if (state.asleep) {
     const asleep =
       "Its cloud VM is asleep, so nothing runs there now, and this look did not wake it.";
@@ -1083,8 +1086,9 @@ function stableMessageId(input: {
   );
 }
 
-function stableOperationMessageId(input: {
-  readonly scope: McpInvocationScope;
+/** With the operation "thread-send", the message of a `sendToThread` by that caller. */
+export function stableOperationMessageId(input: {
+  readonly scope: Pick<McpInvocationScope, "requestNamespace">;
   readonly requestKey: string;
   readonly operation: string;
 }): MessageId {
@@ -2903,6 +2907,8 @@ const make = Effect.gen(function* () {
         ),
         { concurrency: "unbounded" },
       ).pipe(
+        // Only the follower of a cloud child knows, and no log does.
+        Stream.merge(remoteDelegation.approvalNeeded(taskId)),
         Stream.mapError(streamError),
         Stream.mapEffect(() => readTask(scope, taskId, false, true)),
         Stream.filter(endsTaskWait),

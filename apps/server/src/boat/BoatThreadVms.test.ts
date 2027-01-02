@@ -1789,6 +1789,7 @@ it.layer(layerProject)("BoatThreadVms", (it) => {
         stateOf(tasks.read(environmentId, look)),
         stateOf(tasks.wait(environmentId, look)),
         stateOf(tasks.interrupt(environmentId, look)),
+        stateOf(tasks.sendAgain(environmentId, { parent, input: { threadId, message: "Go on." } })),
       ]) {
         assert.equal(yield* call, "asleep");
       }
@@ -1800,13 +1801,18 @@ it.layer(layerProject)("BoatThreadVms", (it) => {
       assert.lengthOf(sandbox.commands, commands);
 
       const sent = yield* Effect.forkChild(
-        tasks.send(environmentId, { parent, input: { threadId, message: "Also the tests." } }),
+        tasks.send(
+          environmentId,
+          { parent, input: { threadId, message: "Also the tests." } },
+          Effect.sync(() => void sends.push("saved")),
+        ),
       );
       yield* TestClock.adjust("2 seconds");
       assert.equal((yield* Fiber.join(sent)).delivery, "started");
       assert.equal(yield* Fiber.join(awake), "awake");
       assert.lengthOf(calls.resumes, 1);
-      assert.isString(sends[0]);
+      assert.strictEqual(sends[0], "saved");
+      assert.isString(sends[1]);
 
       const long = { parent, input: { threadId, timeoutMs: 100_000 } };
       assert.isFalse((yield* tasks.wait(environmentId, long)).timedOut);
