@@ -875,17 +875,17 @@ const make = Effect.gen(function* () {
     );
     yield* ThreadDelivery.deliver({
       session,
-      handOverSettings: (client) =>
-        needsSettings
-          ? agentFiles.handOverSettings({
-              sandboxId: session.sandboxId,
-              environmentId,
-              projectId,
-              // By the sign-in.
-              projectScope: payload.project ? "external" : "local",
-              connect: Effect.succeed(client),
-            })
-          : Effect.void,
+      ...(needsSettings && {
+        handOverSettings: (client) =>
+          agentFiles.handOverSettings({
+            sandboxId: session.sandboxId,
+            environmentId,
+            projectId,
+            // By the sign-in.
+            projectScope: payload.project ? "external" : "local",
+            connect: Effect.succeed(client),
+          }),
+      }),
       projectId,
       launch,
       ...(payload.conversation && { conversation: payload.conversation }),

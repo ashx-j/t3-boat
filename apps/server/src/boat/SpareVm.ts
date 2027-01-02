@@ -14,7 +14,6 @@ import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
-import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Hex from "effect/encoding/Hex";
 
 import * as ServerConfig from "../config.ts";
@@ -22,31 +21,51 @@ import * as Settings from "../serverSettings.ts";
 import * as BoatApi from "./BoatApi.ts";
 import * as BoatTemplateVm from "./BoatTemplateVm.ts";
 import { BOAT_LABEL, extraLabels } from "./boatLabels.ts";
+import { makeSpareAssignment, SPARE_MARKER } from "./spareAssignment.ts";
 
-const Marker = Schema.String.check(Schema.isPattern(/^T3_BOAT_SPARE_[0-9A-F]{32}$/));
-const Owner = Schema.Struct({ marker: Marker, id: Schema.optionalKey(Schema.String) });
-type Owner = typeof Owner.Type;
-const Intent = Schema.Struct({
+const Marker = Schema.String.check(Schema.isPattern(SPARE_MARKER));
+const Owner = Schema.Struct({
   marker: Marker,
-  environmentId: Schema.String,
-  variables: Schema.Array(Schema.String),
-  resume: Schema.optionalKey(Schema.Struct({ at: Schema.Number, replacementId: Schema.String })),
+  id: Schema.optionalKey(Schema.String),
+  /** Signs the assignment. A version that had none cannot assign the spare any more. */
+  key: Schema.optionalKey(Schema.String),
 });
-type Intent = typeof Intent.Type;
+type Owner = typeof Owner.Type;
+const Claim = Schema.Struct({
+  ...Owner.fields,
+  environmentId: Schema.String,
+  /** What the chosen VM gets. Repeating it changes nothing. */
+  assignment: Schema.optionalKey(
+    Schema.Struct({
+      at: Schema.Number,
+      sandboxId: Schema.String,
+      labels: Schema.Record(Schema.String, Schema.String),
+      ttlSeconds: Schema.Number,
+    }),
+  ),
+});
+type Claim = typeof Claim.Type;
 const Ownership = Schema.fromJsonString(
-  Schema.Struct({
-    ...Owner.fields,
-    claim: Schema.optionalKey(Intent),
-  }),
+  Schema.Struct({ ...Owner.fields, claim: Schema.optionalKey(Claim) }),
 );
 type Ownership = typeof Ownership.Type;
 type Template = Effect.Success<BoatTemplateVm.BoatTemplateVm["Service"]["find"]>;
 type Preferences = ServerSettings["boat"];
 interface Spare {
-  readonly owner: Ownership & { readonly id: string };
+  readonly owner: Owner & { readonly id: string };
   readonly template: Template;
   readonly preferences: Preferences;
+  /** Whether its memory holds T3 Code's files. */
+  readonly files: "cold" | "reading" | "warm";
 }
+
+/** Boat fetches a file when it is read, which takes most of the time of T3 Code's first start. */
+const READ_FILES = `find "$HOME/.t3/runtime/versions" -type f -not -path "*/client/*" -exec cat {} + >/dev/null`;
+const READ_TIMEOUT_SECONDS = 90;
+/** An uncertain assignment cannot arrive any more after this. */
+const ASSIGNMENT_LIMIT_MS = 120_000;
+/** For Boat to accept the resume. Even a slow wake after that beats the thread's own fork. */
+const RESUME_LIMIT = "6 seconds";
 
 function matches(spare: Spare, template: Template, preferences: Preferences) {
   return (
@@ -75,6 +94,9 @@ export function hasExpectedEnvironment(vm: BoatApi.BoatSandbox) {
   );
 }
 
+const canServe = ({ state, dataExpiredAt }: BoatApi.BoatSandbox) =>
+  !dataExpiredAt && !["error", "cancelled", "deleting"].includes(state);
+
 const ready = (vm: BoatApi.BoatSandbox) =>
   ["ready", "idle", "running"].includes(vm.state) &&
   !vm.dataExpiredAt &&
@@ -86,7 +108,7 @@ export const makeSpareVm = Effect.gen(function* () {
   const templates = yield* BoatTemplateVm.BoatTemplateVm;
   const settings = yield* Settings.ServerSettingsService;
   const scope = yield* Scope.Scope;
-  const random = yield* SecureRandom.SecureRandom;
+  const { newOwner, sign, withAssigned } = yield* makeSpareAssignment;
   const labels = yield* extraLabels;
   const lock = yield* Semaphore.make(1);
   const fs = yield* FileSystem.FileSystem;
@@ -111,10 +133,6 @@ export const makeSpareVm = Effect.gen(function* () {
   let renewedAt = -Infinity;
   let needsCleanup = yield* fs.exists(filePath).pipe(Effect.orElseSucceed(() => true));
 
-  const newMarker = random
-    .uuidV4()
-    .pipe(Effect.map((id) => "T3_BOAT_SPARE_" + id.replaceAll("-", "").toUpperCase()));
-
   // A fork made by hand inherits the variables but none of the labels.
   const locate = Effect.fn("SpareVm.locate")(function* ({ id, marker }: Owner) {
     const candidates = yield* boat.listSandboxes(
@@ -124,7 +142,7 @@ export const makeSpareVm = Effect.gen(function* () {
     const owned = candidates.filter((vm) => !id || vm.id === id);
     if (owned.length > 1 || owned.some((vm) => vm.variables === null))
       return yield* new BoatApi.BoatAnswerInvalidError({ operation: "listSandboxes" });
-    return owned[0];
+    return owned[0] && (yield* withAssigned(owned[0]));
   });
   const unassigned = (vm: BoatApi.BoatSandbox, owner: Owner) =>
     vm.variables?.length === 1 && vm.variables.includes(owner.marker);
@@ -160,7 +178,7 @@ export const makeSpareVm = Effect.gen(function* () {
     const remove = vm.state === "deleting" ? Effect.void : boat.deleteSandbox(vm.id);
     return yield* remove.pipe(
       Effect.map(() => {
-        pending.push({ ...owner, id: vm.id });
+        pending.push({ marker: owner.marker, id: vm.id });
         return true;
       }),
       Effect.catchTags({
@@ -176,12 +194,6 @@ export const makeSpareVm = Effect.gen(function* () {
     );
   });
 
-  const confirmed = (vm: BoatApi.BoatSandbox | undefined, claim: Intent) =>
-    vm?.labels[BOAT_LABEL.role] === "thread" &&
-    vm.labels[BOAT_LABEL.environment] === claim.environmentId &&
-    claim.variables.every((key) => vm.variables?.includes(key)) &&
-    hasExpectedEnvironment(vm);
-
   const recentResumes = new Map<string, number>();
   const rememberResume = (id: string, at: number) => {
     recentResumes.set(id, at);
@@ -191,74 +203,38 @@ export const makeSpareVm = Effect.gen(function* () {
     );
   };
 
-  // Stopping the unused replacement preserves the key while an assignment is uncertain.
-  const stopReservation = (owner: Owner) => {
-    let stopping = false;
-    return Effect.gen(function* () {
-      const current = yield* locate(owner);
-      if (!current || !unassigned(current, owner)) return false;
-      if (current.state === "archived") return true;
-      if (!stopping && ready(current)) {
-        yield* boat.stopSandbox({ sandboxId: current.id, retry: false });
-        stopping = true;
-      } else if (!stopping && current.state !== "archiving") {
-        nextCheck = (yield* Clock.currentTimeMillis) + 5_000;
-      }
-      return undefined;
-    });
-  };
+  const isAssigned = Effect.fn("SpareVm.isAssigned")(function* ({ marker, claim }: Ownership) {
+    const id = claim?.assignment?.sandboxId;
+    if (!claim || !id) return false;
+    const vm = yield* locate({ marker: id === claim.id ? claim.marker : marker, id });
+    return (
+      vm?.labels[BOAT_LABEL.environment] === claim.environmentId && (vm.variables?.length ?? 0) > 1
+    );
+  });
 
-  const discard = Effect.fn("SpareVm.discard")(function* (retryMarker?: string) {
-    const owner = spare?.owner ?? (yield* read);
+  const discard = Effect.fn("SpareVm.discard")(function* () {
+    const owner: Ownership | undefined = spare?.owner ?? (yield* read);
     spare = undefined;
     if (owner) {
-      const pending: Owner[] = [];
       const { claim } = owner;
-      if (claim?.resume) {
-        // Old variables can still be visible after a successful resume. Never delete this VM.
-        const current = yield* locate(owner);
-        if (!confirmed(current, claim)) {
-          yield* stopReservation({ marker: claim.marker, id: claim.resume.replacementId });
-          if (!owner.id || (yield* Clock.currentTimeMillis) - claim.resume.at < 120_000)
-            return false;
-          const observed = yield* boat
-            .getSandbox(owner.id, "variables")
-            .pipe(Effect.catchTags({ BoatNotFoundError: () => Effect.undefined }));
-          // A crash before resume leaves an archived, unchanged spare. Release the reservation but keep that disk.
-          if (current || observed) {
-            if (
-              !current ||
-              !observed ||
-              current.state !== "archived" ||
-              observed.state !== "archived" ||
-              !unassigned(current, owner) ||
-              !unassigned(observed, owner)
-            )
-              return false;
-          }
-        } else if (owner.id) yield* rememberResume(owner.id, claim.resume.at);
-      } else if (!(yield* removeUnused(owner, pending))) return false;
+      // Until then the thread can still get the VM, and its reservation keeps others from a second one.
       if (
-        claim &&
-        !(yield* removeUnused(
-          {
-            marker: claim.marker,
-            ...(claim.resume && { id: claim.resume.replacementId }),
-          },
-          pending,
-        ))
+        claim?.assignment &&
+        (yield* Clock.currentTimeMillis) - claim.assignment.at < ASSIGNMENT_LIMIT_MS &&
+        !(yield* isAssigned(owner))
       )
         return false;
+      const pending: Owner[] = [];
+      if (!(yield* removeUnused(owner, pending))) return false;
+      if (claim && !(yield* removeUnused(claim, pending))) return false;
       if (pending.length) {
-        // After a refused claim only the replacement owns the fork key. Cleanup can finish the archived spare later.
-        const required = retryMarker ? pending.filter((vm) => vm.marker === retryMarker) : pending;
         const released = yield* waitForRelease(
-          Effect.forEach(required, locate).pipe(
+          Effect.forEach(pending, locate).pipe(
             Effect.map((vms) => (vms.some(Boolean) ? undefined : true)),
           ),
         );
         lastDeletion = { released };
-        if (!released || required.length !== pending.length) return released;
+        if (!released) return false;
       }
       yield* clear;
     }
@@ -304,7 +280,7 @@ export const makeSpareVm = Effect.gen(function* () {
     now: number,
   ) {
     if (ready(current)) {
-      yield* boat.stopSandbox({ sandboxId: current.id, retry: false });
+      if (spare?.files === "warm") yield* boat.stopSandbox({ sandboxId: current.id, retry: false });
     } else if (current.state === "archived") {
       const stoppedAt = Date.parse(current.stoppedAt ?? "");
       // Boat can return the same machine for ten minutes. Only recent input warrants renewing it.
@@ -317,6 +293,8 @@ export const makeSpareVm = Effect.gen(function* () {
       ) {
         renewedAt = now;
         yield* boat.resumeSandbox({ sandboxId: current.id, ttlSeconds });
+        // Boat can have given it another machine.
+        if (spare) spare = { ...spare, files: "cold" };
         nextCheck = now + 5_000;
       }
     } else if (current.state !== "archiving") nextCheck = now + 5_000;
@@ -374,21 +352,42 @@ export const makeSpareVm = Effect.gen(function* () {
         !(yield* hasRoom)
       )
         return;
-      const marker = yield* newMarker;
+      const unnamed = yield* newOwner;
+      const { marker } = unnamed;
       // A restart or a lost fork reply can leave the marker without a sandbox id.
-      yield* save({ marker });
+      yield* save(unnamed);
       needsCleanup = true;
       const { id } = yield* fork(template.value, preferences, ttlSeconds, marker, marker);
-      const owner = { marker, id };
+      const owner = { ...unnamed, id };
       yield* save(owner);
-      spare = { owner, template: template.value, preferences };
-      const current = yield* locate(owner);
-      if (current && unassigned(current, owner)) yield* park(current, ttlSeconds, now);
-      else nextCheck = now + 5_000;
+      spare = { owner, template: template.value, preferences, files: "cold" };
     },
     lock.withPermit,
     Effect.catch(() => Effect.logWarning("Could not maintain the unused cloud VM")),
+    (effect) => Effect.andThen(effect, readFiles),
   );
+
+  /** A thread can claim the spare meanwhile. Boat holds the command until the VM runs. */
+  const readFiles: Effect.Effect<void> = Effect.suspend(() => {
+    if (spare?.files !== "cold") return Effect.void;
+    const { id } = spare.owner;
+    spare = { ...spare, files: "reading" };
+    return boat
+      .runCommand({ sandboxId: id, command: READ_FILES, timeoutSeconds: READ_TIMEOUT_SECONDS })
+      .pipe(
+        Effect.ignore,
+        Effect.andThen(
+          Effect.suspend(() => {
+            if (spare?.owner.id !== id) return Effect.void;
+            spare = { ...spare, files: "warm" };
+            nextCheck = 0;
+            return reconcile();
+          }),
+        ),
+        Effect.forkIn(scope),
+        Effect.asVoid,
+      );
+  });
 
   const check = Effect.suspend(() =>
     activeAt !== undefined || needsCleanup ? reconcile() : Effect.void,
@@ -410,9 +409,9 @@ export const makeSpareVm = Effect.gen(function* () {
     yield* Fiber.join(yield* Effect.forkIn(reconcile(), scope));
   });
 
-  const makeRoom = Effect.fn("SpareVm.makeRoom")(function* (retryMarker?: string) {
+  const makeRoom = Effect.gen(function* () {
     nextCheck = (yield* Clock.currentTimeMillis) + 60_000;
-    return yield* discard(retryMarker).pipe(Effect.orElseSucceed(() => false));
+    return yield* discard().pipe(Effect.orElseSucceed(() => false));
   });
 
   const releaseForThread = Effect.fn("SpareVm.releaseForThread")(
@@ -420,16 +419,11 @@ export const makeSpareVm = Effect.gen(function* () {
       // Cleanup holds the lock through confirmation. Share its result with starts that overlapped it.
       if (lastDeletion !== seen) return lastDeletion?.released ?? false;
       if (!spare) {
-        if (!needsCleanup) return false;
-        const claim = (yield* read)?.claim;
-        if (!claim?.resume) return yield* makeRoom();
-        return yield* waitForRelease(
-          stopReservation({ marker: claim.marker, id: claim.resume.replacementId }),
-        );
+        return needsCleanup && (yield* makeRoom);
       }
       const current = yield* locate(spare.owner);
       if (!current || !unassigned(current, spare.owner)) return false;
-      return current.state === "archived" || (yield* makeRoom());
+      return current.state === "archived" || (yield* makeRoom);
     },
     lock.withPermit,
     Effect.orElseSucceed(() => false),
@@ -449,24 +443,42 @@ export const makeSpareVm = Effect.gen(function* () {
       );
     });
 
+  /** Gives the thread its VM and keeps the other one as the next spare, or for `discard`. */
+  const assign = Effect.fn("SpareVm.assign")(function* (
+    { claim, ...owner }: Ownership & { readonly claim: Claim },
+    { at: _at, ...assignment }: NonNullable<Claim["assignment"]>,
+  ) {
+    const given = yield* Effect.result(boat.updateSandbox(assignment));
+    if (Result.isFailure(given) && !(yield* isAssigned({ ...owner, claim })))
+      return yield* given.failure;
+    const { sandboxId } = assignment;
+    yield* rememberResume(sandboxId, yield* Clock.currentTimeMillis);
+    const { environmentId: _environmentId, assignment: _assignment, ...replacement } = claim;
+    yield* save(sandboxId === replacement.id ? owner : replacement);
+    return sandboxId;
+  });
+
   const claim = Effect.fn("SpareVm.claim")(
     function* (
       template: Template,
       preferences: Preferences,
       thread: {
         readonly labels: Readonly<Record<string, string>>;
-        readonly env: Readonly<Record<string, string>>;
+        /** The names of the variables that prove whose VM it is. */
+        readonly variables: ReadonlyArray<string>;
         readonly ttlSeconds: number;
         readonly idempotencyKey: string;
       },
     ) {
       if (!needsCleanup) return;
       const environmentId = thread.labels[BOAT_LABEL.environment]!;
-      const variables = Object.keys(thread.env);
       if (!spare) {
-        const pending = (yield* read)?.claim;
-        if (pending?.resume && pending.environmentId === environmentId) return yield* unavailable();
-        return;
+        const saved = yield* read;
+        if (!saved?.claim?.assignment || saved.claim.environmentId !== environmentId) return;
+        const signed = saved.claim.assignment.labels[BOAT_LABEL.assigned]?.split(",");
+        // A retry can name another project, which the signed one must not stand for.
+        if (!thread.variables.every((name) => signed?.includes(name))) return yield* unavailable();
+        return yield* assign({ ...saved, claim: saved.claim }, saved.claim.assignment);
       }
       if (
         remaining(preferences, yield* Clock.currentTimeMillis) < 60 ||
@@ -474,7 +486,6 @@ export const makeSpareVm = Effect.gen(function* () {
       )
         return;
       const { owner } = spare;
-      const sandboxId = owner.id;
       const [vm, room] = yield* Effect.all(
         [
           locate(owner).pipe(
@@ -488,8 +499,7 @@ export const makeSpareVm = Effect.gen(function* () {
       if (
         !room ||
         !vm ||
-        vm.state !== "archived" ||
-        vm.dataExpiredAt ||
+        !canServe(vm) ||
         !unassigned(vm, owner) ||
         !vm.environmentId ||
         vm.environmentVersion == null ||
@@ -501,82 +511,79 @@ export const makeSpareVm = Effect.gen(function* () {
       const latest = (yield* settings.getSettings.pipe(Effect.mapError(unavailable))).boat;
       const ttlSeconds = remaining(latest, yield* Clock.currentTimeMillis);
       if (ttlSeconds < 60 || !matches(spare, template, latest)) return;
-      // A resume has no idempotency key. Only the winner of the account-wide fork may assign a spare.
-      const intent = { marker: yield* newMarker, environmentId, variables };
-      yield* save({ ...owner, claim: intent });
+      // Only the winner of the account-wide key may assign a VM to the thread.
+      const unnamed = { ...(yield* newOwner), environmentId };
+      yield* save({ ...owner, claim: unnamed });
       spare = undefined;
       nextCheck = 0;
-      const { id: replacementId } = yield* fork(
-        template,
-        preferences,
-        ttlSeconds,
-        intent.marker,
-        thread.idempotencyKey,
-      );
-      const replacement = { marker: intent.marker, id: replacementId };
-      // The fresh named fork pins the same version an ordinary thread would get, without reading any secrets.
-      const fresh = yield* locate(replacement).pipe(
-        Effect.repeat({
-          while: (candidate) => !candidate?.environmentId || candidate.environmentVersion == null,
-          times: 3,
-          schedule: Schedule.spaced("200 millis"),
-        }),
-      );
-      if (
-        !fresh ||
-        !unassigned(fresh, replacement) ||
-        !fresh.environmentId ||
-        fresh.environmentVersion == null ||
-        fresh.environment !== template.environment
-      )
-        return yield* unavailable();
-      const repin =
-        vm.environmentId !== fresh.environmentId ||
-        vm.environmentVersion !== fresh.environmentVersion;
-      yield* boat.updateSandbox({
-        sandboxId,
-        labels: { ...thread.labels, [BOAT_LABEL.spare]: owner.marker },
-      });
-      const at = yield* Clock.currentTimeMillis;
-      const pin = pinVariable(fresh.environmentId, fresh.environmentVersion);
-      const claim = { ...intent, variables: [...variables, pin], resume: { at, replacementId } };
-      yield* save({ ...owner, claim });
-      const resumed = yield* boat
-        .resumeSandbox({
-          sandboxId,
-          env: { ...thread.env, [pin]: "1" },
-          ...(repin && { environment: template.environment }),
-          ttlSeconds: thread.ttlSeconds,
-        })
-        .pipe(Effect.result);
-      if (
-        Result.isFailure(resumed) &&
-        resumed.failure._tag !== "BoatUnavailableError" &&
-        resumed.failure._tag !== "BoatConflictError" &&
-        resumed.failure._tag !== "BoatAnswerInvalidError"
-      ) {
-        // A definite refusal leaves both machines unused.
-        yield* save({ ...owner, claim: intent });
-        // Deleting the replacement releases the key. Only an ordinary keyed fork can now win.
+      const reserve = Effect.gen(function* () {
+        const { id } = yield* fork(
+          template,
+          preferences,
+          ttlSeconds,
+          unnamed.marker,
+          thread.idempotencyKey,
+        );
+        // A fork that names the environment has the version that an ordinary thread would get.
+        const fresh = yield* locate({ marker: unnamed.marker, id }).pipe(
+          Effect.repeat({
+            while: (candidate) => !candidate?.environmentId || candidate.environmentVersion == null,
+            times: 3,
+            schedule: Schedule.spaced("200 millis"),
+          }),
+        );
         if (
-          resumed.failure._tag === "BoatLimitReachedError" &&
-          resumed.failure.code === "limit_reached" &&
-          (yield* makeRoom(replacement.marker))
+          !fresh?.environmentId ||
+          fresh.environmentVersion == null ||
+          fresh.environment !== template.environment
         )
-          return;
-        return yield* resumed.failure;
-      }
-      const assigned = yield* locate(owner).pipe(
-        Effect.map((assigned) => confirmed(assigned, claim)),
-        Effect.repeat({ until: Boolean, times: 4, schedule: Schedule.spaced("250 millis") }),
+          return yield* unavailable();
+        return {
+          id,
+          environmentId: fresh.environmentId,
+          environmentVersion: fresh.environmentVersion,
+        };
+      });
+      // Without new variables a resume assigns nothing and can return the machine with its memory.
+      const sleeps = vm.state === "archived" || vm.state === "archiving";
+      const [reserved, awake] = yield* Effect.all(
+        [
+          reserve,
+          sleeps
+            ? boat
+                .resumeSandbox({ sandboxId: owner.id, ttlSeconds: thread.ttlSeconds })
+                .pipe(Effect.timeout(RESUME_LIMIT), Effect.isSuccess)
+            : Effect.succeed(true),
+        ],
+        { concurrency: 2 },
       );
-      if (!assigned) {
-        if (Result.isFailure(resumed)) return yield* resumed.failure;
-        return yield* new BoatApi.BoatAnswerInvalidError({ operation: "resumeSandbox" });
+      const replacement = { ...unnamed, id: reserved.id };
+      const chosen =
+        awake &&
+        vm.environmentId === reserved.environmentId &&
+        vm.environmentVersion === reserved.environmentVersion
+          ? owner
+          : replacement;
+      const proof =
+        chosen.key &&
+        (yield* sign(chosen.key, chosen.id, [
+          ...thread.variables,
+          pinVariable(reserved.environmentId, reserved.environmentVersion),
+        ]));
+      if (!proof) return yield* unavailable();
+      const assignment = {
+        at: yield* Clock.currentTimeMillis,
+        sandboxId: chosen.id,
+        labels: { ...thread.labels, [BOAT_LABEL.spare]: chosen.marker, ...proof },
+        ttlSeconds: thread.ttlSeconds,
+      };
+      const claimed = { ...owner, claim: { ...replacement, assignment } };
+      yield* save(claimed);
+      const sandboxId = yield* assign(claimed, assignment);
+      if (chosen === owner) {
+        const { environmentId: _environmentId, ...next } = replacement;
+        spare = { owner: next, template, preferences, files: "cold" };
       }
-      yield* rememberResume(sandboxId, yield* Clock.currentTimeMillis);
-      yield* save(replacement);
-      spare = { owner: replacement, template, preferences };
       return sandboxId;
     },
     lock.withPermitsIfAvailable(1),
@@ -587,6 +594,7 @@ export const makeSpareVm = Effect.gen(function* () {
     noteActivity,
     claim,
     withCapacity,
+    withAssigned,
     resumedAt: (id: string) => recentResumes.get(id),
   };
 });
