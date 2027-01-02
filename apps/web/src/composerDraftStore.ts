@@ -35,6 +35,7 @@ import {
 } from "@t3tools/contracts/composerContext";
 import type { ScopedProjectRef, ScopedThreadRef } from "@t3tools/contracts/environment";
 import {
+  beforeCloudChange,
   CloudDraft,
   cloudDraftAfterChange,
   restoreCloudDraft,
@@ -1876,7 +1877,7 @@ function createDraftThreadState(
   projectRef: ScopedProjectRef,
   threadId: ThreadId,
   logicalProjectKey: string,
-  existingThread: DraftThreadState | undefined,
+  storedThread: DraftThreadState | undefined,
   options?: {
     threadId?: ThreadId;
     branch?: string | null;
@@ -1893,6 +1894,8 @@ function createDraftThreadState(
     group?: ThreadGroup | null;
   },
 ): DraftThreadState {
+  const existingThread =
+    storedThread && beforeCloudChange(storedThread, { ...options, projectRef });
   const projectChanged =
     existingThread !== undefined &&
     (existingThread.environmentId !== projectRef.environmentId ||
@@ -3295,10 +3298,11 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
             return;
           }
           set((state) => {
-            const existing = state.draftThreadsByThreadKey[threadKey];
-            if (!existing) {
+            const stored = state.draftThreadsByThreadKey[threadKey];
+            if (!stored) {
               return state;
             }
+            const existing = beforeCloudChange(stored, options);
             const nextProjectRef = options.projectRef ?? {
               environmentId: existing.environmentId,
               projectId: existing.projectId,

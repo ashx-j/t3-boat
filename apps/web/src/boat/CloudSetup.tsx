@@ -4,27 +4,20 @@ import {
   type CloudHost,
   cloudSetupStep,
 } from "@t3tools/client-runtime/boat/cloud-draft";
-import { localFolderHistoryText } from "@t3tools/client-runtime/boat/local-work";
 import { boatTemplatePhaseText } from "@t3tools/client-runtime/state/boat";
-import { AuthFilesystemReadScope } from "@t3tools/contracts/auth";
 import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { Link } from "@tanstack/react-router";
-import { msg, part, plural, useGT, useMessages } from "gt-react";
+import { useGT, useMessages } from "gt-react";
 import { CloudIcon } from "lucide-react";
 import type { ReactNode } from "react";
 
 import type { ComposerBannerStackItem } from "../components/chat/ComposerBannerStack";
 import { Button } from "../components/ui/button";
 import { Spinner } from "../components/ui/spinner";
-import { type DraftId, useComposerDraftStore } from "../composerDraftStore";
-import { formatBytes } from "../lib/formatBytes";
-import { localWorkQuery } from "./localWork";
-import { useEnvironment, useEnvironmentLabel } from "../state/environments";
-import { useEnvironmentScopeDenied } from "../state/session";
-import { useEnvironmentQuery } from "../state/query";
+import type { DraftId } from "../composerDraftStore";
+import { useEnvironment } from "../state/environments";
 import { cloudHostsAtom, pickCloudModel } from "./pickCloud";
 import { openCloudSetup } from "./SetupDialog";
-import { useProjectWork } from "./useProjectWork";
 
 const notice = (title: string, actions?: ReactNode, busy = false) => ({
   reason: title,
@@ -106,29 +99,9 @@ export function useCloudSetup(
         : hosts.find((h) => !h.supportsProjects)) ?? null
     );
   });
-  const files = cloud?.project?.source === "files";
-  const remote =
-    (cloud?.project?.source === "github" || files) &&
-    host?.environmentId !== cloud.source.environmentId;
   const setup = useHostSetup(host, cloudSetupStep(host, cloud ?? undefined), () =>
     openCloudSetup({ starter: host?.environmentId ?? null, ...(draftId && { draftId }) }),
   );
-  const isDenied = useEnvironmentScopeDenied(
-    cloud?.source.environmentId ?? null,
-    AuthFilesystemReadScope,
-  );
-  const source = useEnvironmentLabel(cloud?.source.environmentId ?? null);
-  const baseRef = useComposerDraftStore((store) =>
-    draftId ? (store.getDraftSession(draftId)?.branch ?? null) : null,
-  );
-  const m = useMessages();
-  const { work, status } = useProjectWork(cloud, baseRef);
-  const local = useEnvironmentQuery(
-    files && !remote && !isDenied && host?.supportsFileProjects
-      ? localWorkQuery(cloud, baseRef)
-      : null,
-  );
-  const onlyCommits = work?.onlyCommits;
   if (!draftId || !cloud) return null;
   if (setup || !host) return setup;
   if (!host.agents.some((agent) => agent.instanceId === instanceId)) {
@@ -141,31 +114,5 @@ export function useCloudSetup(
       >{gt`Switch model`}</Button>,
     );
   }
-  if (files) {
-    const folder = local.data?.folder;
-    const count = folder?.files;
-    const machine = source ?? cloud.project.title;
-    const summary =
-      folder && count !== undefined
-        ? `${m(msg`${plural({ count }, { one: part`${{ count }} file`, other: part`${{ count }} files` })}`)} · ${formatBytes(folder.bytes)}`
-        : null;
-    const known = remote ? (work?.commitUnknown ? null : work) : local.data;
-    const plain = remote ? status.data?.isRepo === false : folder && !known?.unborn;
-    const title = plain
-      ? gt`Cloud sends project files from ${{ machine }}. Ignored files, node_modules, known credential files and .env files stay there.`
-      : !known || known.unborn
-        ? gt`Cloud sends local work from ${{ machine }}. Ignored files and changes to .env files stay there.`
-        : gt`Cloud sends the branch and its commits from ${{ machine }}. Ignored files and uncommitted changes to .env files stay there.`;
-    const history = known && localFolderHistoryText(known, m);
-    return { ...notice([summary, title, history].filter(Boolean).join(" · ")), reason: null };
-  }
-  if (!remote || !cloud.project) return null;
-  return {
-    ...notice(
-      onlyCommits
-        ? gt`Cloud sends unpushed commits from ${{ machine: source ?? cloud.project.title }}. Changes on other branches stay there.`
-        : gt`Cloud sends local work from ${{ machine: source ?? cloud.project.title }}. Ignored files and changes to .env files stay there.`,
-    ),
-    reason: null,
-  };
+  return null;
 }

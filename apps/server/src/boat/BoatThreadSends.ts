@@ -1022,17 +1022,17 @@ const make = Effect.gen(function* () {
     const receipt = yield* ThreadDelivery.deliver({
       session,
       ...(record.delegate && { parent: record.delegate.parent }),
-      handOverSettings: (client) =>
-        needsSettings
-          ? agentFiles.handOverSettings({
-              sandboxId: session.sandboxId,
-              environmentId,
-              projectId,
-              // By the sign-in.
-              projectScope: payload.project ? "external" : "local",
-              connect: Effect.succeed(client),
-            })
-          : Effect.void,
+      ...(needsSettings && {
+        handOverSettings: (client) =>
+          agentFiles.handOverSettings({
+            sandboxId: session.sandboxId,
+            environmentId,
+            projectId,
+            // By the sign-in.
+            projectScope: payload.project ? "external" : "local",
+            connect: Effect.succeed(client),
+          }),
+      }),
       projectId,
       launch,
       ...(payload.conversation && { conversation: payload.conversation }),
