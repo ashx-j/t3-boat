@@ -1,5 +1,6 @@
 import { CommandId, type ProjectId } from "@t3tools/contracts/baseSchemas";
 import { ATTACHMENT_UPLOAD_URL_TTL_MS } from "@t3tools/contracts/assets";
+import type { BoatLaunchDelegateInput } from "@t3tools/contracts/boat/delegate";
 import type { BoatConversation, BoatImportThreadInput } from "@t3tools/contracts/boat/threadMove";
 import { BOAT_WS_METHODS } from "@t3tools/contracts/boat/rpc";
 import { threadMoveMessageId } from "@t3tools/contracts/orchestratorMcp";
@@ -9,6 +10,7 @@ import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import {
   ORCHESTRATION_V2_WS_METHODS,
   type OrchestrationV2Command,
+  type OrchestrationV2DelegatedFrom,
   type OrchestrationV2ThreadLaunchError,
 } from "@t3tools/contracts/orchestrationV2";
 import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
@@ -302,9 +304,22 @@ const importOnVm = Effect.fn("ThreadDelivery.importOnVm")(function* (
   if (confirmed !== threadMoveMessageId(threadId)) return yield* noAnswer(null);
 });
 
+/** Also for a thread that is there already, because only the answer names its run. */
+const launchDelegate = (client: VmClient, input: BoatLaunchDelegateInput) =>
+  client[BOAT_WS_METHODS.launchDelegate](input).pipe(
+    Effect.timeout(LAUNCH_TIMEOUT),
+    Effect.catchTags({
+      OrchestratorMcpFailure: ({ message }) => Effect.fail(refused(message)),
+      EnvironmentAuthorizationError: ({ message }) => Effect.fail(refused(message)),
+      RpcClientError: noAnswer,
+      TimeoutError: noAnswer,
+    }),
+  );
+
 /**
  * Gives the VM the thread, as the app does on any machine: uploads first, then the launch. Returns
- * once the VM has the thread, also when an earlier call brought it there.
+ * once the VM has the thread, also when an earlier call brought it there. With `delegate`, the answer
+ * is the VM's receipt.
  */
 export const deliver = Effect.fn("ThreadDelivery.deliver")(
   function* (input: {
@@ -312,6 +327,8 @@ export const deliver = Effect.fn("ThreadDelivery.deliver")(
     readonly projectId: ProjectId;
     readonly launch: BoatKeptLaunch;
     readonly conversation?: BoatConversation;
+    /** The thread here whose agent delegated this one. */
+    readonly delegate?: OrchestrationV2DelegatedFrom;
     readonly driver: string | null;
     readonly files: ReadonlyArray<DeliveryFile>;
     /** Brings the source's settings to the VM, or notes that it did not work. */
@@ -322,7 +339,7 @@ export const deliver = Effect.fn("ThreadDelivery.deliver")(
       conversation?: BoatConversation,
     ) => Effect.Effect<void, ThreadDeliveryError>;
   }) {
-    const { localWork, projectId, session } = input;
+    const { delegate, localWork, projectId, session } = input;
     const { pullRequest, ...launch } = input.launch;
     const client = yield* connect(session);
     const link = pullRequest
@@ -343,6 +360,23 @@ export const deliver = Effect.fn("ThreadDelivery.deliver")(
     if (plain && !(yield* readVmConfig(client)).environment.capabilities.boatFolderMoves)
       return yield* ThreadTransfer.failure("update-vm");
     if (existing) {
+      const { modelSelection, runtimeMode, workspaceStrategy } = launch;
+      if (delegate && modelSelection && runtimeMode) {
+        const baseRef = workspaceStrategy.type === "worktree" && workspaceStrategy.baseRef;
+        return yield* launchDelegate(client, {
+          parent: delegate,
+          launch: {
+            ...launch,
+            modelSelection,
+            runtimeMode,
+            projectId,
+            workspaceStrategy: {
+              type: workspaceStrategy.type,
+              ...(baseRef && { baseRef }),
+            },
+          },
+        });
+      }
       if (!conversation) return yield* link;
       return yield* importOnVm(
         client,
@@ -439,14 +473,13 @@ export const deliver = Effect.fn("ThreadDelivery.deliver")(
           )).prompt,
         )
       : message.text;
-    yield* input.beforeLaunch();
-    yield* client[ORCHESTRATION_V2_WS_METHODS.launchThread]({
+    const launchOnVm = {
       ...launch,
       ...choice,
       projectId,
       workspaceStrategy:
         workspaceStrategy.type === "root" || baseRef === null
-          ? { type: "root" }
+          ? { type: "root" as const }
           : {
               ...workspaceStrategy,
               baseRef,
@@ -456,7 +489,10 @@ export const deliver = Effect.fn("ThreadDelivery.deliver")(
                 (workspaceStrategy.startFromOrigin ?? config.settings.newWorktreesStartFromOrigin),
             },
       initialMessage: { ...message, text, attachments, ...(onVm && { context: onVm }) },
-    }).pipe(
+    };
+    yield* input.beforeLaunch();
+    if (delegate) return yield* launchDelegate(client, { parent: delegate, launch: launchOnVm });
+    yield* client[ORCHESTRATION_V2_WS_METHODS.launchThread](launchOnVm).pipe(
       Effect.timeout(LAUNCH_TIMEOUT),
       Effect.catchTags({
         // The only thread with this id is the one that an earlier launch of this send made.
