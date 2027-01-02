@@ -1,3 +1,5 @@
+// oxlint-disable effecttsgo/node-builtin-import -- the fake file system removes files synchronously, so that no wait depends on real time
+import * as NodeFS from "node:fs";
 import * as NodeUtil from "node:util";
 
 import { assert, it } from "@effect/vitest";
@@ -105,6 +107,15 @@ interface FakeVm {
     Parameters<AgentFiles.AgentFiles["Service"]["handOverSettings"]>[0]["projectScope"]
   >;
 }
+
+/** A wait after a real removal would begin once the test's clock has stopped. */
+const removesAtOnce = Layer.effect(
+  FileSystem.FileSystem,
+  Effect.map(FileSystem.FileSystem, (fs) => ({
+    ...fs,
+    remove: (path, options) => Effect.sync(() => NodeFS.rmSync(path, options)),
+  })),
+);
 
 /**
  * Boat and its VMs in memory. `onServerStart` is what T3 Code on a VM does each time it starts. A
@@ -414,6 +425,7 @@ const fakeBoat = (options: {
   const layer = BoatThreadVms.layer.pipe(
     Layer.provide(
       Layer.mergeAll(
+        removesAtOnce,
         Layer.succeed(BoatApi.BoatApi, boat),
         Layer.succeed(HttpClient.HttpClient, http),
         Layer.succeed(AgentFiles.AgentFiles, {

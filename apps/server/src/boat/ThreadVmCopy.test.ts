@@ -297,8 +297,6 @@ it.effect(
       const bundle = folder + "/" + manifest!.files[1]!.name;
       yield* git(home, "init", "--bare", "restored");
       const restored = home + "/restored";
-      // Git would go on in the background while the test removes the folder.
-      yield* git(restored, "config", "maintenance.auto", "false");
       yield* git(restored, "fetch", bundle, BUNDLE_REF);
       assert.equal(yield* git(restored, "rev-parse", "FETCH_HEAD^"), head);
       assert.equal(yield* git(restored, "show", "FETCH_HEAD:edited"), "two");
