@@ -1,6 +1,10 @@
 import type { ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
-import type { OrchestrationV2ThreadShell, ThreadGroup } from "@t3tools/contracts/orchestrationV2";
+import type {
+  OrchestrationV2DelegatedFrom,
+  OrchestrationV2ThreadShell,
+  ThreadGroup,
+} from "@t3tools/contracts/orchestrationV2";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { DEFAULT_RUNTIME_MODE, type RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import type * as DateTime from "effect/DateTime";
@@ -19,8 +23,10 @@ export function standInShell(thread: {
   readonly modelSelection: ModelSelection;
   readonly runtimeMode?: RuntimeMode | null;
   readonly group?: ThreadGroup | null;
+  readonly delegatedFrom?: OrchestrationV2DelegatedFrom | undefined;
 }): OrchestrationV2ThreadShell {
-  const { createdAt, group, modelSelection, projectId, runtimeMode, threadId, title } = thread;
+  const { createdAt, delegatedFrom, group, modelSelection, projectId, runtimeMode, title } = thread;
+  const { threadId } = thread;
   return {
     createdBy: "user",
     creationSource: "web",
@@ -34,6 +40,7 @@ export function standInShell(thread: {
     branch: null,
     worktreePath: null,
     ...(group ? { group } : {}),
+    ...(delegatedFrom && { delegatedFrom }),
     lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: threadId },
     forkedFrom: null,
     activeProviderThreadId: null,

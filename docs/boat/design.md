@@ -167,6 +167,8 @@ cloud threads. The plan calls out which decisions would change for delegates.
 - A parent can choose Cloud in `delegate_task`. It gets a task and the reserved environment id
   before the VM is ready, so it can keep working. Each new Cloud request gets a separate VM.
   The parent can choose its size or use the starter's setting.
+- An agent asks the user before it starts a VM, unless the user or their instructions asked for Cloud or
+  allow it. This is a rule in the tool's text, not a check in the server, which sets no limit either.
 - To put siblings on the same VM, the parent names the environment it got back. Choose the
   checkout separately. Starting a VM with a shared checkout includes the parent's eligible
   local edits. Each independent worktree starts at the captured commit.
@@ -178,6 +180,29 @@ cloud threads. The plan calls out which decisions would change for delegates.
   messages leaves it out, because a retry or a take-back there would change what the task is bound to.
 - A delegate that fails before the VM has its message gives the VM back at once, since nobody tries
   it again. A VM that may have the message stays.
+- Before a VM sleeps, it writes how the work of each delegated message ended into a file of its copy,
+  once that work and the tasks nested in it settled. It writes this first and from its log, so a copy
+  without the conversation or the files still has it, and a crash loses nothing. The starter collects it
+  with its own copies, also when another machine stores the conversations.
+- Only a result for the task's own message ends the task. An idle thread, a newer reply or a copy
+  without that result is no proof, so the task of a sleeping VM then stays open and `task_status` says
+  why. Nothing wakes the VM for it. An older VM writes no results, so its tasks also wait for a wake.
+- A result never changes once the VM wrote it. So it also counts in a copy that is no longer current or
+  that outlived its VM, and a later turn of the thread cannot replace it. Without a result, the task of a
+  VM that is gone ends as interrupted and names what the starter still has of the child.
+- A child that ended on a usage limit and goes on by itself has no result yet. Its answer is then the one
+  of the run that went on.
+- The starter saves a follow-up before it wakes the VM, and again right before the message leaves. After a
+  crash it asks the VM for the message, but only if the VM is awake. If nobody can say yet whether the
+  message arrived, the parent gets an open task that says so. A lost message is never sent later by
+  itself: its task fails, and the parent's agent decides.
+- A `clientRequestId` names one message to a child for good. Once the message has a task, only that task
+  says what came of it. A repeat after a loss or a cancel is refused and needs a new id. Otherwise an old
+  cancel could stop the new attempt.
+- A parent's stop counts for the turn that sent the message. Nothing of that turn starts on a VM any more,
+  also if the user continues the parent later.
+- Only the user answers a question or an approval of a cloud child, in the child itself. The parent gets
+  the link, and a blocking wait ends for it.
 
 ## Boat access
 

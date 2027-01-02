@@ -1241,6 +1241,50 @@ it.effect(
     }).pipe(Effect.provide(makeLayer())),
 );
 
+it.effect("waitForThread follows a run that hit usage limits to the one that went on", () =>
+  Effect.gen(function* () {
+    const threads = yield* ThreadManagementService.ThreadManagementService;
+    const sink = yield* EventSink.EventSinkV2;
+    const now = yield* DateTime.now;
+    const thread = makeThread(ThreadId.make("thread:usage-limits"), now);
+    const limited = makeRun(thread.id, RunId.make("limited"), now, {
+      status: "failed",
+      completedAt: now,
+    });
+    const limitedAgain = makeRun(thread.id, RunId.make("limited-again"), now, {
+      status: "failed",
+      completedAt: now,
+      ordinal: 2,
+      usageLimitContinuationOfRunId: limited.id,
+    });
+    const finished = makeRun(thread.id, RunId.make("finished"), now, {
+      ordinal: 3,
+      usageLimitContinuationOfRunId: limitedAgain.id,
+    });
+    const later = makeRun(thread.id, RunId.make("later"), now, { ordinal: 4 });
+    yield* sink.write({
+      events: [
+        threadCreatedEvent("thread", thread),
+        ...[limited, limitedAgain, finished, later].flatMap((run) => [
+          runEvent(`run:${run.id}`, "run.created", run),
+          messageUpdatedEvent(
+            `message:${run.id}`,
+            makeMessage(thread.id, run.userMessageId, now, { role: "user", runId: run.id }),
+          ),
+        ]),
+      ],
+    });
+    const { resultRun } = yield* threads.waitForThread({
+      threadId: thread.id,
+      projectId: thread.projectId,
+      runId: limited.id,
+      untilDelegatedWorkSettled: true,
+      timeoutMs: 1000,
+    });
+    expect(resultRun?.id).toBe(finished.id);
+  }).pipe(Effect.provide(makeLayer())),
+);
+
 it.effect(
   "waitForThread untilOutput returns the result a restart's rerun submitted after a later message",
   () =>

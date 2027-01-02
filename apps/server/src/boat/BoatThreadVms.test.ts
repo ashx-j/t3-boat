@@ -13,13 +13,16 @@ import {
   RunId,
   ThreadId,
 } from "@t3tools/contracts/baseSchemas";
-import { BoatSendDelegateInput, BoatWaitDelegateInput } from "@t3tools/contracts/boat/delegate";
+import {
+  BoatSendDelegateInput,
+  BoatWaitDelegateInput,
+  BoatWaitDelegateResult,
+} from "@t3tools/contracts/boat/delegate";
 import { BOAT_WS_METHODS } from "@t3tools/contracts/boat/rpc";
 import type { BoatThreadVm } from "@t3tools/contracts/boat/threadVm";
 import {
   OrchestratorMcpFailure,
   OrchestratorMcpThreadSendResult,
-  OrchestratorMcpThreadWaitResult,
 } from "@t3tools/contracts/orchestratorMcp";
 import * as Clock from "effect/Clock";
 import * as ConfigProvider from "effect/ConfigProvider";
@@ -514,7 +517,7 @@ const becomesReady = (sandbox: FakeVm) => {
 
 const WaitDelegate = Rpc.make(BOAT_WS_METHODS.waitDelegate, {
   payload: BoatWaitDelegateInput,
-  success: OrchestratorMcpThreadWaitResult,
+  success: BoatWaitDelegateResult,
   error: OrchestratorMcpFailure,
 });
 const SendDelegate = Rpc.make(BOAT_WS_METHODS.sendDelegate, {
@@ -525,9 +528,7 @@ const SendDelegate = Rpc.make(BOAT_WS_METHODS.sendDelegate, {
 
 /** T3 Code on a VM, as far as a delegated task needs it. */
 const serveVm = Effect.fnUntraced(function* (calls: {
-  readonly wait: (
-    input: BoatWaitDelegateInput["input"],
-  ) => Effect.Effect<OrchestratorMcpThreadWaitResult>;
+  readonly wait: (input: BoatWaitDelegateInput["input"]) => Effect.Effect<BoatWaitDelegateResult>;
   readonly send: (
     input: BoatSendDelegateInput["input"],
   ) => Effect.Effect<OrchestratorMcpThreadSendResult>;
@@ -1800,13 +1801,21 @@ it.layer(layerProject)("BoatThreadVms", (it) => {
       assert.lengthOf(sandbox.commands, commands);
 
       const sent = yield* Effect.forkChild(
-        tasks.send(environmentId, { parent, input: { threadId, message: "Also the tests." } }),
+        tasks.send(
+          environmentId,
+          { parent, input: { threadId, message: "Also the tests." } },
+          {
+            beforeWake: Effect.sync(() => void sends.push("wakes")),
+            beforeContact: Effect.sync(() => void sends.push("saved")),
+          },
+        ),
       );
       yield* TestClock.adjust("2 seconds");
       assert.equal((yield* Fiber.join(sent)).delivery, "started");
       assert.equal(yield* Fiber.join(awake), "awake");
       assert.lengthOf(calls.resumes, 1);
-      assert.isString(sends[0]);
+      assert.deepStrictEqual(sends.slice(0, 2), ["wakes", "saved"]);
+      assert.isString(sends[2]);
 
       const long = { parent, input: { threadId, timeoutMs: 100_000 } };
       assert.isFalse((yield* tasks.wait(environmentId, long)).timedOut);

@@ -4,8 +4,10 @@
 import {
   EnvironmentId,
   ForwardCompatibleOptional,
+  MessageId,
   NonNegativeInt,
   ProjectId,
+  RunId,
   ThreadId,
 } from "@t3tools/contracts/baseSchemas";
 import { ModelSelection } from "@t3tools/contracts/modelSelection";
@@ -29,11 +31,15 @@ export const MAX_MANIFEST_BYTES = 64 * 1024;
 export const MAX_CONVERSATION_BYTES = 64 * 1024 * 1024;
 /** A server parses a line in one go and does nothing else meanwhile. 8 MB take about a second. */
 export const MAX_LINE_BYTES = 8 * 1024 * 1024;
+export const MAX_RESULTS_BYTES = 4 * 1024 * 1024;
 
 const OptionalTime = ForwardCompatibleOptional(Schema.NullOr(Schema.DateTimeUtcFromString));
 
 export const ThreadCopyFile = Schema.Struct({
-  /** `conversation`, or `work` for a Git bundle with one thread ref. Ignore others. */
+  /**
+   * `conversation`, `work` for a Git bundle with one thread ref, or `results` for `DelegatedResults`.
+   * Ignore others.
+   */
   kind: Schema.String,
   name: Schema.String.check(Schema.isPattern(/^[a-z0-9][a-z0-9.-]{0,99}$/)),
   bytes: NonNegativeInt,
@@ -76,6 +82,7 @@ export const ThreadCopyManifest = Schema.Struct({
       title: Schema.String,
       outcome: BoatThreadCopy.fields.outcome,
       needsAnswer: Schema.Boolean,
+      requestKind: BoatThreadCopy.fields.requestKind,
       endedAt: Schema.NullOr(Schema.DateTimeUtcFromString),
       createdAt: ForwardCompatibleOptional(Schema.DateTimeUtcFromString),
       modelSelection: ForwardCompatibleOptional(ModelSelection),
@@ -86,6 +93,7 @@ export const ThreadCopyManifest = Schema.Struct({
       lastVisitedAt: OptionalTime,
       pinnedAt: OptionalTime,
       group: ForwardCompatibleOptional(Schema.NullOr(ThreadGroup)),
+      delegatedFrom: BoatThreadCopy.fields.delegatedFrom,
       /** The thread's last event that is in the copy. */
       sequence: NonNegativeInt,
     }),
@@ -103,6 +111,40 @@ export const LEFT_ON_VM = ["tool-output", "diffs", "attachments", "child-threads
 const ManifestJson = Schema.fromJsonString(ThreadCopyManifest);
 export const encodeThreadCopyManifest = Schema.encodeEffect(ManifestJson);
 export const decodeThreadCopyManifest = Schema.decodeUnknownEffect(ManifestJson);
+
+/**
+ * How the work of one message of a parent on another machine ended. It never changes once it is
+ * written, so it also counts in a copy after which the VM went on.
+ */
+export const DelegatedResult = Schema.Struct({
+  threadId: ThreadId,
+  messageId: MessageId,
+  /** The run that the message started or was queued as. */
+  launchRunId: RunId,
+  /** The run that answered, which can be a later one of the same work. */
+  resultRunId: RunId,
+  status: Schema.Literals(["completed", "failed", "cancelled", "interrupted"]),
+  text: Schema.String,
+  executedModel: Schema.optionalKey(Schema.String),
+  /** The checkout's work in the copy, unless the thread was asked for something else before it. */
+  work: Schema.optionalKey(
+    Schema.Struct({
+      sha256: ThreadCopyFile.fields.sha256,
+      fingerprint: ThreadCopyWork.fields.fingerprint,
+    }),
+  ),
+});
+export type DelegatedResult = typeof DelegatedResult.Type;
+
+const DelegatedResultsJson = Schema.fromJsonString(
+  Schema.Struct({
+    /** Raise it only for a change that an older reader must refuse. */
+    version: Schema.Literal(1),
+    results: Schema.Array(DelegatedResult),
+  }),
+);
+export const encodeDelegatedResults = Schema.encodeEffect(DelegatedResultsJson);
+export const decodeDelegatedResults = Schema.decodeUnknownEffect(DelegatedResultsJson);
 
 const hasIds = Predicate.hasProperty("ids");
 /**

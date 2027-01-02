@@ -582,6 +582,18 @@ export function createSentThreadAtoms<E>(input: {
     }),
   );
 
+  /** The parent's agent answers a delegate that asks. Once it only waits, and the VM sleeps, the user has to. */
+  const withOpenQuestion = (get: Atom.AtomContext, thread: OrchestrationV2ThreadShell) => {
+    const { delegatedFrom, pendingRuntimeRequest } = thread;
+    if (!delegatedFrom || !pendingRuntimeRequest) return thread;
+    const parent = get(input.snapshotAtom(delegatedFrom.environmentId))?.threads.find(
+      ({ id }) => id === delegatedFrom.threadId,
+    );
+    return parent?.pendingBackgroundTasks?.some(({ kind }) => kind === "subagent")
+      ? { ...thread, pendingRuntimeRequest: { ...pendingRuntimeRequest, userOnly: true } }
+      : thread;
+  };
+
   /** The thread's row with its copy. Null when no copy counts. The lists leave an archived one out. */
   const copiedShellAtom = Atom.family((environmentId: EnvironmentId) =>
     Atom.make((get) => {
@@ -601,10 +613,13 @@ export function createSentThreadAtoms<E>(input: {
         row === null && snapshot !== null && get(input.arrivedAtom).includes(copy.threadId);
       return isPutAway
         ? null
-        : withThreadCopy(
-            row,
-            copy,
-            get(sends.projectAtom(environmentId))?.defaultModelSelection ?? undefined,
+        : withOpenQuestion(
+            get,
+            withThreadCopy(
+              row,
+              copy,
+              get(sends.projectAtom(environmentId))?.defaultModelSelection ?? undefined,
+            ),
           );
     }),
   );
@@ -900,6 +915,8 @@ export interface SendNames {
   /** The machine that has the project. */
   readonly machine?: string;
   readonly isMove?: boolean;
+  /** An agent sent it, so the user has no message to edit. */
+  readonly isTask?: boolean;
   readonly repositoryUrl?: string | undefined;
   /** What could send the code instead of GitHub. */
   readonly sources?: "some" | "no-permission" | "none";
@@ -949,6 +966,7 @@ export function threadSendFailureText(
     case "timed-out":
       return resolve(msg("The VM started, but did not answer in time."));
     case "model-unavailable":
+      if (names.isTask) return resolve(msg`${{ model: failure.model }} is not available in Cloud.`);
       return isMove
         ? resolve(
             msg`${{ model: failure.model }} is not available in Cloud. Cancel the move and choose another model.`,
@@ -970,7 +988,11 @@ export function threadSendFailureText(
       );
     case "project-failed":
       return failure.githubAccess
-        ? githubAccessText(names.repositoryUrl ?? failure.repositoryUrl, names.sources, resolve)
+        ? githubAccessText(
+            names.repositoryUrl ?? failure.repositoryUrl,
+            names.isTask ? "not-asked" : names.sources,
+            resolve,
+          )
         : failure.message;
     case "refused":
       if (isUnclaimed(failure)) return unclaimedText(names, machine, resolve);
@@ -1006,7 +1028,7 @@ function unclaimedText({ repositoryUrl, sources }: SendNames, machine: string, r
 
 function githubAccessText(
   url: string | undefined,
-  sources: SendNames["sources"],
+  sources: SendNames["sources"] | "not-asked",
   resolve: M,
 ): string {
   const repository = url ? repositoryName(url) : resolve(msg("this repository"));
@@ -1016,13 +1038,15 @@ function githubAccessText(
     );
   }
   const reason =
-    sources === "no-permission"
-      ? resolve(
-          msg`Boat has no access to ${{ repository }}. A connected machine has it, but this connection lacks permission to use its terminals.`,
-        )
-      : resolve(
-          msg`Boat has no access to ${{ repository }}, and no connected machine has the project.`,
-        );
+    sources === "not-asked"
+      ? resolve(msg`Cloud has no access to ${{ repository }}.`)
+      : sources === "no-permission"
+        ? resolve(
+            msg`Boat has no access to ${{ repository }}. A connected machine has it, but this connection lacks permission to use its terminals.`,
+          )
+        : resolve(
+            msg`Boat has no access to ${{ repository }}, and no connected machine has the project.`,
+          );
   return `${reason} ${grantAccessText(repository, resolve)}`;
 }
 

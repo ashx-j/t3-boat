@@ -4,6 +4,7 @@ import type {
   BoatReadDelegateInput,
   BoatSendDelegateInput,
   BoatWaitDelegateInput,
+  BoatWaitDelegateResult,
 } from "@t3tools/contracts/boat/delegate";
 import { BOAT_WS_METHODS } from "@t3tools/contracts/boat/rpc";
 import type { EnvironmentAuthorizationError } from "@t3tools/contracts/auth";
@@ -12,7 +13,6 @@ import {
   type OrchestratorMcpThreadInterruptResult,
   type OrchestratorMcpThreadReadResult,
   type OrchestratorMcpThreadSendResult,
-  type OrchestratorMcpThreadWaitResult,
 } from "@t3tools/contracts/orchestratorMcp";
 import type * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
@@ -65,9 +65,17 @@ export class CloudTaskThreads extends Context.Service<
   CloudTaskThreads,
   {
     readonly read: Call<BoatReadDelegateInput, OrchestratorMcpThreadReadResult>;
-    readonly wait: Call<BoatWaitDelegateInput, OrchestratorMcpThreadWaitResult>;
+    readonly wait: Call<BoatWaitDelegateInput, BoatWaitDelegateResult>;
     readonly interrupt: Call<BoatInterruptDelegateInput, OrchestratorMcpThreadInterruptResult>;
-    readonly send: Call<BoatSendDelegateInput, OrchestratorMcpThreadSendResult>;
+    readonly send: (
+      environmentId: EnvironmentId,
+      input: BoatSendDelegateInput,
+      /** Each runs every time right before its step, and a failure prevents that step. */
+      checks?: {
+        readonly beforeWake: Effect.Effect<void, OrchestratorMcpFailure>;
+        readonly beforeContact: Effect.Effect<void, OrchestratorMcpFailure>;
+      },
+    ) => ReturnType<Call<BoatSendDelegateInput, OrchestratorMcpThreadSendResult>>;
     /** Returns once Boat reports the VM as running, or as gone. Asks Boat no more than others do. */
     readonly awaitAwake: (environmentId: EnvironmentId) => Effect.Effect<"awake" | "gone">;
   }
@@ -235,32 +243,48 @@ const make = Effect.gen(function* () {
         ),
       );
     }),
-    send: Effect.fn("CloudTaskThreads.send")(function* (environmentId, request) {
+    send: Effect.fn("CloudTaskThreads.send")(function* (
+      environmentId,
+      request,
+      { beforeWake, beforeContact } = { beforeWake: Effect.void, beforeContact: Effect.void },
+    ) {
       const input = yield* withRequestId(request.input);
       let mayHaveArrived = false;
       const notConfirmed = () =>
         new OrchestratorMcpFailure({
           code: "orchestration_error",
-          message: `The cloud VM stopped answering during the send, so it may have got the message. To repeat it without sending it twice, use clientRequestId "${input.clientRequestId}".`,
+          message: `The cloud VM stopped answering during the send, so it may have got the message. If it did, this thread still gets a task for it. To repeat it without sending it twice, use clientRequestId "${input.clientRequestId}".`,
         });
-      const send = ask(environmentId, (client) => {
-        mayHaveArrived = true;
-        return client[BOAT_WS_METHODS.sendDelegate]({ ...request, input }).pipe(
-          Effect.timeout(CALL_TIMEOUT),
-        );
-      });
+      const send = ask(environmentId, (client) =>
+        beforeContact.pipe(
+          Effect.tap(() =>
+            Effect.sync(() => {
+              mayHaveArrived = true;
+            }),
+          ),
+          Effect.andThen(
+            client[BOAT_WS_METHODS.sendDelegate]({ ...request, input }).pipe(
+              Effect.timeout(CALL_TIMEOUT),
+            ),
+          ),
+        ),
+      );
       return yield* send.pipe(
         Effect.catchIf(
           (error) => error._tag === "CloudVmAway" && error.state === "asleep",
           () =>
-            vms.wake({ environmentId, repairs: false }).pipe(
-              Effect.mapError(({ failure }) =>
-                mayHaveArrived
-                  ? notConfirmed()
-                  : new OrchestratorMcpFailure({
-                      code: "orchestration_error",
-                      message: `The cloud VM did not wake (${failure.reason}), so it did not get the message.`,
-                    }),
+            beforeWake.pipe(
+              Effect.andThen(
+                vms.wake({ environmentId, repairs: false }).pipe(
+                  Effect.mapError(({ failure }) =>
+                    mayHaveArrived
+                      ? notConfirmed()
+                      : new OrchestratorMcpFailure({
+                          code: "orchestration_error",
+                          message: `The cloud VM did not wake (${failure.reason}), so it did not get the message.`,
+                        }),
+                  ),
+                ),
               ),
               Effect.andThen(send),
             ),

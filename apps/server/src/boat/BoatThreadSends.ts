@@ -1,7 +1,9 @@
 import {
   CommandId,
   EnvironmentId,
+  type MessageId,
   type ProjectId,
+  type RunId,
   type ThreadId,
 } from "@t3tools/contracts/baseSchemas";
 import type {
@@ -12,7 +14,7 @@ import type {
 } from "@t3tools/contracts/boat/threadMove";
 import { threadMoveMessageId } from "@t3tools/contracts/orchestratorMcp";
 import type { BoatCloudState } from "@t3tools/contracts/boat/cloudState";
-import type { BoatDelegateReceipt } from "@t3tools/contracts/boat/delegate";
+import type { BoatDelegateParent, BoatDelegateReceipt } from "@t3tools/contracts/boat/delegate";
 import type { BoatLocalWork, BoatLocalWorkInput } from "@t3tools/contracts/boat/localWork";
 import type { BoatDeleteThreadInput } from "@t3tools/contracts/boat/threadDelete";
 import {
@@ -100,6 +102,7 @@ import {
   SENDS_FOLDER,
   UNFINISHED_PREFIX,
   uploadOf,
+  type CloudFollowUp,
   type ThreadSendRecord,
   type TransferClaim,
 } from "./ThreadSendRecord.ts";
@@ -152,6 +155,11 @@ type DelegateRecord = ThreadSendRecord & {
   readonly delegate: NonNullable<ThreadSendRecord["delegate"]>;
 };
 type DelegateTarget = Pick<ThreadSendRecord, "environmentId" | "threadId">;
+/** A message to the thread of a delegate that its parent's log does not have yet. */
+export interface OpenFollowUp extends DelegateTarget {
+  readonly parent: BoatDelegateParent;
+  readonly followUp: CloudFollowUp;
+}
 type DelegateOutcome =
   | { readonly state: "launched"; readonly receipt: BoatDelegateReceipt }
   | {
@@ -188,6 +196,7 @@ export class BoatThreadSends extends Context.Service<
         BoatCloudState,
         | "threadVms"
         | "sends"
+        | "delegates"
         | "packing"
         | "moves"
         | "cancelledMoves"
@@ -256,13 +265,18 @@ export class BoatThreadSends extends Context.Service<
     ) => Effect.Effect<void, E | BoatThreadSendError>;
     /**
      * Saves a delegate with the files of its parent, and starts nothing. A repeated call gives what
-     * the first one saved. `CloudTasks` says what each of these five promises.
+     * the first one saved. `CloudTasks` says what each of these six promises.
      */
     readonly stage: (input: DelegateInput) => Effect.Effect<DelegateRecord, BoatThreadSendError>;
     readonly release: (target: DelegateTarget) => Effect.Effect<void, BoatThreadSendError>;
     readonly outcomeOf: (target: DelegateTarget) => Effect.Effect<DelegateOutcome>;
     readonly withdraw: (target: DelegateTarget) => Effect.Effect<"withdrawn" | "mayRun">;
+    readonly confirm: (target: DelegateTarget, runId: RunId) => Effect.Effect<void>;
     readonly reconcile: (open: ReadonlySet<ThreadId>) => Effect.Effect<void>;
+    /** Replaces an earlier one of the same message. Keeps nothing for a delegate without a record. */
+    readonly saveFollowUp: (open: OpenFollowUp) => Effect.Effect<void, BoatThreadSendError>;
+    readonly endFollowUp: (target: DelegateTarget, messageId: MessageId) => Effect.Effect<void>;
+    readonly openFollowUps: Effect.Effect<ReadonlyArray<OpenFollowUp>>;
   }
 >()("t3/boat/BoatThreadSends") {}
 
@@ -371,10 +385,9 @@ function listed(
     files: _files,
     payload: _payload,
     state,
-    ...send
+    ...rest
   } = record;
-  // Until the VM has the thread, only its parent shows it, and only that one can take it back.
-  if (delegate && state.phase !== "sent") return undefined;
+  const send = { ...rest, ...(delegate && { delegatedFrom: delegate.parent }) };
   switch (state.phase) {
     case "staged":
     case "discarded":
@@ -402,6 +415,10 @@ function listed(
     }
   }
 }
+
+/** Until the VM has its thread, only its parent shows it, and only that one can take it back. */
+const isUnsentDelegate = ({ delegatedFrom, state }: BoatThreadSend) =>
+  delegatedFrom !== undefined && state.phase !== "sent";
 
 const isDelegate = (record: ThreadSendRecord | undefined): record is DelegateRecord =>
   record?.delegate !== undefined;
@@ -448,6 +465,18 @@ function shown(all: ReadonlyMap<ThreadId, Send>, onBoat: OnBoat): ReadonlyArray<
   const sent = sends.filter(({ record }) => record.state.phase === "sent");
   const hidden = new Set(sent.toSorted((a, b) => sentAt(b) - sentAt(a)).slice(MAX_LISTED_SENT));
   return sends.filter((send) => !hidden.has(send));
+}
+
+function sendsOf(
+  all: ReadonlyMap<ThreadId, Send>,
+  threadVms: ReadonlyArray<BoatThreadVm>,
+  onBoat: OnBoat,
+) {
+  const sends = shown(all, onBoat).flatMap((send) => listed(send, threadVms) ?? []);
+  return {
+    sends: sends.filter((send) => !isUnsentDelegate(send)),
+    delegates: sends.filter(isUnsentDelegate),
+  };
 }
 
 const make = Effect.gen(function* () {
@@ -585,6 +614,22 @@ const make = Effect.gen(function* () {
       Effect.flatMap((at) => forgetMessage({ ...record, state: { phase: "sent", at } })),
       Effect.andThen(cleanTransfer(record)),
     );
+
+  const markDelegateSent = Effect.fn("BoatThreadSends.markDelegateSent")(function* (
+    record: ThreadSendRecord,
+    delegate: DelegateRecord["delegate"],
+    receipt: BoatDelegateReceipt,
+  ) {
+    const at = yield* Clock.currentTimeMillis;
+    const next = {
+      ...record,
+      delegate: { ...delegate, receipt },
+      payload: null,
+      state: { phase: "sent" as const, at },
+    };
+    yield* forgetMessage(next).pipe(orHold(next));
+    yield* cleanTransfer(record);
+  });
 
   const current = (threadId: ThreadId) =>
     SubscriptionRef.get(sends).pipe(Effect.map((all) => all.get(threadId)?.record));
@@ -1091,15 +1136,7 @@ const make = Effect.gen(function* () {
     if (sent.delegate) {
       if (receipt?.threadId !== threadId || receipt.messageId !== launch.initialMessage.messageId)
         return yield* new ThreadDeliveryError({ failure: { reason: "no-answer" } });
-      const at = yield* Clock.currentTimeMillis;
-      const next = {
-        ...sent,
-        delegate: { ...sent.delegate, receipt },
-        payload: null,
-        state: { phase: "sent" as const, at },
-      };
-      yield* forgetMessage(next).pipe(orHold(next));
-      return yield* cleanTransfer(sent);
+      return yield* markDelegateSent(sent, sent.delegate, receipt);
     }
     // Before the sign-in ends, which takes another command on the VM.
     yield* markSent(sent).pipe(Effect.orDie);
@@ -1774,6 +1811,32 @@ const make = Effect.gen(function* () {
     return isCertain && !unsaved.has(threadId) ? "withdrawn" : "mayRun";
   });
 
+  const confirm = Effect.fn("BoatThreadSends.confirm")(function* (
+    target: DelegateTarget,
+    runId: RunId,
+  ) {
+    const { threadId } = target;
+    yield* Deferred.await(loaded);
+    yield* locks.withLock(
+      threadId,
+      Effect.gen(function* () {
+        yield* FiberMap.remove(deliveries, threadId);
+        const record = yield* delegateOf(target);
+        // Without a payload nothing delivers it again. Every delegate has a model.
+        if (!record?.payload?.launch.modelSelection) return;
+        unclaimed.delete(threadId);
+        const { initialMessage, modelSelection } = record.payload.launch;
+        const { messageId } = initialMessage;
+        yield* markDelegateSent(record, record.delegate, {
+          threadId,
+          messageId,
+          runId,
+          modelSelection,
+        });
+      }).pipe(Effect.uninterruptible),
+    );
+  });
+
   const reconcile = Effect.fn("BoatThreadSends.reconcile")(function* (open: ReadonlySet<ThreadId>) {
     yield* Deferred.await(loaded);
     yield* Effect.forEach(
@@ -1793,6 +1856,30 @@ const make = Effect.gen(function* () {
       { discard: true },
     );
   });
+
+  const changeFollowUps = (
+    target: DelegateTarget,
+    change: (current: ReadonlyArray<CloudFollowUp>) => ReadonlyArray<CloudFollowUp>,
+  ) =>
+    Deferred.await(loaded).pipe(
+      Effect.andThen(
+        locks.withLock(
+          target.threadId,
+          Effect.gen(function* () {
+            const record = yield* delegateOf(target);
+            if (!record) return;
+            const { followUps: current = [], ...delegate } = record.delegate;
+            const followUps = change(current);
+            yield* save({
+              ...record,
+              delegate: { ...delegate, ...(followUps.length > 0 && { followUps }) },
+            });
+          }),
+        ),
+      ),
+      Effect.tapError((cause) => Effect.logError("Could not save a follow-up", { cause })),
+      Effect.mapError(() => failed("not-saved")),
+    );
 
   const move = Effect.fn("BoatThreadSends.move")(function* (input: BoatSendConversationInput) {
     const { conversation } = input;
@@ -2398,7 +2485,7 @@ const make = Effect.gen(function* () {
             Stream.zipLatest(vms.onBoat),
             Stream.zipLatestWith(SubscriptionRef.changes(sends), ([threadVms, onBoat], all) => ({
               threadVms,
-              sends: shown(all, onBoat).flatMap((send) => listed(send, threadVms) ?? []),
+              ...sendsOf(all, threadVms, onBoat),
               storageThreads: [...all.values()].flatMap(({ record }) =>
                 record.state.phase === "sent"
                   ? [{ environmentId: record.environmentId, threadId: record.threadId }]
@@ -2680,7 +2767,35 @@ const make = Effect.gen(function* () {
     release,
     outcomeOf: awaitOutcome,
     withdraw,
+    confirm,
     reconcile,
+    saveFollowUp: Effect.fn("BoatThreadSends.saveFollowUp")((open) =>
+      changeFollowUps(open, (current) => [
+        ...current.filter(({ messageId }) => messageId !== open.followUp.messageId),
+        open.followUp,
+      ]),
+    ),
+    endFollowUp: Effect.fn("BoatThreadSends.endFollowUp")((target, ended) =>
+      changeFollowUps(
+        target,
+        (current) => current.filter(({ messageId }) => messageId !== ended),
+        // The next start then finds its task in the log.
+      ).pipe(Effect.ignore),
+    ),
+    openFollowUps: Deferred.await(loaded).pipe(
+      Effect.andThen(SubscriptionRef.get(sends)),
+      Effect.map((all) =>
+        [...all.values()].flatMap(
+          ({ record: { environmentId, threadId, delegate } }) =>
+            delegate?.followUps?.map((followUp) => ({
+              environmentId,
+              threadId,
+              parent: delegate.parent,
+              followUp,
+            })) ?? [],
+        ),
+      ),
+    ),
   });
 });
 

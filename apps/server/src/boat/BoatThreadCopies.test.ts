@@ -5,7 +5,14 @@ import * as NodeCryptoLayer from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import { AuthAccessWriteScope, AuthStandardClientScopes } from "@t3tools/contracts/auth";
-import { AuthSessionId, EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import {
+  AuthSessionId,
+  EnvironmentId,
+  MessageId,
+  ProjectId,
+  RunId,
+  ThreadId,
+} from "@t3tools/contracts/baseSchemas";
 import { BOAT_LISTED_COPIES, type BoatThreadCopy } from "@t3tools/contracts/boat/threadCopy";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { OrchestrationV2ThreadStreamItem } from "@t3tools/contracts/orchestrationV2";
@@ -43,6 +50,7 @@ import * as BoatThreadVmLinks from "./BoatThreadVmLinks.ts";
 import * as BoatThreadVms from "./BoatThreadVms.ts";
 import {
   decodeSnapshotLine,
+  encodeDelegatedResults,
   encodeSnapshotLine,
   encodeThreadCopyManifest,
   type ThreadCopyManifest,
@@ -172,6 +180,8 @@ const makeWorld = Effect.gen(function* () {
     /** The file with the thread's work, which the next stops leave next to the conversation. */
     work: null as string | Uint8Array | null,
     partial: false,
+    /** How the one delegated task in the thread ended, which the next stops leave. */
+    result: null as string | null,
     /** What the next stops say of the work when there is no such file. */
     noWork: NO_WORK as ThreadCopyManifest["work"],
     unlinked: yield* Deferred.make<EnvironmentId>(),
@@ -194,6 +204,22 @@ const makeWorld = Effect.gen(function* () {
     const conversation = new TextEncoder().encode(`${yield* lines}\n`);
     const writtenAt = DateTime.makeUnsafe(at.writtenAt);
     const work = typeof world.work === "string" ? new TextEncoder().encode(world.work) : world.work;
+    const results =
+      world.result === null
+        ? null
+        : yield* encodeDelegatedResults({
+            version: 1,
+            results: [
+              {
+                threadId,
+                messageId: MessageId.make("message-1"),
+                launchRunId: RunId.make("run-1"),
+                resultRunId: RunId.make("run-1"),
+                status: "completed",
+                text: world.result,
+              },
+            ],
+          }).pipe(Effect.map((text) => new TextEncoder().encode(text)));
     const savedWork = work === null ? world.noWork : SAVED_WORK;
     const manifest = yield* encodeThreadCopyManifest({
       format: 1,
@@ -239,6 +265,16 @@ const makeWorld = Effect.gen(function* () {
                 sha256: NodeCrypto.hash("sha256", work, "hex"),
               },
             ]),
+        ...(results === null
+          ? []
+          : [
+              {
+                kind: "results",
+                name: "results.json",
+                bytes: results.length,
+                sha256: NodeCrypto.hash("sha256", results, "hex"),
+              },
+            ]),
       ],
       missing: world.partial ? ["earlier-turns"] : [],
       work: world.partial
@@ -249,6 +285,7 @@ const makeWorld = Effect.gen(function* () {
     files.set(`${folder}/manifest.json`, new TextEncoder().encode(world.changeManifest(manifest)));
     files.set(`${folder}/conversation.ndjson`, conversation);
     if (work !== null) files.set(`${folder}/work.bundle`, work);
+    if (results !== null) files.set(`${folder}/results.json`, results);
     times.set(at.stoppedAt, at);
     yield* SubscriptionRef.update(onBoat, (known) => {
       const sandboxes = new Map(known?.sandboxes);
@@ -449,7 +486,11 @@ const makeWorld = Effect.gen(function* () {
         release: () => wakesOrChanges,
         outcomeOf: () => wakesOrChanges,
         withdraw: () => wakesOrChanges,
+        confirm: () => wakesOrChanges,
         reconcile: () => wakesOrChanges,
+        saveFollowUp: () => wakesOrChanges,
+        endFollowUp: () => wakesOrChanges,
+        openFollowUps: wakesOrChanges,
       }),
     ),
     Layer.provideMerge(layerServer),
@@ -559,6 +600,122 @@ it.layer(Layer.merge(NodeServices.layer, NodeCryptoLayer.layer))("BoatThreadCopi
         yield* copies.follow(INPUT).pipe(Stream.take(2), Stream.runDrain);
         assert.strictEqual(yield* readText, "second");
         assert.isTrue((yield* copies.read).copies.every(isCurrent));
+      }).pipe(Effect.provide(layerServer));
+    }),
+  );
+
+  it.effect("keeps a delegated task's result apart from the conversation until a delete", () =>
+    Effect.gen(function* () {
+      const { layerServer, onBoat, stop, world } = yield* makeWorld;
+      const resultWhen = (done: (now: BoatThreadCopies.DelegatedResults) => boolean) =>
+        BoatThreadCopies.BoatThreadCopies.use((copies) =>
+          copies.delegatedResults(INPUT).pipe(
+            Stream.filter(done),
+            Stream.map(({ results }) => results.map(({ text }) => text)),
+            Stream.runHead,
+            Effect.flatMap(Effect.fromOption),
+          ),
+        );
+      yield* Effect.gen(function* () {
+        assert.deepStrictEqual(yield* resultWhen(({ missing }) => missing === "not-read"), []);
+        yield* stop("vm-1", "first");
+        assert.deepStrictEqual(yield* resultWhen(({ missing }) => missing === "no-proof"), []);
+
+        world.result = "No findings.";
+        world.answer = (bytes, name) =>
+          Stream.make(name === "results.json" ? bytes : bytes.slice(0, 3));
+        yield* stop("vm-1", "second", NEXT_DAY);
+        yield* awaitCopy(({ unknownBecause }) => unknownBecause === "look-failed");
+        assert.strictEqual(yield* readText, "first");
+        assert.deepStrictEqual(yield* resultWhen(() => true), ["No findings."]);
+      }).pipe(Effect.provide(layerServer));
+
+      yield* Effect.gen(function* () {
+        const copies = yield* BoatThreadCopies.BoatThreadCopies;
+        // The VM is gone, or went back to an older disk.
+        world.answer = (bytes) => Stream.make(bytes);
+        world.result = "Older.";
+        yield* stop("vm-1", "older", { ...THIRD_DAY, writtenAt: WRITTEN_AT });
+        yield* awaitCopy(({ unknownBecause }) => unknownBecause !== "look-failed");
+        yield* SubscriptionRef.set(onBoat, {
+          at: 1,
+          environmentIds: new Set<string>(),
+          sandboxes: new Map(),
+        });
+        yield* awaitCopy(({ disk }) => disk === "not-found");
+        assert.deepStrictEqual(yield* resultWhen(() => true), ["No findings."]);
+        yield* copies.remove(INPUT);
+        assert.deepStrictEqual(yield* resultWhen(() => true), []);
+      }).pipe(Effect.provide(layerServer));
+    }),
+  );
+
+  it.effect("asks the same disk again for results that got damaged here", () =>
+    Effect.gen(function* () {
+      const { layerServer, stop, world } = yield* makeWorld;
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const textsWhen = (done: (now: BoatThreadCopies.DelegatedResults) => boolean) =>
+        BoatThreadCopies.BoatThreadCopies.use((copies) =>
+          copies.delegatedResults(INPUT).pipe(
+            Stream.filter(done),
+            Stream.runHead,
+            Effect.flatMap(Effect.fromOption),
+            Effect.map(({ results }) => results.map(({ text }) => text)),
+          ),
+        );
+      const folder = yield* Effect.gen(function* () {
+        const copies = yield* BoatThreadCopies.BoatThreadCopies;
+        world.result = "No findings.";
+        yield* stop("vm-1", "first");
+        yield* awaitCopy(isCurrent);
+        const { conversationPath } = yield* copies.get(INPUT);
+        return path.dirname(path.dirname(conversationPath));
+      }).pipe(Effect.provide(layerServer));
+      const [name] = (yield* fs.readDirectory(folder)).filter((file) =>
+        file.startsWith("results-"),
+      );
+      yield* fs.writeFileString(path.join(folder, name!), "{");
+      assert.deepStrictEqual(
+        yield* textsWhen(({ results }) => results.length > 0).pipe(Effect.provide(layerServer)),
+        ["No findings."],
+      );
+      assert.strictEqual(world.reads.filter((read) => read === "conversation.ndjson").length, 1);
+    }),
+  );
+
+  it.effect("asks again only for the results when they alone arrived cut, and waits longer", () =>
+    Effect.gen(function* () {
+      const { layerServer, stop, world } = yield* makeWorld;
+      yield* Effect.gen(function* () {
+        const copies = yield* BoatThreadCopies.BoatThreadCopies;
+        const reads = (name: string) => world.reads.filter((read) => read === name).length;
+        const resultsWhen = (done: (now: BoatThreadCopies.DelegatedResults) => boolean) =>
+          copies
+            .delegatedResults(INPUT)
+            .pipe(Stream.filter(done), Stream.runHead, Effect.flatMap(Effect.fromOption));
+
+        world.result = "No findings.";
+        world.answer = (bytes, name) =>
+          Stream.make(name === "results.json" ? bytes.slice(0, 3) : bytes);
+        yield* stop("vm-1", "first");
+        yield* awaitCopy(isCurrent);
+        assert.strictEqual((yield* resultsWhen(() => true)).missing, "not-read");
+
+        yield* copies.look(INPUT.environmentId);
+        const asked = reads("results.json");
+        world.answer = (bytes) => Stream.make(bytes);
+        yield* TestClock.adjust("4 minutes");
+        yield* copies.look(INPUT.environmentId);
+        assert.strictEqual(reads("results.json"), asked);
+        yield* TestClock.adjust("1 minute");
+        yield* copies.look(INPUT.environmentId);
+        const { results } = yield* resultsWhen((now) => now.results.length > 0);
+        assert.deepStrictEqual(
+          results.map(({ text }) => text),
+          ["No findings."],
+        );
+        assert.strictEqual(reads("conversation.ndjson"), 1);
       }).pipe(Effect.provide(layerServer));
     }),
   );

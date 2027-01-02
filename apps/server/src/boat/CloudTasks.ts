@@ -4,6 +4,7 @@ import {
   MessageId,
   ThreadId,
   type NodeId,
+  type RunId,
 } from "@t3tools/contracts/baseSchemas";
 import { BoatMachineSize } from "@t3tools/contracts/boat/machineSize";
 import type {
@@ -19,6 +20,7 @@ import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import type { ProviderInteractionMode, RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import type { BoatDelegateReceipt } from "@t3tools/contracts/boat/delegate";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
+import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -134,12 +136,24 @@ export class CloudTasks extends Context.Service<
     readonly withdraw: (
       child: OrchestrationV2RemoteTaskChild,
     ) => Effect.Effect<"withdrawn" | "mayRun">;
+    /** Ends a delivery without an answer, because the VM's disk shows `runId` for its message. */
+    readonly confirm: (child: OrchestrationV2RemoteTaskChild, runId: RunId) => Effect.Effect<void>;
     /**
      * Once per start of the server, with the threads of the open cloud tasks of every parent log.
      * Drops what was staged before the start and never recorded, and withdraws what was released
      * before it and is no longer open.
      */
     readonly reconcile: (open: ReadonlySet<ThreadId>) => Effect.Effect<void>;
+    /** Later messages to a child, kept until the parent's log has their tasks. See `CloudFollowUps`. */
+    readonly followUps: {
+      readonly save: (
+        open: BoatThreadSends.OpenFollowUp,
+      ) => Effect.Effect<void, OrchestratorMcpFailure>;
+      readonly end: BoatThreadSends.BoatThreadSends["Service"]["endFollowUp"];
+      readonly open: BoatThreadSends.BoatThreadSends["Service"]["openFollowUps"];
+      /** For who sends a message and who decides that it never arrived. Not reentrant. */
+      readonly withLock: KeyedLock.KeyedLock<MessageId>["withLock"];
+    };
   }
 >()("t3/boat/CloudTasks") {}
 
@@ -176,7 +190,10 @@ const make = Effect.gen(function* () {
   const templates = yield* BoatTemplateVm.BoatTemplateVm;
   const settings = yield* ServerSettings.ServerSettingsService;
   const threads = yield* ThreadManagementService;
+  const followUpLocks = yield* KeyedLock.make<MessageId>();
 
+  const notSaved = ({ message }: BoatThreadSendError) =>
+    new OrchestratorMcpFailure({ code: "orchestration_error", message });
   const readBoatSettings = settings.getSettings.pipe(Effect.map(({ boat }) => boat));
 
   return CloudTasks.of({
@@ -237,13 +254,7 @@ const make = Effect.gen(function* () {
       };
     }),
     release: Effect.fn("CloudTasks.release")((child) =>
-      sends
-        .release(child)
-        .pipe(
-          Effect.mapError(
-            ({ message }) => new OrchestratorMcpFailure({ code: "orchestration_error", message }),
-          ),
-        ),
+      sends.release(child).pipe(Effect.mapError(notSaved)),
     ),
     delivery: Effect.fn("CloudTasks.delivery")(function* (child) {
       const outcome = yield* sends.outcomeOf(child);
@@ -260,7 +271,14 @@ const make = Effect.gen(function* () {
       return { state: "failed" as const, message: deliveryFailure(failure, mayRun), mayRun };
     }),
     withdraw: sends.withdraw,
+    confirm: sends.confirm,
     reconcile: sends.reconcile,
+    followUps: {
+      save: (open) => sends.saveFollowUp(open).pipe(Effect.mapError(notSaved)),
+      end: sends.endFollowUp,
+      open: sends.openFollowUps,
+      withLock: followUpLocks.withLock,
+    },
   });
 });
 

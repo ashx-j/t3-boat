@@ -48,7 +48,9 @@ import {
 } from "lucide-react";
 import { createContext, Fragment, use, useState, type ReactNode } from "react";
 
+import { CloudTaskNote, useCloudTask } from "~/boat/useCloudTask";
 import { RelativeTime } from "~/components/RelativeTime";
+import { useKeptFocus } from "~/hooks/useKeptFocus";
 import { useSideThreadTrigger } from "~/hooks/useSideThreadTrigger";
 import { openSideThread } from "~/lib/sideChatPane";
 import { cn } from "~/lib/utils";
@@ -101,8 +103,9 @@ const ROW_CLASS =
   "group/subagent-row relative flex w-full items-center gap-2.5 rounded-md py-1.5 pr-1.5 text-left transition-colors hover:bg-accent/60";
 const HOVER_HIDE_CLASS =
   "transition-opacity group-hover/subagent-row:opacity-0 group-has-[[data-subagent-action]:focus-visible]/subagent-row:opacity-0 pointer-coarse:opacity-0";
-const TRIGGER_CLASS =
-  "flex min-w-0 flex-1 cursor-pointer items-center gap-2.5 text-left outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70";
+const FOCUSABLE_CLASS =
+  "flex min-w-0 flex-1 items-center gap-2.5 text-left outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70";
+const TRIGGER_CLASS = `${FOCUSABLE_CLASS} cursor-pointer`;
 
 interface PanelCtxValue {
   readonly threadRef: ScopedThreadRef;
@@ -203,11 +206,13 @@ function SubagentRowTrailing(props: {
   readonly status: ThreadSubagentOverviewRow["status"];
   readonly active: boolean;
   readonly attention?: string | null;
+  /** Shown in place of the status and its time. */
+  readonly stateLabel?: string | null | undefined;
   readonly timing: ReturnType<typeof toSubagentElapsedInput>;
 }) {
   const m = useMessages();
   const failed = props.status === "failed";
-  const hasElapsed = deriveSubagentElapsedMs(props.timing, 0) !== null;
+  const hasElapsed = !props.stateLabel && deriveSubagentElapsedMs(props.timing, 0) !== null;
   const showLabel =
     props.active || failed || props.status === "waiting" || Boolean(props.attention) || !hasElapsed;
   return (
@@ -223,14 +228,16 @@ function SubagentRowTrailing(props: {
     >
       {showLabel ? (
         <span className={props.attention ? "font-medium" : undefined}>
-          {props.attention ?? threadRelationshipStatusLabel(props.status, m)}
+          {props.attention ?? props.stateLabel ?? threadRelationshipStatusLabel(props.status, m)}
         </span>
       ) : null}
-      {hasElapsed ? (
+      {hasElapsed || (props.attention && props.stateLabel) ? (
         <>
           {props.active || failed || props.attention ? <span aria-hidden>·</span> : null}
           <span className="text-muted-foreground">
-            <AgentElapsed environmentId={props.environmentId} agent={props.timing} compact />
+            {props.stateLabel ?? (
+              <AgentElapsed environmentId={props.environmentId} agent={props.timing} compact />
+            )}
           </span>
         </>
       ) : null}
@@ -253,6 +260,7 @@ function SubagentRowLayout(props: {
   readonly endAccessory?: ReactNode;
   readonly actions?: ReactNode;
 }) {
+  const rowRef = useKeptFocus();
   const clampedDepth = Math.min(props.depth, 3);
   const hasActions = Boolean(props.actions);
   const body = (
@@ -314,12 +322,13 @@ function SubagentRowLayout(props: {
       {props.tooltip ? (
         <Tooltip>
           <TooltipTrigger
+            ref={rowRef}
             delay={300}
             render={
               props.triggerProps ? (
                 <button type="button" {...props.triggerProps} className={TRIGGER_CLASS} />
               ) : (
-                <div className="flex min-w-0 flex-1 items-center gap-2.5 text-left" />
+                <div tabIndex={0} className={FOCUSABLE_CLASS} />
               )
             }
           >
@@ -382,11 +391,20 @@ function RemoteSubagentRow(props: {
       nonEmptyTitle(subagent.title) ??
       gt`Subagent`,
   );
-  const opener = useLinkedThreadOpener(ctx.threadRef, remoteChild, title);
+  const cloud = useCloudTask(ctx.threadRef, { ...subagent, status: row.status });
+  const closedNote = cloud?.closedNote ?? null;
+  const opener = useLinkedThreadOpener(
+    ctx.threadRef,
+    closedNote === null ? remoteChild : undefined,
+    title,
+  );
   const provider = ctx.providersByEnvironment
     .get(remoteChild.environmentId)
     ?.find((entry) => entry.instanceId === subagent.providerInstanceId);
-  const preview = formatCompactPreview(subagentDetailPreview(subagent));
+  const resultPreview = formatCompactPreview(subagentDetailPreview(subagent));
+  const preview = cloud?.failure
+    ? `${cloud.failure} ${closedNote}`
+    : (cloud?.step ?? resultPreview ?? closedNote);
 
   return (
     <div role="listitem">
@@ -399,7 +417,7 @@ function RemoteSubagentRow(props: {
             providerInstanceId={subagent.providerInstanceId}
             driver={provider?.driver}
             remote={remoteChild}
-            status={row.status}
+            status={cloud?.isHeldUp ? "idle" : row.status}
           />
         }
         title={title}
@@ -414,7 +432,9 @@ function RemoteSubagentRow(props: {
           <SubagentRowTrailing
             environmentId={ctx.threadRef.environmentId}
             status={row.status}
-            active={row.active}
+            active={row.active && !cloud?.isHeldUp}
+            attention={cloud?.attention ?? null}
+            stateLabel={cloud?.stateLabel}
             timing={toSubagentElapsedInput(row)}
           />
         }
@@ -423,7 +443,8 @@ function RemoteSubagentRow(props: {
             <span
               dir="auto"
               className={cn(
-                "min-w-0 flex-1 truncate",
+                "min-w-0 flex-1",
+                cloud?.failure ? "wrap-anywhere" : "truncate",
                 row.status === "failed" ? "text-destructive/90" : "text-muted-foreground/85",
               )}
             >
@@ -435,12 +456,18 @@ function RemoteSubagentRow(props: {
         triggerProps={opener ? trigger(opener.open, { panel: opener.mode === "linked" }) : null}
         tooltip={
           <TooltipPopup side="left">
-            <span className="block font-medium">{title}</span>
-            <span className="block text-muted-foreground">
-              {opener?.mode === "linked"
-                ? gt`Read the thread on ${{ label: remoteChild.label }}`
-                : gt`Open on ${{ label: remoteChild.label }}`}
-            </span>
+            {cloud && closedNote ? (
+              <CloudTaskNote title={title} task={cloud} />
+            ) : (
+              <>
+                <span className="block font-medium">{title}</span>
+                <span className="block text-muted-foreground">
+                  {opener?.mode === "linked"
+                    ? gt`Read the thread on ${{ label: remoteChild.label }}`
+                    : gt`Open on ${{ label: remoteChild.label }}`}
+                </span>
+              </>
+            )}
           </TooltipPopup>
         }
       />

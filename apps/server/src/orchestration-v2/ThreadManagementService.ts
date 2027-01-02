@@ -277,6 +277,8 @@ export interface ThreadManagementWaitResult {
   readonly timedOut: boolean;
   /** With `untilDelegatedWorkSettled`, once settled: the run with the thread's final answer. */
   readonly resultRun?: OrchestrationV2Run;
+  /** With `untilDelegatedWorkSettled`, once the named run ended: the later runs of its work. */
+  readonly openRuns?: ReadonlyArray<OrchestrationV2Run>;
 }
 
 export interface ThreadManagementInterruptInput {
@@ -1760,6 +1762,12 @@ const make = Effect.gen(function* () {
           if (wakesAreOthers) dropped.add(run.id);
           continue;
         }
+        // It goes on with the work of a run that a usage limit ended.
+        if (run.usageLimitContinuationOfRunId !== undefined) {
+          if (dropped.has(run.usageLimitContinuationOfRunId)) dropped.add(run.id);
+          else wakesAreOthers = false;
+          continue;
+        }
         const own = messagesByRun.get(run.id) ?? [];
         const wakes = own.flatMap((message) => {
           if (message.delegatedCompletion !== undefined) {
@@ -1938,6 +1946,7 @@ const make = Effect.gen(function* () {
         ...current,
         settled: delegated.resultRun !== undefined,
         resultRun: delegated.resultRun,
+        openRuns: delegated.runs.filter((run) => !isTerminalRunStatus(run.status)),
       };
     });
     const settledResult = (current: Effect.Success<ReturnType<typeof evaluate>>) => ({
@@ -1949,6 +1958,7 @@ const make = Effect.gen(function* () {
         : {}),
       ...("pendingApproval" in current ? { pendingApproval: current.pendingApproval } : {}),
       ...(current.resultRun === undefined ? {} : { resultRun: current.resultRun }),
+      ...("openRuns" in current ? { openRuns: current.openRuns } : {}),
     });
     const initial = yield* evaluate(runs);
     if (initial.settled) return settledResult(initial);

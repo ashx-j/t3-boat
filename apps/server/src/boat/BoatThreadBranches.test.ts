@@ -61,6 +61,8 @@ const makeWorld = Effect.gen(function* () {
     forget: notAsked,
     threadOf: notAsked,
     follow: () => Stream.never,
+    delegatedResults: () => Stream.never,
+    look: notAsked,
     get: notAsked,
     noteUnreadable: notAsked,
     answersFor: notAsked,

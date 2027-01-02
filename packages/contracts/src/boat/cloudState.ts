@@ -24,6 +24,8 @@ export const BoatCloudState = Schema.Struct({
    * paired with it. One that disappears without having been `sent` was discarded.
    */
   sends: Schema.Array(BoatThreadSend),
+  /** What agents delegated to VMs that do not have it yet, or never got it. Only the parent shows it. */
+  delegates: Schema.optionalKey(Schema.Array(BoatThreadSend)),
   storageThreads: Schema.optionalKey(
     Schema.Array(Schema.Struct({ environmentId: EnvironmentId, threadId: ThreadId })),
   ),

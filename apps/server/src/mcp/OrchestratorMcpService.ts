@@ -728,8 +728,24 @@ function taskStatusForRun(
 }
 
 function cloudTaskNext(state: RemoteDelegation.CloudTaskState) {
+  if (state.asleep && state.unconfirmed) {
+    return "The send of this message broke off, and the cloud VM is asleep, so it is not known yet whether the child got it. Once the user opens the child, or a t3_thread_send to `remoteChild` wakes it, this task goes on or says that the message never arrived.";
+  }
   if (state.asleep) {
-    return "Its cloud VM is asleep, so nothing runs there now, and this look did not wake it. The task goes on once the user opens the child, or after a t3_thread_send to `remoteChild`.";
+    const asleep =
+      "Its cloud VM is asleep, so nothing runs there now, and this look did not wake it.";
+    const goesOn =
+      "The task goes on once the user wakes the child, or after a t3_thread_send to `remoteChild`.";
+    switch (state.unproven) {
+      case null:
+        return `${asleep} The task ended there, and its result arrives here by itself in a moment.`;
+      case "not-read":
+        return `${asleep} This server did not read yet what the VM saved. If the task ended there, its result arrives here by itself. Otherwise: ${goesOn}`;
+      case "no-access":
+        return `${asleep} The Boat API key here lacks snapshot.read, so only a running VM can tell whether the task ended. ${goesOn}`;
+      case "no-proof":
+        return `${asleep} What it saved shows no result for this task. ${goesOn}`;
+    }
   }
   return state.pendingRequests > 0
     ? "It waits for the user to answer in the child. Tell them to open `link`."
@@ -1061,8 +1077,9 @@ function stableMessageId(input: {
   );
 }
 
-function stableOperationMessageId(input: {
-  readonly scope: McpInvocationScope;
+/** With the operation "thread-send", the message of a `sendToThread` by that caller. */
+export function stableOperationMessageId(input: {
+  readonly scope: Pick<McpInvocationScope, "requestNamespace">;
   readonly requestKey: string;
   readonly operation: string;
 }): MessageId {
@@ -2875,6 +2892,8 @@ const make = Effect.gen(function* () {
         ),
         { concurrency: "unbounded" },
       ).pipe(
+        // Only the follower of a cloud child knows, and no log does.
+        Stream.merge(remoteDelegation.approvalNeeded(taskId)),
         Stream.mapError(streamError),
         Stream.mapEffect(() => readTask(scope, taskId, false, true)),
         Stream.filter(endsTaskWait),

@@ -13403,8 +13403,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         cause: `Delegated task ${command.taskId} already runs as ${task.remoteChild.runId}, not ${command.remoteRunId}.`,
       });
     }
+    const status = command.queued ? ("pending" as const) : ("running" as const);
     const bound = {
-      status: "running" as const,
+      status,
       remoteChild:
         command.remoteRunId === undefined
           ? task.remoteChild
@@ -13440,7 +13441,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         nodeId: node.id,
         driver: task.driver,
         occurredAt: now,
-        payload: { ...node, status: "running" },
+        payload: { ...node, status },
       });
     }
     const item = parentProjection.turnItems.find(

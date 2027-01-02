@@ -13,6 +13,7 @@ import {
   type OrchestratorMcpPendingApproval,
   type OrchestratorMcpThreadReadResult,
 } from "@t3tools/contracts/orchestratorMcp";
+import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -20,25 +21,36 @@ import * as Ref from "effect/Ref";
 import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 
+import type { OpenFollowUp } from "../src/boat/BoatThreadSends.ts";
+import { requestNamespaceOf } from "../src/boat/CloudFollowUps.ts";
+import type * as BoatThreadCopies from "../src/boat/BoatThreadCopies.ts";
+import * as CloudTaskResults from "../src/boat/CloudTaskResults.ts";
 import * as CloudTasks from "../src/boat/CloudTasks.ts";
 import * as CloudTaskThreads from "../src/boat/CloudTaskThreads.ts";
+import { stableOperationMessageId } from "../src/mcp/OrchestratorMcpService.ts";
 
 type CallName =
   | "stage"
   | "release"
   | "withdraw"
+  | "confirm"
   | "reconcile"
   | "read"
   | "wait"
   | "send"
+  | "wake"
+  | "answer"
   | "interrupt"
-  | "awaitAwake";
+  | "awaitAwake"
+  | "look";
 
 interface FakeRun {
   readonly runId: RunId;
   readonly messageId: MessageId;
   readonly status: OrchestrationV2RunStatus;
   readonly reply: string | null;
+  /** Messages that only steered it. */
+  readonly joined?: ReadonlyArray<MessageId>;
 }
 type Delegate = CloudTaskThreads.CloudTaskThreads["Service"];
 
@@ -81,6 +93,8 @@ export const make = Effect.fn("CloudVmFake.make")(function* (options?: {
     ReadonlyMap<string | undefined, Effect.Success<ReturnType<Delegate["send"]>>>
   >(new Map());
   const refusesRelease = yield* Ref.make(false);
+  const followUps = yield* SubscriptionRef.make<ReadonlyMap<MessageId, OpenFollowUp>>(new Map());
+  const followUpLocks = yield* KeyedLock.make<MessageId>();
   const withdraws = yield* Ref.make<"withdrawn" | "mayRun">("withdrawn");
 
   const called = Effect.fnUntraced(function* (name: CallName) {
@@ -114,7 +128,21 @@ export const make = Effect.fn("CloudVmFake.make")(function* (options?: {
     return request;
   });
 
-  const layer = Layer.merge(
+  /** What this server brought from the disk of the VM. */
+  const left = yield* SubscriptionRef.make<BoatThreadCopies.DelegatedResults>({
+    results: [],
+    missing: "not-read",
+    copy: null,
+  });
+
+  const layer = Layer.mergeAll(
+    Layer.succeed(
+      CloudTaskResults.CloudTaskResults,
+      CloudTaskResults.make({
+        delegatedResults: () => SubscriptionRef.changes(left),
+        look: () => called("look"),
+      }),
+    ),
     Layer.succeed(CloudTasks.CloudTasks, {
       capability: Effect.succeed(
         options?.hasKey === false
@@ -151,8 +179,22 @@ export const make = Effect.fn("CloudVmFake.make")(function* (options?: {
           Effect.orDie,
         ),
       withdraw: () => called("withdraw").pipe(Effect.andThen(Ref.get(withdraws))),
+      confirm: () => called("confirm"),
       reconcile: (open) =>
         Ref.update(reconciled, (seen) => [...seen, open]).pipe(Effect.andThen(called("reconcile"))),
+      followUps: {
+        save: (open) =>
+          SubscriptionRef.update(followUps, (all) =>
+            new Map(all).set(open.followUp.messageId, open),
+          ),
+        end: (_child, messageId) =>
+          SubscriptionRef.update(
+            followUps,
+            (all) => new Map([...all].filter(([ended]) => ended !== messageId)),
+          ),
+        open: Effect.map(SubscriptionRef.get(followUps), (all) => [...all.values()]),
+        withLock: followUpLocks.withLock,
+      },
     }),
     Layer.succeed(CloudTaskThreads.CloudTaskThreads, {
       read: Effect.fnUntraced(function* (_environmentId, input) {
@@ -234,9 +276,13 @@ export const make = Effect.fn("CloudVmFake.make")(function* (options?: {
         yield* onVm("wait", input);
         yield* SubscriptionRef.set(knownApproval, input.approvalCursor ?? null);
         const { runId, threadId, timeoutMs } = input.input;
+        const isJoined = ({ joined = [] }: FakeRun) =>
+          input.messageId !== undefined && joined.includes(input.messageId);
         const waitedOn = (state: VmState) =>
           state.runs.find((run) =>
-            runId === undefined ? run.messageId === input.messageId : run.runId === runId,
+            runId === undefined
+              ? run.messageId === input.messageId || isJoined(run)
+              : run.runId === runId,
           );
         if (runId === undefined && !waitedOn(yield* SubscriptionRef.get(vm))) {
           return yield* new OrchestratorMcpFailure({
@@ -274,28 +320,55 @@ export const make = Effect.fn("CloudVmFake.make")(function* (options?: {
           runId: run?.runId ?? null,
           status: run?.status ?? ("idle" as const),
           timedOut: Option.isNone(waited),
+          ...(run &&
+            runId === undefined && {
+              message: { runId: run.runId, status: run.status, joined: isJoined(run) },
+            }),
           ...(asksAnew(state) ? { pendingQuestionRequestIds: state.pendingQuestions } : {}),
           ...(needsOtherApproval(state) ? { pendingApproval: state.pendingApproval } : {}),
         };
       }),
       interrupt: Effect.fnUntraced(function* (_environmentId, input) {
         yield* onVm("interrupt", input);
-        yield* Ref.update(interrupts, (seen) => [...seen, input.input]);
+        // A repeated id stops nothing more.
+        yield* Ref.update(interrupts, (seen) =>
+          seen.some(({ clientRequestId }) => clientRequestId === input.input.clientRequestId)
+            ? seen
+            : [...seen, input.input],
+        );
         return {
           threadId: input.input.threadId,
           runId: null,
           status: "interrupt_requested" as const,
         };
       }),
-      send: Effect.fnUntraced(function* (_environmentId, input) {
-        yield* onVm("send", input);
+      send: Effect.fnUntraced(function* (
+        _environmentId,
+        input,
+        checks?: Parameters<Delegate["send"]>[2],
+      ) {
+        yield* onVm("send", input).pipe(
+          Effect.catchIf(
+            (error) => error._tag === "CloudVmAway" && error.state === "asleep",
+            Effect.fnUntraced(function* () {
+              yield* checks?.beforeWake ?? Effect.void;
+              yield* called("wake");
+              yield* SubscriptionRef.update(vm, (state) => ({ ...state, away: null }));
+            }),
+          ),
+        );
+        yield* checks?.beforeContact ?? Effect.void;
         const { clientRequestId, threadId } = input.input;
         const earlier = (yield* Ref.get(sends)).get(clientRequestId);
         if (earlier !== undefined) return earlier;
         const { runs } = yield* SubscriptionRef.get(vm);
         const isBusy = runs.some((run) => !ended(run));
         const status = isBusy ? ("queued" as const) : ("running" as const);
-        const messageId = MessageId.make(`message:vm-${runs.length + 1}`);
+        const messageId = stableOperationMessageId({
+          scope: { requestNamespace: requestNamespaceOf(input.parent, threadId) },
+          requestKey: clientRequestId ?? "none",
+          operation: "thread-send",
+        });
         const runId = RunId.make(`run:vm-${runs.length + 1}`);
         yield* SubscriptionRef.update(vm, (state) => ({
           ...state,
@@ -309,6 +382,7 @@ export const make = Effect.fn("CloudVmFake.make")(function* (options?: {
           delivery: isBusy ? ("queued" as const) : ("started" as const),
         };
         yield* Ref.update(sends, (seen) => new Map(seen).set(clientRequestId, sent));
+        yield* called("answer");
         return sent;
       }),
       awaitAwake: () =>
@@ -322,18 +396,23 @@ export const make = Effect.fn("CloudVmFake.make")(function* (options?: {
   return {
     layer,
     vm,
+    left,
     calls,
     staged,
     reconciled,
     during,
     interrupts,
     refusesRelease,
+    sends,
     withdraws,
+    /** Returns once the parent's log has every message, or the laptop knows that none is needed. */
+    followUpsSettled: until(followUps, ({ size }) => size === 0),
     /** Returns once a wait names `requestId` as the approval that its caller knows. */
     awaitKnownApproval: (requestId: RuntimeRequestId | null) =>
       until(knownApproval, (known) => known === requestId),
-    /** Returns once `name` was called. */
-    awaitCall: (name: CallName) => until(calls, (seen) => seen.includes(name)),
+    /** Returns once `name` was called that often. */
+    awaitCall: (name: CallName, times = 1) =>
+      until(calls, (seen) => seen.filter((call) => call === name).length >= times),
   };
 });
 

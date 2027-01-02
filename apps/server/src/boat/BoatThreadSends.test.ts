@@ -5,6 +5,7 @@ import {
   CommandId,
   EnvironmentId,
   MessageId,
+  RunId,
   ProjectId,
   ThreadId,
 } from "@t3tools/contracts/baseSchemas";
@@ -22,6 +23,7 @@ import type {
 import { BoatThreadVmError } from "@t3tools/contracts/boat/threadVm";
 import { ChatAttachmentId, type ChatAttachment } from "@t3tools/contracts/chatAttachment";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
@@ -2098,7 +2100,7 @@ it.effect("pays for a delegate only once its parent recorded it, and drops any o
       yield* sends.reconcile(new Set());
       assert.isTrue(yield* fs.exists(sendFolder));
       const listed = yield* sends.changes.pipe(Stream.runHead, Effect.map(Option.getOrThrow));
-      assert.deepEqual(listed.sends, []);
+      assert.deepEqual([listed.sends, listed.delegates], [[], []]);
     }).pipe(Effect.provide(server(Effect.never)));
     yield* Effect.gen(function* () {
       const sends = yield* BoatThreadSends.BoatThreadSends;
@@ -2130,6 +2132,12 @@ it.effect("delivers a released delegate once across a restart, also if GitHub de
       yield* sends.reconcile(new Set([target.threadId]));
       yield* sends.release(target);
       assert.equal(yield* Queue.take(calls), "start");
+      const waiting = yield* Effect.flatMap(Stream.runHead(sends.changes), Effect.fromOption);
+      assert.deepEqual(waiting.sends, []);
+      assert.deepEqual(
+        waiting.delegates?.map(({ delegatedFrom, state }) => [delegatedFrom, state.phase]),
+        [[PARENT, "waiting"]],
+      );
     }).pipe(Effect.provide(server(Effect.never)));
     assert.isEmpty(delivered.mock.calls);
 
@@ -2151,16 +2159,41 @@ it.effect("delivers a released delegate once across a restart, also if GitHub de
         }),
     });
     const launched = { state: "launched" as const, receipt: receiptOf(request) };
+    const messageId = MessageId.make("message:later");
+    const followUp = (contacted: boolean) => ({
+      ...target,
+      parent: PARENT,
+      followUp: {
+        messageId,
+        parentRunId: RunId.make("run:parent"),
+        clientRequestId: "later",
+        message: "Check the tests too.",
+        contacted,
+      },
+    });
     yield* Effect.gen(function* () {
       const sends = yield* BoatThreadSends.BoatThreadSends;
       yield* sends.release(target);
       assert.deepEqual(yield* sends.outcomeOf(target), launched);
       yield* sends.release(target);
       assert.equal(yield* sends.withdraw(target), "mayRun");
+      yield* sends.saveFollowUp(followUp(false));
+      yield* sends.saveFollowUp(followUp(true));
+      const { sends: listed } = yield* Effect.flatMap(
+        Stream.runHead(sends.changes),
+        Effect.fromOption,
+      );
+      assert.deepEqual(
+        listed.map((send) => send.delegatedFrom),
+        [PARENT],
+      );
     }).pipe(Effect.provide(restarted));
     yield* Effect.gen(function* () {
       const sends = yield* BoatThreadSends.BoatThreadSends;
       assert.deepEqual(yield* sends.outcomeOf(target), launched);
+      assert.deepEqual(yield* sends.openFollowUps, [followUp(true)]);
+      yield* sends.endFollowUp(target, messageId);
+      assert.deepEqual(yield* sends.openFollowUps, []);
     }).pipe(Effect.provide(server(Effect.never)));
     assert.lengthOf(delivered.mock.calls, 1);
     const [delivery] = delivered.mock.calls[0]!;
@@ -2274,6 +2307,42 @@ it.effect("asks the VM for the receipt after a failure, also when the files are 
       assert.deepEqual(yield* sends.outcomeOf(target), { state: "launched", receipt });
     }).pipe(Effect.provide(server(Effect.never, options)));
     assert.lengthOf(delivered.mock.calls, 2);
+  }).pipe(Effect.provide(layerServerDisk)),
+);
+
+it.effect("delivers a delegate no more once the VM's disk shows that it arrived", () =>
+  Effect.gen(function* () {
+    const { server } = yield* fakeVms;
+    const request = delegateRequest();
+    const target = targetOf(request);
+    const left = yield* Deferred.make<void>();
+    // The reply to the launch never comes.
+    using delivered = vi
+      .spyOn(ThreadDelivery, "deliver")
+      .mockImplementation(({ beforeLaunch }) =>
+        beforeLaunch().pipe(
+          Effect.andThen(Deferred.succeed(left, undefined)),
+          Effect.andThen(Effect.never),
+        ),
+      );
+    const options = { ready: Effect.void, signIn: Effect.succeed(session) };
+    const runId = RunId.make("run:vm");
+    const launched = { state: "launched" as const, receipt: { ...receiptOf(request), runId } };
+    yield* Effect.gen(function* () {
+      const sends = yield* BoatThreadSends.BoatThreadSends;
+      yield* sends.stage(request);
+      yield* sends.release(target);
+      yield* Deferred.await(left);
+      yield* sends.confirm(target, runId);
+      assert.deepEqual(yield* sends.outcomeOf(target), launched);
+    }).pipe(Effect.provide(server(Effect.never, options)));
+    yield* Effect.gen(function* () {
+      const sends = yield* BoatThreadSends.BoatThreadSends;
+      yield* sends.release(target);
+      assert.deepEqual(yield* sends.outcomeOf(target), launched);
+      yield* awaitSend("sent");
+    }).pipe(Effect.provide(server(Effect.never, options)));
+    assert.lengthOf(delivered.mock.calls, 1);
   }).pipe(Effect.provide(layerServerDisk)),
 );
 

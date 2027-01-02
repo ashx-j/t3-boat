@@ -61,6 +61,7 @@ import { msg, T, useGT, useMessages, Var } from "gt-react";
 import { memo, useRef, useState, type ComponentProps, type ReactNode } from "react";
 import type { MessageResolver } from "~/i18n/messages";
 
+import { CloudTaskNote, useCloudTask } from "../../boat/useCloudTask";
 import { useArchivedThreadSnapshots } from "../../lib/archivedThreadsState";
 import { buildThreadRouteParams } from "../../threadRoutes";
 import type { SideThreadOpenIntent } from "@t3tools/client-runtime/side-thread";
@@ -96,6 +97,7 @@ import { AgentElapsed } from "./AgentElapsed";
 import { ThreadRelationshipIcon, threadRelationshipStatusLabel } from "./ThreadRelationshipIcon";
 import { ThreadLineageWorkflowRow } from "./ThreadLineageWorkflowRow";
 import { reconcileProjectedSubagent } from "./threadSubagentsPanel.logic";
+import { useKeptFocus } from "../../hooks/useKeptFocus";
 import { useSideThreadTrigger } from "../../hooks/useSideThreadTrigger";
 import { useStableCallback } from "../../hooks/useStableCallback";
 import { useOwnerWindow } from "../../lib/ownerWindow";
@@ -364,19 +366,30 @@ function RemoteSubagentRow(props: {
     title: childTitle ?? titles.data?.[childRef.threadId] ?? props.agent.title ?? gt`Subagent`,
     isSubagent: true,
   });
-  const opener = useLinkedThreadOpener(props.parentRef, remoteChild, title);
+  const cloud = useCloudTask(props.parentRef, props.agent);
+  const closedNote = cloud?.closedNote ?? null;
+  const stateLabel = cloud?.attention ?? cloud?.stateLabel;
+  const opener = useLinkedThreadOpener(
+    props.parentRef,
+    closedNote === null ? remoteChild : undefined,
+    title,
+  );
   const trigger = useSideThreadTrigger();
+  const rowRef = useKeptFocus();
   return (
     <li className="group relative flex h-8 items-center rounded-lg">
       <Tooltip>
         <TooltipTrigger
+          ref={rowRef}
           delay={200}
           render={
             <ThreadDetailsControl
               size="sm"
               variant="ghost"
               part="row"
-              {...(opener ? trigger(opener.open, { panel: opener.mode === "linked" }) : {})}
+              {...(opener
+                ? trigger(opener.open, { panel: opener.mode === "linked" })
+                : { render: <div tabIndex={0} /> })}
             />
           }
         >
@@ -386,7 +399,7 @@ function RemoteSubagentRow(props: {
             provider={props.provider}
             anyInstanceBadge={props.anyInstanceBadge}
             fallbackIcon={BotIcon}
-            status={status}
+            status={cloud?.isHeldUp ? "idle" : status}
           />
           <span className="min-w-0 flex-1">
             <span
@@ -397,36 +410,41 @@ function RemoteSubagentRow(props: {
             </span>
           </span>
           <span
-            className={`flex max-w-1/2 shrink-0 gap-1 text-2xs ${failed ? "text-destructive" : "text-muted-foreground"}`}
+            className={`flex shrink-0 gap-1 text-2xs ${cloud ? "" : "max-w-1/2"} ${failed ? "text-destructive" : "text-muted-foreground"}`}
           >
             <span className="truncate">
               <T>
                 on <Var>{remoteChild.label}</Var>
               </T>
             </span>
-            <span className="shrink-0 tabular-nums">
+            <span className={cn("shrink-0 tabular-nums", cloud?.attention && "text-info")}>
               ·{" "}
-              {showElapsed ? (
-                <AgentElapsed
-                  environmentId={props.parentRef.environmentId}
-                  agent={timing}
-                  compact
-                />
-              ) : (
-                threadRelationshipStatusLabel(status, m)
-              )}
+              {stateLabel ??
+                (showElapsed ? (
+                  <AgentElapsed
+                    environmentId={props.parentRef.environmentId}
+                    agent={timing}
+                    compact
+                  />
+                ) : (
+                  threadRelationshipStatusLabel(status, m)
+                ))}
             </span>
           </span>
         </TooltipTrigger>
         <TooltipPopup side="left">
-          <LineageTooltipContent
-            title={title}
-            hint={
-              opener?.mode === "linked"
-                ? gt`Read the thread on ${{ label: remoteChild.label }}`
-                : gt`Open on ${{ label: remoteChild.label }}`
-            }
-          />
+          {cloud && closedNote ? (
+            <CloudTaskNote title={title} task={cloud} />
+          ) : (
+            <LineageTooltipContent
+              title={title}
+              hint={
+                opener?.mode === "linked"
+                  ? gt`Read the thread on ${{ label: remoteChild.label }}`
+                  : gt`Open on ${{ label: remoteChild.label }}`
+              }
+            />
+          )}
         </TooltipPopup>
       </Tooltip>
     </li>
