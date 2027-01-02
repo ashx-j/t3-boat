@@ -27,6 +27,7 @@ import {
   type OrchestrationV2TurnItem,
 } from "@t3tools/contracts/orchestrationV2";
 import {
+  CLOUD_TARGET,
   ORCHESTRATOR_MCP_RUNNING_TASK_NEXT,
   OrchestratorMcpFailure,
   orchestratorMcpThreadMovedTo,
@@ -204,7 +205,9 @@ import {
 import { WITHHELD, withoutWebhookUrlToken } from "../scheduledTasks/webhookUrlToken.ts";
 import * as SecretRequests from "../secrets/SecretRequests.ts";
 import * as PeerForwarding from "../peer/PeerForwarding.ts";
+import * as CloudDelegation from "../boat/CloudDelegation.ts";
 import * as RemoteDelegation from "../peer/RemoteDelegation.ts";
+import { remoteQuestionMessagePrefix } from "../peer/remoteQuestion.ts";
 
 const DEFAULT_SECRET_REQUEST_TIMEOUT_MS = 10 * 60 * 1_000;
 const MAX_SECRET_REQUEST_TIMEOUT_MS = 60 * 60 * 1_000;
@@ -214,6 +217,11 @@ const TASK_WAKE_EVENTS = [
   { thread: "child", eventType: "subagent.updated" },
   { thread: "child", eventType: "provider-thread.updated" },
   { thread: "child", eventType: "runtime-request.updated" },
+] as const;
+/** A remote child's question reaches its parent as a message, in a run of its own. */
+const REMOTE_TASK_WAKE_EVENTS = [
+  { thread: "parent", eventType: "subagent.updated" },
+  { thread: "parent", eventType: "run.created" },
 ] as const;
 const SECRET_REQUEST_POLL_INTERVAL_MS = 500;
 const SECRET_REQUEST_STEER_DELIVERY_WAIT_MS = 500;
@@ -721,6 +729,15 @@ function taskStatusForRun(
     case undefined:
       return "running";
   }
+}
+
+function cloudTaskNext(state: RemoteDelegation.CloudTaskState) {
+  if (state.asleep) {
+    return "Its cloud VM is asleep, so nothing runs there now, and this look did not wake it. The task goes on once the user opens the child, or after a t3_thread_send to `remoteChild`.";
+  }
+  return state.pendingRequests > 0
+    ? "It waits for the user to answer in the child. Tell them to open `link`."
+    : ORCHESTRATOR_MCP_RUNNING_TASK_NEXT;
 }
 
 function workingTaskStatus(runStatus: OrchestrationV2Run["status"]) {
@@ -1822,6 +1839,7 @@ const make = Effect.gen(function* () {
   const gitDriver = yield* GitVcsDriver.GitVcsDriver;
   const serverSettings = yield* ServerSettings.ServerSettingsService;
   const remoteDelegation = yield* RemoteDelegation.RemoteDelegation;
+  const cloudDelegation = yield* CloudDelegation.CloudDelegation;
   const sql = yield* SqlClient.SqlClient;
 
   const requireProject = (projectId: ProjectId) =>
@@ -2754,10 +2772,14 @@ const make = Effect.gen(function* () {
     waitTimedOut: boolean,
     acknowledgeTerminal: boolean,
   ): Effect.fn.Return<OrchestratorMcpDelegateTaskResult, OrchestratorMcpFailure> {
+    const cloud =
+      task.result === null && task.remoteChild?.cloud !== undefined
+        ? yield* remoteDelegation.cloudState(scope, task)
+        : undefined;
     const status: OrchestratorMcpDelegateTaskResult["status"] =
       task.result === null
         ? workingTaskStatus(
-            (yield* remoteDelegation.runStatus(scope, task)) ??
+            (cloud === undefined ? yield* remoteDelegation.runStatus(scope, task) : cloud.status) ??
               (task.status === "pending" ? "queued" : "running"),
           )
         : task.status === "completed" ||
@@ -2827,9 +2849,10 @@ const make = Effect.gen(function* () {
       latestTerminalSummary: null,
       latestTerminalResultContextTransferId: null,
       // Its questions and approvals are answered in the environment it runs in.
-      hasPendingQuestion: false,
+      hasPendingQuestion: (cloud?.pendingQuestions ?? 0) > 0,
       pendingApproval: null,
       waitTimedOut,
+      ...(cloud === undefined ? {} : { next: cloudTaskNext(cloud) }),
     } satisfies OrchestratorMcpDelegateTaskResult;
   });
 
@@ -2851,10 +2874,8 @@ const make = Effect.gen(function* () {
       // One stream per event type, so transcript events never fill a buffer.
       // A remote task has no child here; its completion lands on the parent.
       const childThreadId = initial.childThreadId;
-      const wakeEvents =
-        childThreadId === null
-          ? TASK_WAKE_EVENTS.filter(({ thread }) => thread === "parent")
-          : TASK_WAKE_EVENTS;
+      const wakeEvents = childThreadId === null ? REMOTE_TASK_WAKE_EVENTS : TASK_WAKE_EVENTS;
+      const questionPrefix = remoteQuestionMessagePrefix(taskId);
       return yield* Stream.mergeAll(
         wakeEvents.map(({ thread, eventType }) =>
           threadManagement
@@ -2870,8 +2891,9 @@ const make = Effect.gen(function* () {
               Stream.filter(
                 ({ event }) =>
                   thread === "child" ||
-                  event.type !== "subagent.updated" ||
-                  event.payload.id === taskId,
+                  (event.type === "subagent.updated" && event.payload.id === taskId) ||
+                  (event.type === "run.created" &&
+                    event.payload.userMessageId?.startsWith(questionPrefix) === true),
               ),
             ),
         ),
@@ -3517,6 +3539,7 @@ const make = Effect.gen(function* () {
         cwd,
       );
       const inherited = parent?.thread.modelSelection;
+      const cloud = yield* cloudDelegation.capability(scope);
       const searchTerms = foldSearchText(input.search ?? "")
         .split(/\s+/)
         .filter(Boolean);
@@ -3590,10 +3613,57 @@ const make = Effect.gen(function* () {
           scheduledTasks: true,
           maxBatchThreads: 20,
         },
+        ...(cloud === undefined ? {} : { cloud }),
       };
     }),
     delegateTask: Effect.fn("OrchestratorMcpService.delegateTask")(function* (callerScope, input) {
       const title = firstLineTitle(input.title);
+      // Before any other target: a request for Cloud never runs anywhere else.
+      if (input.target?.environmentId === CLOUD_TARGET) {
+        const { scope, parent } = yield* loadThreadCaller(callerScope, "delegate_task");
+        const { title: _title, target, ...asked } = input;
+        return yield* Effect.uninterruptibleMask((restore) =>
+          Effect.gen(function* () {
+            const { taskId, clientRequestId } = yield* cloudDelegation.delegate({
+              scope,
+              input: { ...asked, ...(title === undefined ? {} : { title }), target },
+              parent: parent.thread,
+              parentRun: ThreadManagementService.latestActiveRun(parent),
+              resolve: Effect.gen(function* () {
+                const resolved = yield* resolveTargetRechecking({
+                  parent,
+                  target,
+                  providers: yield* loadProviders,
+                  cwd: yield* parentWorkspaceCwd(parent),
+                });
+                return {
+                  modelSelection: resolved.modelSelection,
+                  runtimeMode: yield* resolveRuntimeMode(
+                    parent.thread.runtimeMode,
+                    input.runtimeMode,
+                    resolved,
+                  ),
+                  interactionMode: yield* resolveInteractionMode(
+                    parent.thread.interactionMode,
+                    input.interactionMode,
+                  ),
+                };
+              }),
+              restore,
+            });
+            const result = yield* input.mode === "wait"
+              ? awaitTask(scope, taskId, clientRequestId, input.timeoutMs, restore)
+              : restore(readTask(scope, taskId, false, true));
+            return { ...result, clientRequestId };
+          }),
+        );
+      }
+      if (input.target?.size !== undefined) {
+        return yield* failure(
+          "invalid_request",
+          `target.size picks the machine of a new cloud VM, so it needs target.environmentId "${CLOUD_TARGET}".`,
+        );
+      }
       const environmentId =
         input.target === undefined
           ? undefined
@@ -3601,6 +3671,7 @@ const make = Effect.gen(function* () {
       if (input.target !== undefined && environmentId !== undefined) {
         yield* requireCapability(callerScope);
         const scope = yield* requireThreadScope(callerScope, "delegate_task");
+        yield* cloudDelegation.refuseJoin(environmentId);
         // The task's child runs as an ordinary thread there; this thread keeps the task.
         const { taskId } = yield* remoteDelegation.delegate(scope, {
           ...input,
@@ -5004,5 +5075,6 @@ export const layer: Layer.Layer<
   | SecretRequests.SecretRequests
   | ServerSettings.ServerSettingsService
   | RemoteDelegation.RemoteDelegation
+  | CloudDelegation.CloudDelegation
   | SqlClient.SqlClient
 > = Layer.effect(OrchestratorMcpService, make);

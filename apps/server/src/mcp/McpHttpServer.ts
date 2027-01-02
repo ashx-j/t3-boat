@@ -42,6 +42,7 @@ import packageJson from "../../package.json" with { type: "json" };
 import * as PendingUploadOwners from "../assets/PendingUploadOwners.ts";
 import { parseBearerToken } from "../auth/EnvironmentAuth.ts";
 import * as SessionStore from "../auth/SessionStore.ts";
+import * as CloudDelegation from "../boat/CloudDelegation.ts";
 import * as ServerConfig from "../config.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as DeviceService from "../device/DeviceService.ts";
@@ -94,7 +95,7 @@ import { ThemeToolkit } from "./toolkits/theme/tools.ts";
 import * as ThemeHandlers from "./toolkits/theme/handlers.ts";
 import { HomeWidgetToolkit } from "./toolkits/homeWidgets/tools.ts";
 import * as HomeWidgetHandlers from "./toolkits/homeWidgets/handlers.ts";
-import { CloudThreadToolkit, withCloudHandoffHint } from "./toolkits/cloudThread/tools.ts";
+import { CloudThreadToolkit, withCloudHints } from "./toolkits/cloudThread/tools.ts";
 import * as CloudThreadHandlers from "./toolkits/cloudThread/handlers.ts";
 import { ProjectToolkit } from "./toolkits/project/tools.ts";
 import * as ProjectHandlers from "./toolkits/project/handlers.ts";
@@ -341,6 +342,7 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
     { error: "linked_environments_off", message: linksDisabled },
     { status: 403, headers: { "cache-control": "no-store" } },
   );
+  const delegatesToCloud = yield* CloudDelegation.enabled;
   const settingsFlags = serverSettings.getSettings.pipe(
     Effect.map((settings) => ({
       agentFeedback: settings.agentFeedback.mode,
@@ -479,6 +481,7 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
     const limited = McpInvocationContext.withRuntimeModeCeiling(asked, runtimeModeCeiling);
     const { agentFeedback, workflows, threadGroups } = yield* settingsFlags;
     const { boatKey } = yield* settingsFlags;
+    const cloudDelegation = boatKey && delegatesToCloud;
     if (limited.client?.linked === true && linksDisabled !== undefined) {
       return linkedEnvironmentsOff;
     }
@@ -497,6 +500,7 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
       workflows,
       threadGroups,
       boatKey,
+      cloudDelegation,
       origin,
       ...(forge === undefined ? {} : { forge }),
       ...(toolExposure === undefined ? {} : { toolExposure }),
@@ -1571,7 +1575,7 @@ const withAdvertisedSchemas = Effect.fn("McpHttpServer.withAdvertisedSchemas")(f
           ? options
           : {
               ...options,
-              tool: withCloudHandoffHint(
+              tool: withCloudHints(
                 new McpSchema.Tool({
                   ...options.tool,
                   inputSchema: advertisedJsonSchema(tool),

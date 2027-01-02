@@ -17,6 +17,7 @@ import * as McpServer from "effect/ai/McpServer";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientResponse from "effect/http/HttpClientResponse";
 
+import * as CloudVmFake from "../../testkit/CloudVmFake.ts";
 import * as AssetSigner from "../assets/AssetSigner.ts";
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as BackgroundPolicy from "../background/BackgroundPolicy.ts";
@@ -24,6 +25,7 @@ import * as HostPowerMonitor from "../background/HostPowerMonitor.ts";
 import * as AgentFiles from "../boat/AgentFiles.ts";
 import * as BoatApi from "../boat/BoatApi.ts";
 import * as BoatTemplateVm from "../boat/BoatTemplateVm.ts";
+import * as CloudDelegation from "../boat/CloudDelegation.ts";
 import * as BoatThreadSends from "../boat/BoatThreadSends.ts";
 import * as BoatThreadVms from "../boat/BoatThreadVms.ts";
 import * as BoatLocalWork from "../boat/LocalWork.ts";
@@ -308,7 +310,10 @@ const layerPeerForwarding = PeerForwarding.layer.pipe(Layer.provideMerge(layerPe
 
 const layerPeersAndHandoff = Layer.mergeAll(
   PeerLinkRequests.layer,
-  RemoteDelegation.layer,
+  CloudDelegation.layer.pipe(
+    Layer.provideMerge(RemoteDelegation.layer),
+    Layer.provide(CloudVmFake.layerWithoutKey),
+  ),
   LaunchNotices.layer,
   ThreadHandoff.layer,
   HandoffImport.layer,

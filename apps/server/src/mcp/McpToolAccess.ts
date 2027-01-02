@@ -1,6 +1,7 @@
 import type { EnvironmentId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { OrchestrationV2LinkOrigin } from "@t3tools/contracts/orchestrationV2";
 import {
+  CLOUD_TARGET,
   OrchestratorMcpEnvironmentTarget,
   OrchestratorMcpFailure,
 } from "@t3tools/contracts/orchestratorMcp";
@@ -18,6 +19,7 @@ import * as McpSchema from "effect/ai/McpSchema";
 import type * as Tool from "effect/ai/Tool";
 import type * as Toolkit from "effect/ai/Toolkit";
 
+import * as CloudTaskCalls from "../boat/CloudTaskCalls.ts";
 import {
   DispatchModeLimit,
   type DispatchModeRefusal,
@@ -489,6 +491,7 @@ const routed = Effect.fn("McpToolAccess.routed")(function* <Tools extends Record
 ) {
   // Optional so toolkits that never leave this environment build without it.
   const forwarding = yield* Effect.serviceOption(PeerForwarding.PeerForwarding);
+  const cloudCalls = yield* Effect.serviceOption(CloudTaskCalls.CloudTaskCalls);
   const handlers: Record<string, unknown> = { ...checked };
   for (const [name, declaration] of Object.entries<Declaration<unknown>>(declarations)) {
     const tool = toolkit.tools[name];
@@ -516,7 +519,20 @@ const routed = Effect.fn("McpToolAccess.routed")(function* <Tools extends Record
       Effect.gen(function* () {
         const scope = yield* McpInvocationContext.McpInvocationContext;
         const target = PeerForwarding.remoteTarget(scope, environmentId);
-        if (target === undefined) return yield* here(params);
+        // No VM has to run to say what one offers: it gets this server's agents.
+        const asksAboutCloud =
+          target === CLOUD_TARGET &&
+          name === "orchestrator_capabilities" &&
+          scope.cloudDelegation === true;
+        if (target === undefined || asksAboutCloud) return yield* here(params);
+        const onCloudVm = Option.isNone(cloudCalls)
+          ? undefined
+          : yield* cloudCalls.value.find(scope, name, target, params);
+        if (onCloudVm !== undefined) {
+          yield* (remote as RemoteCheck<typeof params>)(params);
+          const result = yield* onCloudVm;
+          return forwarded === undefined ? result : yield* forwarded(params, target, result);
+        }
         if (scope.linkedEnvironments === false) return yield* PeerForwarding.linkedEnvironmentsOff;
         yield* (remote as RemoteCheck<typeof params>)(params);
         if (Option.isNone(forwarding)) return yield* linksUnavailable;

@@ -23,6 +23,7 @@ import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import type {
   OrchestrationV2ProviderTurn,
   OrchestrationV2Run,
+  OrchestrationV2Subagent,
   OrchestrationV2TurnItem,
 } from "@t3tools/contracts/orchestrationV2";
 import type { OrchestratorMcpThreadReadInput } from "@t3tools/contracts/orchestratorMcp";
@@ -30,10 +31,12 @@ import type { Project } from "@t3tools/contracts/project";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { ServerProvider } from "@t3tools/contracts/server";
 import { expect, it } from "@effect/vitest";
+import * as ConfigProvider from "effect/ConfigProvider";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as ChildProcess from "effect/process/ChildProcess";
@@ -43,17 +46,22 @@ import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Result from "effect/Result";
 import * as Schedule from "effect/Schedule";
+import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 import * as Tracer from "effect/Tracer";
+import * as TestClock from "effect/testing/TestClock";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as McpSchema from "effect/ai/McpSchema";
 import * as McpServer from "effect/ai/McpServer";
 
+import * as CloudVmFake from "../../testkit/CloudVmFake.ts";
 import * as McpToolkitSupport from "../../testkit/McpToolkitSupport.ts";
 import * as ProviderReplayHarness from "../../testkit/ProviderReplayHarness.ts";
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
+import * as CloudDelegation from "../boat/CloudDelegation.ts";
+import * as CloudTaskCalls from "../boat/CloudTaskCalls.ts";
 import * as ServerConfig from "../config.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as McpHttpServer from "../mcp/McpHttpServer.ts";
@@ -873,6 +881,14 @@ const boxClaude: ServerProvider = {
   skills: [],
 };
 
+/** The laptop's provider, which a cloud child runs on too. */
+const laptopCodex: ServerProvider = {
+  ...boxClaude,
+  instanceId,
+  driver,
+  models: [{ slug: "gpt-5.4", name: "GPT-5.4", isCustom: false, capabilities: null }],
+};
+
 const adapter = {
   instanceId,
   driver,
@@ -880,6 +896,8 @@ const adapter = {
   planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" as const }),
   openSession: () => Effect.die("No provider process needed"),
 } as ProviderAdapter.ProviderAdapter["Service"];
+
+type CloudVm = Effect.Success<ReturnType<typeof CloudVmFake.make>>;
 
 /**
  * The laptop: a real orchestrator (in-memory SQLite) whose parent thread has
@@ -896,6 +914,8 @@ const makeLaptop = (
   kept?: Context.Context<Layer.Success<ReturnType<typeof layerLinkingEnvironment>>>,
   /** Runs as each follow attempt here starts, on its follower's fiber. */
   beforeFollow: Effect.Effect<void, Orchestrator.OrchestratorV2Error> = Effect.void,
+  /** Boat, for a laptop with a key and cloud delegation turned on. */
+  cloud?: CloudVm,
 ) =>
   Effect.gen(function* () {
     const linking = kept ?? (yield* layerLinkingEnvironment(laptop).pipe(Layer.build));
@@ -945,6 +965,7 @@ const makeLaptop = (
     };
     const layerHere = McpHttpServer.layerOrchestratorToolkit.pipe(
       Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
+      Layer.provide(Layer.merge(CloudDelegation.layer, CloudTaskCalls.layer)),
       Layer.provideMerge(
         RemoteDelegation.layer.pipe(
           Layer.provide(
@@ -986,7 +1007,19 @@ const makeLaptop = (
           ),
         ),
       ),
+      Layer.provide(cloud?.layer ?? Layer.empty),
+      Layer.provide(
+        Layer.merge(
+          ProviderRegistryMock.layer([laptopCodex]),
+          ProviderAdapterRegistry.layerFromAdapters([adapter]),
+        ),
+      ),
       Layer.provide(McpToolkitSupport.layerMcpToolkitSupport),
+      Layer.provide(
+        ConfigProvider.layer(
+          ConfigProvider.fromUnknown(cloud === undefined ? {} : { T3CODE_BOAT_DELEGATION: "1" }),
+        ),
+      ),
       Layer.provide(FetchHttpClient.layer),
       Layer.provide(Layer.succeedContext(linking)),
       Layer.provide(NodeCrypto.layer),
@@ -1008,6 +1041,7 @@ const makeLaptop = (
       threads: Context.get(here, ThreadManagement.ThreadManagementService),
       projections: Context.get(here, ProjectionStore.ProjectionStoreV2),
       sink: Context.get(here, EventSink.EventSinkV2),
+      tools: server.tools,
       call: (name: string, args: Record<string, unknown>, scope = parentScope) =>
         server
           .callTool({ name, arguments: args })
@@ -2822,4 +2856,489 @@ it.effect("delegations stay in the peer project root unless worktree isolation i
       });
     }),
   ).pipe(Effect.provide(Layer.merge(NodeHttpServer.layerTest, NodeServices.layer))),
+);
+
+/** A laptop that may delegate to Cloud, with its parent mid-turn, and the VM it gets. */
+const setupCloud = Effect.gen(function* () {
+  const cloud = yield* CloudVmFake.make();
+  const offers = yield* SubscriptionRef.make<
+    ReadonlyArray<ProviderContinuationRequests.ProviderContinuationRequest>
+  >([]);
+  const database = yield* SqlitePersistence.layerMemory.pipe(Layer.build);
+  const openLaptop = makeLaptop(database, offers, undefined, undefined, cloud);
+  const a = yield* openLaptop;
+  yield* seedParent(a);
+  return { cloud, openLaptop, a };
+});
+
+const cloudScope = { ...parentScope, boatKey: true, cloudDelegation: true };
+
+const delegateToCloud = (
+  laptopEnv: Effect.Success<ReturnType<typeof makeLaptop>>,
+  args: Record<string, unknown> = {},
+  scope: McpInvocationContext.McpInvocationScope = cloudScope,
+) =>
+  laptopEnv.call(
+    "delegate_task",
+    {
+      task: "Review the checkout.",
+      target: { environmentId: "Cloud", size: "small" },
+      clientRequestId: "review-17",
+      ...args,
+    },
+    scope,
+  );
+
+interface CloudDelegated {
+  readonly taskId: NodeId;
+  readonly status: string;
+  readonly clientRequestId: string;
+  readonly remoteChild: { readonly environmentId: string; readonly threadId: ThreadId };
+}
+const acceptedByCloud = (result: {
+  readonly isError?: boolean | undefined;
+  readonly content: unknown;
+}) => {
+  expect(result.isError, JSON.stringify(result.content)).toBe(false);
+  return (result as unknown as { readonly structuredContent: CloudDelegated }).structuredContent;
+};
+
+const vmRunId = RunId.make("run:vm-1");
+/** The VM answers for the launch, with a run that is in `status`. */
+const launchOnVm = Effect.fnUntraced(function* (
+  cloud: CloudVm,
+  status: "running" | "completed",
+  reply: string | null = null,
+) {
+  const [request] = (yield* Ref.get(cloud.staged)).values();
+  if (request === undefined) return yield* Effect.die("Nothing was staged.");
+  const { threadId, messageId } = request.ids;
+  yield* SubscriptionRef.update(cloud.vm, (state) => ({
+    ...state,
+    runs: [{ runId: vmRunId, messageId, status, reply }],
+    delivery: {
+      state: "launched" as const,
+      receipt: {
+        threadId,
+        messageId,
+        runId: vmRunId,
+        modelSelection: { ...modelSelection, model: "gpt-5.4-on-vm" },
+      },
+    },
+  }));
+});
+const finishOnVm = (cloud: CloudVm, reply: string) =>
+  SubscriptionRef.update(cloud.vm, (state) => ({
+    ...state,
+    runs: state.runs.map((run) =>
+      run.status === "running" ? { ...run, status: "completed" as const, reply } : run,
+    ),
+  }));
+
+const tasksOf = (laptopEnv: Effect.Success<ReturnType<typeof makeLaptop>>) =>
+  laptopEnv.projections
+    .getThreadRecords(parentThreadId, ["subagents"])
+    .pipe(Effect.map(({ subagents }) => subagents));
+
+/** The task once `done` holds for it. */
+const taskWhen = (
+  laptopEnv: Effect.Success<ReturnType<typeof makeLaptop>>,
+  done: (task: OrchestrationV2Subagent) => boolean,
+) =>
+  laptopEnv.orchestrator
+    .streamStoredEventsFrom({
+      threadId: parentThreadId,
+      afterSequence: 0,
+      eventType: "subagent.updated",
+    })
+    .pipe(
+      Stream.filterMap(({ event }) =>
+        event.type === "subagent.updated" && done(event.payload)
+          ? Result.succeed(event.payload)
+          : Result.failVoid,
+      ),
+      Stream.runHead,
+      Effect.map(Option.getOrThrow),
+    );
+
+it.effect("a cloud task is recorded before its VM starts, and keeps the run that answered", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { cloud, a } = yield* setupCloud;
+      const recorded: Array<[string, number]> = [];
+      const count = (call: string) =>
+        tasksOf(a).pipe(
+          Effect.orDie,
+          Effect.map((tasks) => recorded.push([call, tasks.length])),
+        );
+      yield* Ref.set(cloud.during, { stage: count("stage"), release: count("release") });
+
+      const delegated = acceptedByCloud(yield* delegateToCloud(a));
+      expect(delegated).toMatchObject({
+        status: "queued",
+        childThreadId: null,
+        clientRequestId: "review-17",
+        remoteChild: { label: "Cloud" },
+      });
+      // It ended before the laptop heard that it started.
+      yield* launchOnVm(cloud, "completed", "No findings.");
+      const task = yield* taskResult(a, delegated.taskId);
+      expect(recorded).toEqual([
+        ["stage", 0],
+        ["release", 1],
+      ]);
+      expect(task).toMatchObject({
+        status: "completed",
+        result: "No findings.",
+        model: "gpt-5.4-on-vm",
+        remoteChild: {
+          runId: vmRunId,
+          stoppedThere: true,
+          cloud: { size: "small", isolation: "shared" },
+        },
+      });
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect("a cloud task that cannot be recorded starts no VM", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { cloud, a } = yield* setupCloud;
+      yield* Ref.set(cloud.during, {
+        stage: a.threads
+          .dispatch({
+            type: "thread.stop",
+            commandId: CommandId.make("command:stop-while-staging"),
+            threadId: parentThreadId,
+          })
+          .pipe(Effect.orDie),
+      });
+      const refused = yield* delegateToCloud(a);
+      expect(refused.isError).toBe(true);
+      expect(yield* tasksOf(a)).toEqual([]);
+      expect(yield* SubscriptionRef.get(cloud.calls)).toEqual(["stage", "withdraw"]);
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect("one cloud request makes one task, also from a new provider session", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { cloud, a } = yield* setupCloud;
+      const [first, second] = yield* Effect.all([delegateToCloud(a), delegateToCloud(a)], {
+        concurrency: "unbounded",
+      });
+      const reconnected = yield* delegateToCloud(
+        a,
+        {},
+        {
+          ...cloudScope,
+          requestNamespace: "provider-session:reconnected",
+          thread: { ...cloudScope.thread!, providerSessionId: "provider-session:reconnected" },
+        },
+      );
+      const { taskId } = acceptedByCloud(first);
+      expect(acceptedByCloud(second).taskId).toBe(taskId);
+      expect(acceptedByCloud(reconnected).taskId).toBe(taskId);
+      expect((yield* tasksOf(a)).map((task) => task.id)).toEqual([taskId]);
+      expect((yield* SubscriptionRef.get(cloud.calls)).filter((call) => call === "stage")).toEqual([
+        "stage",
+      ]);
+
+      const changed = yield* delegateToCloud(a, { task: "Fix the checkout." });
+      expect(JSON.stringify(changed.content)).toContain("already used for another cloud task");
+      const another = yield* delegateToCloud(a, { clientRequestId: "review-18" });
+      expect(acceptedByCloud(another).taskId).not.toBe(taskId);
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect.each([
+  { ends: "task_cancel", withdraws: "withdrawn", status: "cancelled" },
+  { ends: "the parent's Stop", withdraws: "mayRun", status: "interrupted" },
+] as const)(
+  "$ends before the launch takes the VM back, which is $withdraws",
+  ({ ends, withdraws, status }) =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { cloud, openLaptop, a } = yield* setupCloud;
+        yield* Ref.set(cloud.withdraws, withdraws);
+        const { taskId } = acceptedByCloud(yield* delegateToCloud(a));
+        yield* cloud.awaitCall("release");
+        if (ends === "task_cancel") {
+          yield* a.call("task_cancel", { taskId }, cloudScope);
+        } else {
+          yield* a.threads.stopDelegatedTasks({
+            threadId: parentThreadId,
+            commandId: CommandId.make("command:stop-cloud-task"),
+          });
+        }
+        const task = yield* taskWhen(a, ({ remoteChild }) => remoteChild?.stoppedThere === true);
+        expect(task.status).toBe(status);
+        const calls = yield* SubscriptionRef.get(cloud.calls);
+        expect(calls.slice(calls.indexOf("withdraw"))).toEqual(
+          withdraws === "withdrawn" ? ["withdraw"] : ["withdraw", "interrupt"],
+        );
+
+        // A late answer of the VM and a restart leave it ended.
+        yield* launchOnVm(cloud, "running");
+        const restarted = yield* openLaptop;
+        yield* SubscriptionRef.set(cloud.calls, []);
+        yield* restarted.remote.start();
+        yield* cloud.awaitCall("reconcile");
+        expect(yield* SubscriptionRef.get(cloud.calls)).toEqual(["reconcile"]);
+        expect((yield* Ref.get(cloud.reconciled)).at(-1)?.size).toBe(0);
+      }),
+    ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect("a restarted laptop goes on with a cloud task that was not launched yet", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { cloud, openLaptop, a } = yield* setupCloud;
+      const first = yield* Scope.fork(yield* Effect.scope);
+      const before = yield* openLaptop.pipe(Scope.provide(first));
+      const { taskId, remoteChild } = acceptedByCloud(yield* delegateToCloud(before));
+      yield* cloud.awaitCall("release");
+      yield* Scope.close(first, Exit.void);
+
+      yield* a.remote.start();
+      yield* cloud.awaitCall("reconcile");
+      expect(yield* Ref.get(cloud.reconciled)).toEqual([new Set([remoteChild.threadId])]);
+      yield* launchOnVm(cloud, "completed", "No findings.");
+      expect(yield* taskResult(a, taskId)).toMatchObject({ result: "No findings." });
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect.each([
+  {
+    delivery: { state: "failed", message: "Boat refused the VM.", mayRun: false },
+    result: "Boat refused the VM.",
+    stops: false,
+  },
+  {
+    delivery: { state: "failed", message: "The VM stopped answering.", mayRun: true },
+    result: "The VM stopped answering.",
+    stops: true,
+  },
+  {
+    delivery: { state: "lost" },
+    result: "no longer has the files",
+    stops: false,
+  },
+] as const)("a cloud delivery that ends with $delivery fails its task", (ended) =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { cloud, a } = yield* setupCloud;
+      yield* Ref.set(cloud.withdraws, "mayRun");
+      const { taskId } = acceptedByCloud(yield* delegateToCloud(a));
+      yield* SubscriptionRef.update(cloud.vm, (state) => ({ ...state, delivery: ended.delivery }));
+      const task = yield* taskWhen(
+        a,
+        ({ id, remoteChild }) => id === taskId && remoteChild?.stoppedThere === true,
+      );
+      expect(task.status).toBe("failed");
+      expect(task.result).toContain(ended.result);
+      expect((yield* SubscriptionRef.get(cloud.calls)).includes("interrupt")).toBe(ended.stops);
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect("a sleeping cloud VM holds its task without being asked again", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { cloud, a } = yield* setupCloud;
+      const { taskId } = acceptedByCloud(yield* delegateToCloud(a));
+      yield* launchOnVm(cloud, "running");
+      yield* cloud.awaitCall("wait");
+      yield* SubscriptionRef.update(cloud.vm, (state) => ({ ...state, away: "asleep" as const }));
+      yield* cloud.awaitCall("awaitAwake");
+      const asked = yield* SubscriptionRef.get(cloud.calls);
+      yield* TestClock.adjust("2 hours");
+      expect(yield* SubscriptionRef.get(cloud.calls)).toEqual(asked);
+
+      const status = yield* a.call("task_status", { taskId }, cloudScope);
+      expect(status.structuredContent).toMatchObject({
+        status: "running",
+        next: expect.stringContaining("asleep"),
+      });
+
+      yield* SubscriptionRef.update(cloud.vm, (state) => ({ ...state, away: null }));
+      yield* finishOnVm(cloud, "No findings.");
+      expect(yield* taskResult(a, taskId)).toMatchObject({
+        status: "completed",
+        result: "No findings.",
+      });
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect("a question of a cloud child wakes its parent, which sends the user there", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { cloud, a } = yield* setupCloud;
+      const { taskId } = acceptedByCloud(yield* delegateToCloud(a));
+      yield* launchOnVm(cloud, "running");
+      yield* SubscriptionRef.update(cloud.vm, (state) => ({
+        ...state,
+        pendingQuestions: [RuntimeRequestId.make("request:1")],
+      }));
+      const asked = yield* a.orchestrator
+        .streamStoredEventsFrom({
+          threadId: parentThreadId,
+          afterSequence: 0,
+          eventType: "message.updated",
+        })
+        .pipe(
+          Stream.filterMap(({ event }) =>
+            event.type === "message.updated" && event.payload.text.includes(taskId)
+              ? Result.succeed(event.payload.text)
+              : Result.failVoid,
+          ),
+          Stream.runHead,
+          Effect.map(Option.getOrThrow),
+        );
+      expect(asked).not.toContain("t3_pending_request");
+      const status = yield* a.call("task_status", { taskId }, cloudScope);
+      expect(status.structuredContent).toMatchObject({
+        status: "running",
+        hasPendingQuestion: true,
+        next: expect.stringContaining("user"),
+      });
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect("a cloud task ends as interrupted once its VM is gone", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { cloud, a } = yield* setupCloud;
+      const { taskId } = acceptedByCloud(yield* delegateToCloud(a));
+      yield* launchOnVm(cloud, "running");
+      yield* cloud.awaitCall("wait");
+      yield* SubscriptionRef.update(cloud.vm, (state) => ({ ...state, away: "gone" as const }));
+      expect(yield* taskResult(a, taskId)).toMatchObject({
+        status: "interrupted",
+        remoteChild: { stoppedThere: true },
+      });
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect("only the parent of a cloud child reaches it, and a follow-up is a new task there", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { cloud, a } = yield* setupCloud;
+      const delegated = acceptedByCloud(yield* delegateToCloud(a));
+      yield* launchOnVm(cloud, "completed", "No findings.");
+      const first = yield* taskResult(a, delegated.taskId);
+      const { environmentId, threadId } = delegated.remoteChild;
+
+      const read = yield* a.call("t3_thread_read", { environmentId, threadId }, cloudScope);
+      expect(JSON.stringify(read.structuredContent)).toContain("No findings.");
+
+      yield* SubscriptionRef.set(cloud.calls, []);
+      const strangerId = ThreadId.make("thread:stranger");
+      yield* a.orchestrator.dispatch({
+        type: "thread.create",
+        createdBy: "user",
+        creationSource: "web",
+        commandId: CommandId.make("command:create:stranger"),
+        threadId: strangerId,
+        projectId: ProjectId.make("project:laptop"),
+        title: "Stranger",
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+      });
+      const stranger = { ...cloudScope, thread: { ...cloudScope.thread!, threadId: strangerId } };
+      const refusals = [
+        yield* a.call("t3_thread_read", { environmentId, threadId }, stranger),
+        yield* a.call("t3_thread_read", { environmentId, threadId: "thread:other" }, cloudScope),
+      ];
+      expect(refusals.map(({ isError }) => isError)).toEqual([true, true]);
+      expect(yield* SubscriptionRef.get(cloud.calls)).toEqual([]);
+
+      const sent = yield* a.call(
+        "t3_thread_send",
+        { environmentId, threadId, message: "Check the tests too." },
+        cloudScope,
+      );
+      expect(sent.isError, JSON.stringify(sent.content)).toBe(false);
+      const followUp = (yield* tasksOf(a)).find((task) => task.id !== delegated.taskId);
+      expect(sent.structuredContent).toMatchObject({ taskId: followUp?.id });
+      expect(followUp?.remoteChild).toMatchObject({
+        environmentId,
+        threadId,
+        runId: "run:vm-2",
+        cloud: { ...first?.remoteChild?.cloud, messageId: "message:vm-2" },
+      });
+      yield* finishOnVm(cloud, "The tests pass.");
+      expect(yield* taskResult(a, followUp!.id)).toMatchObject({ result: "The tests pass." });
+
+      // The child kept full access, which its parent no longer has.
+      yield* a.orchestrator.dispatch({
+        type: "thread.runtime-mode.set",
+        commandId: CommandId.make("command:lower-parent"),
+        threadId: parentThreadId,
+        runtimeMode: "approval-required",
+      });
+      const lowered = yield* a.call(
+        "t3_thread_send",
+        { environmentId, threadId, message: "Delete the repository." },
+        cloudScope,
+      );
+      expect(JSON.stringify(lowered.content)).toContain("full-access");
+      const delegatedLower = yield* delegateToCloud(a, { clientRequestId: "lowered" });
+      expect(JSON.stringify(delegatedLower.content)).toContain("full-access");
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect("a cloud request never runs anywhere else", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { cloud, a } = yield* setupCloud;
+      const vm = `cloud-${"a".repeat(64)}`;
+      const messages = yield* Effect.forEach(
+        [
+          { target: { size: "small" } },
+          { target: { environmentId: box.environmentId, size: "small" } },
+          { target: { environmentId: vm } },
+          { target: { environmentId: "Cloud", projectId: "project:other" } },
+          { target: { environmentId: "Cloud", model: "gpt-unknown" } },
+        ],
+        (args) =>
+          delegateToCloud(a, args).pipe(
+            Effect.map((result) => {
+              expect(result.isError).toBe(true);
+              return JSON.stringify(result.content);
+            }),
+          ),
+      );
+      expect(messages[0]).toContain("target.size");
+      expect(messages[1]).toContain("target.size");
+      expect(messages[2]).toContain("not supported yet");
+      expect(messages[3]).toContain("target.projectId");
+      expect(messages[4]).toContain("gpt-unknown");
+      expect(yield* tasksOf(a)).toEqual([]);
+      expect(yield* SubscriptionRef.get(cloud.calls)).toEqual([]);
+
+      const delegateTool = a.tools.find(({ tool }) => tool.name === "delegate_task")!.tool;
+      const shown = (scope: McpInvocationContext.McpInvocationScope) =>
+        Effect.sync(() => JSON.stringify(delegateTool.inputSchema) + delegateTool.description).pipe(
+          Effect.provideService(McpInvocationContext.McpInvocationContext, scope),
+        );
+      expect(yield* shown(cloudScope)).toMatch(/"size".*target\.size/s);
+      expect(yield* shown(parentScope)).not.toMatch(/"size"|Cloud/);
+      const offered = yield* a.call("orchestrator_capabilities", {}, cloudScope);
+      expect(offered.structuredContent).toMatchObject({
+        cloud: { sizes: ["small", "default"], defaultSize: "default", canJoin: false },
+      });
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
