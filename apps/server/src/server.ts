@@ -109,6 +109,9 @@ import * as SourceControlSignIn from "./sourceControl/SourceControlSignIn.ts";
 import { sourceControlDefinitions } from "./sourceControl/sourceControlDefinitions.ts";
 import * as TextGeneration from "./textGeneration/TextGeneration.ts";
 import * as BoatLive from "./boat/BoatLive.ts";
+import * as CloudDelegation from "./boat/CloudDelegation.ts";
+import * as CloudTaskCalls from "./boat/CloudTaskCalls.ts";
+import * as ThreadVmDelegate from "./boat/ThreadVmDelegate.ts";
 import * as SecretCheck from "./secrets/SecretCheck.ts";
 import * as SecretResolver from "./secrets/SecretResolver.ts";
 import * as ProviderInstanceRegistryHydration from "./provider/ProviderInstanceRegistryHydration.ts";
@@ -1063,7 +1066,13 @@ const layerMakeRoutes = Layer.mergeAll(
     PreviewTunnel.routeLayer,
     BoatLive.layerTransferRoute,
     ServerHttp.layerStaticAndDevRoute,
-    Ws.layer,
+    Ws.layer.pipe(
+      Layer.provide(
+        ThreadVmDelegate.layer.pipe(
+          Layer.provide(ProviderAdapterRegistry.layerFromProviderInstanceRegistry),
+        ),
+      ),
+    ),
     speechStreamRouteLayer,
     SpeechSynthesisStreams.speechSynthesisAudioRouteLayer,
   ),
@@ -1099,12 +1108,11 @@ const layerMakeRoutes = Layer.mergeAll(
   Layer.provide(
     PullRequestReviewGuideService.layer.pipe(Layer.provide(PullRequestReviewGuides.layer)),
   ),
-  // delegate_task to a linked environment, from /mcp and the follower above, and what
+  // delegate_task to a linked environment or a cloud VM, from /mcp and the follower above, and what
   // t3_thread_launch owes its caller when the launch ends.
   Layer.provide(
-    Layer.merge(
-      RemoteDelegation.layer.pipe(Layer.provide(ProjectionStoreV2.layer)),
-      LaunchNotices.layer,
+    Layer.mergeAll(CloudDelegation.layer, CloudTaskCalls.layer, LaunchNotices.layer).pipe(
+      Layer.provideMerge(RemoteDelegation.layer.pipe(Layer.provide(ProjectionStoreV2.layer))),
     ),
   ),
   // Links agents ask for: shown in a thread from /mcp, answered over WebSocket.

@@ -15,6 +15,7 @@ import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/provi
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as Layer from "effect/Layer";
 import * as Ref from "effect/Ref";
@@ -241,6 +242,82 @@ it.layer(layerTest)("a delegated task in a linked environment", (it) => {
       assert.isNotNull(archived.thread.archivedAt);
       assert.equal(archived.runs[0]?.delegatedCompletion?.disposition, "disposed");
       assert.equal(archived.subagents[0]?.completionDelivery?.state, "disposed");
+    }),
+  );
+
+  it.effect("learns which run and model there carry it once, unless it ended first", () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const parent = yield* seedLiveThread("binds");
+      const queue = (name: string) =>
+        orchestrator
+          .dispatch({
+            type: "delegated_task.remote.request",
+            commandId: CommandId.make(`command:remote-delegate:binds:${name}`),
+            parentThreadId: parent.threadId,
+            parentRunId: parent.runId,
+            parentNodeId: parent.rootNodeId,
+            task: "Run the suite there.",
+            driver: ProviderDriverKind.make("remote"),
+            modelSelection,
+            remoteChild: {
+              ...remoteChild,
+              ...(name === "bound" && { runId: RunId.make("run:a") }),
+            },
+            completionWake: "always",
+            queued: true,
+          })
+          .pipe(
+            Effect.map(
+              ({ storedEvents }) =>
+                storedEvents.flatMap(({ event }) =>
+                  event.type === "subagent.updated" ? [event.payload.id] : [],
+                )[0]!,
+            ),
+          );
+      const start = (taskId: NodeId, remoteRunId?: RunId) =>
+        orchestrator.dispatch({
+          type: "delegated_task.remote.start",
+          commandId: CommandId.make(`command:remote-start:${taskId}:${remoteRunId}`),
+          parentThreadId: parent.threadId,
+          taskId,
+          ...(remoteRunId && {
+            remoteRunId,
+            modelSelection: { instanceId, model: "gpt-5.4-there" },
+          }),
+        });
+      const read = (taskId: NodeId) =>
+        orchestrator
+          .getThreadProjection(parent.threadId)
+          .pipe(Effect.map(({ subagents }) => subagents.find(({ id }) => id === taskId)));
+
+      const unbound = yield* queue("unbound");
+      yield* start(unbound, RunId.make("run:b"));
+      const running = yield* read(unbound);
+      assert.equal(running?.status, "running");
+      assert.equal(running?.remoteChild?.runId, "run:b");
+      assert.equal(running?.model, "gpt-5.4-there");
+
+      const bound = yield* queue("bound");
+      assert.isTrue(Exit.isFailure(yield* Effect.exit(start(bound, RunId.make("run:b")))));
+      assert.equal((yield* read(bound))?.status, "pending");
+      // A linked environment's queued follow-up starts without naming its run again.
+      yield* start(bound);
+      assert.equal((yield* read(bound))?.remoteChild?.runId, "run:a");
+
+      const cancelled = yield* queue("cancelled");
+      yield* orchestrator.dispatch({
+        type: "delegated_task.remote.complete",
+        commandId: CommandId.make("command:remote-complete:binds:cancelled"),
+        parentThreadId: parent.threadId,
+        taskId: cancelled,
+        status: "cancelled",
+        result: "Cancelled.",
+      });
+      assert.isTrue(Exit.isFailure(yield* Effect.exit(start(cancelled, RunId.make("run:c")))));
+      const ended = yield* read(cancelled);
+      assert.equal(ended?.status, "cancelled");
+      assert.isUndefined(ended?.remoteChild?.runId);
     }),
   );
 

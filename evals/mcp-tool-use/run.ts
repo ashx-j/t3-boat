@@ -60,6 +60,10 @@ import { remoteQuestionNotice } from "../../apps/server/src/peer/remoteQuestion.
 import { taskPrompt } from "../../apps/server/src/mcp/delegatedTaskModes.ts";
 import * as McpInvocationContext from "../../apps/server/src/mcp/McpInvocationContext.ts";
 import { advertisedJsonSchema } from "../../apps/server/src/mcp/advertisedJsonSchema.ts";
+import {
+  withCloudTarget,
+  withoutCloudSize,
+} from "../../apps/server/src/mcp/toolkits/cloudThread/tools.ts";
 import { projectComposerContextForProvider } from "@t3tools/shared/composerContextReferences";
 import {
   DEFAULT_STORED_SIDEBAR_ROW_LAYOUT,
@@ -426,6 +430,8 @@ export const McpToolUseCase = Schema.Struct({
     harness: Schema.optional(Schema.Literals(["claude", "codex"])),
     /** false: the project is on no forge T3 reads, so T3 hides its forge tools. */
     forge: Schema.optional(Schema.Boolean),
+    /** true: the thread may use Cloud, so T3 lists `delegate_task` with its cloud target. */
+    cloud: Schema.optional(Schema.Boolean),
     /** delegate_task `role` for a delegated child. T3 builds the child's first message from it. */
     delegateRole: Schema.optional(OrchestratorMcpTaskRole),
     context: Schema.optional(Schema.String),
@@ -606,11 +612,20 @@ const t3InputDecoders = new Map(
     ),
   ]),
 );
+const DELEGATE_TASK = `${T3_PREFIX}delegate_task`;
 const t3Tools: ReadonlyArray<ApiTool> = t3SourceTools.map((tool) => ({
   name: `${T3_PREFIX}${tool.name}`,
   description: Tool.getDescription(tool) ?? "",
-  input_schema: advertisedJsonSchema(tool),
+  input_schema:
+    tool.name === "delegate_task"
+      ? withoutCloudSize(advertisedJsonSchema(tool))
+      : advertisedJsonSchema(tool),
 }));
+const cloudDelegateTask: ApiTool = {
+  name: DELEGATE_TASK,
+  description: withCloudTarget(Tool.getDescription(OrchestratorToolkit.tools.delegate_task)),
+  input_schema: advertisedJsonSchema(OrchestratorToolkit.tools.delegate_task),
+};
 // T3 gates these on the `preview` capability, which agent browser access decides.
 const PREVIEW_TOOLS = new Set(
   [PreviewToolkit, PreviewControlsToolkit].flatMap((toolkit) =>
@@ -671,17 +686,20 @@ const forArm = (value: string, arm: Arm | undefined) =>
 const visibleT3Tools = (options: {
   readonly subagent?: boolean;
   readonly forge?: boolean;
+  readonly cloud?: boolean;
   readonly agentFeedback?: AgentFeedbackMode;
   readonly arm?: Arm;
 }) =>
-  t3Tools.filter(
-    (tool) =>
-      !(options.arm === "raw" && forgeToolNames.has(tool.name)) &&
-      ((options.agentFeedback ?? defaultAgentFeedback) !== "off" ||
-        !hiddenWhileFeedbackOff.has(tool.name)) &&
-      (options.forge !== false || !hiddenWithoutForge.has(tool.name)) &&
-      !(options.subagent === true && hiddenFromSubagents.has(tool.name)),
-  );
+  t3Tools
+    .filter(
+      (tool) =>
+        !(options.arm === "raw" && forgeToolNames.has(tool.name)) &&
+        ((options.agentFeedback ?? defaultAgentFeedback) !== "off" ||
+          !hiddenWhileFeedbackOff.has(tool.name)) &&
+        (options.forge !== false || !hiddenWithoutForge.has(tool.name)) &&
+        !(options.subagent === true && hiddenFromSubagents.has(tool.name)),
+    )
+    .map((tool) => (options.cloud && tool.name === DELEGATE_TASK ? cloudDelegateTask : tool));
 
 /**
  * T3's Claude Code options for an eval thread: its system prompt append and its hooks. `device` and
@@ -803,6 +821,7 @@ export const buildBase = (
     readonly keepUserInstructions: boolean;
     readonly subagent?: boolean;
     readonly forge?: boolean;
+    readonly cloud?: boolean;
     /** A native subagent starts from its task: T3 appends nothing to its system prompt. */
     readonly nativeSubagent?: boolean;
     /** false: the thread has no agent device access, so T3's text leaves devices out. */
@@ -905,6 +924,7 @@ const buildCodexBase = (
     readonly effort?: string | undefined;
     readonly subagent?: boolean;
     readonly forge?: boolean;
+    readonly cloud?: boolean;
     /** false: the thread has no agent device access, so T3's text leaves devices out. */
     readonly deviceAccess?: boolean;
     /** false: the thread has no agent browser access, so T3's text leaves the browser out. */
@@ -3844,6 +3864,7 @@ const main = Effect.gen(function* () {
     deviceAccess: boolean,
     browserAccess: boolean,
     forge: boolean,
+    cloud: boolean,
     agentFeedback: AgentFeedbackMode = defaultAgentFeedback,
   ): Effect.Effect<Base, Schema.SchemaError> =>
     codex
@@ -3855,6 +3876,7 @@ const main = Effect.gen(function* () {
               effort: flags.effort,
               subagent: role === "delegated-child",
               forge,
+              cloud,
               deviceAccess,
               browserAccess,
               agentFeedback,
@@ -3870,6 +3892,7 @@ const main = Effect.gen(function* () {
               subagent: role === "delegated-child",
               nativeSubagent: role === "native-subagent",
               forge,
+              cloud,
               deviceAccess,
               browserAccess,
               agentFeedback,
@@ -3884,14 +3907,15 @@ const main = Effect.gen(function* () {
         );
   // Codex has no native subagents; its cases with that role run as top-level threads.
   const baseKey = ({ setup }: McpToolUseCase) =>
-    `${codex && setup.role === "native-subagent" ? "top" : setup.role}:${setup.world?.deviceAgentAccess !== false}:${setup.world?.browserAgentAccess !== false}:${setup.forge !== false}:${setup.world?.agentFeedback ?? defaultAgentFeedback}`;
-  const base = yield* buildFor("top", true, true, true);
-  const bases = new Map<string, Base>([[`top:true:true:true:${defaultAgentFeedback}`, base]]);
+    `${codex && setup.role === "native-subagent" ? "top" : setup.role}:${setup.world?.deviceAgentAccess !== false}:${setup.world?.browserAgentAccess !== false}:${setup.forge !== false}:${setup.cloud === true}:${setup.world?.agentFeedback ?? defaultAgentFeedback}`;
+  const base = yield* buildFor("top", true, true, true, false);
+  const bases = new Map<string, Base>([[`top:true:true:true:false:${defaultAgentFeedback}`, base]]);
   for (const testCase of selected) {
     const key = baseKey(testCase);
     if (bases.has(key)) continue;
-    const [role, device, browser, forge, feedback] = key.split(":") as [
+    const [role, device, browser, forge, cloud, feedback] = key.split(":") as [
       McpToolUseCase["setup"]["role"],
+      string,
       string,
       string,
       string,
@@ -3904,6 +3928,7 @@ const main = Effect.gen(function* () {
         device === "true",
         browser === "true",
         forge === "true",
+        cloud === "true",
         feedback as AgentFeedbackMode,
       ),
     );

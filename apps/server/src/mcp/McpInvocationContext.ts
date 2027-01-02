@@ -1,5 +1,5 @@
 import type { AuthMcpClientAccess } from "@t3tools/contracts/auth";
-import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { EnvironmentId, RuntimeRequestId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type {
   OrchestrationV2LinkedSender,
   OrchestrationV2ThreadReference,
@@ -160,6 +160,8 @@ export const withRuntimeModeCeiling = (
 /** Thread callers default to their own thread; client callers need thread for tools that act as the caller. */
 export interface McpInvocationScope {
   readonly questionCursor?: string | undefined;
+  /** Only from a delegated task's parent. Null if it knows of no pending approval. */
+  readonly approvalCursor?: RuntimeRequestId | null | undefined;
   readonly environmentId: EnvironmentId;
   readonly capabilities: ReadonlySet<McpCapability>;
   readonly issuedAt: number;
@@ -178,6 +180,8 @@ export interface McpInvocationScope {
   readonly threadGroups?: boolean;
   /** True while a Boat API key is saved here; `/mcp` reads it per request. Unset is none. */
   readonly boatKey?: boolean;
+  /** True while threads here may delegate to Cloud; `/mcp` reads it per request. Unset is off. */
+  readonly cloudDelegation?: boolean;
   /**
    * The origin this `/mcp` request reached, e.g. a T3 Connect tunnel. Hosted clients cannot
    * see the URL they were configured with, so links they must fetch carry it. Unset in-process.

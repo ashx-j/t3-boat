@@ -468,6 +468,9 @@ export const makeSpareVm = Effect.gen(function* () {
         readonly variables: ReadonlyArray<string>;
         readonly ttlSeconds: number;
         readonly idempotencyKey: string;
+        readonly size: BoatApi.BoatSandboxSize;
+        /** False once the thread is deleted. */
+        readonly isWanted: Effect.Effect<boolean>;
       },
     ) {
       if (!needsCleanup) return;
@@ -482,6 +485,7 @@ export const makeSpareVm = Effect.gen(function* () {
       }
       if (
         remaining(preferences, yield* Clock.currentTimeMillis) < 60 ||
+        spare.preferences.machineSize !== thread.size ||
         !matches(spare, template, preferences)
       )
         return;
@@ -500,6 +504,8 @@ export const makeSpareVm = Effect.gen(function* () {
         !room ||
         !vm ||
         !canServe(vm) ||
+        // A resume by hand can change it.
+        (vm.type ?? thread.size) !== thread.size ||
         !unassigned(vm, owner) ||
         !vm.environmentId ||
         vm.environmentVersion == null ||
@@ -511,6 +517,7 @@ export const makeSpareVm = Effect.gen(function* () {
       const latest = (yield* settings.getSettings.pipe(Effect.mapError(unavailable))).boat;
       const ttlSeconds = remaining(latest, yield* Clock.currentTimeMillis);
       if (ttlSeconds < 60 || !matches(spare, template, latest)) return;
+      if (!(yield* thread.isWanted)) return;
       // Only the winner of the account-wide key may assign a VM to the thread.
       const unnamed = { ...(yield* newOwner), environmentId };
       yield* save({ ...owner, claim: unnamed });
@@ -571,6 +578,8 @@ export const makeSpareVm = Effect.gen(function* () {
           pinVariable(reserved.environmentId, reserved.environmentVersion),
         ]));
       if (!proof) return yield* unavailable();
+      // Without an assignment `discard` deletes both.
+      if (!(yield* thread.isWanted)) return;
       const assignment = {
         at: yield* Clock.currentTimeMillis,
         sandboxId: chosen.id,

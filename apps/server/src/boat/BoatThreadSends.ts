@@ -12,6 +12,7 @@ import type {
 } from "@t3tools/contracts/boat/threadMove";
 import { threadMoveMessageId } from "@t3tools/contracts/orchestratorMcp";
 import type { BoatCloudState } from "@t3tools/contracts/boat/cloudState";
+import type { BoatDelegateReceipt } from "@t3tools/contracts/boat/delegate";
 import type { BoatLocalWork, BoatLocalWorkInput } from "@t3tools/contracts/boat/localWork";
 import type { BoatDeleteThreadInput } from "@t3tools/contracts/boat/threadDelete";
 import {
@@ -122,6 +123,8 @@ const MAX_PAUSE_SECONDS = 30;
 /** The sign-in on the VM has to last for the uploads. This assumes 2 Mbit/s. */
 const SIGN_IN_MINUTES = 5;
 const UPLOAD_BYTES_PER_MINUTE = 15_000_000;
+/** How long a VM gets to say whether it has the message of a delegate. */
+const ASK_LIMIT = "30 seconds";
 /** How long a window keeps a transfer without a sign of life. A hidden tab gives one each minute. */
 const STARTED_CLAIM_MS = 90_000;
 const UNSTARTED_CLAIM_MS = 55_000;
@@ -140,6 +143,24 @@ type SendInput = BoatStartThreadVmInput & {
    */
   readonly localBase?: string | undefined;
 };
+/** A delegate's thread. Its workspace follows from the project and `isolation`. */
+type DelegateInput = Pick<ThreadSendRecord, "fingerprint" | "environmentId" | "projectId"> &
+  Pick<NonNullable<ThreadSendRecord["delegate"]>, "parent" | "size" | "isolation"> & {
+    readonly launch: Omit<BoatKeptLaunch, "workspaceStrategy">;
+  };
+type DelegateRecord = ThreadSendRecord & {
+  readonly delegate: NonNullable<ThreadSendRecord["delegate"]>;
+};
+type DelegateTarget = Pick<ThreadSendRecord, "environmentId" | "threadId">;
+type DelegateOutcome =
+  | { readonly state: "launched"; readonly receipt: BoatDelegateReceipt }
+  | {
+      readonly state: "failed";
+      /** Null for one that was taken back or deleted. */
+      readonly failure: BoatThreadSendFailure | null;
+      readonly mayRun: boolean;
+    }
+  | { readonly state: "lost" };
 type PackedLocalWork = Effect.Success<ReturnType<LocalWork.LocalWork["Service"]["pack"]>>;
 type Payload = NonNullable<ThreadSendRecord["payload"]>;
 
@@ -233,6 +254,15 @@ export class BoatThreadSends extends Context.Service<
       input: BoatDeleteThreadInput,
       removeVm: Effect.Effect<void, E>,
     ) => Effect.Effect<void, E | BoatThreadSendError>;
+    /**
+     * Saves a delegate with the files of its parent, and starts nothing. A repeated call gives what
+     * the first one saved. `CloudTasks` says what each of these five promises.
+     */
+    readonly stage: (input: DelegateInput) => Effect.Effect<DelegateRecord, BoatThreadSendError>;
+    readonly release: (target: DelegateTarget) => Effect.Effect<void, BoatThreadSendError>;
+    readonly outcomeOf: (target: DelegateTarget) => Effect.Effect<DelegateOutcome>;
+    readonly withdraw: (target: DelegateTarget) => Effect.Effect<"withdrawn" | "mayRun">;
+    readonly reconcile: (open: ReadonlySet<ThreadId>) => Effect.Effect<void>;
   }
 >()("t3/boat/BoatThreadSends") {}
 
@@ -245,6 +275,10 @@ type PlainReason =
   | "other-send"
   | "sent";
 const failed = (reason: PlainReason) => new BoatThreadSendError({ failure: { reason } });
+const filesGone = () =>
+  new ThreadDeliveryError({
+    failure: { reason: "refused", message: "The saved local work can no longer be read." },
+  });
 
 /** For a client that may read threads but not see files. */
 export const withoutFileNames = (sends: ReadonlyArray<BoatThreadSend>) =>
@@ -328,6 +362,7 @@ function listed(
 ): BoatThreadSend | undefined {
   const {
     version: _version,
+    delegate,
     fingerprint: _fingerprint,
     replacedVms: _replacedVms,
     keptVms: _keptVms,
@@ -338,7 +373,10 @@ function listed(
     state,
     ...send
   } = record;
+  // Until the VM has the thread, only its parent shows it, and only that one can take it back.
+  if (delegate && state.phase !== "sent") return undefined;
   switch (state.phase) {
+    case "staged":
     case "discarded":
       return undefined;
     case "failed":
@@ -364,6 +402,31 @@ function listed(
     }
   }
 }
+
+const isDelegate = (record: ThreadSendRecord | undefined): record is DelegateRecord =>
+  record?.delegate !== undefined;
+
+/** Undefined until the delivery ends. */
+function outcomeOf(record: ThreadSendRecord | undefined): DelegateOutcome | undefined {
+  const delegate = record?.delegate;
+  if (!delegate || delegate.lost) return { state: "lost" };
+  if (delegate.receipt) return { state: "launched", receipt: delegate.receipt };
+  const { payload, state } = record;
+  switch (state.phase) {
+    case "failed":
+      return { state: "failed", failure: state.failure, mayRun: payload?.launched ?? false };
+    case "discarded":
+      return { state: "failed", failure: null, mayRun: state.mayHaveArrived };
+    default:
+      return undefined;
+  }
+}
+
+/** Whether the VMs that it no longer needs can go. */
+const isOver = ({ delegate, payload, state }: ThreadSendRecord) =>
+  state.phase === "sent" ||
+  state.phase === "discarded" ||
+  (delegate !== undefined && state.phase === "failed" && payload === null);
 
 /** Whether bytes of the files reached the VM after that time. */
 const receivedSince = ({ transfer, payload }: ThreadSendRecord, at: number) =>
@@ -414,6 +477,10 @@ const make = Effect.gen(function* () {
   const packing = yield* SubscriptionRef.make<ReadonlyMap<EnvironmentId, Packing>>(new Map());
   /** A client whose connection drops while the message is packed sends it again under the same id. */
   const cancelledCommands = new Set<string>();
+  /** The delegates from before this server started that nobody has asked for since. */
+  const unclaimed = new Set<ThreadId>();
+  /** The delegates that ended in memory, while the disk still has an earlier state. */
+  const unsaved = new Set<ThreadId>();
 
   const root = path.join(stateDir, SENDS_FOLDER);
   const hash = (text: string) =>
@@ -447,8 +514,22 @@ const make = Effect.gen(function* () {
 
   const save = Effect.fn("BoatThreadSends.save")(function* (record: ThreadSendRecord) {
     yield* write(yield* folderOf(record.threadId), record);
+    unsaved.delete(record.threadId);
     yield* put(record.threadId, (send) => ({ ...send, record }));
   }, Effect.uninterruptible);
+
+  /** With a full disk, the record counts at least until this server stops. */
+  const orHold = (record: ThreadSendRecord) =>
+    Effect.catch((cause: unknown) =>
+      Effect.logError("Could not save a send", { cause }).pipe(
+        Effect.andThen(
+          Effect.sync(() => {
+            if (record.delegate) unsaved.add(record.threadId);
+          }),
+        ),
+        Effect.andThen(put(record.threadId, (send) => ({ ...send, record }))),
+      ),
+    );
 
   /** Outlives a restart, so that no second window takes over from one whose script runs. */
   const saveClaim = Effect.fn("BoatThreadSends.saveClaim")(
@@ -508,20 +589,33 @@ const make = Effect.gen(function* () {
   const current = (threadId: ThreadId) =>
     SubscriptionRef.get(sends).pipe(Effect.map((all) => all.get(threadId)?.record));
 
+  /** Only with the send's lock. */
+  const saveAgain = Effect.fn("BoatThreadSends.saveAgain")(function* (threadId: ThreadId) {
+    const record = yield* current(threadId);
+    if (record && unsaved.has(threadId))
+      yield* record.payload === null ? forgetMessage(record) : save(record);
+  });
+
   /** Only with the send's lock. What fails is tried again each hour. */
   const removeReplacedVms = Effect.fn("BoatThreadSends.removeReplacedVms")(function* (
     threadId: ThreadId,
   ) {
     const record = yield* current(threadId);
-    if (record?.state.phase !== "sent" && record?.state.phase !== "discarded") return;
+    if (record === undefined || !isOver(record)) return;
     const { replacedVms, ...rest } = record;
     if (replacedVms === undefined) return;
+    // A restart goes by what is on disk, and could pay for the VM again.
+    yield* saveAgain(threadId);
+    const endedAt = "at" in record.state ? record.state.at : Date.parse(record.createdAt);
+    const age = (yield* Clock.currentTimeMillis) - endedAt;
+    // Boat can still make a VM whose answer got lost.
+    const canTurnUp = record.delegate !== undefined && age <= TAKE_BACK_FOR_MS;
     const keptVms = [...(record.keptVms ?? [])];
     const left = yield* Effect.filter(replacedVms, (environmentId) =>
       vms.remove(environmentId).pipe(
         Effect.map(({ vm, keptBecause }) => {
           if (vm === "kept") keptVms.push({ environmentId, keptBecause });
-          return false;
+          return canTurnUp && vm === "not-found";
         }),
         Effect.catch((cause) =>
           Effect.logWarning("Could not delete a VM that a new one replaced", { cause }).pipe(
@@ -575,13 +669,51 @@ const make = Effect.gen(function* () {
     fs.stat(file).pipe(
       Effect.map(({ size }) => ({ sizeBytes: Number(size), read: fs.readFile(file) })),
       Effect.tapError((cause) => Effect.logError("Could not read saved local work", { cause })),
-      Effect.mapError(
-        () =>
-          new ThreadDeliveryError({
-            failure: { reason: "refused", message: "The saved local work can no longer be read." },
-          }),
-      ),
+      Effect.mapError(filesGone),
     );
+
+  /** Whether the files that the VM still needs are there. */
+  const hasFiles = Effect.fn("BoatThreadSends.hasFiles")(function* (
+    { threadId, transfer }: ThreadSendRecord,
+    payload: Payload,
+  ) {
+    const folder = yield* folderOf(threadId);
+    const needed = [
+      ...(payload.localWork?.start?.hasBundle ? [BUNDLE_FILE] : []),
+      ...(payload.transfer?.local && transfer?.phase !== "arrived" ? [PUSH_FOLDER] : []),
+    ];
+    return yield* Effect.forEach(needed, (name) =>
+      fs.exists(path.join(folder, ATTACHMENTS, name)).pipe(Effect.orElseSucceed(() => false)),
+    ).pipe(Effect.map((found) => found.every(Boolean)));
+  });
+
+  const isOnVm = (record: ThreadSendRecord, payload: Payload) =>
+    signIn(record, payload, false).pipe(
+      Effect.flatMap((session) =>
+        ThreadDelivery.hasThread(session, record.threadId, !!record.original),
+      ),
+      Effect.scoped,
+    );
+  /** False also without a VM. Fails when nobody can tell. */
+  const isDelegateOnVm = (record: ThreadSendRecord, payload: Payload) =>
+    Effect.flatMap(vms.exists(record.environmentId), (exists) =>
+      exists ? isOnVm(record, payload) : Effect.succeed(false),
+    );
+
+  /** Ends a withdrawn delegate. Once this is saved, its VM can go unless the message is there. */
+  const takeBack = Effect.fn("BoatThreadSends.takeBack")(function* (
+    record: ThreadSendRecord,
+    mayHaveArrived = false,
+  ) {
+    const at = yield* Clock.currentTimeMillis;
+    yield* forgetMessage({
+      ...record,
+      // A staged one never had a VM.
+      ...(record.state.phase !== "staged" &&
+        !mayHaveArrived && { replacedVms: [record.environmentId] }),
+      state: { phase: "discarded", at, mayHaveArrived },
+    });
+  });
 
   const newTransfer = Effect.fn("BoatThreadSends.newTransfer")(function* (from?: EnvironmentId) {
     return {
@@ -607,6 +739,7 @@ const make = Effect.gen(function* () {
     environmentId: record.environmentId,
     projectId: record.projectId,
     files: record.source === "files" || !!payload.fileFallback,
+    ...(record.delegate && { size: record.delegate.size }),
     ...(payload.fileFallback && record.checkout && { fallback: record.checkout }),
     ...(!payload.fileFallback &&
       record.checkout && {
@@ -682,7 +815,7 @@ const make = Effect.gen(function* () {
     }
     const updated = {
       ...record,
-      version: record.original ? 3 : 2,
+      version: record.delegate ? 4 : record.original ? 3 : 2,
       checkout: record.checkout ?? checkout,
       repositoryUrl: checkout.repositoryUrl,
       transfer,
@@ -845,6 +978,18 @@ const make = Effect.gen(function* () {
     asked: boolean,
   ) {
     let ready = false;
+    const hasArrived =
+      record.delegate !== undefined && payload.launched && (yield* isDelegateOnVm(record, payload));
+    if (record.delegate?.withdrawn) {
+      // A launch would go on with what is stuck there, so the caller stops what arrived.
+      return yield* takeBack(record, hasArrived).pipe(
+        Effect.tapError((cause) => Effect.logError("Could not take a delegate back", { cause })),
+        Effect.mapError(() => new ThreadDeliveryError({ failure: { reason: "no-answer" } })),
+      );
+    }
+    if (record.delegate && !payload.launched && !(yield* hasFiles(record, payload))) {
+      return yield* filesGone();
+    }
     if (!payload.launched && !record.transfer) {
       const fallback = yield* vms.ready(vmRequest(record, payload));
       if (fallback) ({ record, payload } = yield* useFiles(record, payload, fallback));
@@ -879,9 +1024,10 @@ const make = Effect.gen(function* () {
     }
     yield* put(threadId, (send) => ({ ...send, delivering: true }));
     const folder = yield* folderOf(threadId);
-    const bundle = payload.localWork?.start?.hasBundle
-      ? yield* readBundle(path.join(folder, ATTACHMENTS, BUNDLE_FILE))
-      : null;
+    const bundle =
+      !hasArrived && payload.localWork?.start?.hasBundle
+        ? yield* readBundle(path.join(folder, ATTACHMENTS, BUNDLE_FILE))
+        : null;
     // A repair can lose the thread's work, so only the user decides on one. A VM without a thread
     // has none.
     const needsSettings = !launched && (yield* agentFiles.needsSettings(environmentId));
@@ -892,8 +1038,9 @@ const make = Effect.gen(function* () {
       bundle?.sizeBytes,
       needsSettings,
     );
-    yield* ThreadDelivery.deliver({
+    const receipt = yield* ThreadDelivery.deliver({
       session,
+      ...(record.delegate && { parent: record.delegate.parent }),
       ...(needsSettings && {
         handOverSettings: (client) =>
           agentFiles.handOverSettings({
@@ -940,9 +1087,52 @@ const make = Effect.gen(function* () {
           Effect.mapError(() => new ThreadDeliveryError({ failure: { reason: "no-answer" } })),
         ),
     });
+    const sent = (yield* current(threadId)) ?? record;
+    if (sent.delegate) {
+      if (receipt?.threadId !== threadId || receipt.messageId !== launch.initialMessage.messageId)
+        return yield* new ThreadDeliveryError({ failure: { reason: "no-answer" } });
+      const at = yield* Clock.currentTimeMillis;
+      const next = {
+        ...sent,
+        delegate: { ...sent.delegate, receipt },
+        payload: null,
+        state: { phase: "sent" as const, at },
+      };
+      yield* forgetMessage(next).pipe(orHold(next));
+      return yield* cleanTransfer(sent);
+    }
     // Before the sign-in ends, which takes another command on the VM.
-    yield* markSent((yield* current(threadId)) ?? record).pipe(Effect.orDie);
+    yield* markSent(sent).pipe(Effect.orDie);
   }, Effect.scoped);
+
+  /** Nobody tries one again, so its VM goes, unless the message can be there. */
+  const failDelegate = Effect.fn("BoatThreadSends.failDelegate")(function* (
+    record: DelegateRecord,
+    payload: Payload,
+    failure: BoatThreadSendFailure,
+  ) {
+    const state = { phase: "failed" as const, failure };
+    const mayRun =
+      payload.launched &&
+      (yield* isDelegateOnVm(record, payload).pipe(
+        Effect.timeout(ASK_LIMIT),
+        Effect.orElseSucceed(() => true),
+      ));
+    if (mayRun) {
+      const next = { ...record, state };
+      return yield* save(next).pipe(orHold(next));
+    }
+    const lost = !(yield* hasFiles(record, payload));
+    const next = {
+      ...record,
+      delegate: { ...record.delegate, ...(lost && { lost: true as const }) },
+      replacedVms: [record.environmentId],
+      payload: null,
+      state,
+    };
+    yield* forgetMessage(next).pipe(orHold(next));
+    yield* removeReplacedVmsLater(record.threadId);
+  });
 
   const fail = Effect.fn("BoatThreadSends.fail")(function* (
     threadId: ThreadId,
@@ -954,6 +1144,7 @@ const make = Effect.gen(function* () {
     });
     const record = yield* current(threadId);
     if (record?.payload == null || record.state.phase !== "pending") return;
+    if (isDelegate(record)) return yield* failDelegate(record, record.payload, failure);
     // A move can already have a thread and must replay the same continuation, even on refusal.
     const payload =
       !record.original &&
@@ -984,13 +1175,7 @@ const make = Effect.gen(function* () {
       payload,
       state: { phase: "failed" as const, failure },
     };
-    yield* save(next).pipe(
-      Effect.catch((cause) =>
-        Effect.logError("Could not save a failed send", { cause }).pipe(
-          Effect.andThen(put(threadId, (send) => ({ ...send, record: next }))),
-        ),
-      ),
-    );
+    yield* save(next).pipe(orHold(next));
   });
 
   const run = Effect.fn("BoatThreadSends.run")(
@@ -1099,19 +1284,35 @@ const make = Effect.gen(function* () {
   });
 
   const forgetOld = Effect.fn("BoatThreadSends.forgetOld")(function* (threadId: ThreadId) {
+    yield* saveAgain(threadId);
     const record = yield* current(threadId);
+    if (record?.delegate?.withdrawn && record.state.phase === "pending") {
+      if (yield* FiberMap.has(deliveries, threadId)) return;
+      return yield* deliverInBackground(threadId);
+    }
+    if (record?.delegate && record.state.phase === "failed") {
+      const age = (yield* Clock.currentTimeMillis) - Date.parse(record.createdAt);
+      if (age > REMEMBERED_FOR_MS && !record.replacedVms) return yield* remove(threadId);
+      // Nobody wants what may run there. After a day, a VM that never answers is not woken for it.
+      if (record.delegate.withdrawn && record.payload && age < TAKE_BACK_FOR_MS) {
+        yield* save({ ...record, state: { phase: "pending" } });
+        return yield* deliverInBackground(threadId);
+      }
+      return yield* removeReplacedVms(threadId);
+    }
     if (record?.state.phase !== "sent" && record?.state.phase !== "discarded") return;
     const age = (yield* Clock.currentTimeMillis) - record.state.at;
     const isDiscarded = record.state.phase === "discarded";
     // The user can send the message to the same VM much later.
     const isNeeded =
       record.state.phase === "sent" ||
+      record.delegate !== undefined ||
       record.state.mayHaveArrived ||
       record.leftBranches !== undefined;
     if (age > (isNeeded ? REMEMBERED_FOR_MS : TAKE_BACK_FOR_MS)) {
       if (isDiscarded) {
-        if (!record.state.cancelledMove && !(record.original && record.replacedVms))
-          return yield* remove(threadId);
+        const owesVm = (record.original || record.delegate) && record.replacedVms;
+        if (!record.state.cancelledMove && !owesVm) return yield* remove(threadId);
         return yield* removeReplacedVms(threadId);
       }
       if (!(yield* SubscriptionRef.get(sends)).get(threadId)?.expired) {
@@ -1318,14 +1519,17 @@ const make = Effect.gen(function* () {
         : packed
           ? packed.checkout
           : localCheckout;
-    yield* accepting.withPermit(finishAccept(input, fingerprint, packed, checkout));
+    const record = yield* accepting.withPermit(finishAccept(input, fingerprint, packed, checkout));
+    if (record) yield* deliverInBackground(record.threadId);
   }, Effect.scoped);
 
+  /** Undefined for a send that is there already. */
   const finishAccept = Effect.fn("BoatThreadSends.finishAccept")(function* (
     input: SendInput,
     fingerprint: string,
     packed: PackedLocalWork | null,
     checkout: GitHubCheckout | null | undefined,
+    delegate?: NonNullable<ThreadSendRecord["delegate"]>,
   ) {
     if (yield* isAccepted(input, fingerprint)) return;
     const { environmentId, projectId } = input;
@@ -1356,7 +1560,8 @@ const make = Effect.gen(function* () {
     const from = input.localWork?.transferFrom;
     const pending = from || packed?.push ? yield* newTransfer(from) : undefined;
     const record: ThreadSendRecord = {
-      version: input.conversation ? 3 : pending ? 2 : 1,
+      version: delegate ? 4 : input.conversation ? 3 : pending ? 2 : 1,
+      ...(delegate && { delegate }),
       ...(input.conversation && {
         original: {
           ...input.conversation.source,
@@ -1385,7 +1590,7 @@ const make = Effect.gen(function* () {
       group: launch.group ?? null,
       localWork: packed?.sent ?? null,
       ...(pending && { transfer: pending.transfer }),
-      state: { phase: "pending" },
+      state: { phase: delegate ? "staged" : "pending" },
       payload: {
         ...(input.project && { project: input.project }),
         launch,
@@ -1421,7 +1626,172 @@ const make = Effect.gen(function* () {
     yield* SubscriptionRef.update(sends, (current) =>
       new Map(current).set(threadId, { record, delivering: false }),
     );
-    yield* deliverInBackground(threadId);
+    return record;
+  });
+
+  const capture = Effect.fn("BoatThreadSends.capture")(function* ({
+    environmentId,
+    projectId,
+    fingerprint,
+    parent,
+    size,
+    isolation,
+    launch,
+  }: DelegateInput) {
+    const saved = yield* current(launch.threadId);
+    if (saved) {
+      if (!isDelegate(saved) || saved.fingerprint !== fingerprint)
+        return yield* failed("other-send");
+      unclaimed.delete(launch.threadId);
+      return saved;
+    }
+    const scratch = yield* folders.isScratchProject(projectId);
+    if (scratch && isolation === "worktree") return yield* failed("invalid-workspace");
+    const includeUncommitted = isolation === "shared";
+    const packed = scratch
+      ? null
+      : yield* localWork.pack({
+          projectId,
+          threadId: parent.threadId,
+          baseRef: null,
+          includeUncommitted,
+          isolation,
+        });
+    const input: SendInput = {
+      environmentId,
+      projectId,
+      launch: { ...launch, workspaceStrategy: { type: scratch ? "root" : "worktree" } },
+      ...(packed && { localWork: { includeUncommitted } }),
+    };
+    const startCommit = packed?.start?.commit ?? null;
+    const record = yield* finishAccept(input, fingerprint, packed, packed?.checkout, {
+      parent,
+      size,
+      isolation,
+      startCommit,
+    }).pipe(accepting.withPermit, Effect.uninterruptible);
+    return isDelegate(record) ? record : yield* failed("other-send");
+  }, Effect.scoped);
+
+  const stage = Effect.fn("BoatThreadSends.stage")(function* (input: DelegateInput) {
+    yield* Deferred.await(loaded);
+    return yield* locks.withLock(input.launch.threadId, capture(input));
+  });
+
+  const delegateOf = ({ environmentId, threadId }: DelegateTarget) =>
+    current(threadId).pipe(
+      Effect.map((record) =>
+        isDelegate(record) && record.environmentId === environmentId ? record : undefined,
+      ),
+    );
+
+  const release = Effect.fn("BoatThreadSends.release")(function* (target: DelegateTarget) {
+    const { threadId } = target;
+    yield* Deferred.await(loaded);
+    yield* locks.withLock(
+      threadId,
+      Effect.gen(function* () {
+        const record = yield* delegateOf(target);
+        if (!record?.payload || record.delegate.withdrawn) return;
+        unclaimed.delete(threadId);
+        const { phase } = record.state;
+        // One that failed with a payload can be on its VM, which then gives the receipt.
+        if (phase === "staged" || phase === "failed") {
+          yield* save({ ...record, state: { phase: "pending" } });
+        } else if (phase !== "pending" || (yield* FiberMap.has(deliveries, threadId))) return;
+        yield* deliverInBackground(threadId);
+      }).pipe(
+        Effect.tapError((cause) => Effect.logError("Could not release a delegate", { cause })),
+        Effect.mapError(() => failed("not-saved")),
+        Effect.uninterruptible,
+      ),
+    );
+  });
+
+  const awaitOutcome = Effect.fn("BoatThreadSends.outcomeOf")(function* ({
+    environmentId,
+    threadId,
+  }: DelegateTarget) {
+    yield* Deferred.await(loaded);
+    const outcome = yield* SubscriptionRef.changes(sends).pipe(
+      Stream.map((all) => all.get(threadId)?.record),
+      Stream.map((record) =>
+        outcomeOf(record?.environmentId === environmentId ? record : undefined),
+      ),
+      Stream.filter((ended) => ended !== undefined),
+      Stream.runHead,
+    );
+    return Option.getOrThrow(outcome);
+  });
+
+  /** Only with the send's lock. `asking` while the VM still has to say whether it has the message. */
+  const stopDelegate = Effect.fn("BoatThreadSends.stopDelegate")(
+    function* (target: DelegateTarget) {
+      const { environmentId, threadId } = target;
+      const mayRunOnVm = Effect.map(vms.exists(environmentId), (exists) =>
+        exists ? ("mayRun" as const) : ("withdrawn" as const),
+      );
+      // Nobody knows what it came to, unless there is no VM either.
+      if (!(yield* delegateOf(target))) return yield* mayRunOnVm;
+      unclaimed.delete(threadId);
+      yield* FiberMap.remove(deliveries, threadId);
+      yield* saveAgain(threadId);
+      const record = yield* delegateOf(target);
+      if (!record || record.state.phase === "sent") return yield* mayRunOnVm;
+      const { delegate, payload, state } = record;
+      if (state.phase === "discarded")
+        return state.mayHaveArrived ? yield* mayRunOnVm : "withdrawn";
+      const withdrawn = { ...record, delegate: { ...delegate, withdrawn: true as const } };
+      // Also if the disk is full, so that no `release` pays for it.
+      if (payload) yield* put(threadId, (send) => ({ ...send, record: withdrawn }));
+      if (payload?.launched) {
+        yield* save({ ...withdrawn, state: { phase: "pending" } });
+        yield* deliverInBackground(threadId);
+        return "asking";
+      }
+      if (payload) yield* takeBack(record);
+      yield* removeReplacedVmsLater(threadId);
+      return "withdrawn";
+    },
+    Effect.catch((cause) =>
+      Effect.logError("Could not take a delegate back", { cause }).pipe(
+        Effect.as("mayRun" as const),
+      ),
+    ),
+    Effect.uninterruptible,
+  );
+
+  const withdraw = Effect.fn("BoatThreadSends.withdraw")(function* (target: DelegateTarget) {
+    const { threadId } = target;
+    yield* Deferred.await(loaded);
+    const stopped = yield* locks.withLock(threadId, stopDelegate(target));
+    if (stopped !== "asking") return stopped;
+    const outcome = yield* awaitOutcome(target).pipe(Effect.timeoutOption(ASK_LIMIT));
+    const isCertain = Option.exists(
+      outcome,
+      (ended) => ended.state === "lost" || (ended.state === "failed" && !ended.mayRun),
+    );
+    return isCertain && !unsaved.has(threadId) ? "withdrawn" : "mayRun";
+  });
+
+  const reconcile = Effect.fn("BoatThreadSends.reconcile")(function* (open: ReadonlySet<ThreadId>) {
+    yield* Deferred.await(loaded);
+    yield* Effect.forEach(
+      unclaimed,
+      (threadId) =>
+        locks
+          .withLock(
+            threadId,
+            Effect.gen(function* () {
+              if (!unclaimed.delete(threadId) || open.has(threadId)) return;
+              const record = yield* current(threadId);
+              if (record?.state.phase === "staged") yield* remove(threadId);
+              else if (record?.state.phase === "pending") yield* stopDelegate(record);
+            }),
+          )
+          .pipe(Effect.ignore({ log: true })),
+      { discard: true },
+    );
   });
 
   const move = Effect.fn("BoatThreadSends.move")(function* (input: BoatSendConversationInput) {
@@ -1474,6 +1844,8 @@ const make = Effect.gen(function* () {
           .filter(
             (record) =>
               record.environmentId === environmentId &&
+              // Only the agent that delegated a thread takes it back.
+              !record.delegate &&
               (threadId === undefined || record.threadId === threadId),
           );
         // Another thread can have taken the VM of a discarded one.
@@ -1726,9 +2098,7 @@ const make = Effect.gen(function* () {
     const { threadId } = record;
     const question = yield* Deferred.make<void>();
     questions.set(threadId, question);
-    return yield* signIn(record, payload, false).pipe(
-      Effect.flatMap((session) => ThreadDelivery.hasThread(session, threadId, !!record.original)),
-      Effect.scoped,
+    return yield* isOnVm(record, payload).pipe(
       Effect.orElseSucceed(() => null),
       Effect.raceFirst(Effect.as(Deferred.await(question), null)),
       Effect.ensuring(Effect.sync(() => questions.delete(threadId))),
@@ -1899,7 +2269,9 @@ const make = Effect.gen(function* () {
         Effect.ensuring(
           own.pipe(
             Effect.flatMap((record) =>
-              record?.state.phase === "pending" ? deliverInBackground(threadId) : Effect.void,
+              record?.state.phase === "pending" && !unclaimed.has(threadId)
+                ? deliverInBackground(threadId)
+                : Effect.void,
             ),
           ),
         ),
@@ -2002,8 +2374,11 @@ const make = Effect.gen(function* () {
       }),
     );
     yield* SubscriptionRef.set(sends, new Map(loadedSends));
-    for (const { state, threadId } of found) {
-      if (state.phase === "pending") yield* deliverInBackground(threadId);
+    for (const { delegate, state, threadId } of found) {
+      // Its parent can have stopped it just before this server went down.
+      const waits = state.phase === "pending" && delegate !== undefined && !delegate.withdrawn;
+      if (state.phase === "staged" || waits) unclaimed.add(threadId);
+      else if (state.phase === "pending") yield* deliverInBackground(threadId);
     }
     yield* forgetAllOld.pipe(Effect.repeat(Schedule.spaced("1 hour")), Effect.forkIn(scope));
   });
@@ -2301,6 +2676,11 @@ const make = Effect.gen(function* () {
       return found?.record.threadId ?? null;
     }),
     end,
+    stage,
+    release,
+    outcomeOf: awaitOutcome,
+    withdraw,
+    reconcile,
   });
 });
 

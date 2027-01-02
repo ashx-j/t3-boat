@@ -4,6 +4,7 @@ import * as SchemaTransformation from "effect/SchemaTransformation";
 import * as Struct from "effect/Struct";
 
 import { AuthMcpClientAccess } from "./auth.ts";
+import { BoatMachineSize } from "./boat/machineSize.ts";
 import {
   ContextTransferId,
   EnvironmentId,
@@ -154,6 +155,15 @@ export const OrchestratorMcpTarget = Schema.Struct({
 });
 export type OrchestratorMcpTarget = typeof OrchestratorMcpTarget.Type;
 
+/** The `environmentId` that asks for a new cloud VM. No environment has it as its id. */
+export const CLOUD_TARGET = EnvironmentId.make("Cloud");
+
+export const OrchestratorMcpDelegateTarget = Schema.Struct({
+  ...OrchestratorMcpTarget.fields,
+  size: Schema.optional(BoatMachineSize),
+});
+export type OrchestratorMcpDelegateTarget = typeof OrchestratorMcpDelegateTarget.Type;
+
 export const OrchestratorMcpRuntimeMode = Schema.Union([Schema.Literal("inherit"), RuntimeMode]);
 export type OrchestratorMcpRuntimeMode = typeof OrchestratorMcpRuntimeMode.Type;
 
@@ -198,7 +208,10 @@ export const OrchestratorMcpDelegateTaskInput = Schema.Struct({
   task: OrchestratorMcpPrompt,
   // Some providers send the whole target object as JSON text.
   target: Schema.optional(
-    Schema.Union([OrchestratorMcpTarget, Schema.fromJsonString(OrchestratorMcpTarget)]),
+    Schema.Union([
+      OrchestratorMcpDelegateTarget,
+      Schema.fromJsonString(OrchestratorMcpDelegateTarget),
+    ]),
   ),
   title: Schema.optional(OrchestratorMcpTitle),
   role: Schema.optional(OrchestratorMcpTaskRole),
@@ -295,6 +308,13 @@ const OrchestratorMcpExecutedModel = Schema.NullOr(Schema.String).annotate({
     "Model the provider reported running, or null when unavailable. Can differ from the requested `model`.",
 });
 
+const OrchestratorMcpPendingApproval = Schema.Struct({
+  requestId: RuntimeRequestId,
+  kind: ProviderRequestKind,
+  runId: RunId,
+});
+export type OrchestratorMcpPendingApproval = typeof OrchestratorMcpPendingApproval.Type;
+
 export const OrchestratorMcpDelegateTaskResult = Schema.Struct({
   taskId: NodeId,
   /** Null for a task that runs in a linked environment; see `remoteChild`. */
@@ -304,6 +324,8 @@ export const OrchestratorMcpDelegateTaskResult = Schema.Struct({
     Schema.Struct({ environmentId: EnvironmentId, threadId: ThreadId, label: Schema.String }),
   ),
   link: Schema.optional(Schema.String),
+  /** Of a cloud task. A retry has to carry it, or it starts another VM. */
+  clientRequestId: Schema.optional(Schema.String),
   childRunId: Schema.NullOr(RunId),
   childNodeId: NodeId,
   status: OrchestratorMcpDelegatedTaskStatus.annotate({
@@ -326,9 +348,7 @@ export const OrchestratorMcpDelegateTaskResult = Schema.Struct({
     description:
       "A question blocks the child and ends a wait. Answer via `t3_pending_request` on `childThreadId`, or the user does.",
   }),
-  pendingApproval: Schema.NullOr(
-    Schema.Struct({ requestId: RuntimeRequestId, kind: ProviderRequestKind, runId: RunId }),
-  ).annotate({
+  pendingApproval: Schema.NullOr(OrchestratorMcpPendingApproval).annotate({
     description: "Oldest pending approval, or null. Ends a wait. Grants no approval rights.",
   }),
   waitTimedOut: Schema.Boolean.annotate({
@@ -796,6 +816,8 @@ export type OrchestratorMcpThreadWaitInput = typeof OrchestratorMcpThreadWaitInp
 
 export const OrchestratorMcpThreadWaitResult = Schema.Struct({
   pendingQuestionRequestIds: Schema.optional(Schema.Array(RuntimeRequestId)),
+  /** The oldest one. Only for a caller that names the one it knows, and once that is no longer it. */
+  pendingApproval: Schema.optional(Schema.NullOr(OrchestratorMcpPendingApproval)),
   threadId: ThreadId,
   runId: Schema.NullOr(RunId),
   status: OrchestratorMcpThreadStatus,
@@ -1041,6 +1063,15 @@ export const OrchestratorMcpCapabilitiesResult = Schema.Struct({
     scheduledTasks: Schema.Boolean,
     maxBatchThreads: Schema.Number,
   }),
+  /** Present while this thread can delegate with `target.environmentId` "Cloud". */
+  cloud: Schema.optional(
+    Schema.Struct({
+      sizes: Schema.Array(BoatMachineSize),
+      defaultSize: BoatMachineSize,
+      /** Whether another task can join a VM by its returned environment id. */
+      canJoin: Schema.Boolean,
+    }),
+  ),
 });
 export type OrchestratorMcpCapabilitiesResult = typeof OrchestratorMcpCapabilitiesResult.Type;
 

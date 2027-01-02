@@ -249,6 +249,11 @@ it.effect("starts a project from a folder, its first files, then its committed h
       bytes: 5,
     });
     const folder = yield* pack(null);
+    // Neither a folder nor first files give a delegated task a commit to start a clean worktree from.
+    const refusal = Effect.flip(
+      service.pack({ projectId, baseRef: null, includeUncommitted: false, isolation: "worktree" }),
+    ).pipe(Effect.map(({ failure }) => failure.reason));
+    assert.equal(yield* refusal, "invalid-workspace");
     assert.equal(
       yield* git(folder.push!.repository, "ls-tree", "--name-only", "refs/t3b/head"),
       "note",
@@ -256,6 +261,7 @@ it.effect("starts a project from a folder, its first files, then its committed h
     yield* git(mine, "init", "--initial-branch=main");
     yield* fs.remove(`${mine}/.npmrc`);
     const unborn = yield* pack("main");
+    assert.equal(yield* refusal, "invalid-workspace");
     assert.isTrue(unborn.sent.unborn);
     assert.equal(
       yield* git(unborn.push!.repository, "ls-tree", "--name-only", "refs/t3b/head"),
@@ -609,6 +615,49 @@ it.effect(
         "thread note",
       );
     }).pipe(Effect.scoped, Effect.provide(layerTest)),
+);
+
+it.effect("gives a delegated task its parent's checkout, at the commit that it has now", () =>
+  Effect.gen(function* () {
+    const { mine, home, git, commit, write, arrive, gitHub, vm } = yield* makeTravel;
+    const fs = yield* FileSystem.FileSystem;
+    const checkout = `${home}/parent`;
+    yield* git(mine, "worktree", "add", "--quiet", "-b", "parent", checkout, "HEAD");
+    const thread = idleThreadProjection({
+      ...liveThreadShell(THREAD, { activeRunId: null }),
+      projectId: PROJECT,
+      branch: "parent",
+      worktreePath: checkout,
+    }).thread;
+    yield* (yield* EventSinkV2).write({ events: [threadCreatedEvent("event:created", thread)] });
+    const service = yield* LocalWork.LocalWork;
+    const pack = (isolation: "shared" | "worktree") =>
+      service.pack({
+        projectId: PROJECT,
+        threadId: THREAD,
+        baseRef: null,
+        includeUncommitted: isolation === "shared",
+        isolation,
+      });
+    // GitHub has the commit, and its branch can move on before the VM clones it.
+    const pushed = yield* git(checkout, "rev-parse", "HEAD");
+    yield* git(mine, "update-ref", "refs/remotes/origin/parent", pushed);
+    assert.equal((yield* pack("worktree")).start?.commit, pushed);
+
+    yield* commit(checkout, { unpushed: "commit" });
+    yield* write(checkout, { edited: "parent", untracked: "parent" });
+    const head = yield* git(checkout, "rev-parse", "HEAD");
+    const [shared, clean] = [yield* pack("shared"), yield* pack("worktree")];
+    assert.equal(shared.start?.commit, head);
+    assert.equal(clean.start?.commit, head);
+    yield* git(gitHub, "clone", "--quiet", "--no-local", gitHub, vm);
+    const child = yield* arrive(shared, "child");
+    assert.equal(yield* fs.readFileString(`${child}/edited`), "parent");
+    assert.equal(yield* git(child, "status", "--short"), " M edited\n?? untracked");
+    const isolated = yield* arrive(clean, "isolated");
+    assert.equal(yield* git(isolated, "log", "-1", "--format=%H %s"), `${head} unpushed`);
+    assert.equal(yield* git(isolated, "status", "--short"), "");
+  }).pipe(Effect.scoped, Effect.provide(layerTest)),
 );
 
 it.effect("counts and packs only the thread folder, even after git init or removal", () =>

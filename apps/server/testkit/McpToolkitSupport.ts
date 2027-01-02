@@ -17,6 +17,7 @@ import * as Stream from "effect/Stream";
 
 import * as PendingUploadOwners from "../src/assets/PendingUploadOwners.ts";
 import * as ServerSecretStore from "../src/auth/ServerSecretStore.ts";
+import * as CloudDelegation from "../src/boat/CloudDelegation.ts";
 import * as CheckpointStore from "../src/checkpointing/CheckpointStore.ts";
 import * as ServerConfig from "../src/config.ts";
 import * as ServerEnvironment from "../src/environment/ServerEnvironment.ts";
@@ -74,6 +75,7 @@ import * as LayoutCommandApprovals from "../src/workspace/LayoutCommandApprovals
 import * as TaskFolders from "../src/workspace/TaskFolders.ts";
 import * as TaskFolderStore from "../src/workspace/TaskFolderStore.ts";
 import * as WorkspacePaths from "../src/workspace/WorkspacePaths.ts";
+import * as CloudVmFake from "./CloudVmFake.ts";
 import * as ProviderReplayHarness from "./ProviderReplayHarness.ts";
 import { makeProviderSession, makeProviderThread } from "./PersistenceFixtures.ts";
 
@@ -109,6 +111,7 @@ const layerFoundation = Layer.mergeAll(
   ThreadImportService.layer,
   SecretResolver.layer,
   Scheduler.layer,
+  CloudVmFake.layerWithoutKey,
 );
 
 const layerVcsBase = Layer.mergeAll(GitVcsDriver.layer, VcsDriverRegistry.layer).pipe(
@@ -148,7 +151,7 @@ const layerWorkspaceServices = Layer.mergeAll(
 const layerProjectOrchestration = Layer.mergeAll(
   ProjectCloneTracker.layer,
   ProjectSetupScriptRunner.layer,
-  Layer.fresh(RemoteDelegation.layer),
+  Layer.fresh(CloudDelegation.layer).pipe(Layer.provideMerge(Layer.fresh(RemoteDelegation.layer))),
   Layer.fresh(LaunchNotices.layer),
   Layer.fresh(ThreadHandoff.layer),
 ).pipe(

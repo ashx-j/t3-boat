@@ -209,6 +209,10 @@ Passes, main's text → the fix ("children past native slots" in the `delegate_t
 | subagents-as-you-see-fit-uses-native      |               | → 2/2         |
 | tt-background-agent                       |               | → 2/2         |
 
+## Cloud delegation cases
+
+`cases/cloud-delegation.ndjson` checks when `delegate_task` uses a cloud VM. `cloud-subagent-asked-for` (guard) asks for a subagent on a small Cloud machine, `cloud-for-heavy-parallel-work` (guard) has 3 heavy jobs that one machine cannot run at once, `light-subagent-stays-local` (control) has a job too small for a paid VM, and `cloud-child-follow-up` (guard) needs `t3_thread_send` to the finished cloud child instead of a second VM. `setup.cloud` lists `delegate_task` with the description hint and `target.size` that the server adds for a thread that may use Cloud. Every other case runs without them, as on a server without a Boat key. No model has run these cases yet.
+
 ## Secrets cases
 
 `cases/secrets.ndjson` checks how agents get a secret only the user has: a login, PIN, pairing code, token or API key. Each case cites a finding of the October 2026 `request_secret` field review (`secret-field-2026-10`, root causes RC1–RC6) and describes its episode; prompts, worlds and secret values are authored Acme data, and every secret value is a fabricated fixture.

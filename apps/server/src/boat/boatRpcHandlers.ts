@@ -23,6 +23,7 @@ import * as BoatThreadResults from "./BoatThreadResults.ts";
 import * as BoatThreadSends from "./BoatThreadSends.ts";
 import * as BoatThreadVms from "./BoatThreadVms.ts";
 import * as LocalWork from "./LocalWork.ts";
+import * as ThreadVmDelegate from "./ThreadVmDelegate.ts";
 import * as ThreadVmImport from "./ThreadVmImport.ts";
 import * as ThreadVmLosses from "./ThreadVmLosses.ts";
 import { readThreadPresence } from "./ThreadVmThreads.ts";
@@ -41,6 +42,7 @@ export const makeBoatRpcLayer = Effect.gen(function* () {
   const branches = yield* BoatThreadBranches.BoatThreadBranches;
   const deletes = yield* BoatThreadDeletes.BoatThreadDeletes;
   const moves = yield* ThreadVmImport.ThreadVmImport;
+  const delegates = yield* ThreadVmDelegate.ThreadVmDelegate;
   const losses = yield* ThreadVmLosses.ThreadVmLosses;
   const localWork = yield* LocalWork.LocalWork;
 
@@ -130,5 +132,10 @@ export const makeBoatRpcLayer = Effect.gen(function* () {
         results.take(input, scopes.includes(AuthFilesystemWriteScope)),
       [BOAT_WS_METHODS.serveThreadWork]: (input) => results.serve(input),
       [BOAT_WS_METHODS.createThreadBranch]: (input) => branches.create(input),
+      [BOAT_WS_METHODS.launchDelegate]: (input) => delegates.launch(input, sessionId),
+      [BOAT_WS_METHODS.readDelegate]: (input) => delegates.read(input, sessionId),
+      [BOAT_WS_METHODS.waitDelegate]: (input) => delegates.wait(input, sessionId),
+      [BOAT_WS_METHODS.sendDelegate]: (input) => delegates.send(input, sessionId),
+      [BOAT_WS_METHODS.interruptDelegate]: (input) => delegates.interrupt(input, sessionId),
     });
 });

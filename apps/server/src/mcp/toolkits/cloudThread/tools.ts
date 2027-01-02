@@ -15,6 +15,7 @@ import {
 } from "@t3tools/contracts/orchestratorMcp";
 import * as Context from "effect/Context";
 import * as Fiber from "effect/Fiber";
+import * as Predicate from "effect/Predicate";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Digest from "effect/crypto/Digest";
 import * as Schema from "effect/Schema";
@@ -52,24 +53,59 @@ const whileKeyIsSaved = (): boolean => {
   return scope?.boatKey === true;
 };
 
+/** The calling thread's scope, or undefined where no thread could start a VM. */
+const cloudScope = () => {
+  const fiber = Fiber.getCurrent();
+  if (!fiber || Context.get(fiber.context, ThreadVm)) return undefined;
+  const scope = Context.getOrUndefined(fiber.context, McpInvocationContext.McpInvocationContext);
+  return scope?.boatKey && scope.thread ? scope : undefined;
+};
+
+const HANDOFF_HINT =
+  ' Set `environmentId` to "Cloud" to suggest Cloud, or "Cloud (files)" if the user asks to send the branch from here because Boat cannot read GitHub.';
+
+const DELEGATE_HINT =
+  ' `target.environmentId: "Cloud"` runs the child on its own paid cloud VM with a copy of your files. Use it for work that runs in parallel or is heavy for this machine. `target.size`: `small` for light work, `default` for builds and test suites.';
+
+/** `delegate_task` as a thread that may use Cloud sees it. */
+export const withCloudTarget = <Description extends string | undefined>(description: Description) =>
+  `${description ?? ""}${DELEGATE_HINT}`;
+
+/** Without `target.size`, which every thread without Cloud would pay for and no other target takes. */
+export const withoutCloudSize = (schema: {
+  readonly properties?: unknown;
+  readonly [key: string]: unknown;
+}) => {
+  const { properties } = schema;
+  if (!Predicate.isObject(properties)) return schema;
+  const { target } = properties;
+  if (!Predicate.isObject(target) || !Predicate.isObject(target.properties)) return schema;
+  const { size: _size, ...withoutSize } = target.properties;
+  return {
+    ...schema,
+    properties: { ...properties, target: { ...target, properties: withoutSize } },
+  };
+};
+
 // MCP registers tools once, but a thread can gain or lose Cloud between list requests.
-export function withCloudHandoffHint(tool: McpSchema.Tool) {
-  if (tool.name !== "t3_thread_handoff") return tool;
-  const { description } = tool;
+export function withCloudHints(tool: McpSchema.Tool) {
+  if (tool.name !== "t3_thread_handoff" && tool.name !== "delegate_task") return tool;
+  const { description, inputSchema } = tool;
   const advertised = new McpSchema.Tool({ ...tool, title: tool.title ?? tool.annotations?.title });
-  return Object.defineProperty(advertised, "description", {
-    get() {
-      const fiber = Fiber.getCurrent();
-      if (!fiber || Context.get(fiber.context, ThreadVm)) return description;
-      const scope = Context.getOrUndefined(
-        fiber.context,
-        McpInvocationContext.McpInvocationContext,
-      );
-      return scope?.boatKey && scope.thread && !scope.thread.subagent
-        ? description +
-            ' Set `environmentId` to "Cloud" to suggest Cloud, or "Cloud (files)" if the user asks to send the branch from here because Boat cannot read GitHub.'
-        : description;
+  if (tool.name === "t3_thread_handoff") {
+    return Object.defineProperty(advertised, "description", {
+      get() {
+        const scope = cloudScope();
+        return scope && !scope.thread?.subagent ? description + HANDOFF_HINT : description;
+      },
+    });
+  }
+  const withoutSize = withoutCloudSize(inputSchema);
+  return Object.defineProperties(advertised, {
+    description: {
+      get: () => (cloudScope()?.cloudDelegation ? withCloudTarget(description) : description),
     },
+    inputSchema: { get: () => (cloudScope()?.cloudDelegation ? inputSchema : withoutSize) },
   });
 }
 
