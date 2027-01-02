@@ -580,8 +580,12 @@ const make = Effect.gen(function* () {
     return "not-found";
   });
 
-  const run = (sandboxId: string, command: string, timeoutSeconds = COMMAND_TIMEOUT_SECONDS) =>
-    boat.runCommand({ sandboxId, command, timeoutSeconds });
+  const run = (
+    sandboxId: string,
+    command: string,
+    timeoutSeconds = COMMAND_TIMEOUT_SECONDS,
+    env?: Readonly<Record<string, string>>,
+  ) => boat.runCommand({ sandboxId, command, timeoutSeconds, ...(env && { env }) });
 
   /** Boat's word, because the VM can change its labels and its own record. */
   const isStartedFor = (
@@ -886,8 +890,10 @@ const make = Effect.gen(function* () {
         .pipe(Effect.timeout("3 seconds"), Effect.isSuccess));
     yield* run(
       sandboxId,
-      `"$HOME/.t3/boat/start" ${DEFAULT_PORT} ${hosted ? "hosted" : "host"} ${request ?? ""}`.trim(),
+      `"$HOME/.t3/boat/start" ${DEFAULT_PORT} ${hosted ? "hosted" : "host"}`,
       START_TIMEOUT_SECONDS,
+      // Project scripts can hold credentials, and Boat's command history keeps the command itself.
+      request ? { [THREAD_VM_REQUEST_VARIABLE]: request } : undefined,
     ).pipe(Effect.ignore);
   });
 

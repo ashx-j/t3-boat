@@ -64,7 +64,7 @@ const READ_FILES = `find "$HOME/.t3/runtime/versions" -type f -not -path "*/clie
 const READ_TIMEOUT_SECONDS = 90;
 /** An uncertain assignment cannot arrive any more after this. */
 const ASSIGNMENT_LIMIT_MS = 120_000;
-/** A thread's own fork is under way by then. */
+/** For Boat to accept the resume. Even a slow wake after that beats the thread's own fork. */
 const RESUME_LIMIT = "6 seconds";
 
 function matches(spare: Spare, template: Template, preferences: Preferences) {
@@ -474,9 +474,11 @@ export const makeSpareVm = Effect.gen(function* () {
       const environmentId = thread.labels[BOAT_LABEL.environment]!;
       if (!spare) {
         const saved = yield* read;
-        return saved?.claim?.assignment && saved.claim.environmentId === environmentId
-          ? yield* assign({ ...saved, claim: saved.claim }, saved.claim.assignment)
-          : undefined;
+        if (!saved?.claim?.assignment || saved.claim.environmentId !== environmentId) return;
+        const signed = saved.claim.assignment.labels[BOAT_LABEL.assigned]?.split(",");
+        // A retry can name another project, which the signed one must not stand for.
+        if (!thread.variables.every((name) => signed?.includes(name))) return yield* unavailable();
+        return yield* assign({ ...saved, claim: saved.claim }, saved.claim.assignment);
       }
       if (
         remaining(preferences, yield* Clock.currentTimeMillis) < 60 ||

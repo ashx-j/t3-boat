@@ -351,7 +351,7 @@ const fakeBoat = (options: {
         sandbox.state = "ready";
         if (sandbox.fork.env?.T3_BOAT_VM || sandbox.request) startServer(input.sandboxId);
       }),
-    runCommand: ({ sandboxId, command }) =>
+    runCommand: ({ sandboxId, command, env }) =>
       Effect.gen(function* () {
         const sandbox = sandboxes.get(sandboxId)!;
         if (sandbox.state === "archived") {
@@ -379,7 +379,7 @@ const fakeBoat = (options: {
           );
         }
         sandbox.commands.push(command);
-        const request = /\/boat\/start" 3773 host(?:ed)? (\S+)$/.exec(command)?.[1];
+        const request = command.includes("/boat/start") && env?.T3_BOAT_VM;
         if (request && !sandbox.request && !sandbox.fork.env?.T3_BOAT_VM) {
           sandbox.request = request;
           startServer(sandboxId);
@@ -841,6 +841,19 @@ it.layer(layerProject)("BoatThreadVms", (it) => {
             yield* vms.start(input("cut-off"));
             yield* awaitProjectRead("cut-off");
             yield* within(1, awaitPhase("cut-off", "ready"));
+          } else {
+            yield* vms.start({
+              ...input("cut-off"),
+              projectId: ProjectId.make("another-project"),
+              project: {
+                environmentId: vm("other-computer"),
+                title: "Other",
+                scripts: [],
+                source: "empty",
+              },
+            });
+            yield* awaitProjectRead("cut-off");
+            assert.notProperty(sandboxes.get("box-1")!.fork.labels, "t3.environment");
           }
           yield* TestClock.adjust("3 minutes");
           assert.deepStrictEqual([...sandboxes.keys()], outcome === "abandoned" ? [] : ["box-1"]);
@@ -940,10 +953,7 @@ it.layer(layerProject)("BoatThreadVms", (it) => {
         );
         yield* TestClock.adjust("1 second");
         assert.isFalse(box.serving);
-        assert.include(
-          box.commands,
-          `"$HOME/.t3/boat/start" 3773 host ${box.fork.env!.T3_BOAT_VM}`,
-        );
+        assert.include(box.commands, `"$HOME/.t3/boat/start" 3773 host`);
         becomesReady(box);
         yield* within(1, transfer.ready);
         box.state = "archived";

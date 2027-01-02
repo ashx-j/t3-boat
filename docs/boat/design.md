@@ -108,7 +108,7 @@ Proposed:
 - A claim forks the next spare under the thread's account-wide idempotency key and resumes the old
   one at the same time. Only the starter that wins the key may assign a VM to the thread. The fork
   also shows which Boat environment id and version a new thread would get. If the spare has the same
-  ones and wakes within 6 seconds, it goes to the thread and the fork is the next spare. Otherwise the
+  ones and Boat accepts its resume within 6 seconds, it goes to the thread and the fork is the next spare. Otherwise the
   thread gets the fork itself, so a failed claim costs about as much as a start without a spare.
 - The starter saves an assignment before it sends the labels, and the same assignment can be sent
   again. After a restart or a lost answer, the next try for that thread does so. If none comes, the
@@ -229,6 +229,7 @@ Proposed:
 - Boat accepts commands before it restores enabled services. At a new fork the starter queues a
   command that starts the same service through systemd and reads the executable in parallel. For a
   claimed spare this command also writes the request, which a running machine cannot get as a variable.
+  The request goes in the command's own environment, which Boat keeps out of its command history.
   It ends once T3 answers on the VM. Until then the starter leaves the public address alone, because
   Boat's proxy can refuse a port for about a minute after repeated early tries.
   Boat still restores the service if the command fails. Neither path restarts a running server.

@@ -77,17 +77,17 @@ done
 CONDITION
 chmod 700 "$boat_dir/start-condition"
 
-# start <port> hosted|host [request]: the starter can run this as soon as Boat accepts commands, before
-# it restores services. Ends once T3 Code answers on the VM.
+# start <port> hosted|host: the starter can run this as soon as Boat accepts commands, before it
+# restores services. T3_BOAT_VM holds the request. Ends once T3 Code answers on the VM.
 cat >"$boat_dir/start" <<'START'
 #!/usr/bin/env bash
 export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
 port="$1"
 mark="$XDG_RUNTIME_DIR/t3-hosted-$port"
 request="$HOME/.t3/userdata/boat-thread-vm-request"
-if [ -n "${3:-}" ] && [ ! -s "$request" ]; then
+if [ -n "${T3_BOAT_VM:-}" ] && [ ! -s "$request" ]; then
   # The service may already be looking for it.
-  (umask 077 && printf '%s\n' "$3" >"$request.new") && mv "$request.new" "$request"
+  (umask 077 && printf '%s\n' "$T3_BOAT_VM" >"$request.new") && mv "$request.new" "$request"
 fi
 if [ "$2" = hosted ]; then
   touch "$mark"
