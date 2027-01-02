@@ -238,7 +238,8 @@ Proposed:
   claimed spare this command also writes the request, which a running machine cannot get as a variable.
   The request goes in the command's own environment, which Boat keeps out of its command history.
   It ends once T3 answers on the VM. Until then the starter leaves the public address alone, because
-  Boat's proxy can refuse a port for about a minute after repeated early tries.
+  Boat's proxy refuses every VM to this network for about a minute after some 50 failed answers. A wake
+  asks the public address once and then waits on the VM too.
   Boat still restores the service if the command fails. Neither path restarts a running server.
 - The template carries the version of the server that built it, and only a server of that version forks
   it. Setup installs that version from this fork's releases, so a version without a release cannot be
