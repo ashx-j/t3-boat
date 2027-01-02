@@ -38,6 +38,7 @@ type CallName =
   | "read"
   | "wait"
   | "send"
+  | "wake"
   | "sendAgain"
   | "answer"
   | "interrupt"
@@ -320,7 +321,12 @@ export const make = Effect.fn("CloudVmFake.make")(function* (options?: {
       }),
       interrupt: Effect.fnUntraced(function* (_environmentId, input) {
         yield* onVm("interrupt", input);
-        yield* Ref.update(interrupts, (seen) => [...seen, input.input]);
+        // A repeated id stops nothing more.
+        yield* Ref.update(interrupts, (seen) =>
+          seen.some(({ clientRequestId }) => clientRequestId === input.input.clientRequestId)
+            ? seen
+            : [...seen, input.input],
+        );
         return {
           threadId: input.input.threadId,
           runId: null,
@@ -329,17 +335,29 @@ export const make = Effect.fn("CloudVmFake.make")(function* (options?: {
       }),
       sendAgain: Effect.fnUntraced(function* (_environmentId, input) {
         yield* onVm("sendAgain", input);
-        return yield* Effect.fromNullishOr(
-          (yield* Ref.get(sends)).get(input.input.clientRequestId),
-        ).pipe(Effect.orDie);
+        const first = (yield* Ref.get(sends)).get(input.input.clientRequestId);
+        if (first !== undefined) return first;
+        return yield* new OrchestratorMcpFailure({
+          code: "thread_not_sendable",
+          message: "The thread is archived.",
+        });
       }),
       send: Effect.fnUntraced(function* (
         _environmentId,
         input,
-        beforeContact: Parameters<Delegate["send"]>[2] = Effect.void,
+        checks?: Parameters<Delegate["send"]>[2],
       ) {
-        yield* onVm("send", input);
-        yield* beforeContact;
+        yield* onVm("send", input).pipe(
+          Effect.catchIf(
+            (error) => error._tag === "CloudVmAway" && error.state === "asleep",
+            Effect.fnUntraced(function* () {
+              yield* checks?.beforeWake ?? Effect.void;
+              yield* called("wake");
+              yield* SubscriptionRef.update(vm, (state) => ({ ...state, away: null }));
+            }),
+          ),
+        );
+        yield* checks?.beforeContact ?? Effect.void;
         const { clientRequestId, threadId } = input.input;
         const earlier = (yield* Ref.get(sends)).get(clientRequestId);
         if (earlier !== undefined) return earlier;
@@ -392,8 +410,9 @@ export const make = Effect.fn("CloudVmFake.make")(function* (options?: {
     /** Returns once a wait names `requestId` as the approval that its caller knows. */
     awaitKnownApproval: (requestId: RuntimeRequestId | null) =>
       until(knownApproval, (known) => known === requestId),
-    /** Returns once `name` was called. */
-    awaitCall: (name: CallName) => until(calls, (seen) => seen.includes(name)),
+    /** Returns once `name` was called that often. */
+    awaitCall: (name: CallName, times = 1) =>
+      until(calls, (seen) => seen.filter((call) => call === name).length >= times),
   };
 });
 

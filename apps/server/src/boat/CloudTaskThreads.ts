@@ -70,8 +70,11 @@ export class CloudTaskThreads extends Context.Service<
     readonly send: (
       environmentId: EnvironmentId,
       input: BoatSendDelegateInput,
-      /** Runs each time right before the message leaves for the VM. Its failure keeps it here. */
-      beforeContact?: Effect.Effect<void, OrchestratorMcpFailure>,
+      /** Each runs every time right before its step, and a failure prevents that step. */
+      checks?: {
+        readonly beforeWake: Effect.Effect<void, OrchestratorMcpFailure>;
+        readonly beforeContact: Effect.Effect<void, OrchestratorMcpFailure>;
+      },
     ) => ReturnType<Call<BoatSendDelegateInput, OrchestratorMcpThreadSendResult>>;
     /** The answer to a message that the VM has, as it was at first. Never wakes the VM. */
     readonly sendAgain: Call<BoatSendDelegateInput, OrchestratorMcpThreadSendResult>;
@@ -260,7 +263,7 @@ const make = Effect.gen(function* () {
     send: Effect.fn("CloudTaskThreads.send")(function* (
       environmentId,
       request,
-      beforeContact = Effect.void,
+      { beforeWake, beforeContact } = { beforeWake: Effect.void, beforeContact: Effect.void },
     ) {
       const input = yield* withRequestId(request.input);
       let mayHaveArrived = false;
@@ -284,14 +287,18 @@ const make = Effect.gen(function* () {
         Effect.catchIf(
           (error) => error._tag === "CloudVmAway" && error.state === "asleep",
           () =>
-            vms.wake({ environmentId, repairs: false }).pipe(
-              Effect.mapError(({ failure }) =>
-                mayHaveArrived
-                  ? notConfirmed()
-                  : new OrchestratorMcpFailure({
-                      code: "orchestration_error",
-                      message: `The cloud VM did not wake (${failure.reason}), so it did not get the message.`,
-                    }),
+            beforeWake.pipe(
+              Effect.andThen(
+                vms.wake({ environmentId, repairs: false }).pipe(
+                  Effect.mapError(({ failure }) =>
+                    mayHaveArrived
+                      ? notConfirmed()
+                      : new OrchestratorMcpFailure({
+                          code: "orchestration_error",
+                          message: `The cloud VM did not wake (${failure.reason}), so it did not get the message.`,
+                        }),
+                  ),
+                ),
               ),
               Effect.andThen(send),
             ),

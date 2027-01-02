@@ -1804,15 +1804,18 @@ it.layer(layerProject)("BoatThreadVms", (it) => {
         tasks.send(
           environmentId,
           { parent, input: { threadId, message: "Also the tests." } },
-          Effect.sync(() => void sends.push("saved")),
+          {
+            beforeWake: Effect.sync(() => void sends.push("wakes")),
+            beforeContact: Effect.sync(() => void sends.push("saved")),
+          },
         ),
       );
       yield* TestClock.adjust("2 seconds");
       assert.equal((yield* Fiber.join(sent)).delivery, "started");
       assert.equal(yield* Fiber.join(awake), "awake");
       assert.lengthOf(calls.resumes, 1);
-      assert.strictEqual(sends[0], "saved");
-      assert.isString(sends[1]);
+      assert.deepStrictEqual(sends.slice(0, 2), ["wakes", "saved"]);
+      assert.isString(sends[2]);
 
       const long = { parent, input: { threadId, timeoutMs: 100_000 } };
       assert.isFalse((yield* tasks.wait(environmentId, long)).timedOut);
