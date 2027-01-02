@@ -50,6 +50,7 @@ import { createContext, Fragment, use, useState, type ReactNode } from "react";
 
 import { CloudTaskNote, useCloudTask } from "~/boat/useCloudTask";
 import { RelativeTime } from "~/components/RelativeTime";
+import { useKeptFocus } from "~/hooks/useKeptFocus";
 import { useSideThreadTrigger } from "~/hooks/useSideThreadTrigger";
 import { openSideThread } from "~/lib/sideChatPane";
 import { cn } from "~/lib/utils";
@@ -259,6 +260,7 @@ function SubagentRowLayout(props: {
   readonly endAccessory?: ReactNode;
   readonly actions?: ReactNode;
 }) {
+  const rowRef = useKeptFocus();
   const clampedDepth = Math.min(props.depth, 3);
   const hasActions = Boolean(props.actions);
   const body = (
@@ -320,6 +322,7 @@ function SubagentRowLayout(props: {
       {props.tooltip ? (
         <Tooltip>
           <TooltipTrigger
+            ref={rowRef}
             delay={300}
             render={
               props.triggerProps ? (
