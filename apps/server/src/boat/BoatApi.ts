@@ -264,6 +264,8 @@ const BoatSandbox = Schema.Struct({
   name: nullable(Schema.String),
   /** `ready`, `idle` and `running` accept commands. `archived` is stopped. Boat may add states. */
   state: Schema.String,
+  /** The size of its machine. */
+  type: Schema.optionalKey(Schema.NullOr(Schema.String)),
   labels: Schema.Record(Schema.String, Schema.String).pipe(
     Schema.withDecodingDefault(Effect.succeed({})),
   ),

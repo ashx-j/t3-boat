@@ -76,6 +76,8 @@ interface FakeVm {
   state: string;
   environmentId?: string;
   environmentVersion: number;
+  /** The user resumed it by hand on a machine of this size. */
+  resizedTo?: string;
   /** Whether T3 Code on it answers. */
   serving: boolean;
   record: Partial<ThreadVmRecord>;
@@ -165,6 +167,7 @@ const fakeBoat = (options: {
     id,
     name: null,
     state: sandboxes.get(id)!.state,
+    type: sandboxes.get(id)!.resizedTo ?? sandboxes.get(id)!.fork.size!,
     labels: { ...sandboxes.get(id)!.fork.labels, ...sandboxes.get(id)!.labels },
     url: `https://${id}.on.boat.dev`,
     subdomain: id,
@@ -562,6 +565,42 @@ it.layer(layerProject)("BoatThreadVms", (it) => {
       assert.isTrue(yield* vms.exists(vm("b")));
       yield* TestClock.adjust("1 hour");
       assert.strictEqual(sandboxes.size, 2);
+    }).pipe(Effect.provide(layer.pipe(withSpare)));
+  });
+
+  it.effect("keeps a spare of another size for the next thread that it fits", () => {
+    const { layer, sandboxes, calls } = fakeBoat({ onServerStart: becomesReady });
+    return Effect.gen(function* () {
+      const vms = yield* BoatThreadVms.BoatThreadVms;
+      yield* vms.noteActivity;
+      const spare = sandboxes.get("box-1")!;
+      const start = (name: string, size?: "small") =>
+        vms
+          .start({ ...input(name), ...(size && { size }) })
+          .pipe(
+            Effect.andThen(awaitProjectRead(name)),
+            Effect.andThen(within(1, awaitPhase(name, "ready"))),
+            Effect.andThen(
+              Effect.sync(
+                () =>
+                  [...sandboxes.values()].find((vm) => vm.fork.labels?.["t3.environment"] === name)!
+                    .fork,
+              ),
+            ),
+          );
+      const small = yield* start("small", "small");
+      assert.strictEqual(small.size, "small");
+      assert.strictEqual(small.idempotencyKey, "small:default");
+      spare.resizedTo = "small";
+      assert.strictEqual((yield* start("resized")).size, "default");
+      assert.isEmpty(calls.resumes);
+      delete spare.resizedTo;
+      assert.strictEqual(sandboxes.get("box-1"), spare);
+      yield* start("fits");
+      assert.deepStrictEqual(
+        calls.resumes.map(({ sandboxId }) => sandboxId),
+        ["box-1"],
+      );
     }).pipe(Effect.provide(layer.pipe(withSpare)));
   });
 

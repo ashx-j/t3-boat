@@ -458,6 +458,7 @@ export const makeSpareVm = Effect.gen(function* () {
         readonly env: Readonly<Record<string, string>>;
         readonly ttlSeconds: number;
         readonly idempotencyKey: string;
+        readonly size: BoatApi.BoatSandboxSize;
       },
     ) {
       if (!needsCleanup) return;
@@ -470,6 +471,7 @@ export const makeSpareVm = Effect.gen(function* () {
       }
       if (
         remaining(preferences, yield* Clock.currentTimeMillis) < 60 ||
+        spare.preferences.machineSize !== thread.size ||
         !matches(spare, template, preferences)
       )
         return;
@@ -490,6 +492,8 @@ export const makeSpareVm = Effect.gen(function* () {
         !vm ||
         vm.state !== "archived" ||
         vm.dataExpiredAt ||
+        // A resume by hand can change it.
+        (vm.type ?? thread.size) !== thread.size ||
         !unassigned(vm, owner) ||
         !vm.environmentId ||
         vm.environmentVersion == null ||
