@@ -10,11 +10,22 @@ import type {
 } from "@t3tools/contracts/environment";
 import { BOAT_WS_METHODS } from "@t3tools/contracts/boat/rpc";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
+import * as Schedule from "effect/Schedule";
+import * as Stream from "effect/Stream";
+import * as SubscriptionRef from "effect/SubscriptionRef";
 import type * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import type { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { VcsStatusResult } from "@t3tools/contracts/git";
 import { WS_METHODS } from "@t3tools/contracts/rpc";
+import type {
+  TerminalAttachInput,
+  TerminalCloseInput,
+  TerminalOpenInput,
+  TerminalWriteInput,
+} from "@t3tools/contracts/terminal";
 
+import * as EnvironmentSupervisor from "../connection/supervisor.ts";
 import { request, subscribe } from "../rpc/client.ts";
 import {
   runAtomCommand,
@@ -29,27 +40,33 @@ import {
   projectRefQuery,
   projectLocalWork,
 } from "./localWork.ts";
-import { type MachineTransfer, runTransferTerminal } from "./transferTerminal.ts";
+import { type MachineTransfer, runSendTerminal, runTransferTerminal } from "./transferTerminal.ts";
+
+const terminal = {
+  open: (args: TerminalOpenInput) => request(WS_METHODS.terminalOpen, args),
+  write: (args: TerminalWriteInput) => request(WS_METHODS.terminalWrite, args),
+  close: (args: TerminalCloseInput) => request(WS_METHODS.terminalClose, args),
+  attach: (args: TerminalAttachInput) => subscribe(WS_METHODS.terminalAttach, args),
+};
 
 /** @public */
-export const runMachineTransfer = (
-  environmentId: EnvironmentId,
-  input: MachineTransfer,
-  onStarted = Effect.void,
-) =>
-  runEnvironmentCommand(
-    environmentId,
-    runTransferTerminal(
-      {
-        onStarted,
-        open: (args) => request(WS_METHODS.terminalOpen, args),
-        write: (args) => request(WS_METHODS.terminalWrite, args),
-        close: (args) => request(WS_METHODS.terminalClose, args),
-        attach: (args) => subscribe(WS_METHODS.terminalAttach, args),
-      },
-      input,
-    ),
+export const runMachineTransfer = (environmentId: EnvironmentId, input: MachineTransfer) =>
+  runEnvironmentCommand(environmentId, runTransferTerminal(terminal, input));
+
+/** Left alone, the connection can wait minutes until its next attempt, longer than a transfer does. */
+const keepReconnecting = Effect.gen(function* () {
+  const { retryNow, state } = yield* EnvironmentSupervisor.EnvironmentSupervisor;
+  if ((yield* SubscriptionRef.get(state)).phase === "backoff") yield* retryNow;
+}).pipe(Effect.andThen(Effect.sleep("15 seconds")), Effect.forever);
+
+const awaitConnection = Effect.fn("Boat.awaitConnection")(function* (connected: boolean) {
+  const { session } = yield* EnvironmentSupervisor.EnvironmentSupervisor;
+  const change = SubscriptionRef.changes(session).pipe(
+    Stream.filter((current) => Option.isSome(current) === connected),
+    Stream.runHead,
   );
+  yield* connected ? Effect.raceFirst(change, keepReconnecting) : change;
+});
 
 type ProjectMachine = Pick<
   Extract<MachineTransfer, { cwd: string }>,
@@ -169,21 +186,28 @@ export const refreshProjectWork = (input: Parameters<typeof readProjectWork>[0])
 export const prepareProjectWork = (input: Parameters<typeof readProjectWork>[0]) =>
   readProjectWork(input).pipe(Effect.timeout("1 minute"), Effect.ignore);
 
+type SendMachine =
+  | ProjectMachine
+  | "disconnected"
+  | "permission"
+  | "other-repository"
+  | "missing-checkout";
+
+/** How long a transfer waits for a machine that is away when it begins, or when a window takes over. */
+const AWAY_LIMIT = { begins: "20 seconds", recovers: "3 minutes" } as const;
+
 export const sendProjectFiles = Effect.fn("Boat.sendProjectFiles")(function* (input: {
   readonly starter: EnvironmentId;
   readonly source: EnvironmentId;
   readonly projectId: ProjectId;
   readonly threadId: ThreadId;
-  readonly machine:
-    | ProjectMachine
-    | "disconnected"
-    | "permission"
-    | "other-repository"
-    | "missing-checkout";
+  /** What this client knows of the machine by now. */
+  readonly readMachine: () => SendMachine;
+  /** The try that another window began, or nobody yet. */
   readonly recoverTryId?: string;
 }) {
-  const { starter, source, threadId, machine } = input;
-  if (input.recoverTryId && typeof machine === "string") return;
+  const { starter, source, threadId, recoverTryId, readMachine } = input;
+  let machine = readMachine();
   // A retry first checks the previous VM copy, even when the project machine is offline.
   const ticket = yield* runEnvironmentRpcCommand(starter, BOAT_WS_METHODS.readTransfer, {
     threadId,
@@ -191,44 +215,90 @@ export const sendProjectFiles = Effect.fn("Boat.sendProjectFiles")(function* (in
     source: { environmentId: source, projectId: input.projectId },
     acceptsGitHubBranch: true,
     acceptsFolder: typeof machine === "string" || machine.folder !== undefined,
-    ...(input.recoverTryId && { recoverTryId: input.recoverTryId }),
+    ...(recoverTryId && { recoverTryId }),
   });
   if (!ticket) return;
   const { tryId, claimId, url, token, baseRef, includeUncommitted, canUseGitHub } = ticket;
   if (!claimId) return;
   const fail = (problem: string) =>
     runEnvironmentRpcCommand(starter, BOAT_WS_METHODS.failTransfer, { threadId, claimId, problem });
+  /** Also keeps other windows from taking over. A starter that does not answer may still want it. */
+  const isWanted = runEnvironmentRpcCommand(starter, BOAT_WS_METHODS.readTransfer, {
+    threadId,
+    claimId,
+    acceptsFolder: true,
+  }).pipe(
+    Effect.map((current) => current?.tryId === tryId),
+    Effect.timeout("10 seconds"),
+    Effect.orElseSucceed(() => true),
+  );
+  yield* isWanted.pipe(
+    Effect.delay("20 seconds"),
+    Effect.repeat({ while: (wanted) => wanted }),
+    Effect.forkScoped,
+  );
+  if (machine === "disconnected" || (recoverTryId && typeof machine === "string")) {
+    yield* Effect.sync(() => {
+      machine = readMachine();
+      return typeof machine === "object";
+    }).pipe(
+      Effect.repeat({
+        until: (isBack) => isBack,
+        schedule: Schedule.spaced("1 second").pipe(
+          Schedule.upTo({ duration: AWAY_LIMIT[recoverTryId ? "recovers" : "begins"] }),
+        ),
+      }),
+      Effect.raceFirst(
+        runEnvironmentCommand(source, keepReconnecting).pipe(Effect.catch(() => Effect.never)),
+      ),
+    );
+  }
   if (typeof machine === "string") return yield* fail(machine);
+  const { cwd, os, serverVersion, folder, remoteName } = machine;
+  const context = yield* Effect.context<Effect.Services<typeof isWanted>>();
   const started = runEnvironmentRpcCommand(starter, BOAT_WS_METHODS.readTransfer, {
     threadId,
     startedTryId: tryId,
-  });
-  const context = yield* Effect.context<Effect.Services<typeof started>>();
-  const result = yield* runMachineTransfer(
-    source,
-    {
-      cwd: machine.cwd,
-      os: machine.os,
-      serverVersion: machine.serverVersion,
-      threadId,
-      tryId,
-      action: {
-        mode: "send",
-        ...(machine.folder !== undefined && { folder: machine.folder }),
-        url,
-        token,
-        base: baseRef ?? null,
-        remoteName: machine.remoteName,
-        includeUncommitted: includeUncommitted === true,
-        ...(canUseGitHub && { canUseGitHub }),
-        ...(ticket.githubBranchOnly && { githubBranchOnly: true }),
-        ...(ticket.repositoryUrl && { repositoryUrl: ticket.repositoryUrl }),
-      },
-    },
-    started.pipe(Effect.provideContext(context), Effect.timeout("5 seconds"), Effect.ignore),
-  ).pipe(Effect.orElseSucceed(() => ({ status: "disconnected" }) as const));
-  if (result.status === "await-answer") return;
-  // The VM has the authoritative refusal, including both byte counts.
-  if (result.status === "refused" && result.reason !== "no-space") return;
-  yield* fail(result.status === "refused" ? result.reason : result.status);
-});
+  }).pipe(Effect.timeout("5 seconds"), Effect.ignore, Effect.provideContext(context));
+  let recovers = recoverTryId !== undefined;
+  do {
+    const result = yield* runEnvironmentCommand(
+      source,
+      runSendTerminal(
+        {
+          ...terminal,
+          awaitConnection,
+          isWanted: isWanted.pipe(Effect.provideContext(context)),
+          onStarted: started,
+        },
+        {
+          cwd,
+          os,
+          serverVersion,
+          threadId,
+          tryId,
+          action: {
+            mode: "send",
+            ...(folder !== undefined && { folder }),
+            url,
+            token,
+            base: baseRef ?? null,
+            remoteName,
+            includeUncommitted: includeUncommitted === true,
+            ...(canUseGitHub && { canUseGitHub }),
+            ...(ticket.githubBranchOnly && { githubBranchOnly: true }),
+            ...(ticket.repositoryUrl && { repositoryUrl: ticket.repositoryUrl }),
+          },
+        },
+        recovers,
+      ),
+    ).pipe(Effect.orElseSucceed(() => ({ status: "disconnected" }) as const));
+    if (result.status === "await-answer") return;
+    // The VM has the authoritative refusal, including both byte counts.
+    if (result.status === "refused" && result.reason !== "no-space") return;
+    yield* fail(result.status === "refused" ? result.reason : result.status);
+    // The starter keeps a transfer whose files still arrive, although this window lost the machine.
+    if (result.status !== "disconnected") return;
+    recovers = true;
+  } while (yield* isWanted);
+}, Effect.scoped);

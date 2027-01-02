@@ -26,6 +26,7 @@ import {
   WorktreeSetupCard,
 } from "../components/chat/WorktreeSetupCard";
 import { useEnvironmentLabel } from "../state/environments";
+import { environmentPresentations } from "../state/presentation";
 import { type DraftId } from "../composerDraftStore";
 import { cancelPacking } from "./handOver";
 import { moveStartupAtom, startingMoveAtom, threadMoves } from "./cloudMoveActions";
@@ -50,8 +51,10 @@ function CloudSteps({
   const project = useAtomValue(threadSends.projectAtom(vmId));
   const described =
     project && describeCloudProject({ ...project, environmentId: startup.filesFrom });
+  const phase = useAtomValue(environmentPresentations.connectionPhaseAtom(startup.filesFrom));
   const names = {
     filesFrom: useEnvironmentLabel(startup.filesFrom) ?? m(msg("your machine")),
+    isAway: phase !== "connected",
     repositoryUrl:
       startup.repositoryUrl ?? (described?.source === "github" ? described.repositoryUrl : null),
   };

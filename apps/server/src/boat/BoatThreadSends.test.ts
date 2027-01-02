@@ -1442,6 +1442,53 @@ it.effect("refuses a second snapshot when a moved thread's completed transfer is
   }).pipe(Effect.provide(layerServerDisk)),
 );
 
+it.effect("fails a move once nobody can reach its machine, and then takes its files again", () =>
+  Effect.gen(function* () {
+    const { server } = yield* fakeVms;
+    const vm = server(Effect.never, {
+      transferVm: () =>
+        Effect.succeed({
+          address: "https://vm.example",
+          ready: Effect.void,
+          run: (command) =>
+            Effect.succeed(
+              reply(command.includes("echo retired") ? "retired" : "limit=500\nbytesReceived=5"),
+            ),
+        }),
+    });
+    yield* Effect.gen(function* () {
+      const sends = yield* BoatThreadSends.BoatThreadSends;
+      const { project, projectId, localWork } = fromAnotherMachine;
+      yield* sends.send({ ...move, project, projectId, localWork });
+      const { threadId } = (yield* transferProgress("receiving"))!;
+      const claim = { claim: true, source: { environmentId: source, projectId } };
+      const first = (yield* sends.readTransfer(threadId, claim))!;
+      yield* sends.readTransfer(threadId, { startedTryId: first.tryId });
+      const gone = (claimId: string | undefined) =>
+        sends.failTransfer({ threadId, claimId: claimId!, problem: "disconnected" });
+      // The machine still sends, so only that window lost it.
+      yield* gone(first.claimId);
+      yield* TestClock.adjust("80 seconds");
+      assert.isNotNull(yield* sends.readTransfer(threadId, { claimId: first.claimId! }));
+      yield* TestClock.adjust("80 seconds");
+      assert.isNull(yield* sends.readTransfer(threadId, claim));
+      yield* TestClock.adjust("20 seconds");
+      const second = (yield* sends.readTransfer(threadId, claim))!;
+      assert.equal(second.tryId, first.tryId);
+      assert.isNull(yield* sends.readTransfer(threadId, { claimId: first.claimId! }));
+      yield* gone(second.claimId);
+      const { state } = (yield* awaitSend("failed"))!;
+      assert.include(state.phase === "failed" && state.failure, {
+        transferProblem: "disconnected",
+      });
+      yield* sends.retry({ environmentId: ENVIRONMENT });
+      const again = (yield* sends.readTransfer(threadId, claim))!;
+      assert.notEqual(again.tryId, first.tryId);
+      assert.equal((yield* transferProgress("receiving"))?.transfer?.tryId, again.tryId);
+    }).pipe(Effect.provide(vm));
+  }).pipe(Effect.provide(layerServerDisk)),
+);
+
 it.effect.each([
   ["is unreachable", null],
   ["has no continuation yet", false],

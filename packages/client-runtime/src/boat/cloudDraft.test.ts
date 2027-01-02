@@ -626,6 +626,9 @@ describe("the local work of a cloud draft", () => {
         })
       )?.localWork,
     ).toBeUndefined();
+    expect(
+      await send({ cloud: remote, work: "away", draft: { ...draft, branch: "origin/main" } }),
+    ).toMatchObject({ baseRef: "main", localWork: undefined });
     const empty = { source: "empty" as const, title: "Scratch", environmentId: host.environmentId };
     expect(await send({ cloud: { ...remote, project: empty } })).toEqual({
       project: empty,
@@ -645,6 +648,7 @@ describe("the local work of a cloud draft", () => {
         isFolder: false,
         isFiles: false,
         isRemote: false,
+        awayMachine: null,
         ...input,
       });
       return said && `${said.tone}: ${said.label}`;
