@@ -17,6 +17,7 @@ import { ThreadPullRequestKey } from "../threadPullRequest.ts";
 import { BoatLocalWork, BoatLocalWorkInput } from "./localWork.ts";
 import { BoatOriginal, BoatSendConversationInput } from "./threadMove.ts";
 import {
+  BoatCheckoutSubdirectory,
   BoatGitHubRepositoryUrl,
   BoatStartThreadVmInput,
   KnownBoatThreadVmFailure,
@@ -187,6 +188,13 @@ export const BoatSendMessageInput = Schema.Struct({
    * the local branch, whatever `startFromOrigin` says. Default: none.
    */
   localWork: Schema.optionalKey(BoatLocalWorkInput),
+  /** What to clone for a project on this server whose folder is gone. Takes no `localWork`. */
+  checkout: Schema.optionalKey(
+    Schema.Struct({
+      repositoryUrl: BoatGitHubRepositoryUrl,
+      subdirectory: Schema.NullOr(BoatCheckoutSubdirectory),
+    }),
+  ),
   /**
    * Its command and message id name this send. A repeated call has to be equal to the first, and
    * joins it. After a discard the message needs a new command id.

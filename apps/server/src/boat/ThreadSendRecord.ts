@@ -47,6 +47,8 @@ export const ThreadSendRecord = Schema.Struct({
   ),
   /** The repository on GitHub, also once `payload` is gone. */
   checkout: Schema.optionalKey(GitHubCheckout),
+  /** Whether it starts from GitHub because the project's folder was gone. */
+  folderGone: Schema.optionalKey(Schema.Boolean),
   /** A hash of the first call, which tells a repeated one from another message. */
   fingerprint: Schema.String,
   /**

@@ -329,17 +329,23 @@ export function selectCloudHost<Host extends CloudHost>(
   );
 }
 
+/**
+ * What the last read of the checkout found, null if there was none. With `away` the project's machine
+ * is not connected and with `gone` its folder does not exist, so the thread starts from GitHub.
+ */
+export type CloudThreadWork = ProjectWork | null | "away" | "gone";
+
 /** Only a starter packing its own checkout still needs the name as the user saw it. */
 async function cloudDraftBase(
   cloud: CloudDraft,
   draft: DraftWorkspace,
-  work: ProjectWork | null | "away",
+  work: CloudThreadWork,
   remote: string | null,
   localBranchExists: (name: string) => Promise<boolean | null>,
 ) {
   const files = cloud.project?.source === "files";
   if (cloud.project?.source === "empty") return null;
-  if (work === "away") {
+  if (typeof work === "string") {
     const branch = projectRefQuery(draft.branch, remote ?? "origin");
     const isLocal =
       draft.branch !== null && branch !== draft.branch && (await localBranchExists(draft.branch));
@@ -372,18 +378,14 @@ export async function cloudThreadSend(input: {
   readonly draft: DraftWorkspace;
   readonly remoteName: string | null;
   readonly localBranchExists: (name: string) => Promise<boolean | null>;
-  /**
-   * What the last read found. Null if there was none, and `away` if the thread starts from GitHub
-   * because the project's machine is not connected.
-   */
-  readonly work: ProjectWork | null | "away";
+  readonly work: CloudThreadWork;
   /** The pull request that the draft was made for. */
   readonly pullRequestUrl: string | null;
   readonly commandId: CommandId;
   readonly turn: CloudTurn;
 }): Promise<BoatSendMessageInput | null> {
   const { cloud, draft, turn } = input;
-  const work = input.work === "away" ? null : input.work;
+  const work = typeof input.work === "string" ? null : input.work;
   const baseRef = await cloudDraftBase(
     cloud,
     draft,
@@ -392,9 +394,10 @@ export async function cloudThreadSend(input: {
     input.localBranchExists,
   );
   if (baseRef === undefined) return null;
-  const choice = input.work === "away" ? "none" : localWorkChoice(cloud, work);
+  const choice = typeof input.work === "string" ? "none" : localWorkChoice(cloud, work);
   const remote = cloud.starterId !== cloud.source.environmentId;
   const files = cloud.project?.source === "files";
+  const { project } = cloud;
   const needsSnapshot = files || !remote || !work?.githubBranch || goesAlong(work, choice);
   const isHeldBack = choice === "all" && work !== null && keepsChangesHere(work);
   const pullRequest =
@@ -409,7 +412,16 @@ export async function cloudThreadSend(input: {
   );
   return {
     ...cloudVmRequest(cloud),
-    ...(remote && takesLocalWork(cloud) && { localWorkChoice: cloud.localWork ?? "all" }),
+    ...(input.work === "gone" &&
+      !remote &&
+      project?.source === "github" && {
+        checkout: {
+          repositoryUrl: project.repositoryUrl,
+          subdirectory: project.subdirectory ?? null,
+        },
+      }),
+    ...((remote || input.work === "gone") &&
+      takesLocalWork(cloud) && { localWorkChoice: cloud.localWork ?? "all" }),
     ...(choice === "none" || !needsSnapshot
       ? {}
       : {

@@ -1,4 +1,8 @@
-import { takesLocalWork, type CloudDraft } from "@t3tools/client-runtime/boat/cloud-draft";
+import {
+  type CloudDraft,
+  type CloudThreadWork,
+  takesLocalWork,
+} from "@t3tools/client-runtime/boat/cloud-draft";
 import { projectMachine } from "@t3tools/client-runtime/boat/machine-transfer";
 import {
   matchesSendRepository,
@@ -8,11 +12,7 @@ import {
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { BoatThreadSend } from "@t3tools/contracts/boat/threadSend";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
-import {
-  keepsChangesHere,
-  githubRemote,
-  type ProjectWork,
-} from "@t3tools/client-runtime/boat/local-work";
+import { keepsChangesHere, githubRemote } from "@t3tools/client-runtime/boat/local-work";
 import type * as Atom from "effect/reactivity/Atom";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 
@@ -124,9 +124,20 @@ const SETTLE_MS = 2_000;
 export async function settleLocalWork(
   cloud: CloudDraft,
   baseRef: string | null,
-): Promise<ProjectWork | null | "away"> {
+): Promise<CloudThreadWork> {
   if (!takesLocalWork(cloud)) return null;
   const source = cloud.source.environmentId;
+  const isFolderGone = async () => {
+    const cwd = readProject(cloud.source)?.workspaceRoot;
+    if (!cwd || cloud.project?.source !== "github") return false;
+    const result = await runAtomCommand(
+      appAtomRegistry,
+      boatEnvironment.readProjectFolderGone,
+      { environmentId: source, input: cwd },
+      { reportFailure: false, reportDefect: false },
+    );
+    return result._tag === "Success" && result.value;
+  };
   if (source !== cloud.starterId) {
     if (cloud.project?.source === "files") return null;
     const isConnected = await waitForAtomValue({
@@ -136,6 +147,7 @@ export async function settleLocalWork(
       timeoutMs: SETTLE_MS,
     });
     if (!isConnected) return "away";
+    if (await isFolderGone()) return "gone";
     const project = readProject(cloud.source);
     const cwd = project?.workspaceRoot;
     if (!cwd) return null;
@@ -149,6 +161,7 @@ export async function settleLocalWork(
   }
   const config = appAtomRegistry.get(serverEnvironment.configValueAtom(cloud.source.environmentId));
   if (!servesBoat(config)) return null;
+  if (await isFolderGone()) return "gone";
   const query = localWorkQuery(cloud, baseRef);
   const read = () => {
     const result = appAtomRegistry.get(query);

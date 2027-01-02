@@ -459,7 +459,15 @@ function LocalWorkControl({
     : isDenied
       ? m(msg`This connection lacks permission to see files on ${{ machine }}.`)
       : error;
-  const found = failure === null && isConnected ? work : null;
+  const workspace = useProject(cloud.source)?.workspaceRoot;
+  const isUnread = remote ? status.error !== null || status.data?.isRepo === false : error !== null;
+  const gone = useEnvironmentQuery(
+    isUnread && isConnected && !isDenied && workspace && cloud.project?.source === "github"
+      ? boatEnvironment.projectFolderGone({ environmentId: hostId, input: workspace })
+      : null,
+  );
+  const isFolderGone = gone.data === true;
+  const found = failure === null && isConnected && !isFolderGone ? work : null;
   const elsewhere = useChangesElsewhere(cloud.source, found);
   const choice = localWorkChoice(cloud, found);
   const isFolder =
@@ -468,7 +476,17 @@ function LocalWorkControl({
     failure === null &&
     (remote ? isListing || (status.isPending && !status.isSuccess) : local.data === null);
   const notice = localWorkNotice(
-    { work: found, isReading, choice, elsewhere, isFolder, isFiles, isRemote: remote, awayMachine },
+    {
+      work: found,
+      isReading,
+      choice,
+      elsewhere,
+      isFolder,
+      isFiles,
+      isRemote: remote,
+      awayMachine,
+      isFolderGone,
+    },
     m,
   );
   const isRead = notice !== null && notice.tone !== "reading";
@@ -516,7 +534,7 @@ function LocalWorkControl({
             {notice.count}
           </span>
         )}
-        <ComposerContextLabel staysVisible={awayMachine !== null}>
+        <ComposerContextLabel staysVisible={awayMachine !== null || isFolderGone}>
           {notice.label}
         </ComposerContextLabel>
       </PopoverTrigger>
@@ -538,6 +556,12 @@ function LocalWorkControl({
           <p className="text-sm">
             {m(
               msg`${{ machine }} is not connected, so the thread starts from what GitHub has of this branch. Reconnect it to include local work.`,
+            )}
+          </p>
+        ) : isFolderGone ? (
+          <p className="text-sm">
+            {m(
+              msg`The project’s folder is missing on ${{ machine }}, so the thread starts from what GitHub has of this branch. Local work does not come along.`,
             )}
           </p>
         ) : found === null ? (

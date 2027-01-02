@@ -342,7 +342,7 @@ export function useCloudDraft(input: {
                   ),
                 );
               }
-              const work = settled === "away" ? null : settled;
+              const work = typeof settled === "string" ? null : settled;
               const project = readProject(latestCloud.source);
               const choice = localWorkChoice(latestCloud, work);
               const input = await cloudThreadSend({
@@ -352,7 +352,7 @@ export function useCloudDraft(input: {
                 localBranchExists: async (name) =>
                   !project
                     ? null
-                    : settled === "away"
+                    : typeof settled === "string"
                       ? (
                           await readInitialBranchRefs(project.environmentId, project.workspaceRoot)
                         ).some((ref) => !ref.isRemote && ref.name === name)
@@ -409,6 +409,15 @@ export function useCloudDraft(input: {
                 sendProjectFiles({
                   hostId: starterId,
                   send: { threadId, projectId, transfer: { from } },
+                });
+              }
+              if (result._tag === "Success" && settled === "gone" && choice !== "none") {
+                toastManager.add({
+                  type: "info",
+                  title: m(msg("Project folder is missing")),
+                  description: m(
+                    msg`The project’s folder is missing on ${{ machine: machineName }}, so the thread starts from what GitHub has of this branch. Local work does not come along.`,
+                  ),
                 });
               }
               if (result._tag === "Success") update({ isPacking: false });

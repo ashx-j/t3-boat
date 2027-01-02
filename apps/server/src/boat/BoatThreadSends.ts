@@ -135,6 +135,7 @@ type SendInput = BoatStartThreadVmInput & {
   readonly defaultModel?: ModelSelection;
   readonly localWorkChoice?: BoatSendMessageInput["localWorkChoice"];
   readonly localWork?: BoatLocalWorkInput;
+  readonly checkout?: BoatSendMessageInput["checkout"];
   /**
    * The base of the local work for a launch that names none. A repeated call may have another one,
    * as T3 Code renames a thread's branch.
@@ -213,7 +214,10 @@ export class BoatThreadSends extends Context.Service<
     /** The current VM and local work, also after a retry on another VM. */
     readonly detailsOf: (
       threadId: ThreadId,
-    ) => Effect.Effect<Pick<BoatThreadSend, "environmentId" | "localWork" | "source"> | null>;
+    ) => Effect.Effect<Pick<
+      ThreadSendRecord,
+      "environmentId" | "localWork" | "source" | "folderGone"
+    > | null>;
     /** What the VM of a sent thread was started with, until the user deletes the thread. */
     readonly sourceOf: (
       environmentId: EnvironmentId,
@@ -349,6 +353,7 @@ function listed(
     keptVms: _keptVms,
     leftBranches: _leftBranches,
     checkout: _checkout,
+    folderGone: _folderGone,
     files: _files,
     payload: _payload,
     state,
@@ -1344,11 +1349,21 @@ const make = Effect.gen(function* () {
       return yield* failed("invalid-workspace");
     }
     if (input.project?.source === "files" && !from) return yield* failed("invalid-workspace");
+    if (input.checkout && (scratch || input.project || input.localWork))
+      return yield* failed("invalid-workspace");
     const agent = input.launch.creationSource === "mcp";
+    if (agent && !scratch && !input.project && !input.files) {
+      const missing = yield* localWork.missingFolderCheckout(projectId);
+      if (missing) {
+        const { localWork: _localWork, ...withoutWork } = input;
+        input = { ...withoutWork, checkout: missing };
+      }
+    }
     const localCheckout =
-      !scratch && !input.project && !input.files && (agent || !input.localWork)
+      input.checkout ??
+      (!scratch && !input.project && !input.files && (agent || !input.localWork)
         ? yield* localWork.githubCheckout(projectId)
-        : null;
+        : null);
     if (agent && !scratch && !input.project && !localCheckout) {
       const vm = EnvironmentId.make(`cloud-${yield* random.uuidV4()}`);
       yield* startForPacking(vm, projectId);
@@ -1422,6 +1437,7 @@ const make = Effect.gen(function* () {
       environmentId,
       projectId,
       ...(checkout && { checkout }),
+      ...(input.checkout && { folderGone: true }),
       ...(input.project?.environmentId && { projectEnvironmentId: input.project.environmentId }),
       ...(input.project && { projectTitle: input.project.title, source: input.project.source }),
       ...(packed?.files && { source: "files" }),
@@ -2325,6 +2341,7 @@ const make = Effect.gen(function* () {
             environmentId: record.environmentId,
             localWork: record.localWork,
             ...(record.source && { source: record.source }),
+            ...(record.folderGone && { folderGone: true }),
           }
         : null;
     }),

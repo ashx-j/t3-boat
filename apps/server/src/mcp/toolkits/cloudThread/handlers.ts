@@ -233,11 +233,12 @@ const handlers = {
           }),
         );
       const failure = Option.getOrNull(ended);
+      const details = yield* sends.detailsOf(threadId);
       if (failure !== null) {
         if (failure.reason === "project-failed" && failure.githubAccess) {
           return yield* failed(
             `Boat cannot read this GitHub repository. The user can grant access at ${BOAT_GITHUB_URL} and you can repeat the call with clientRequestId "${clientRequestId}".`,
-            repositoryUrl
+            repositoryUrl || details?.folderGone
               ? "Or the user can send files from a connected machine with this project in the failed thread."
               : `Or, only if the user agrees, repeat the same call with clientRequestId "${clientRequestId}" and source: "files" to send this machine’s branch. Ignored files and uncommitted .env changes stay here.`,
           );
@@ -249,16 +250,17 @@ const handlers = {
             : retryHint,
         );
       }
-      const details = yield* sends.detailsOf(threadId);
       const environmentId = details?.environmentId ?? initialVm;
       const localWork = details?.localWork;
       const hint = repositoryUrl
         ? details?.source === "files"
           ? " This starts from files sent from a connected machine. Use Create branch to bring the work back."
           : " This starts from GitHub. Local work on other machines was not included."
-        : input.localWork === "all" && localWork?.checkout === null && !localWork.folder
-          ? " No uncommitted files went along, because no checkout here has that branch open."
-          : "";
+        : details?.folderGone
+          ? ` The project's folder is missing on this machine, so this starts from ${input.branch === undefined ? "the default branch" : `the branch ${input.branch}`} on GitHub. Local work was not included.`
+          : input.localWork === "all" && localWork?.checkout === null && !localWork.folder
+            ? " No uncommitted files went along, because no checkout here has that branch open."
+            : "";
       return {
         ...(localWork && { localWork }),
         environmentId,

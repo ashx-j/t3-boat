@@ -239,6 +239,8 @@ export function localWorkNotice(
     readonly isRemote: boolean;
     /** The name of the project's machine while it is not connected and the thread starts from GitHub. */
     readonly awayMachine: string | null;
+    /** Whether the project's folder does not exist, so that the thread starts from GitHub. */
+    readonly isFolderGone: boolean;
   },
   resolve: M = mSource,
 ): WorkNotice | null {
@@ -249,6 +251,9 @@ export function localWorkNotice(
       label: resolve(msg`Local work stays on ${{ machine: awayMachine }}`),
       count: null,
     };
+  }
+  if (input.isFolderGone) {
+    return { tone: "stays", label: resolve(msg("Project folder is missing")), count: null };
   }
   const reading = {
     tone: "reading",

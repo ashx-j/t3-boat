@@ -18,6 +18,7 @@ import type * as Atom from "effect/reactivity/Atom";
 import { mSource, msg, type M } from "gt-i18n";
 
 import {
+  isProjectFolderGone,
   prepareProjectWork,
   refreshProjectWork,
   sendProjectFiles,
@@ -33,6 +34,7 @@ import { request, requestGuarded } from "../rpc/client.ts";
 import { secretRequestReference, type SecretRequestSource } from "../secretRequest.ts";
 import {
   createEnvironmentCommand,
+  createEnvironmentQueryAtomFamily,
   createEnvironmentRpcCommand,
   createRuntimeCommand,
   createEnvironmentRpcQueryAtomFamily,
@@ -129,6 +131,20 @@ export function createBoatEnvironmentAtoms<R, E>(
       label: "environment-data:boat:send-thread",
       tag: BOAT_WS_METHODS.sendThread,
       execute: sendCloudThread,
+    }),
+    /** Once the checkout of a draft could not be read. */
+    projectFolderGone: createEnvironmentQueryAtomFamily(runtime, {
+      label: "environment-data:boat:project-folder-gone",
+      execute: isProjectFolderGone,
+      idleTtlMs: 0,
+    }),
+    readProjectFolderGone: createEnvironmentCommand(runtime, {
+      label: "environment-data:boat:read-project-folder-gone",
+      execute: (cwd: string) =>
+        isProjectFolderGone(cwd).pipe(
+          Effect.timeout("2500 millis"),
+          Effect.orElseSucceed(() => false),
+        ),
     }),
     refreshProjectWork: createRuntimeCommand(runtime, {
       label: "environment-data:boat:refresh-project-work",

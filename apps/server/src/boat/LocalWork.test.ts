@@ -88,6 +88,21 @@ const makeTravel = Effect.gen(function* () {
   return { ...checkouts, arrive, pack, take };
 });
 
+it.effect("knows the GitHub repository of a deleted folder until something reads it again", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const { mine } = yield* makeCheckouts;
+    const { githubCheckout, missingFolderCheckout } = yield* LocalWork.LocalWork;
+    const checkout = yield* githubCheckout(PROJECT);
+    assert.isNull(yield* missingFolderCheckout(PROJECT));
+    yield* fs.remove(mine, { recursive: true });
+    assert.deepStrictEqual(yield* missingFolderCheckout(PROJECT), checkout);
+    assert.isNull(yield* githubCheckout(PROJECT));
+    const { message } = yield* Effect.flip(missingFolderCheckout(PROJECT));
+    assert.include(message, "folder is missing");
+  }).pipe(Effect.provide(layerTest)),
+);
+
 it.effect(
   "gives a VM the same commits and changes twice, and leaves the user's checkout alone",
   () =>

@@ -58,6 +58,10 @@ export class LocalWork extends Context.Service<
     readonly githubCheckout: (
       projectId: ProjectId,
     ) => Effect.Effect<GitHubCheckout | null, BoatThreadSendError>;
+    /** What GitHub has of a project whose folder is gone. Null if the folder exists. */
+    readonly missingFolderCheckout: (
+      projectId: ProjectId,
+    ) => Effect.Effect<GitHubCheckout | null, BoatThreadSendError>;
     readonly read: (
       input: BoatReadLocalWorkInput,
     ) => Effect.Effect<BoatLocalWork, BoatThreadSendError>;
@@ -352,6 +356,27 @@ const make = Effect.gen(function* () {
           }
         : null;
     return { cwd: workspaceRoot, remotes, repository, checkout };
+  });
+
+  const missingFolderCheckout = Effect.fn("BoatLocalWork.missingFolderCheckout")(function* (
+    projectId: ProjectId,
+  ) {
+    // Another read of the missing folder would forget the repository.
+    const { workspaceRoot, repositoryIdentity } = yield* projects.getById(projectId).pipe(
+      Effect.flatMap(Effect.fromOption),
+      Effect.mapError(() => failed({ reason: "project-not-found" })),
+    );
+    if (yield* fs.exists(workspaceRoot).pipe(Effect.orElseSucceed(() => true))) return null;
+    const repository = gitHubRepository(repositoryIdentity ?? null);
+    if (!repository) {
+      return yield* unreadable(
+        "The project's folder is missing on this machine, and its GitHub repository is no longer known here. Restore the folder, or start from the repository's URL.",
+      );
+    }
+    return {
+      repositoryUrl: `https://github.com/${repository}`,
+      subdirectory: yield* subdirectoryOf(workspaceRoot, repositoryIdentity?.rootPath),
+    };
   });
 
   const findBase = Effect.fn("BoatLocalWork.findBase")(function* (
@@ -873,6 +898,7 @@ const make = Effect.gen(function* () {
     githubCheckout: Effect.fn("BoatLocalWork.githubCheckout")((projectId) =>
       readProject(projectId, true).pipe(Effect.map(({ checkout }) => checkout)),
     ),
+    missingFolderCheckout,
     read: Effect.fn("BoatLocalWork.read")(function* (input: BoatReadLocalWorkInput) {
       if (input.threadId && (yield* folders.isScratchProject(input.projectId))) {
         return (yield* plainFolder(input.projectId, input.threadId, "count")).sent;
