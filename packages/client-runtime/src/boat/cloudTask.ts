@@ -52,7 +52,12 @@ export function cloudTaskThread(
       ...open,
       step:
         startup && step
-          ? cloudStepText(startup, step, { filesFrom: starter, repositoryUrl }, resolve).label
+          ? cloudStepText(
+              startup,
+              step,
+              { filesFrom: starter, isAway: false, repositoryUrl },
+              resolve,
+            ).label
           : null,
       closedNote: resolve(msg("You can open it once Cloud has started.")),
     };

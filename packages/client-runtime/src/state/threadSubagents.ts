@@ -1,5 +1,6 @@
 import * as DateTime from "effect/DateTime";
 import type { EnvironmentId, NodeId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { isCloudLaunch } from "@t3tools/contracts/boat/delegate";
 import {
   canStopNativeSubagent,
   isOrchestrationV2WorkActive,
@@ -199,9 +200,9 @@ export interface SubagentThreadTarget {
   readonly linked?: { readonly viaEnvironmentId: EnvironmentId; readonly label: string };
 }
 
-/** A cloud VM gets the thread of a task only when it takes the message, and then the task knows its run. */
-export const remoteChildHasThread = ({ cloud, runId }: OrchestrationV2RemoteTaskChild) =>
-  cloud === undefined || runId !== undefined;
+/** A cloud VM gets the thread when it takes the first message, and then the task of that one knows its run. */
+export const remoteChildHasThread = (remoteChild: OrchestrationV2RemoteTaskChild) =>
+  remoteChild.cloud === undefined || remoteChild.runId !== undefined || !isCloudLaunch(remoteChild);
 
 /**
  * Where an agent's thread opens: here, in the linked environment that runs it when this app is

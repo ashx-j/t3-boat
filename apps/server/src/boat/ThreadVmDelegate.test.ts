@@ -6,7 +6,9 @@ import {
   EventId,
   MessageId,
   ProjectId,
+  RunId,
   ThreadId,
+  TurnItemId,
 } from "@t3tools/contracts/baseSchemas";
 import type { BoatLaunchDelegateInput } from "@t3tools/contracts/boat/delegate";
 import type { OrchestrationV2Run } from "@t3tools/contracts/orchestrationV2";
@@ -26,7 +28,14 @@ import {
   makeMcpTestBaseLayer,
   makeScriptedProviderAdapter,
 } from "../../testkit/McpToolkitSupport.ts";
-import { runEvent } from "../../testkit/PersistenceFixtures.ts";
+import {
+  makeMessage,
+  makeRun,
+  makeTurnItem,
+  messageUpdatedEvent,
+  runEvent,
+  turnItemUpdatedEvent,
+} from "../../testkit/PersistenceFixtures.ts";
 import * as ServerConfig from "../config.ts";
 import { CodexProviderCapabilities } from "../orchestration-v2/Adapters/CodexAdapterSupport.ts";
 import * as EventSink from "../orchestration-v2/EventSink.ts";
@@ -329,6 +338,95 @@ it.effect("a look for a message waits while the VM still handles it", () =>
     yield* TestClock.adjust("1 second");
     assert.equal((yield* Fiber.join(late)).runId, sent.runId);
   }).pipe(Effect.provide(layer), Effect.provideServiceEffect(ThreadVmNewWork, Latch.make(true))),
+);
+
+it.effect("names the run that a message launched, and stops the later runs of its work", () =>
+  Effect.gen(function* () {
+    const { delegates, threads, runs } = yield* setUp;
+    const sink = yield* EventSink.EventSinkV2;
+    const receipt = yield* delegates.launch(delegate, DELIVERY);
+    const [launched] = yield* runs;
+    const now = launched!.requestedAt;
+    const later = (id: string, ordinal: number, fields: Partial<OrchestrationV2Run>) =>
+      makeRun(THREAD, RunId.make(id), now, {
+        ...launched,
+        id: RunId.make(id),
+        ordinal,
+        userMessageId: MessageId.make(`${id}:message`),
+        completedAt: null,
+        ...fields,
+      });
+    const steer = MessageId.make("steer");
+    const limited = later("limited", 2, {
+      status: "failed",
+      completedAt: now,
+      restartContinuationOfRunId: launched!.id,
+    });
+    const goesOn = later("goes-on", 3, {
+      status: "queued",
+      startedAt: null,
+      usageLimitContinuationOfRunId: limited.id,
+    });
+    const ofUser = later("by-user", 4, { status: "queued", startedAt: null });
+    const message = (id: MessageId, runId: RunId) =>
+      messageUpdatedEvent(
+        `message:${id}`,
+        makeMessage(THREAD, id, now, { role: "user", runId, text: "Go on." }),
+      );
+    yield* sink.write({
+      events: [
+        runEvent("launched", "run.updated", {
+          ...launched!,
+          status: "interrupted",
+          completedAt: now,
+        }),
+        ...[limited, goesOn, ofUser].flatMap((run) => [
+          message(run.userMessageId, run.id),
+          runEvent(`run:${run.id}`, "run.created", run),
+        ]),
+        message(steer, limited.id),
+        turnItemUpdatedEvent(
+          "item:steer",
+          makeTurnItem(THREAD, TurnItemId.make("steer"), now, {
+            type: "user_message",
+            createdBy: "agent",
+            creationSource: "mcp",
+            messageId: steer,
+            inputIntent: "steer",
+            text: "Go on.",
+            attachments: [],
+            runId: limited.id,
+            ordinal: 99,
+          }),
+        ),
+      ],
+    });
+    const messageOf = (messageId: MessageId) =>
+      TestClock.withLive(
+        delegates.wait({ parent, messageId, input: { threadId: THREAD, timeoutMs: 1 } }, FOLLOWER),
+      ).pipe(Effect.map((waited) => waited.message));
+    assert.deepStrictEqual(yield* messageOf(MESSAGE), {
+      runId: receipt.runId!,
+      status: "interrupted",
+      joined: false,
+    });
+    assert.deepStrictEqual(yield* messageOf(steer), {
+      runId: limited.id,
+      status: "failed",
+      joined: true,
+    });
+
+    yield* TestClock.withLive(
+      delegates.interrupt(
+        { parent, input: { threadId: THREAD, runId: receipt.runId!, clientRequestId: "stop" } },
+        FOLLOWER,
+      ),
+    );
+    const statusOf = Effect.map(threads.getThreadRecords(THREAD, ["runs"]), ({ runs }) =>
+      Object.fromEntries(runs.map(({ id, status }) => [id, status])),
+    );
+    assert.deepInclude(yield* statusOf, { [goesOn.id]: "interrupted", [ofUser.id]: "queued" });
+  }).pipe(Effect.provide(layer)),
 );
 
 it.effect("prepares a launch that stopped after its run, and ends a wait when that fails", () =>

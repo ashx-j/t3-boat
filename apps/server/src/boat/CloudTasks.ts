@@ -93,10 +93,6 @@ export const cloudTaskIds = Effect.fn("CloudTasks.cloudTaskIds")(function* (requ
   } satisfies CloudTaskIds;
 });
 
-/** Whether the message of this task started the thread. One that came later has no delivery. */
-export const isLaunch = ({ environmentId, cloud }: OrchestrationV2RemoteTaskChild) =>
-  cloud?.messageId === `cloud-task:launch:${environmentId.slice("cloud-".length)}:message`;
-
 /** How the delivery to the VM ended. */
 export type CloudTaskDelivery =
   | { readonly state: "launched"; readonly receipt: BoatDelegateReceipt }

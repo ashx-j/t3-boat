@@ -42,7 +42,6 @@ type CallName =
   | "wait"
   | "send"
   | "wake"
-  | "sendAgain"
   | "answer"
   | "interrupt"
   | "awaitAwake"
@@ -53,6 +52,8 @@ interface FakeRun {
   readonly messageId: MessageId;
   readonly status: OrchestrationV2RunStatus;
   readonly reply: string | null;
+  /** Messages that only steered it. */
+  readonly joined?: ReadonlyArray<MessageId>;
 }
 type Delegate = CloudTaskThreads.CloudTaskThreads["Service"];
 
@@ -280,9 +281,13 @@ export const make = Effect.fn("CloudVmFake.make")(function* (options?: {
         yield* onVm("wait", input);
         yield* SubscriptionRef.set(knownApproval, input.approvalCursor ?? null);
         const { runId, threadId, timeoutMs } = input.input;
+        const isJoined = ({ joined = [] }: FakeRun) =>
+          input.messageId !== undefined && joined.includes(input.messageId);
         const waitedOn = (state: VmState) =>
           state.runs.find((run) =>
-            runId === undefined ? run.messageId === input.messageId : run.runId === runId,
+            runId === undefined
+              ? run.messageId === input.messageId || isJoined(run)
+              : run.runId === runId,
           );
         if (runId === undefined && !waitedOn(yield* SubscriptionRef.get(vm))) {
           return yield* new OrchestratorMcpFailure({
@@ -320,6 +325,10 @@ export const make = Effect.fn("CloudVmFake.make")(function* (options?: {
           runId: run?.runId ?? null,
           status: run?.status ?? ("idle" as const),
           timedOut: Option.isNone(waited),
+          ...(run &&
+            runId === undefined && {
+              message: { runId: run.runId, status: run.status, joined: isJoined(run) },
+            }),
           ...(asksAnew(state) ? { pendingQuestionRequestIds: state.pendingQuestions } : {}),
           ...(needsOtherApproval(state) ? { pendingApproval: state.pendingApproval } : {}),
           ...(run && ended(run) && state.checkout ? { checkout: state.checkout } : {}),
@@ -338,15 +347,6 @@ export const make = Effect.fn("CloudVmFake.make")(function* (options?: {
           runId: null,
           status: "interrupt_requested" as const,
         };
-      }),
-      sendAgain: Effect.fnUntraced(function* (_environmentId, input) {
-        yield* onVm("sendAgain", input);
-        const first = (yield* Ref.get(sends)).get(input.input.clientRequestId);
-        if (first !== undefined) return first;
-        return yield* new OrchestratorMcpFailure({
-          code: "thread_not_sendable",
-          message: "The thread is archived.",
-        });
       }),
       send: Effect.fnUntraced(function* (
         _environmentId,

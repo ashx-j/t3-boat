@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vite-plus/test";
-import { NodeId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { EnvironmentId, MessageId, NodeId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type {
   OrchestrationV2Subagent,
   OrchestrationV2ThreadShell,
@@ -11,6 +11,7 @@ import {
   deriveThreadSubagentsOverview,
   deriveThreadTurnSubagents,
   hasAnyThreadSubagents,
+  remoteChildHasThread,
   resolveSubagentPillSegment,
   resolveSubagentStopTarget,
 } from "./threadSubagents.ts";
@@ -195,6 +196,23 @@ describe("deriveThreadTurnSubagents", () => {
     };
     return resolveSubagentPillSegment(deriveThreadTurnSubagents(projection))?.label;
   };
+
+  it("knows the thread of a later cloud task before that one knows its run", () => {
+    const hasThread = (messageId: string) =>
+      remoteChildHasThread({
+        environmentId: EnvironmentId.make("cloud-1"),
+        threadId: ThreadId.make("child"),
+        label: "Cloud",
+        cloud: {
+          messageId: MessageId.make(messageId),
+          size: "default",
+          isolation: "shared",
+          fingerprint: "intent",
+        },
+      });
+    expect(hasThread("cloud-task:launch:1:message")).toBe(false);
+    expect(hasThread("follow-up")).toBe(true);
+  });
 
   it("counts a second delegated thread as another agent", () => {
     expect(pillWithNextTask("writer")).toBe("1/2");

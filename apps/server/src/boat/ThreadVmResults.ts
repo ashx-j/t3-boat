@@ -6,6 +6,7 @@ import {
   type OrchestrationV2ConversationMessage,
   type OrchestrationV2Run,
   type OrchestrationV2ThreadShell,
+  type OrchestrationV2TurnItem,
 } from "@t3tools/contracts/orchestrationV2";
 import {
   SUBAGENT_RESULT_TURN_ITEM_TYPES,
@@ -46,15 +47,32 @@ const goesOn = (messageId: string) => /^(async-answer|limit-resume):/.test(messa
 export const askedRuns = (
   messages: ReadonlyArray<OrchestrationV2ConversationMessage>,
   runs: ReadonlyArray<OrchestrationV2Run>,
-) =>
-  runs
+  turnItems: ReadonlyArray<OrchestrationV2TurnItem>,
+) => {
+  /** A restart gives the run another message, but the one that launched it still has its item. */
+  const messagesOf = (run: OrchestrationV2Run) => {
+    const launched = turnItems.find(
+      (item) =>
+        item.type === "user_message" &&
+        item.runId === run.id &&
+        (item.inputIntent === "turn_start" || item.inputIntent === "queued_turn"),
+    );
+    return messages.filter(
+      ({ id }) =>
+        id === run.userMessageId ||
+        (launched?.type === "user_message" && id === launched.messageId),
+    );
+  };
+  return runs
     .toSorted((a, b) => a.ordinal - b.ordinal)
-    .flatMap((run) => {
-      const message = messages.find(({ id }) => id === run.userMessageId);
-      return message && !message.notification && !message.delegatedCompletion && !goesOn(message.id)
-        ? [{ launchRunId: run.id, messageId: message.id, sender: message.linkedSender }]
-        : [];
-    });
+    .flatMap((run) =>
+      messagesOf(run).flatMap((message) =>
+        !message.notification && !message.delegatedCompletion && !goesOn(message.id)
+          ? [{ launchRunId: run.id, messageId: message.id, sender: message.linkedSender }]
+          : [],
+      ),
+    );
+};
 
 /** The newest ones that fit in the file. */
 const fitting = (results: ReadonlyArray<DelegatedResult>) => {
@@ -155,13 +173,13 @@ export const make = Effect.fn("ThreadVmResults.make")(function* (folder: string)
       for (const thread of listed) {
         const { delegatedFrom } = thread;
         if (!delegatedFrom) continue;
-        const { messages, runs } = yield* threads.getThreadRecords(
+        const { messages, runs, turnItems } = yield* threads.getThreadRecords(
           thread.id,
-          ["messages", "runs"],
-          { messageRoles: ["user"] },
+          ["messages", "runs", "turnItems"],
+          { messageRoles: ["user"], turnItemTypes: ["user_message"] },
         );
         const seen = new Set<string>();
-        for (const { sender, ...launch } of askedRuns(messages, runs)) {
+        for (const { sender, ...launch } of askedRuns(messages, runs, turnItems)) {
           if (
             seen.has(launch.messageId) ||
             sender?.environmentId !== delegatedFrom.environmentId ||

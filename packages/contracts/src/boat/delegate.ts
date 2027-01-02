@@ -5,6 +5,8 @@ import { ModelSelection } from "../modelSelection.ts";
 import {
   OrchestrationV2DelegatedFrom,
   OrchestrationV2RemoteCheckout,
+  type OrchestrationV2RemoteTaskChild,
+  OrchestrationV2RunStatus,
   OrchestrationV2ThreadLaunchInput,
 } from "../orchestrationV2.ts";
 import {
@@ -75,12 +77,23 @@ export type BoatWaitDelegateInput = typeof BoatWaitDelegateInput.Type;
 export const BoatWaitDelegateResult = Schema.Struct({
   ...OrchestratorMcpThreadWaitResult.fields,
   /**
+   * Of the message that the call names, once it has a run. That is the run it launched, not one that
+   * continued it. With `joined`, it only steered a run that was there for something else.
+   */
+  message: Schema.optionalKey(
+    Schema.Struct({ runId: RunId, status: OrchestrationV2RunStatus, joined: Schema.Boolean }),
+  ),
+  /**
    * With `resultRun`, while nobody asked the thread for anything else. Also absent when the VM could
    * not read its checkout in time.
    */
   checkout: Schema.optionalKey(OrchestrationV2RemoteCheckout),
 });
 export type BoatWaitDelegateResult = typeof BoatWaitDelegateResult.Type;
+
+/** Whether the message of this cloud task started its thread. One that came later has no delivery. */
+export const isCloudLaunch = ({ environmentId, cloud }: OrchestrationV2RemoteTaskChild) =>
+  cloud?.messageId === `cloud-task:launch:${environmentId.slice("cloud-".length)}:message`;
 
 export const BoatSendDelegateInput = Schema.Struct({
   parent: BoatDelegateParent,

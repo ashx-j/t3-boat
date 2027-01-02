@@ -31,6 +31,7 @@ import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Equal from "effect/Equal";
+import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
@@ -406,7 +407,7 @@ const make = Effect.gen(function* () {
   const root = path.join(stateDir, COPIES_FOLDER);
 
   // Boat has no account id in its limits response. Both keys must own the same template.
-  const ownership = Effect.gen(function* () {
+  const readOwnership = Effect.gen(function* () {
     const extra = yield* extraLabels;
     const listed = (yield* boat.listSandboxes(extra)).filter(
       ({ access, labels }) =>
@@ -425,11 +426,15 @@ const make = Effect.gen(function* () {
       owner: NodeCrypto.hash("sha256", template.id, "hex"),
       ids: new Set(listed.map(({ id }) => id)),
     };
-  }).pipe(Effect.orElseSucceed(() => null));
-  const [verified, invalidateOwnership] = yield* Effect.cachedInvalidateWithTTL(
-    ownership,
-    "1 minute",
+  });
+  const ownership = Effect.orElseSucceed(readOwnership, () => null);
+  // A template that is made after a look without one has to count at once. A failure is kept, so
+  // that a refused key or an outage does not make each probe ask Boat again.
+  const [cachedOwnership, invalidateOwnership] = yield* Effect.cachedInvalidateWithTTL(
+    readOwnership,
+    (exit) => (Exit.isSuccess(exit) && exit.value === null ? 0 : "1 minute"),
   );
+  const verified = Effect.orElseSucceed(cachedOwnership, () => null);
 
   const locks = yield* KeyedLock.make<EnvironmentId>();
   const downloads = yield* Semaphore.make(CONCURRENT_DOWNLOADS);
@@ -679,7 +684,7 @@ const make = Effect.gen(function* () {
       yield* downloadFile(snapshotId, file, arrived);
       // The record still names the other file, so a crash between the two keeps that one.
       yield* fs.rename(arrived, resultsPath(environmentId, file.sha256));
-      const results = { sha256: file.sha256, savedAt };
+      const results = { sha256: file.sha256, savedAt, file };
       yield* save({ version: 1, ...rest, environmentId, results });
       yield* removeResults(folderOf(environmentId), file.sha256).pipe(Effect.ignore({ log: true }));
       return { results };
@@ -1406,13 +1411,19 @@ const make = Effect.gen(function* () {
         return Option.none();
       }
       const text = yield* fs.readFileString(file);
-      const record = yield* decodeThreadCopyRecord(text).pipe(
+      const saved = yield* decodeThreadCopyRecord(text).pipe(
         Effect.tapError(() =>
           Effect.map(Effect.option(decodeCopiedThread(text)), (known) =>
             foreignFolders.set(folder, Option.getOrNull(known)?.copy?.threadId ?? null),
           ),
         ),
       );
+      const { results } = saved;
+      const isDamaged =
+        results?.file && (yield* readResults(saved.environmentId, results)) === null;
+      const record = isDamaged
+        ? { ...saved, resultsWanted: { file: results.file, savedAt: results.savedAt } }
+        : saved;
       yield* removeFiles(folder, record.copy);
       if (record.copy === null) return Option.some(record);
       const mayExist = (file: string) => fs.exists(file).pipe(Effect.orElseSucceed(() => true));

@@ -2,6 +2,7 @@ import { useAtomValue } from "@effect/atom-react";
 import { describeCloudProject } from "@t3tools/client-runtime/boat/cloud-draft";
 import { cloudTaskThread } from "@t3tools/client-runtime/boat/cloud-task";
 import { scopeProjectRef, scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { remoteChildHasThread } from "@t3tools/client-runtime/state/thread-subagents";
 import type { EnvironmentId, NodeId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import {
@@ -85,7 +86,7 @@ export function useCloudTask(
   const isGone = useAtomValue(
     remoteChild ? isVmGoneAtom(starterId)(remoteChild.environmentId) : NOT_GONE_ATOM,
   );
-  const waiting = remoteChild?.runId === undefined ? remoteChild : undefined;
+  const waiting = remoteChild && !remoteChildHasThread(remoteChild) ? remoteChild : undefined;
   const send = useAtomValue(
     waiting ? delegateAtom(starterId)(waiting.environmentId) : NOTHING_ATOM,
   );

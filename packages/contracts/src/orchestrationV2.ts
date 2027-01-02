@@ -4457,6 +4457,8 @@ const OrchestrationV2InternalCommand = Schema.Union([
     remoteRunId: Schema.optional(RunId),
     /** What the thread there really runs on, when that was settled there. */
     modelSelection: Schema.optional(ModelSelection),
+    /** Its run there is still queued: the task only learns `remoteRunId` and stays pending. */
+    queued: Schema.optional(Schema.Boolean),
   }),
   /**
    * Completes a delegated task that ran in a linked environment, with what its

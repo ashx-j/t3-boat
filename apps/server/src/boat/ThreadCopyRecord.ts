@@ -84,7 +84,13 @@ export const ThreadCopyRecord = Schema.Struct({
    * The results that are here, as `results-<sha256>.json`. Apart from `copy`, because they also come
    * without a conversation.
    */
-  results: Schema.optionalKey(BoatStoredFile),
+  results: Schema.optionalKey(
+    Schema.Struct({
+      ...BoatStoredFile.fields,
+      /** As on the VM's disk, to ask for it again. */
+      file: Schema.optionalKey(ThreadCopyFile),
+    }),
+  ),
   /** Newer results on the disk of the last look, which did not arrive whole. */
   resultsWanted: Schema.optionalKey(
     Schema.Struct({ file: ThreadCopyFile, savedAt: BoatStoredFile.fields.savedAt }),

@@ -76,8 +76,16 @@ export const make = Effect.fn("ThreadVmCheckouts.make")(function* (request: Thre
 
   const readAsked = (threadId: ThreadId) =>
     threads
-      .getThreadRecords(threadId, ["messages", "runs"], { messageRoles: ["user"] })
-      .pipe(Effect.map(({ messages, runs }) => ({ asked: askedRuns(messages, runs), runs })));
+      .getThreadRecords(threadId, ["messages", "runs", "turnItems"], {
+        messageRoles: ["user"],
+        turnItemTypes: ["user_message"],
+      })
+      .pipe(
+        Effect.map(({ messages, runs, turnItems }) => ({
+          asked: askedRuns(messages, runs, turnItems),
+          runs,
+        })),
+      );
 
   /** By the rule of `ThreadVmResults`: a run that a usage limit ended goes on by itself. */
   const isSettled = Effect.fn("ThreadVmCheckouts.isSettled")(function* (

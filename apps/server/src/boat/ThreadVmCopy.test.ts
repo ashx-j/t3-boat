@@ -477,6 +477,7 @@ it.effect(
       const { space, fileSystem } = yield* makeDisk;
       const copy = yield* ThreadVmCopy.make(REQUEST).pipe(
         Effect.provideService(FileSystem.FileSystem, fileSystem),
+        TestClock.withLive,
       );
       const resultsAtStop = Effect.gen(function* () {
         // Work that goes on is looked at for a moment.
@@ -513,6 +514,37 @@ it.effect(
         ["message:second", "run:second", "Answer to second"],
       ]);
 
+      // The user restarts the run with a message of their own.
+      yield* ask("third", 4, parent);
+      const runId = RunId.make("run:third");
+      const started = makeTurnItem(THREAD, TurnItemId.make("item:asked:third"), now, {
+        type: "user_message",
+        createdBy: "agent",
+        creationSource: "mcp",
+        messageId: MessageId.make("message:third"),
+        inputIntent: "turn_start",
+        text: "Third",
+        attachments: [],
+        runId,
+        ordinal: 9,
+      });
+      const userMessageId = MessageId.make("message:restart");
+      const message = makeMessage(THREAD, userMessageId, now, { role: "user", runId });
+      const run = makeRun(THREAD, runId, now, { status: "completed", ordinal: 4, userMessageId });
+      yield* answer("third", 4);
+      yield* sink.write({
+        events: [
+          turnItemUpdatedEvent("item:asked:third", started),
+          messageUpdatedEvent("restarted:third", message),
+          runEvent("restarted-run:third", "run.updated", run),
+        ],
+      });
+      assert.deepStrictEqual((yield* resultsAtStop).at(-1), [
+        "message:third",
+        "run:third",
+        "Answer to third",
+      ]);
+
       const worktreePath = yield* fs.makeTempDirectoryScoped();
       const { execute, read } = yield* CheckoutWork.make;
       yield* execute(worktreePath, ["init", "--quiet"]);
@@ -531,12 +563,12 @@ it.effect(
           },
         ],
       });
-      yield* ask("third", 4, parent);
+      yield* ask("fourth", 5, parent);
       const checkouts = yield* ThreadVmCheckouts.make(REQUEST);
-      const third = RunId.make("run:third");
-      yield* checkouts.watch(THREAD, third);
-      yield* answer("third", 4);
-      const left = yield* checkouts.of(third);
+      const fourth = RunId.make("run:fourth");
+      yield* checkouts.watch(THREAD, fourth);
+      yield* answer("fourth", 5);
+      const left = yield* checkouts.of(fourth);
       const base = (yield* read(worktreePath, ["rev-parse", "HEAD"])).trim();
       assert.equal(left?.base, base);
       const workAtStop = Effect.gen(function* () {
@@ -548,9 +580,9 @@ it.effect(
           .pipe(Effect.flatMap(decodeDelegatedResults));
         assert.deepStrictEqual(
           results.map(({ checkout }) => checkout),
-          [undefined, undefined, left],
+          [undefined, undefined, undefined, left],
         );
-        assert.isTrue(results.slice(0, 2).every(({ work }) => work === undefined));
+        assert.isTrue(results.slice(0, 3).every(({ work }) => work === undefined));
         return [results.at(-1)?.work?.fingerprint, manifest?.work.fingerprint];
       });
       yield* fs.writeFileString(`${worktreePath}/new`, "by a terminal, after the task");

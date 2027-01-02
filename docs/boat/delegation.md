@@ -1,8 +1,8 @@
 # Delegating to Cloud
 
-Proposed milestone for [cloud threads on Boat](design.md#delegating-to-cloud). Step 1 is built and
-stays off unless the server starts with `T3CODE_BOAT_DELEGATION=1`. Step 2 turns it on. Step 3 is
-built too and shows only while delegation is on. Build on `cloud-threads` using [the fork's build process](building.md). The paths below
+Milestone for [cloud threads on Boat](design.md#delegating-to-cloud). Steps 1 to 3 are built, and the
+feature is on once a Boat key is saved. Build on `cloud-threads` using
+[the fork's build process](building.md). The paths below
 refer to that branch. The older `docs/boat-plan` checkout predates the server code.
 
 **First demo.** Ask a local parent to have Claude review its uncommitted changes in Cloud. Keep
@@ -54,8 +54,9 @@ There is no live sync with the parent. Use the existing Cloud exclusions, size l
 disclosures. A review prompt does not enforce read-only access. VM placement does not grant
 new provider permissions or quota. Keep native provider subagents unchanged.
 
-Cloud is an ordinary choice for the agent, like a linked machine: the user can ask for it by name
-but does not have to. Users open the delegated child like any remote task. Keep the
+Cloud is a choice for the agent like a linked machine, but each new VM costs money. So the agent asks
+the user before it starts one, unless the user or instructions such as AGENTS.md asked for Cloud or
+allow it. T3 sets no limit on the number of VMs. Users open the delegated child like any remote task. Keep the
 existing machine selector for top-level threads. No placement preferences, CPU heuristics,
 pooling of unrelated threads, recently finished VM reuse or command execution feature.
 

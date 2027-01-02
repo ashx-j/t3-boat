@@ -31,7 +31,6 @@ import type { Project } from "@t3tools/contracts/project";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { ServerProvider } from "@t3tools/contracts/server";
 import { expect, it } from "@effect/vitest";
-import * as ConfigProvider from "effect/ConfigProvider";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
@@ -1022,11 +1021,6 @@ const makeLaptop = (
         ),
       ),
       Layer.provide(McpToolkitSupport.layerMcpToolkitSupport),
-      Layer.provide(
-        ConfigProvider.layer(
-          ConfigProvider.fromUnknown(cloud === undefined ? {} : { T3CODE_BOAT_DELEGATION: "1" }),
-        ),
-      ),
       Layer.provide(FetchHttpClient.layer),
       Layer.provide(Layer.succeedContext(linking)),
       Layer.provide(NodeCrypto.layer),
@@ -3216,6 +3210,80 @@ it.effect("a message that never left before a crash is reported as lost", () =>
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
+/** The newest run there, which the message started, becomes one of the user's that it only steered. */
+const steersUsersRun = (cloud: CloudVm) =>
+  SubscriptionRef.update(cloud.vm, (state) => ({
+    ...state,
+    runs: state.runs.map((run, index) =>
+      index === state.runs.length - 1
+        ? { ...run, messageId: MessageId.make("message:by-user"), joined: [run.messageId] }
+        : run,
+    ),
+  }));
+
+it.effect("a queued message found after a crash keeps waiting, and a cancel ends it for good", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const setup = yield* setupCloud;
+      const { cloud, openLaptop } = setup;
+      const { taskId, remoteChild } = yield* crashDuringSend(setup, "answer");
+      yield* SubscriptionRef.update(cloud.vm, (state) => ({
+        ...state,
+        away: "asleep" as const,
+        runs: state.runs.map((run) =>
+          run.status === "running" ? { ...run, status: "queued" as const } : run,
+        ),
+      }));
+      const after = yield* openLaptop;
+      const followUp = yield* taskWhen(after, isFollowUpOf(taskId));
+      yield* cloud.awaitCall("awaitAwake");
+      yield* SubscriptionRef.update(cloud.vm, (state) => ({ ...state, away: null }));
+      const bound = yield* taskWhen(
+        after,
+        ({ id, remoteChild }) => id === followUp.id && remoteChild?.runId !== undefined,
+      );
+      expect(bound).toMatchObject({ status: "pending", remoteChild: { runId: "run:vm-2" } });
+
+      yield* after.call("task_cancel", { taskId: followUp.id }, cloudScope);
+      const { environmentId, threadId } = remoteChild;
+      const repeated = yield* after.call(
+        "t3_thread_send",
+        { environmentId, threadId, message: "Check the tests.", clientRequestId: "message-1" },
+        cloudScope,
+      );
+      expect(JSON.stringify(repeated.content)).toContain("ended as cancelled");
+      expect((yield* SubscriptionRef.get(cloud.calls)).includes("send")).toBe(false);
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect.each([false, true])(
+  "after a crash, a message that only steered the user's run takes nothing from it, cancelled %s",
+  (isCancelled) =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const setup = yield* setupCloud;
+        const { cloud, openLaptop } = setup;
+        const { taskId } = yield* crashDuringSend(setup, "answer");
+        yield* steersUsersRun(cloud);
+        yield* SubscriptionRef.update(cloud.vm, (state) => ({ ...state, away: "asleep" as const }));
+        const after = yield* openLaptop;
+        const { id } = yield* taskWhen(after, isFollowUpOf(taskId));
+        yield* cloud.awaitCall("awaitAwake");
+        if (isCancelled) yield* after.call("task_cancel", { taskId: id }, cloudScope);
+        yield* SubscriptionRef.update(cloud.vm, (state) => ({ ...state, away: null }));
+        const ended = yield* taskWhen(
+          after,
+          (task) => task.id === id && task.remoteChild?.stoppedThere === true,
+        );
+        expect(ended.status).toBe(isCancelled ? "cancelled" : "completed");
+        expect(ended.result).toContain(isCancelled ? "Cancelled" : "no answer of its own");
+        expect(ended.remoteChild?.runId).toBeUndefined();
+        expect(yield* Ref.get(cloud.interrupts)).toEqual([]);
+      }),
+    ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
 it.effect.each([true, false])(
   "after a crash, a message to a VM that sleeps since waits for it to wake, arrived %s",
   (arrived) =>
@@ -3367,7 +3435,7 @@ it.effect("a parent deleted while its message looks at a sleeping VM does not wa
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
-it.effect("a stopped parent leaves a run alone that its message may have steered", () =>
+it.effect("a stopped parent leaves a run alone that its message only steered", () =>
   Effect.scoped(
     Effect.gen(function* () {
       const { cloud, a } = yield* setupCloud;
@@ -3379,10 +3447,12 @@ it.effect("a stopped parent leaves a run alone that its message may have steered
         commandId: CommandId.make("command:stop-parent"),
         threadId: parentThreadId,
       });
-      // The thread there was archived since, so it no longer repeats its first answer.
-      const archive = Ref.set(cloud.sends, new Map());
       yield* Ref.set(cloud.during, {
-        answer: archive.pipe(Effect.andThen(stop), Effect.orDie, Effect.andThen(Effect.never)),
+        answer: steersUsersRun(cloud).pipe(
+          Effect.andThen(stop),
+          Effect.orDie,
+          Effect.andThen(Effect.never),
+        ),
       });
       const { environmentId, threadId } = remoteChild;
       yield* a.call(
@@ -3391,7 +3461,6 @@ it.effect("a stopped parent leaves a run alone that its message may have steered
         cloudScope,
       );
       yield* cloud.followUpsSettled;
-      expect(yield* SubscriptionRef.get(cloud.calls)).toContain("sendAgain");
       expect(yield* Ref.get(cloud.interrupts)).toEqual([]);
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
