@@ -1,6 +1,6 @@
 import * as Schema from "effect/Schema";
 
-import { EnvironmentId, MessageId, RunId, ThreadId } from "../baseSchemas.ts";
+import { EnvironmentId, MessageId, RunId, RuntimeRequestId, ThreadId } from "../baseSchemas.ts";
 import { ModelSelection } from "../modelSelection.ts";
 import {
   OrchestrationV2DelegatedFrom,
@@ -62,6 +62,11 @@ export const BoatWaitDelegateInput = Schema.Struct({
   input: OrchestratorMcpThreadWaitInput,
   /** As `questionCursor` of a wait through a link. */
   questionCursor: Schema.optionalKey(Schema.String),
+  /**
+   * The request id of the pending approval that the caller knows, or null for none. The wait also ends
+   * when another one is the oldest, or none is. Its result then has `pendingApproval`, even as null.
+   */
+  approvalCursor: Schema.optionalKey(Schema.NullOr(RuntimeRequestId)),
 });
 export type BoatWaitDelegateInput = typeof BoatWaitDelegateInput.Type;
 

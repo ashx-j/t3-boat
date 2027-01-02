@@ -308,6 +308,13 @@ const OrchestratorMcpExecutedModel = Schema.NullOr(Schema.String).annotate({
     "Model the provider reported running, or null when unavailable. Can differ from the requested `model`.",
 });
 
+const OrchestratorMcpPendingApproval = Schema.Struct({
+  requestId: RuntimeRequestId,
+  kind: ProviderRequestKind,
+  runId: RunId,
+});
+export type OrchestratorMcpPendingApproval = typeof OrchestratorMcpPendingApproval.Type;
+
 export const OrchestratorMcpDelegateTaskResult = Schema.Struct({
   taskId: NodeId,
   /** Null for a task that runs in a linked environment; see `remoteChild`. */
@@ -341,9 +348,7 @@ export const OrchestratorMcpDelegateTaskResult = Schema.Struct({
     description:
       "A question blocks the child and ends a wait. Answer via `t3_pending_request` on `childThreadId`, or the user does.",
   }),
-  pendingApproval: Schema.NullOr(
-    Schema.Struct({ requestId: RuntimeRequestId, kind: ProviderRequestKind, runId: RunId }),
-  ).annotate({
+  pendingApproval: Schema.NullOr(OrchestratorMcpPendingApproval).annotate({
     description: "Oldest pending approval, or null. Ends a wait. Grants no approval rights.",
   }),
   waitTimedOut: Schema.Boolean.annotate({
@@ -811,6 +816,8 @@ export type OrchestratorMcpThreadWaitInput = typeof OrchestratorMcpThreadWaitInp
 
 export const OrchestratorMcpThreadWaitResult = Schema.Struct({
   pendingQuestionRequestIds: Schema.optional(Schema.Array(RuntimeRequestId)),
+  /** The oldest one. Only for a caller that names the one it knows, and once that is no longer it. */
+  pendingApproval: Schema.optional(Schema.NullOr(OrchestratorMcpPendingApproval)),
   threadId: ThreadId,
   runId: Schema.NullOr(RunId),
   status: OrchestratorMcpThreadStatus,
