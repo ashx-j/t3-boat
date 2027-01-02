@@ -674,7 +674,7 @@ const make = Effect.gen(function* () {
       yield* downloadFile(snapshotId, file, arrived);
       // The record still names the other file, so a crash between the two keeps that one.
       yield* fs.rename(arrived, resultsPath(environmentId, file.sha256));
-      const results = { sha256: file.sha256, savedAt };
+      const results = { sha256: file.sha256, savedAt, file };
       yield* save({ version: 1, ...rest, environmentId, results });
       yield* removeResults(folderOf(environmentId), file.sha256).pipe(Effect.ignore({ log: true }));
       return { results };
@@ -1401,13 +1401,19 @@ const make = Effect.gen(function* () {
         return Option.none();
       }
       const text = yield* fs.readFileString(file);
-      const record = yield* decodeThreadCopyRecord(text).pipe(
+      const saved = yield* decodeThreadCopyRecord(text).pipe(
         Effect.tapError(() =>
           Effect.map(Effect.option(decodeCopiedThread(text)), (known) =>
             foreignFolders.set(folder, Option.getOrNull(known)?.copy?.threadId ?? null),
           ),
         ),
       );
+      const { results } = saved;
+      const isDamaged =
+        results?.file && (yield* readResults(saved.environmentId, results)) === null;
+      const record = isDamaged
+        ? { ...saved, resultsWanted: { file: results.file, savedAt: results.savedAt } }
+        : saved;
       yield* removeFiles(folder, record.copy);
       if (record.copy === null) return Option.some(record);
       const mayExist = (file: string) => fs.exists(file).pipe(Effect.orElseSucceed(() => true));

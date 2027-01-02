@@ -13,13 +13,16 @@ import {
   RunId,
   ThreadId,
 } from "@t3tools/contracts/baseSchemas";
-import { BoatSendDelegateInput, BoatWaitDelegateInput } from "@t3tools/contracts/boat/delegate";
+import {
+  BoatSendDelegateInput,
+  BoatWaitDelegateInput,
+  BoatWaitDelegateResult,
+} from "@t3tools/contracts/boat/delegate";
 import { BOAT_WS_METHODS } from "@t3tools/contracts/boat/rpc";
 import type { BoatThreadVm } from "@t3tools/contracts/boat/threadVm";
 import {
   OrchestratorMcpFailure,
   OrchestratorMcpThreadSendResult,
-  OrchestratorMcpThreadWaitResult,
 } from "@t3tools/contracts/orchestratorMcp";
 import * as Clock from "effect/Clock";
 import * as ConfigProvider from "effect/ConfigProvider";
@@ -514,7 +517,7 @@ const becomesReady = (sandbox: FakeVm) => {
 
 const WaitDelegate = Rpc.make(BOAT_WS_METHODS.waitDelegate, {
   payload: BoatWaitDelegateInput,
-  success: OrchestratorMcpThreadWaitResult,
+  success: BoatWaitDelegateResult,
   error: OrchestratorMcpFailure,
 });
 const SendDelegate = Rpc.make(BOAT_WS_METHODS.sendDelegate, {
@@ -525,9 +528,7 @@ const SendDelegate = Rpc.make(BOAT_WS_METHODS.sendDelegate, {
 
 /** T3 Code on a VM, as far as a delegated task needs it. */
 const serveVm = Effect.fnUntraced(function* (calls: {
-  readonly wait: (
-    input: BoatWaitDelegateInput["input"],
-  ) => Effect.Effect<OrchestratorMcpThreadWaitResult>;
+  readonly wait: (input: BoatWaitDelegateInput["input"]) => Effect.Effect<BoatWaitDelegateResult>;
   readonly send: (
     input: BoatSendDelegateInput["input"],
   ) => Effect.Effect<OrchestratorMcpThreadSendResult>;
@@ -1789,7 +1790,6 @@ it.layer(layerProject)("BoatThreadVms", (it) => {
         stateOf(tasks.read(environmentId, look)),
         stateOf(tasks.wait(environmentId, look)),
         stateOf(tasks.interrupt(environmentId, look)),
-        stateOf(tasks.sendAgain(environmentId, { parent, input: { threadId, message: "Go on." } })),
       ]) {
         assert.equal(yield* call, "asleep");
       }

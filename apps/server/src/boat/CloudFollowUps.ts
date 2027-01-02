@@ -88,8 +88,10 @@ const spent = (clientRequestId: string, { id, status }: OrchestrationV2Subagent)
     message: `The message with clientRequestId ${clientRequestId} ended as ${status}, so it is not sent again. task_status with ${id} says why. To send it anyway, use a new clientRequestId.`,
   });
 
-const isSpent = ({ remoteChild, result }: OrchestrationV2Subagent) =>
-  result !== null && remoteChild?.runId === undefined;
+/** Lost, or ended by a stop. A repeat must neither wake the VM for it nor start it anew. */
+const isSpent = ({ remoteChild, result, status }: OrchestrationV2Subagent) =>
+  result !== null &&
+  (remoteChild?.runId === undefined || status === "cancelled" || status === "interrupted");
 
 const isThreadNotFound = Schema.is(ProjectionStore.ProjectionStoreThreadNotFoundError);
 
@@ -214,30 +216,20 @@ const make = Effect.gen(function* () {
   /** What the VM made of the message, or why it cannot say. Starts and wakes nothing. */
   const findOnVm = (open: OpenFollowUp) => {
     const { environmentId, threadId, parent, followUp } = open;
-    const { messageId, message, mode, clientRequestId } = followUp;
     return Effect.gen(function* () {
-      const { runId, status } = yield* cloudThreads.wait(environmentId, {
+      const { message } = yield* cloudThreads.wait(environmentId, {
         parent,
-        messageId,
+        messageId: followUp.messageId,
         input: { threadId, timeoutMs: 1 },
       });
-      if (runId === null || status === "idle") {
+      if (message === undefined) {
         return yield* new OrchestratorMcpFailure({
           code: "orchestration_error",
           message: "The cloud VM has the message, but no run for it yet.",
         });
       }
-      // It is there, so this only repeats the first answer, which says whether the message steered.
-      const first = yield* cloudThreads
-        .sendAgain(environmentId, {
-          parent,
-          input: { threadId, message, ...(mode && { mode }), clientRequestId },
-        })
-        .pipe(
-          // Archived since, for example. The run can still have an answer.
-          Effect.catchTags({ OrchestratorMcpFailure: () => Effect.undefined }),
-        );
-      return { run: { runId, status }, steered: first && first.delivery === "steered" };
+      // A restart takes the run over, so the send would have had a task too.
+      return { run: message, steered: message.joined && followUp.mode !== "restart" };
     }).pipe(
       Effect.catchTags({
         CloudVmAway: (away) =>
@@ -299,13 +291,8 @@ const make = Effect.gen(function* () {
       if (!stopped) yield* follow(open, yield* record(open, { messageId }));
     } else if (found === "absent") {
       if (unanswered && !stopped) yield* reportLost(open);
-    } else if (stopped) {
-      if (found.steered === undefined) {
-        yield* Effect.logWarning("Left a run on a cloud VM that may be another message's", {
-          environmentId,
-          runId: found.run.runId,
-        });
-      } else if (!found.steered) {
+    } else if (!found.steered) {
+      if (stopped) {
         yield* cloudThreads.interrupt(environmentId, {
           parent,
           input: {
@@ -315,9 +302,9 @@ const make = Effect.gen(function* () {
             clientRequestId: canonicalJsonDigest(["stop", messageId]),
           },
         });
+      } else {
+        yield* follow(open, yield* record(open, { messageId, run: found.run }));
       }
-    } else if (!found.steered) {
-      yield* follow(open, yield* record(open, { messageId, run: found.run }));
     }
     yield* end(open);
     return true;
