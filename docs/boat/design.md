@@ -170,6 +170,10 @@ cloud threads. The plan calls out which decisions would change for delegates.
   recoverable work. Stopping one child leaves the others running.
 - A cloud parent still delegates on its own VM by default. The goal is to let it request a new
   VM even when the user's other machines are off. How to authorize that is still open.
+- Only the parent's task shows a delegate until its VM has the thread. The list of pending cloud
+  messages leaves it out, because a retry or a take-back there would change what the task is bound to.
+- A delegate that fails before the VM has its message gives the VM back at once, since nobody tries
+  it again. A VM that may have the message stays.
 
 ## Boat access
 

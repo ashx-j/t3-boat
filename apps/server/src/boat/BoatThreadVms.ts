@@ -1,4 +1,5 @@
 import { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
+import type { BoatMachineSize } from "@t3tools/contracts/boat/machineSize";
 import {
   BoatDeleteThreadError,
   type BoatDeleteThreadInput,
@@ -157,6 +158,8 @@ type VmRequest = BoatStartThreadVmInput & {
   readonly files?: boolean;
   readonly fallback?: GitHubCheckout;
   readonly expectedCheckout?: GitHubCheckout;
+  /** Of a VM that does not exist yet. Without one, the size in the settings. */
+  readonly size?: BoatMachineSize;
 };
 
 /** The VMs this server starts for threads. `ThreadVm.ts` is the other side, on such a VM. */
@@ -719,7 +722,7 @@ const make = Effect.gen(function* () {
       ...(environmentId && { environmentId }),
       scripts: local ? resolveProjectScripts(serverSettings, project) : project.scripts,
     };
-    const size = serverSettings.boat.machineSize;
+    const size = input.size ?? serverSettings.boat.machineSize;
     // Keep the original default key even when competing starters prefer different sizes.
     const idempotencyKey = `${input.environmentId}:default`;
     const request = yield* encodeThreadVmRequest({
