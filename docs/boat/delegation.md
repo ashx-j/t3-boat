@@ -242,6 +242,8 @@ between remote acceptance and recording the follow-up task. Clear the intent on 
 
 ### Recover a result even if the starter was off
 
+Built. [design.md](design.md#delegating-to-cloud) has the rules.
+
 At settlement, persist a small versioned record on the VM keyed by task and child. Include
 launch message and run ids, final result run id, terminal state, bounded reply and a reference
 to any saved work. Derive it from committed orchestration events. Make it replayable after a

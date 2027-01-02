@@ -1,14 +1,35 @@
 import { assert, it } from "@effect/vitest";
-import { EnvironmentId, EventId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import {
+  EnvironmentId,
+  EventId,
+  MessageId,
+  NodeId,
+  ProjectId,
+  RunId,
+  ThreadId,
+  TurnItemId,
+} from "@t3tools/contracts/baseSchemas";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as PlatformError from "effect/PlatformError";
+import * as TestClock from "effect/testing/TestClock";
 
 import { makeMcpTestBaseLayer } from "../../testkit/McpToolkitSupport.ts";
-import { threadCreatedEvent } from "../../testkit/PersistenceFixtures.ts";
+import {
+  makeMessage,
+  makeRun,
+  makeTurnItem,
+  messageUpdatedEvent,
+  runEvent,
+  TEST_PROVIDER_DRIVER,
+  TEST_PROVIDER_INSTANCE_ID,
+  threadCreatedEvent,
+  turnItemUpdatedEvent,
+} from "../../testkit/PersistenceFixtures.ts";
 import * as ServerConfig from "../config.ts";
 import { idleThreadProjection, liveThreadShell } from "../mcp/McpToolAccess.testkit.ts";
 import * as EventSink from "../orchestration-v2/EventSink.ts";
@@ -18,6 +39,7 @@ import * as ThreadWorkPack from "./ThreadWorkPack.ts";
 import { validateBundle } from "./threadBundle.ts";
 import { checkConversation } from "./ThreadCopyConversation.ts";
 import {
+  decodeDelegatedResults,
   decodeThreadCopyManifest,
   THREAD_COPY_FOLDER,
   THREAD_COPY_MANIFEST,
@@ -371,4 +393,118 @@ it.effect("keeps the result of a renamed project folder within its own worktree"
     Effect.scoped,
     Effect.provide(ProcessRunner.layer.pipe(Layer.provideMerge(makeMcpTestBaseLayer()))),
   ),
+);
+
+it.effect(
+  "leaves each delegated message's own result once its work settled, also without work",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const sink = yield* EventSink.EventSinkV2;
+      const { createdAt: now } = thread;
+      const parent = {
+        environmentId: EnvironmentId.make("starter"),
+        threadId: ThreadId.make("parent"),
+        title: "Parent",
+      };
+      yield* sink.write({
+        events: [threadCreatedEvent("event:child", { ...thread, delegatedFrom: parent })],
+      });
+      const ask = (name: string, ordinal: number, linkedSender?: typeof parent) => {
+        const runId = RunId.make(`run:${name}`);
+        const userMessageId = MessageId.make(`message:${name}`);
+        const message = { role: "user" as const, runId, ...(linkedSender && { linkedSender }) };
+        const run = makeRun(THREAD, runId, now, { status: "running", ordinal, userMessageId });
+        return sink.write({
+          events: [
+            messageUpdatedEvent(`asked:${name}`, makeMessage(THREAD, userMessageId, now, message)),
+            runEvent(`started:${name}`, "run.created", run),
+          ],
+        });
+      };
+      const answer = (name: string, ordinal: number) => {
+        const runId = RunId.make(`run:${name}`);
+        const item = makeTurnItem(THREAD, TurnItemId.make(`item:${name}`), now, {
+          type: "assistant_message",
+          messageId: MessageId.make(`reply:${name}`),
+          text: `Answer to ${name}`,
+          streaming: false,
+          runId,
+          ordinal,
+        });
+        const userMessageId = MessageId.make(`message:${name}`);
+        const run = makeRun(THREAD, runId, now, { status: "completed", ordinal, userMessageId });
+        return sink.write({
+          events: [
+            turnItemUpdatedEvent(`answered:${name}`, item),
+            runEvent(`ended:${name}`, "run.updated", run),
+          ],
+        });
+      };
+      const nested = (status: "running" | "completed") =>
+        sink.write({
+          events: [
+            {
+              id: EventId.make(`nested:${status}`),
+              type: "subagent.updated",
+              threadId: THREAD,
+              occurredAt: now,
+              payload: {
+                id: NodeId.make("nested"),
+                threadId: THREAD,
+                runId: RunId.make("run:first"),
+                parentNodeId: NodeId.make("root"),
+                origin: "app_owned",
+                createdBy: "agent",
+                driver: TEST_PROVIDER_DRIVER,
+                providerInstanceId: TEST_PROVIDER_INSTANCE_ID,
+                providerThreadId: null,
+                childThreadId: null,
+                nativeTaskRef: null,
+                prompt: "Look deeper.",
+                title: null,
+                model: null,
+                status,
+                result: status === "completed" ? "Deeper." : null,
+                startedAt: now,
+                completedAt: null,
+                updatedAt: now,
+              },
+            },
+          ],
+        });
+      const copy = yield* ThreadVmCopy.make(REQUEST);
+      const resultsAtStop = Effect.gen(function* () {
+        const writing = yield* Effect.forkChild(copy.write, { startImmediately: true });
+        // Work that goes on is looked at for a moment.
+        yield* TestClock.adjust("1 second");
+        yield* Fiber.join(writing);
+        const { folder, manifest } = yield* readDisk;
+        assert.equal(manifest?.work.state, "unreadable");
+        const file = manifest?.files.find(({ kind }) => kind === "results");
+        if (file === undefined) return [];
+        const { results } = yield* fs
+          .readFileString(`${folder}/${file.name}`)
+          .pipe(Effect.flatMap(decodeDelegatedResults));
+        return results.map(({ messageId, resultRunId, text }) => [messageId, resultRunId, text]);
+      });
+      const first = ["message:first", "run:first", "Answer to first"];
+
+      yield* ask("first", 1, parent);
+      yield* nested("running");
+      yield* answer("first", 1);
+      assert.deepStrictEqual(yield* resultsAtStop, []);
+      yield* nested("completed");
+      assert.deepStrictEqual(yield* resultsAtStop, [first]);
+
+      yield* ask("second", 2, parent);
+      assert.deepStrictEqual(yield* resultsAtStop, [first]);
+      yield* answer("second", 2);
+      yield* ask("user's", 3);
+      yield* answer("user's", 3);
+      assert.deepStrictEqual(yield* resultsAtStop, [
+        first,
+        ["message:second", "run:second", "Answer to second"],
+      ]);
+    }).pipe(Effect.scoped, Effect.provide(makeMcpTestBaseLayer({ prefix: "thread-vm-results-" }))),
 );

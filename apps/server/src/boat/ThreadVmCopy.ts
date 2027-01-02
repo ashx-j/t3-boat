@@ -39,6 +39,7 @@ import {
   type ThreadCopyManifest,
 } from "./ThreadCopyFormat.ts";
 import type { ThreadVmRequest } from "./ThreadVmRequest.ts";
+import * as ThreadVmResults from "./ThreadVmResults.ts";
 import { makeThreadVmThreads } from "./ThreadVmThreads.ts";
 import * as ThreadWorkPack from "./ThreadWorkPack.ts";
 
@@ -47,6 +48,7 @@ const WRITE_LIMIT_MS = Duration.toMillis("20 seconds");
 /** From then on no more history is added, so that a long thread still gets a copy. */
 const PAGES_LIMIT_MS = Duration.toMillis("15 seconds");
 const WORK_LIMIT_MS = Duration.toMillis("15 seconds");
+const RESULTS_LIMIT = "5 seconds";
 const MARK_LIMIT = "5 seconds";
 const OTHER_THREADS = "other-threads";
 const UNREAD_WORK = ThreadWorkPack.unreadableWork("not-finished").work;
@@ -121,6 +123,7 @@ export const make = Effect.fn("ThreadVmCopy.make")(function* (request: ThreadVmR
   const { stateDir } = yield* ServerConfig.ServerConfig;
   const folder = path.join(stateDir, THREAD_COPY_FOLDER);
   const manifestPath = path.join(folder, THREAD_COPY_MANIFEST);
+  const delegated = yield* ThreadVmResults.make(folder);
 
   let written = yield* fs
     .readFileString(manifestPath)
@@ -213,8 +216,29 @@ export const make = Effect.fn("ThreadVmCopy.make")(function* (request: ThreadVmR
     }
   }).pipe(Effect.ignore({ log: true }));
 
+  /** First and by itself, because a parent waits for these, and the rest can fail. */
+  const writeResults = Effect.gen(function* () {
+    const previous = written?.files.find(({ kind }) => kind === "results");
+    return yield* listThreads.pipe(
+      Effect.flatMap((listed) => delegated.write(listed, previous)),
+      Effect.timeout(RESULTS_LIMIT),
+      Effect.map((results) => ({ results, files: results === null ? [] : [results.file] })),
+      Effect.catchCause((cause) =>
+        Cause.hasInterruptsOnly(cause)
+          ? Effect.interrupt
+          : Effect.logWarning("Could not save how the delegated tasks ended", { cause }).pipe(
+              Effect.as({ results: null, files: previous === undefined ? [] : [previous] }),
+            ),
+      ),
+    );
+  });
+  type Results = Effect.Success<typeof writeResults>;
+
   /** Returns the thread, or null when the VM has none. */
-  const writeCopy = Effect.fn("ThreadVmCopy.write")(function* (startedAt: number) {
+  const writeCopy = Effect.fn("ThreadVmCopy.write")(function* (
+    startedAt: number,
+    resultFiles: Results["files"],
+  ) {
     yield* fs.makeDirectory(folder, { recursive: true, mode: 0o700 });
     const { id } = (yield* listThreads)[0] ?? {};
     const manifest = { ...base, isLast: true, failure: null };
@@ -251,7 +275,7 @@ export const make = Effect.fn("ThreadVmCopy.make")(function* (request: ThreadVmR
         group: thread.group ?? null,
         sequence,
       },
-      files: [conversation.file],
+      files: [conversation.file, ...resultFiles],
       missing: [
         ...LEFT_ON_VM,
         ...(conversation.isWhole ? [] : ["earlier-turns"]),
@@ -272,6 +296,7 @@ export const make = Effect.fn("ThreadVmCopy.make")(function* (request: ThreadVmR
       thread: OrchestrationV2ThreadShell,
       last: ThreadCopyManifest | null,
       startedAt: number,
+      results: Results["results"],
     ) {
       const leftMs = startedAt + WRITE_LIMIT_MS - (yield* Clock.currentTimeMillis);
       const previous =
@@ -288,8 +313,25 @@ export const make = Effect.fn("ThreadVmCopy.make")(function* (request: ThreadVmR
         }),
       );
       if (written === null) return;
-      const files = [...written.files, ...(file === null ? [] : [file])];
-      yield* writeManifest({ ...written, files, work }).pipe(Effect.timeout(MARK_LIMIT));
+      const manifest = written;
+      const kept =
+        file === null || results === null
+          ? manifest.files
+          : yield* delegated
+              .withWork(results, thread.id, { sha256: file.sha256, fingerprint: work.fingerprint })
+              .pipe(
+                Effect.timeout(MARK_LIMIT),
+                Effect.catch((cause) =>
+                  Effect.logWarning("Could not name the work of a delegated task", { cause }).pipe(
+                    Effect.as(results.file),
+                  ),
+                ),
+                Effect.map((named) =>
+                  manifest.files.map((each) => (each.kind === "results" ? named : each)),
+                ),
+              );
+      const files = [...kept, ...(file === null ? [] : [file])];
+      yield* writeManifest({ ...manifest, files, work }).pipe(Effect.timeout(MARK_LIMIT));
     },
     Effect.catchCause((cause) =>
       Cause.hasInterruptsOnly(cause)
@@ -310,7 +352,7 @@ export const make = Effect.fn("ThreadVmCopy.make")(function* (request: ThreadVmR
       Effect.logError("Could not remove the copy of the thread either", { cause }),
     ),
   );
-  const mark = (change: Partial<Pick<ThreadCopyManifest, "failure">> = {}) =>
+  const mark = (change: Partial<Pick<ThreadCopyManifest, "failure" | "files">> = {}) =>
     Effect.suspend(() =>
       written === null ? Effect.void : writeManifest({ ...written, ...change, isLast: false }),
     ).pipe(
@@ -322,14 +364,21 @@ export const make = Effect.fn("ThreadVmCopy.make")(function* (request: ThreadVmR
       ),
     );
 
-  const noteFailure = Effect.fn("ThreadVmCopy.noteFailure")(function* (failure: string) {
-    if (written !== null) return yield* mark({ failure });
+  const noteFailure = Effect.fn("ThreadVmCopy.noteFailure")(function* (
+    failure: string,
+    resultFiles: Results["files"],
+  ) {
+    if (written !== null) {
+      const others = written.files.filter(({ kind }) => kind !== "results");
+      return yield* mark({ failure, files: [...others, ...resultFiles] });
+    }
     yield* writeManifest({
       ...base,
       writtenAt: yield* DateTime.now,
       isLast: false,
       failure,
       ...NO_THREAD,
+      files: resultFiles,
     }).pipe(Effect.timeout(MARK_LIMIT), Effect.ignore({ log: true }));
   });
 
@@ -363,9 +412,11 @@ export const make = Effect.fn("ThreadVmCopy.make")(function* (request: ThreadVmR
     write: Effect.gen(function* () {
       const last = written;
       const startedAt = yield* Clock.currentTimeMillis;
-      const exit = yield* writeCopy(startedAt).pipe(Effect.timeout(WRITE_LIMIT_MS), Effect.exit);
+      const { files, results } = yield* writeResults;
+      const leftMs = startedAt + WRITE_LIMIT_MS - (yield* Clock.currentTimeMillis);
+      const exit = yield* writeCopy(startedAt, files).pipe(Effect.timeout(leftMs), Effect.exit);
       if (Exit.isSuccess(exit)) {
-        if (exit.value !== null) yield* addWork(exit.value, last, startedAt);
+        if (exit.value !== null) yield* addWork(exit.value, last, startedAt, results);
       } else {
         if (Cause.hasInterruptsOnly(exit.cause)) return yield* Effect.interrupt;
         const failure = failureOf(Option.getOrUndefined(Cause.findErrorOption(exit.cause)));
@@ -373,7 +424,7 @@ export const make = Effect.fn("ThreadVmCopy.make")(function* (request: ThreadVmR
           failure,
           cause: exit.cause,
         });
-        yield* noteFailure(failure);
+        yield* noteFailure(failure, files);
       }
     }).pipe(Effect.ensuring(removeOthers)),
     check,

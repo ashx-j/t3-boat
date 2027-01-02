@@ -729,7 +729,20 @@ function taskStatusForRun(
 
 function cloudTaskNext(state: RemoteDelegation.CloudTaskState) {
   if (state.asleep) {
-    return "Its cloud VM is asleep, so nothing runs there now, and this look did not wake it. The task goes on once the user opens the child, or after a t3_thread_send to `remoteChild`.";
+    const asleep =
+      "Its cloud VM is asleep, so nothing runs there now, and this look did not wake it.";
+    const goesOn =
+      "The task goes on once the user wakes the child, or after a t3_thread_send to `remoteChild`.";
+    switch (state.unproven) {
+      case null:
+        return `${asleep} The task ended there, and its result arrives here by itself in a moment.`;
+      case "not-read":
+        return `${asleep} This server did not read yet what the VM saved. If the task ended there, its result arrives here by itself. Otherwise: ${goesOn}`;
+      case "no-access":
+        return `${asleep} The Boat API key here lacks snapshot.read, so only a running VM can tell whether the task ended. ${goesOn}`;
+      case "no-proof":
+        return `${asleep} What it saved shows no result for this task. ${goesOn}`;
+    }
   }
   return state.pendingRequests > 0
     ? "It waits for the user to answer in the child. Tell them to open `link`."

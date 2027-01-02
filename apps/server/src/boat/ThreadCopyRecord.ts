@@ -37,6 +37,8 @@ export const UNFINISHED_PREFIX = "new-";
 export const FILES_PREFIX = "copy-";
 /** Of a bundle next to those folders. It stays while a newer copy has no newer bundle. */
 export const WORK_PREFIX = "work-";
+/** How the VM's delegated tasks ended, next to those folders. */
+export const RESULTS_FILE = "results.json";
 
 const ThreadWorkRecord = Schema.Struct({
   summary: ThreadCopyWork,
@@ -77,6 +79,8 @@ export const ThreadCopyRecord = Schema.Struct({
   forgotten: Schema.optionalKey(Schema.Struct({ threadId: ThreadId, isVmDeleted: Schema.Boolean })),
   /** The newest stop after which something may be missing on the VM. A later one does not clear it. */
   lossyStop: Schema.optionalKey(Schema.String),
+  /** `RESULTS_FILE`, if it is here. Apart from `copy`, because it also comes without a conversation. */
+  results: Schema.optionalKey(BoatStoredFile),
   copy: Schema.NullOr(
     Schema.Struct({
       ...CopyFields,
