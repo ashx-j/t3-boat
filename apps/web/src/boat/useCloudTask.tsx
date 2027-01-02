@@ -13,8 +13,9 @@ import { msg, useGT, useMessages } from "gt-react";
 
 import { threadRelationshipStatusLabel } from "../components/chat/ThreadRelationshipIcon";
 import { useMachineSleepLabel } from "../components/machineSleep";
-import { useProject, useQuietThreadShellSelector } from "../state/entities";
+import { useQuietThreadShellSelector } from "../state/entities";
 import { useEnvironmentLabel } from "../state/environments";
+import { environmentProjects } from "../state/projects";
 import { textDirection } from "../textDirection";
 import { createStartupAtom } from "./startups";
 import { awaitsSendAtom, cloudOfHostAtom, threadSends } from "./threadSends";
@@ -87,7 +88,11 @@ export function useCloudTask(
   const startup = useAtomValue(
     waiting ? delegateStartupAtom(starterId)(waiting.environmentId) : NOTHING_ATOM,
   );
-  const project = useProject(send && scopeProjectRef(starterId, send.projectId));
+  const project = useAtomValue(
+    send
+      ? environmentProjects.projectAtom(scopeProjectRef(starterId, send.projectId))
+      : NOTHING_ATOM,
+  );
   const starter = useEnvironmentLabel(starterId) ?? m(msg("your machine"));
   const sleepLabel = useMachineSleepLabel(remoteChild?.environmentId ?? null);
   if (!remoteChild) return null;
