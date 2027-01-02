@@ -548,6 +548,11 @@ export const makeSpareVm = Effect.gen(function* () {
       const pin = pinVariable(fresh.environmentId, fresh.environmentVersion);
       const claim = { ...intent, variables: [...variables, pin], resume: { at, replacementId } };
       yield* save({ ...owner, claim });
+      if (!(yield* thread.isWanted)) {
+        // Both machines are unused, as after a refusal below.
+        yield* save({ ...owner, claim: intent });
+        return;
+      }
       const resumed = yield* boat
         .resumeSandbox({
           sandboxId,
