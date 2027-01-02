@@ -125,6 +125,9 @@ const SIGN_IN_MINUTES = 5;
 const UPLOAD_BYTES_PER_MINUTE = 15_000_000;
 /** How long a VM gets to say whether it has the message of a delegate. */
 const ASK_LIMIT = "30 seconds";
+/** How long a window keeps a transfer without a sign of life. A hidden tab gives one each minute. */
+const STARTED_CLAIM_MS = 90_000;
+const UNSTARTED_CLAIM_MS = 55_000;
 
 type SendInput = BoatStartThreadVmInput & {
   readonly files?: boolean;
@@ -205,6 +208,7 @@ export class BoatThreadSends extends Context.Service<
       threadId: ThreadId,
       options?: {
         claim?: boolean;
+        claimId?: string;
         source?: ScopedProjectRef;
         acceptsFolder?: boolean;
         acceptsGitHubBranch?: boolean;
@@ -310,6 +314,15 @@ const canUseGitHub = (record: ThreadSendRecord) =>
   !!record.transfer?.from &&
   !record.payload?.localWork?.notOnGitHub;
 
+/** GitHub refused the VM, and the machine that could send the files instead lost them. */
+const noSourceLeft = (repositoryUrl: string): BoatThreadSendFailure => ({
+  reason: "project-failed",
+  message: "Boat cannot read this GitHub repository, and the project's folder is gone.",
+  githubAccess: true,
+  folderGone: true,
+  repositoryUrl,
+});
+
 /** Starts from GitHub instead. `localWork` is what the user gets to read about it. */
 function withoutTransfer(
   { transfer: _transfer, ...record }: ThreadSendRecord & { readonly payload: Payload },
@@ -414,6 +427,10 @@ const isOver = ({ delegate, payload, state }: ThreadSendRecord) =>
   state.phase === "sent" ||
   state.phase === "discarded" ||
   (delegate !== undefined && state.phase === "failed" && payload === null);
+
+/** Whether bytes of the files reached the VM after that time. */
+const receivedSince = ({ transfer, payload }: ThreadSendRecord, at: number) =>
+  transfer?.phase === "receiving" && (payload?.transfer?.lastActivity ?? 0) > at;
 
 type OnBoat = Stream.Success<BoatThreadVms.BoatThreadVms["Service"]["onBoat"]>;
 
@@ -769,7 +786,7 @@ const make = Effect.gen(function* () {
           .pipe(
             Effect.mapError(({ failure }) => {
               if (failure.reason === "project-not-found")
-                return new ThreadDeliveryError({ failure: { reason: "project-not-found" } });
+                return new ThreadDeliveryError({ failure: noSourceLeft(checkout.repositoryUrl) });
               if (failure.reason === "local-work-too-large")
                 return ThreadTransfer.failure("too-large", failure.bytes, failure.maxBytes);
               if (failure.reason === "local-work-unreadable")
@@ -851,9 +868,11 @@ const make = Effect.gen(function* () {
       fullHistory: !!payload.fileFallback,
       ...(transfer.from &&
         ticket.githubBranchOnly && {
-          claimed: SubscriptionRef.get(sends).pipe(
-            Effect.map((all) => all.get(threadId)?.claimed?.tryId === transfer.tryId),
-          ),
+          claimed: Effect.gen(function* () {
+            const claim = (yield* SubscriptionRef.get(sends)).get(threadId)?.claimed;
+            if (claim?.tryId !== transfer.tryId) return false;
+            return claim.started || (yield* Clock.currentTimeMillis) - claim.at < STARTED_CLAIM_MS;
+          }),
         }),
       vm,
       ticket,
@@ -861,7 +880,7 @@ const make = Effect.gen(function* () {
       bytes: transfer.bytes,
       ...(previous && {
         previous,
-        fixed: !!record.original && !!transfer.from,
+        fixed: !!record.original && !!transfer.from && previous === pinned?.tryId,
         pinnedHead: previous === pinned?.tryId ? pinned.head : undefined,
       }),
       ...(saved.lastActivity !== undefined && { lastActivity: saved.lastActivity }),
@@ -1946,11 +1965,16 @@ const make = Effect.gen(function* () {
           payload.transfer?.previous ||
           payload.transfer?.lastActivity !== undefined ||
           record.transfer?.phase === "arrived";
+        // The machine without its folder had a ticket, but sent nothing while the VM waited.
+        const sentNothing =
+          state.failure.reason === "project-failed" &&
+          state.failure.folderGone &&
+          record.transfer?.phase === "waiting";
         const denied =
           state.failure.reason === "project-failed" &&
           state.failure.githubAccess &&
           !payload.localWork?.start?.transfer &&
-          payload.transfer?.lastActivity === undefined &&
+          (payload.transfer?.lastActivity === undefined || sentNothing) &&
           record.transfer?.phase !== "arrived";
         if (
           input.filesFrom &&
@@ -1959,7 +1983,7 @@ const make = Effect.gen(function* () {
           return yield* failed("invalid-workspace");
         if (isMoved) {
           if (payload.launched) return yield* failed("may-be-sent");
-          // A refused clone never registered the ticket, so there is no snapshot on that VM.
+          // After a refused clone without files there is no snapshot on that VM.
           if (needsSnapshot && issued && !denied) return yield* failed("invalid-workspace");
           const all = [...(yield* SubscriptionRef.get(sends)).values()];
           const isTaken = all.some(
@@ -1972,15 +1996,18 @@ const make = Effect.gen(function* () {
           }
         }
         const original = record;
-        const { fileFallback, ...fresh } = payload;
+        const { fileFallback, ...withFiles } = payload;
+        let fresh: Payload = withFiles;
         // A replacement for a broken VM gets its own chance to clone.
         if (isMoved && fileFallback === "github-branch") {
-          record = withoutTransfer({ ...record, payload: fresh }, record.localWork);
+          const replaced = withoutTransfer({ ...record, payload: fresh }, record.localWork);
+          fresh = replaced.payload;
+          record = replaced;
         }
         const currentTry = record.transfer;
         if (input.filesFrom) {
           if (localRetry) yield* startForPacking(environmentId, input.filesFrom.projectId);
-          record = yield* retryWithFiles(record, payload, input.filesFrom);
+          record = yield* retryWithFiles(record, fresh, input.filesFrom);
         } else if (input.githubInsteadOf !== undefined) {
           if (
             !currentTry ||
@@ -2015,7 +2042,7 @@ const make = Effect.gen(function* () {
                   token: next.token,
                   ...(payload.transfer?.local && { local: payload.transfer.local }),
                   ...(!isMoved &&
-                    (!needsSnapshot || issued) && {
+                    (!needsSnapshot || (issued && !sentNothing)) && {
                       previous: payload.transfer?.previous ?? currentTry.tryId,
                     }),
                 },
@@ -2338,7 +2365,8 @@ const make = Effect.gen(function* () {
           transfer?.from && state.phase === "pending" ? yield* readClaim(threadId) : undefined;
         const send: Send = {
           record,
-          ...(claimed && { claimed }),
+          // The disk has no renewals, so the window gets its full time from now.
+          ...(claimed && { claimed: { ...claimed, at: now } }),
           delivering: record.payload?.launched ?? false,
           expired: state.phase === "sent" && now - state.at > REMEMBERED_FOR_MS,
         };
@@ -2440,8 +2468,28 @@ const make = Effect.gen(function* () {
     ),
     send,
     readTransfer: Effect.fn("BoatThreadSends.readTransfer")(function* (threadId, options) {
-      const { claim, source, recoverTryId, startedTryId } = options ?? {};
+      const { claim, claimId, source, recoverTryId, startedTryId } = options ?? {};
       yield* Deferred.await(loaded);
+      if (claimId !== undefined) {
+        const at = yield* Clock.currentTimeMillis;
+        const isHeld = yield* SubscriptionRef.modify(sends, (all) => {
+          const send = all.get(threadId);
+          if (
+            send?.claimed?.id !== claimId ||
+            send.claimed.tryId !== send.record.transfer?.tryId ||
+            send.record.state.phase !== "pending"
+          )
+            return [false, all];
+          const claimed = { ...send.claimed, at };
+          return [true, new Map(all).set(threadId, { ...send, claimed })];
+        });
+        if (!isHeld) {
+          const other = (yield* SubscriptionRef.get(sends)).get(threadId)?.claimed;
+          if (!other || other.id === claimId) return null;
+          const { tryId } = other;
+          return { url: "", token: "", tryId, isTaken: true, ready: false, maxBytes: null };
+        }
+      }
       if (startedTryId !== undefined) {
         const claimed = yield* SubscriptionRef.modify(sends, (all) => {
           const send = all.get(threadId);
@@ -2492,9 +2540,9 @@ const make = Effect.gen(function* () {
           send.record.transfer?.tryId !== found.tryId ||
           send.ticket?.tryId !== found.tryId ||
           (send.claimed?.tryId === found.tryId &&
-            (send.claimed.started ||
-              send.record.transfer?.phase === "receiving" ||
-              claimed.at - send.claimed.at < 55_000))
+            (claimed.at - send.claimed.at <
+              (send.claimed.started ? STARTED_CLAIM_MS : UNSTARTED_CLAIM_MS) ||
+              receivedSince(send.record, claimed.at - STARTED_CLAIM_MS)))
         )
           return [false, all];
         return [true, new Map(all).set(threadId, { ...send, claimed })];
@@ -2517,13 +2565,25 @@ const make = Effect.gen(function* () {
             record.state.phase !== "pending"
           )
             return;
+          // Only that window lost the machine, which still sends.
+          if (
+            problem === "disconnected" &&
+            receivedSince(record, (yield* Clock.currentTimeMillis) - STARTED_CLAIM_MS)
+          )
+            return;
           yield* FiberMap.remove(deliveries, threadId);
           const left = (yield* current(threadId))?.transfer;
           if (left?.tryId !== claimed.tryId || left.phase === "arrived") {
             yield* deliverInBackground(threadId, false);
             return;
           }
-          yield* fail(threadId, ThreadTransfer.failure(problem).failure);
+          const refusedUrl = record.payload?.fileFallback && record.repositoryUrl;
+          yield* fail(
+            threadId,
+            refusedUrl && problem === "missing-checkout"
+              ? noSourceLeft(refusedUrl)
+              : ThreadTransfer.failure(problem).failure,
+          );
         }).pipe(Effect.uninterruptible),
       ),
     ),
