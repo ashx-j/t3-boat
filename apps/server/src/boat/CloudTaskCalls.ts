@@ -9,10 +9,12 @@ import {
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as SecureRandom from "effect/crypto/SecureRandom";
 
 import type * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import { validateThreadWaitTimeoutMs } from "../mcp/threadAccess.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
+import * as RemoteDelegation from "../peer/RemoteDelegation.ts";
 import { assertMayUseCloud, isCloudVmId } from "./CloudDelegation.ts";
 import * as CloudTaskThreads from "./CloudTaskThreads.ts";
 
@@ -62,6 +64,8 @@ const awayFailure = ({ state, message }: CloudTaskThreads.CloudVmAway) =>
 const make = Effect.gen(function* () {
   const threads = yield* ThreadManagement.ThreadManagementService;
   const cloudThreads = yield* CloudTaskThreads.CloudTaskThreads;
+  const remoteDelegation = yield* RemoteDelegation.RemoteDelegation;
+  const random = yield* SecureRandom.SecureRandom;
 
   const find: CloudTaskCalls["Service"]["find"] = Effect.fn("CloudTaskCalls.find")(
     function* (scope, tool, environmentId, params) {
@@ -103,6 +107,20 @@ const make = Effect.gen(function* () {
       const mayWrite = assertMayUseCloud(scope).pipe(
         Effect.provideService(ThreadManagement.ThreadManagementService, threads),
       );
+      // All tasks there share the thread. One that was launched knows the model it got.
+      const child = tasks.find(({ remoteChild }) => remoteChild?.runId) ?? tasks[0]!;
+      const sendAndRecord = (input: OrchestratorMcpThreadSendInput) =>
+        Effect.uninterruptibleMask((restore) =>
+          Effect.gen(function* () {
+            const clientRequestId =
+              input.clientRequestId ?? (yield* random.uuidV4().pipe(Effect.orDie));
+            const request = { ...input, clientRequestId };
+            const sent = yield* restore(
+              cloudThreads.send(environmentId, { parent, input: request }),
+            );
+            return yield* remoteDelegation.followUpOnCloudVm(child, request, sent);
+          }),
+        );
       const run = ((): Effect.Effect<
         unknown,
         OrchestratorMcpFailure | CloudTaskThreads.CloudVmAway
@@ -118,10 +136,7 @@ const make = Effect.gen(function* () {
             );
           // The child can run with full access, so only a caller that still has it may steer it.
           case "t3_thread_send":
-            return Effect.andThen(
-              mayWrite,
-              cloudThreads.send(environmentId, { parent, input: call.input }),
-            );
+            return Effect.andThen(mayWrite, sendAndRecord(call.input));
           case "t3_thread_interrupt":
             return Effect.andThen(
               mayWrite,

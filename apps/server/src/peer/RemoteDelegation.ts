@@ -45,6 +45,7 @@ import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import * as Tool from "effect/ai/Tool";
 import { withExecutedModelNote } from "@t3tools/provider-core/server/subagentProjection";
+import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import { projectsWithRepository } from "@t3tools/shared/repositoryProjects";
 
@@ -126,6 +127,12 @@ interface Transport {
   readonly interrupt: Call<OrchestratorMcpThreadInterruptInput, unknown>;
 }
 
+type ThreadManagementDispatch = ThreadManagement.ThreadManagementService["Service"]["dispatch"];
+type RemoteTaskRequest = Extract<
+  Parameters<ThreadManagementDispatch>[0],
+  { readonly type: "delegated_task.remote.request" }
+>;
+
 /** What the VM says about an open cloud task. Nulls and zeros when it cannot be asked. */
 export interface CloudTaskState {
   readonly status: OrchestratorMcpThreadRun["status"] | null;
@@ -190,6 +197,22 @@ export class RemoteDelegation extends Context.Service<
       scope: ThreadScope,
       task: OrchestrationV2Subagent,
     ) => Effect.Effect<CloudTaskState>;
+    /**
+     * Records the task of one message to a cloud child, once however often it is asked. An earlier
+     * refusal does not count, because its cause can be gone.
+     */
+    readonly recordCloudTask: (
+      request: RemoteTaskRequest,
+    ) => Effect.Effect<NodeId, Effect.Error<ReturnType<ThreadManagementDispatch>>>;
+    /**
+     * `followUp` for the thread of `child` on a cloud VM: a task for every run that a message
+     * started or queued there, also while `child` still runs.
+     */
+    readonly followUpOnCloudVm: (
+      child: OrchestrationV2Subagent,
+      request: OrchestratorMcpThreadSendInput & { readonly clientRequestId: string },
+      sent: OrchestratorMcpThreadSendResult,
+    ) => Effect.Effect<OrchestratorMcpThreadSendResult, OrchestratorMcpFailure>;
     /** Follows a recorded task until it ends. Repeated calls follow it once. */
     readonly follow: (parentThreadId: ThreadId, taskId: NodeId) => Effect.Effect<void>;
     /**
@@ -232,6 +255,7 @@ const make = Effect.gen(function* () {
   // Followers live as long as this service, so shutting down stops them.
   const followers = yield* Scope.Scope;
   const resultLocks = yield* KeyedLock.make<string>();
+  const recordLocks = yield* KeyedLock.make<string>();
   /** What a cloud child waits for. Only its own follower, which reports it, changes it. */
   const approvals = new Map<NodeId, OrchestratorMcpPendingApproval>();
   const cloudTasks = yield* CloudTasks.CloudTasks;
@@ -602,6 +626,8 @@ const make = Effect.gen(function* () {
         })
         .pipe(Effect.orElseSucceed(() => undefined));
       const isThere = (task: OrchestrationV2Subagent) =>
+        // `followUpOnCloudVm` already recorded one on a cloud VM.
+        task.remoteChild?.cloud === undefined &&
         task.remoteChild?.environmentId === environmentId &&
         task.remoteChild.threadId === sent.threadId;
       const finished = parent?.subagents.find((task) => isThere(task) && task.result !== null);
@@ -634,9 +660,6 @@ const make = Effect.gen(function* () {
             threadId: sent.threadId,
             label: finished.remoteChild.label,
             runId: sent.runId,
-            ...(finished.remoteChild.cloud === undefined
-              ? {}
-              : { cloud: { ...finished.remoteChild.cloud, messageId: sent.messageId } }),
           },
           completionWake: "always",
           ...(sent.delivery === "queued" ? { queued: true } : {}),
@@ -679,6 +702,125 @@ const make = Effect.gen(function* () {
       return { ...sent, taskId };
     },
   );
+
+  /** A receipt keeps a refusal for good, also one from a failed read, so a repeat needs a new id. */
+  const dispatchPastRefusal: ThreadManagementDispatch = (command) =>
+    threads.dispatch(command).pipe(
+      Effect.catchTags({
+        OrchestratorCommandPreviouslyRejectedError: () =>
+          random.uuidV4().pipe(
+            Effect.orDie,
+            Effect.flatMap((attempt) =>
+              threads.dispatch({
+                ...command,
+                commandId: CommandId.make(`${command.commandId}:${attempt}`),
+              }),
+            ),
+          ),
+      }),
+    );
+
+  const recordCloudTask: RemoteDelegation["Service"]["recordCloudTask"] = Effect.fn(
+    "RemoteDelegation.recordCloudTask",
+  )(function* (request) {
+    const { parentThreadId, remoteChild } = request;
+    const messageId = remoteChild.cloud?.messageId;
+    const recorded = threads
+      .getThreadRecords(parentThreadId, ["subagents"])
+      .pipe(
+        Effect.map(
+          ({ subagents }) =>
+            subagents.find(
+              (task) =>
+                task.remoteChild?.cloud !== undefined &&
+                task.remoteChild.environmentId === remoteChild.environmentId &&
+                task.remoteChild.threadId === remoteChild.threadId &&
+                (task.remoteChild.cloud.messageId === messageId ||
+                  (remoteChild.runId !== undefined &&
+                    task.remoteChild.runId === remoteChild.runId)),
+            )?.id,
+        ),
+      );
+    const record = dispatchPastRefusal(request).pipe(
+      Effect.map(
+        ({ storedEvents }) =>
+          storedEvents.flatMap(({ event }) =>
+            event.type === "subagent.updated" ? [event.payload.id] : [],
+          )[0],
+      ),
+      // An error can follow the commit, and a task in the log is recorded.
+      Effect.catch((error) =>
+        recorded.pipe(
+          Effect.filterOrFail(
+            (taskId) => taskId !== undefined,
+            () => error,
+          ),
+        ),
+      ),
+    );
+    return yield* recordLocks.withLock(
+      canonicalJsonDigest([parentThreadId, remoteChild.environmentId, messageId ?? null]),
+      Effect.gen(function* () {
+        return (
+          (yield* recorded) ??
+          (yield* record) ??
+          IdAllocator.derive.delegatedTaskNode({ commandId: request.commandId })
+        );
+      }),
+    );
+  });
+
+  const followUpOnCloudVm: RemoteDelegation["Service"]["followUpOnCloudVm"] = Effect.fn(
+    "RemoteDelegation.followUpOnCloudVm",
+  )(function* (child, request, sent) {
+    const { model, remoteChild, threadId: parentThreadId } = child;
+    // A steer or a restart goes on with a run that is already some task's, or no one's.
+    if (sent.delivery !== "started" && sent.delivery !== "queued") return sent;
+    const notRecorded = new OrchestratorMcpFailure({
+      code: "orchestration_error",
+      message: `The cloud VM has the message, but this thread has no task for it, so its answer would not arrive here. Repeat the call with the same message and clientRequestId "${request.clientRequestId}". That records the task and sends nothing twice.`,
+    });
+    const taskId = yield* Effect.gen(function* () {
+      const { runs } = yield* threads.getThreadRecords(parentThreadId, ["runs"], {
+        runStatuses: ThreadManagement.ACTIVE_RUN_STATUSES,
+        includeLatestExecutedRun: true,
+      });
+      const parentRun = followUpOwnerRun(runs);
+      if (!parentRun?.rootNodeId || remoteChild?.cloud === undefined || model === null) {
+        return yield* notRecorded;
+      }
+      return yield* recordCloudTask({
+        type: "delegated_task.remote.request",
+        commandId: CommandId.make(
+          `command:remote-followup:${encodeURIComponent(parentThreadId)}:${encodeURIComponent(remoteChild.environmentId)}:${encodeURIComponent(sent.messageId)}`,
+        ),
+        parentThreadId,
+        parentRunId: parentRun.id,
+        parentNodeId: parentRun.rootNodeId,
+        task: request.message,
+        ...(child.title === null ? {} : { title: child.title }),
+        driver: child.driver,
+        modelSelection: child.modelSelection ?? { instanceId: child.providerInstanceId, model },
+        remoteChild: {
+          environmentId: remoteChild.environmentId,
+          threadId: remoteChild.threadId,
+          label: remoteChild.label,
+          ...(remoteChild.title === undefined ? {} : { title: remoteChild.title }),
+          runId: sent.runId,
+          cloud: { ...remoteChild.cloud, messageId: sent.messageId },
+        },
+        completionWake: "always",
+        ...(sent.delivery === "queued" ? { queued: true } : {}),
+      });
+    }).pipe(
+      Effect.tapError((cause) =>
+        Effect.logWarning("Unable to record a follow-up on a cloud VM", { parentThreadId, cause }),
+      ),
+      Effect.mapError(() => notRecorded),
+    );
+    yield* followInBackground(parentThreadId, taskId);
+    return { ...sent, taskId };
+  });
 
   /**
    * Completes `task` here with its thread there's final state. Each attempt is its own
@@ -762,9 +904,8 @@ const make = Effect.gen(function* () {
       .pipe(Effect.asVoid);
 
   /**
-   * Stops the task there. A follow-up whose run there is still queued shares the thread with
-   * other runs, so only that run is cancelled, as is one too old to be listed that is not the
-   * thread's active run; anything else is stopped as `stopThere` does.
+   * Stops the task there: as `stopThere` does, or only its run if that is still queued or too old
+   * to be listed. On a cloud VM also if another run is there, a newer task's or the user's.
    * A run whose status cannot be read fails the stop rather than stopping the whole thread.
    */
   const stopTaskThere = (
@@ -782,7 +923,9 @@ const make = Effect.gen(function* () {
           (read) =>
             read.recentRuns.find((run) => run.runId === runId)?.status === "queued" ||
             (read.thread.activeRunId !== runId &&
-              !read.recentRuns.some((run) => run.runId === runId)),
+              !read.recentRuns.some((run) => run.runId === runId)) ||
+            (remote.cloud !== undefined &&
+              read.recentRuns.some((run) => run.runId !== runId && !isTerminal(run.status))),
         ),
         Effect.flatMap((runScoped) =>
           runScoped
@@ -1162,29 +1305,29 @@ const make = Effect.gen(function* () {
   const startHere = Effect.fn("RemoteDelegation.startHere")(function* (
     parentThreadId: ThreadId,
     taskId: NodeId,
+    remote: OrchestrationV2RemoteTaskChild,
     bound?: { readonly runId: RunId; readonly modelSelection: ModelSelection | undefined },
   ) {
-    yield* threads
-      .dispatch({
-        type: "delegated_task.remote.start",
-        commandId: CommandId.make(
-          `command:remote-task-start:${taskId}${bound === undefined ? "" : `:${bound.runId}`}`,
-        ),
-        parentThreadId,
-        taskId,
-        ...(bound === undefined ? {} : { remoteRunId: bound.runId }),
-        ...(bound?.modelSelection === undefined ? {} : { modelSelection: bound.modelSelection }),
-      })
-      .pipe(
-        // A result or a cancel recorded meanwhile ended it here first.
-        Effect.catch((error) =>
-          readTask(parentThreadId, taskId).pipe(
-            Effect.flatMap(({ task }) =>
-              task?.status !== "pending" ? Effect.void : Effect.fail(error),
-            ),
+    const dispatch = remote.cloud === undefined ? threads.dispatch : dispatchPastRefusal;
+    yield* dispatch({
+      type: "delegated_task.remote.start",
+      commandId: CommandId.make(
+        `command:remote-task-start:${taskId}${bound === undefined ? "" : `:${bound.runId}`}`,
+      ),
+      parentThreadId,
+      taskId,
+      ...(bound === undefined ? {} : { remoteRunId: bound.runId }),
+      ...(bound?.modelSelection === undefined ? {} : { modelSelection: bound.modelSelection }),
+    }).pipe(
+      // A result or a cancel recorded meanwhile ended it here first.
+      Effect.catch((error) =>
+        readTask(parentThreadId, taskId).pipe(
+          Effect.flatMap(({ task }) =>
+            task?.status !== "pending" ? Effect.void : Effect.fail(error),
           ),
         ),
-      );
+      ),
+    );
   });
 
   /**
@@ -1287,7 +1430,7 @@ const make = Effect.gen(function* () {
       }
       const { runId, modelSelection } = delivery.receipt;
       if (runId !== null) {
-        yield* startHere(parentThreadId, taskId, { runId, modelSelection });
+        yield* startHere(parentThreadId, taskId, remote, { runId, modelSelection });
         return false;
       }
       launchedWith = modelSelection;
@@ -1331,7 +1474,7 @@ const make = Effect.gen(function* () {
       }
       // Also for a run that ended already: the result names the run that it came from.
       if (!stillRuns || waited.status !== "queued") {
-        yield* startHere(parentThreadId, taskId, {
+        yield* startHere(parentThreadId, taskId, remote, {
           runId: waited.runId,
           modelSelection: launchedWith,
         });
@@ -1339,7 +1482,7 @@ const make = Effect.gen(function* () {
     }
     if (stillRuns) {
       if (!unbound && pending && waited.status !== "queued") {
-        yield* startHere(parentThreadId, taskId);
+        yield* startHere(parentThreadId, taskId, remote);
       }
       return false;
     }
@@ -1528,6 +1671,15 @@ const make = Effect.gen(function* () {
       const key = `cancel:${encodeURIComponent(scope.requestNamespace)}:${
         input.clientRequestId ?? (yield* random.uuidV4())
       }`;
+      const ended = {
+        taskId: task.id,
+        status:
+          task.status === "completed" || task.status === "failed" || task.status === "interrupted"
+            ? task.status
+            : "cancelled",
+      } satisfies OrchestratorMcpTaskCancelResult;
+      // What runs in the cloud thread now belongs to a newer task or to the user.
+      if (task.result !== null && remote.cloud !== undefined) return ended;
       if (task.result !== null) {
         // Best effort: the result stands whether or not the stop gets there.
         yield* stopThere(there, remote, key, reason).pipe(
@@ -1543,13 +1695,7 @@ const make = Effect.gen(function* () {
           ),
           Effect.ignoreCause({ log: true }),
         );
-        return {
-          taskId: task.id,
-          status:
-            task.status === "completed" || task.status === "failed" || task.status === "interrupted"
-              ? task.status
-              : "cancelled",
-        } satisfies OrchestratorMcpTaskCancelResult;
+        return ended;
       }
       // Nothing has to run there yet. The follower takes the delivery back once the cancel is
       // recorded, so a crash in between cannot leave a task that starts again.
@@ -1704,6 +1850,8 @@ const make = Effect.gen(function* () {
   return RemoteDelegation.of({
     delegate,
     followUp,
+    recordCloudTask,
+    followUpOnCloudVm,
     cancel,
     runStatus,
     cloudState,

@@ -174,30 +174,35 @@ const make = Effect.gen(function* () {
         clientRequestId,
       }).pipe(Effect.provideService(Digest.Digest, digest));
       const fingerprint = fingerprintOf(input);
-      const unreadable = () =>
-        new OrchestratorMcpFailure({
-          code: "orchestration_error",
-          message: "Unable to read the delegated tasks of this thread.",
-        });
-      const recordedTask = threads
-        .getThreadRecords(parent.id, ["subagents"], { subagentIds: [ids.taskId] })
-        .pipe(Effect.map(({ subagents }) => subagents[0]));
-      const accepted = { taskId: ids.taskId, clientRequestId };
+      const recordedTask = threads.getThreadRecords(parent.id, ["subagents"]).pipe(
+        Effect.map(({ subagents }) =>
+          subagents.find(
+            ({ remoteChild }) =>
+              remoteChild?.environmentId === ids.environmentId &&
+              remoteChild.cloud?.messageId === ids.messageId,
+          ),
+        ),
+        Effect.tapError((cause) =>
+          Effect.logWarning("Unable to read the cloud tasks of a thread", { cause }),
+        ),
+        Effect.mapError(
+          () =>
+            new OrchestratorMcpFailure({
+              code: "orchestration_error",
+              message: "Unable to read the delegated tasks of this thread.",
+            }),
+        ),
+      );
 
       const acceptOnce = Effect.gen(function* () {
-        const earlier = yield* recordedTask.pipe(Effect.mapError(unreadable));
+        const earlier = yield* recordedTask;
         if (earlier !== undefined) {
           if (earlier.remoteChild?.cloud?.fingerprint !== fingerprint) {
             return yield* invalid(
               "This clientRequestId was already used for another cloud task. Use a new one for a new task.",
             );
           }
-          return;
-        }
-        if (yield* threads.hasReceipt(ids.commandId)) {
-          return yield* invalid(
-            "The task with this clientRequestId was refused. Use a new one to delegate it again.",
-          );
+          return earlier.id;
         }
         const offered = yield* cloudTasks.capability;
         if (offered === null) {
@@ -233,8 +238,10 @@ const make = Effect.gen(function* () {
             ...resolved,
           }),
         );
-        yield* threads
-          .dispatch({
+        // The files of a task that is refused stay staged: a retry uses them, or the next start
+        // drops them.
+        return yield* remoteDelegation
+          .recordCloudTask({
             type: "delegated_task.remote.request",
             commandId: ids.commandId,
             parentThreadId: parent.id,
@@ -248,21 +255,12 @@ const make = Effect.gen(function* () {
             completionWake: input.mode === "wait" ? "settled_only" : "always",
             queued: true,
           })
-          .pipe(
-            Effect.catch(
-              Effect.fnUntraced(function* (error) {
-                // An error can follow the commit, and a task in the log is accepted. The files of
-                // one that is not stay staged: a retry uses them, or the next start drops them.
-                const recorded = yield* recordedTask.pipe(Effect.mapError(unreadable));
-                if (recorded === undefined) return yield* dispatchFailure(error);
-              }),
-            ),
-          );
+          .pipe(Effect.mapError(dispatchFailure));
       });
-      yield* locks.withLock(ids.commandId, acceptOnce);
+      const taskId = yield* locks.withLock(ids.commandId, acceptOnce);
       // The follower releases the delivery, after it has seen that the task is still open.
-      yield* remoteDelegation.follow(parent.id, ids.taskId);
-      return accepted;
+      yield* remoteDelegation.follow(parent.id, taskId);
+      return { taskId, clientRequestId };
     },
   );
 

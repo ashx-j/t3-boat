@@ -40,6 +40,7 @@ interface FakeRun {
   readonly status: OrchestrationV2RunStatus;
   readonly reply: string | null;
 }
+type Delegate = CloudTaskThreads.CloudTaskThreads["Service"];
 
 interface VmState {
   readonly away: CloudTaskThreads.CloudVmAway["state"] | null;
@@ -72,6 +73,13 @@ export const make = Effect.fn("CloudVmFake.make")(function* (options?: {
   const reconciled = yield* Ref.make<ReadonlyArray<ReadonlySet<ThreadId>>>([]);
   /** Runs inside the call, on the server's fiber. */
   const during = yield* Ref.make<Partial<Record<CallName, Effect.Effect<unknown>>>>({});
+  const interrupts = yield* Ref.make<ReadonlyArray<Parameters<Delegate["interrupt"]>[1]["input"]>>(
+    [],
+  );
+  /** By `clientRequestId`, which a repeated send gets the same answer for. */
+  const sends = yield* Ref.make<
+    ReadonlyMap<string | undefined, Effect.Success<ReturnType<Delegate["send"]>>>
+  >(new Map());
   const withdraws = yield* Ref.make<"withdrawn" | "mayRun">("withdrawn");
 
   const called = Effect.fnUntraced(function* (name: CallName) {
@@ -253,6 +261,7 @@ export const make = Effect.fn("CloudVmFake.make")(function* (options?: {
       }),
       interrupt: Effect.fnUntraced(function* (_environmentId, input) {
         yield* onVm("interrupt", input);
+        yield* Ref.update(interrupts, (seen) => [...seen, input.input]);
         return {
           threadId: input.input.threadId,
           runId: null,
@@ -261,20 +270,27 @@ export const make = Effect.fn("CloudVmFake.make")(function* (options?: {
       }),
       send: Effect.fnUntraced(function* (_environmentId, input) {
         yield* onVm("send", input);
+        const { clientRequestId, threadId } = input.input;
+        const earlier = (yield* Ref.get(sends)).get(clientRequestId);
+        if (earlier !== undefined) return earlier;
         const { runs } = yield* SubscriptionRef.get(vm);
+        const isBusy = runs.some((run) => !ended(run));
+        const status = isBusy ? ("queued" as const) : ("running" as const);
         const messageId = MessageId.make(`message:vm-${runs.length + 1}`);
         const runId = RunId.make(`run:vm-${runs.length + 1}`);
         yield* SubscriptionRef.update(vm, (state) => ({
           ...state,
-          runs: [...runs, { runId, messageId, status: "running" as const, reply: null }],
+          runs: [...runs, { runId, messageId, status, reply: null }],
         }));
-        return {
-          threadId: input.input.threadId,
+        const sent = {
+          threadId,
           messageId,
           runId,
-          status: "running" as const,
-          delivery: "started" as const,
+          status,
+          delivery: isBusy ? ("queued" as const) : ("started" as const),
         };
+        yield* Ref.update(sends, (seen) => new Map(seen).set(clientRequestId, sent));
+        return sent;
       }),
       awaitAwake: () =>
         called("awaitAwake").pipe(
@@ -291,6 +307,7 @@ export const make = Effect.fn("CloudVmFake.make")(function* (options?: {
     staged,
     reconciled,
     during,
+    interrupts,
     withdraws,
     /** Returns once a wait names `requestId` as the approval that its caller knows. */
     awaitKnownApproval: (requestId: RuntimeRequestId | null) =>

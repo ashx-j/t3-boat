@@ -13029,10 +13029,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           (cause) => new OrchestratorProjectionError({ threadId: command.parentThreadId, cause }),
         ),
       );
-    // A follow-up to a finished task there binds as one to a child here does.
+    // A follow-up to a finished task there binds as one to a child here does. On a cloud VM, the
+    // task before it can have ended without its result being here yet.
     const followsUp = parentProjection.subagents.some(
       (task) =>
-        task.result !== null &&
+        (task.result !== null || task.remoteChild?.cloud !== undefined) &&
         task.remoteChild?.environmentId === command.remoteChild.environmentId &&
         task.remoteChild.threadId === command.remoteChild.threadId,
     );

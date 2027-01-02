@@ -2868,7 +2868,22 @@ const setupCloud = Effect.gen(function* () {
   const openLaptop = makeLaptop(database, offers, undefined, undefined, cloud);
   const a = yield* openLaptop;
   yield* seedParent(a);
-  return { cloud, openLaptop, a };
+  /** A row of the log that cannot be decoded between `corrupt` and `repair`. */
+  const unreadableRow = Effect.fnUntraced(function* (
+    table: "nodes" | "provider_threads",
+    id: string,
+  ) {
+    const sql = Context.get(database, SqlClient.SqlClient);
+    const rows = sql.literal(`orchestration_v2_projection_${table}`);
+    const key = sql.literal(table === "nodes" ? "node_id" : "provider_thread_id");
+    const write = (payload: string) =>
+      sql`UPDATE ${rows} SET payload_json = ${payload} WHERE ${key} = ${id}`.pipe(Effect.orDie);
+    const [row] = yield* sql<{
+      readonly payload_json: string;
+    }>`SELECT payload_json FROM ${rows} WHERE ${key} = ${id}`;
+    return { corrupt: write("{}"), repair: write(row!.payload_json) };
+  });
+  return { cloud, openLaptop, a, unreadableRow };
 });
 
 const cloudScope = { ...parentScope, boatKey: true, cloudDelegation: true };
@@ -3001,24 +3016,106 @@ it.effect("a cloud task is recorded before its VM starts, and keeps the run that
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
-it.effect("a cloud task that cannot be recorded starts no VM", () =>
+it.effect("a cloud task that cannot be recorded starts no VM until a repeat records it", () =>
   Effect.scoped(
     Effect.gen(function* () {
-      const { cloud, a } = yield* setupCloud;
-      yield* Ref.set(cloud.during, {
-        stage: a.threads
-          .dispatch({
-            type: "thread.stop",
-            commandId: CommandId.make("command:stop-while-staging"),
-            threadId: parentThreadId,
-          })
-          .pipe(Effect.orDie),
-      });
+      const { cloud, a, unreadableRow } = yield* setupCloud;
+      const parentRow = yield* unreadableRow("provider_threads", "provider-thread:laptop-parent");
+      yield* Ref.set(cloud.during, { stage: parentRow.corrupt });
       const refused = yield* delegateToCloud(a);
       expect(refused.isError).toBe(true);
       expect(yield* tasksOf(a)).toEqual([]);
-      // A retry may still need the files, so they are left to the next start.
+      // The repeat still needs the files, so nothing takes them back.
       expect(yield* SubscriptionRef.get(cloud.calls)).toEqual(["stage"]);
+
+      yield* Ref.set(cloud.during, {});
+      yield* parentRow.repair;
+      const { taskId } = acceptedByCloud(yield* delegateToCloud(a));
+      expect((yield* tasksOf(a)).map((task) => task.id)).toEqual([taskId]);
+      yield* launchOnVm(cloud, "completed", "No findings.");
+      expect(yield* taskResult(a, taskId)).toMatchObject({ result: "No findings." });
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect("a cloud task gets its run although its first start could not be recorded", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { cloud, openLaptop, unreadableRow } = yield* setupCloud;
+      const retries = yield* steppedRetries;
+      const a = yield* openLaptop.pipe(
+        Effect.provideService(RemoteDelegation.FollowRetrySchedule, retries.schedule),
+      );
+      const { taskId } = acceptedByCloud(yield* delegateToCloud(a));
+      const taskNode = yield* unreadableRow("nodes", taskId);
+      yield* taskNode.corrupt;
+      yield* launchOnVm(cloud, "running");
+      yield* Queue.take(retries.failed);
+      yield* taskNode.repair;
+      yield* Queue.offer(retries.retry, undefined);
+      const task = yield* taskWhen(a, ({ status }) => status === "running");
+      expect(task.remoteChild?.runId).toBe(vmRunId);
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect("a message to a busy cloud child is a task once, also after a failed record", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { cloud, a, unreadableRow } = yield* setupCloud;
+      const { taskId, remoteChild } = acceptedByCloud(yield* delegateToCloud(a));
+      yield* launchOnVm(cloud, "running");
+      yield* taskWhen(a, ({ status }) => status === "running");
+      const send = (args: object) =>
+        a.call(
+          "t3_thread_send",
+          {
+            environmentId: remoteChild.environmentId,
+            threadId: remoteChild.threadId,
+            message: "Check the tests too.",
+            mode: "queue",
+            ...args,
+          },
+          cloudScope,
+        );
+      const parentRow = yield* unreadableRow("provider_threads", "provider-thread:laptop-parent");
+      yield* Ref.set(cloud.during, { send: parentRow.corrupt });
+      const unrecorded = yield* send({});
+      expect(unrecorded.isError).toBe(true);
+      const clientRequestId = /clientRequestId \W*([\w-]+)/.exec(
+        JSON.stringify(unrecorded.content),
+      )?.[1];
+      expect(clientRequestId).toBeDefined();
+
+      yield* Ref.set(cloud.during, {});
+      yield* parentRow.repair;
+      const repeats = [yield* send({ clientRequestId }), yield* send({ clientRequestId })];
+      const followUps = (yield* tasksOf(a)).filter((task) => task.id !== taskId);
+      expect(followUps).toMatchObject([{ status: "pending", remoteChild: { runId: "run:vm-2" } }]);
+      const followUpId = followUps[0]!.id;
+      expect(repeats.map((sent) => sent.structuredContent)).toMatchObject([
+        { taskId: followUpId },
+        { taskId: followUpId },
+      ]);
+
+      // Only the run of the cancelled task ends, and cancelling it again reaches nothing.
+      yield* a.call("task_cancel", { taskId }, cloudScope);
+      yield* a.call("task_cancel", { taskId }, cloudScope);
+      const interrupts = yield* Ref.get(cloud.interrupts);
+      expect(interrupts).toMatchObject([{ runId: vmRunId }]);
+      expect(interrupts[0]?.stop).toBeUndefined();
+      yield* SubscriptionRef.update(cloud.vm, (state) => ({
+        ...state,
+        runs: state.runs.map((run) => ({
+          ...run,
+          status: "completed" as const,
+          reply: "The tests pass.",
+        })),
+      }));
+      expect(yield* taskResult(a, followUpId)).toMatchObject({
+        status: "completed",
+        result: "The tests pass.",
+      });
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
@@ -3371,6 +3468,8 @@ it.effect("only the parent of a cloud child reaches it, and a follow-up is a new
       expect(JSON.stringify(lowered.content)).toContain("full-access");
       const delegatedLower = yield* delegateToCloud(a, { clientRequestId: "lowered" });
       expect(JSON.stringify(delegatedLower.content)).toContain("full-access");
+      const cancelledLower = yield* a.call("task_cancel", { taskId: followUp!.id }, cloudScope);
+      expect(JSON.stringify(cancelledLower.content)).toContain("full-access");
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );

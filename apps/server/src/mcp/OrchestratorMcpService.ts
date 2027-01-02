@@ -3881,6 +3881,15 @@ const make = Effect.gen(function* () {
         if (remoteTask === undefined) {
           return yield* taskNotFound(scope, input.taskId);
         }
+        // As an interrupt of the child: it can run above what this thread may do now.
+        if (remoteTask.remoteChild?.cloud !== undefined) {
+          yield* CloudDelegation.assertMayUseCloud(scope).pipe(
+            Effect.provideService(
+              ThreadManagementService.ThreadManagementService,
+              threadManagement,
+            ),
+          );
+        }
         return yield* remoteDelegation.cancel(scope, remoteTask, input);
       }
       const key = yield* requestKey(input.clientRequestId);
