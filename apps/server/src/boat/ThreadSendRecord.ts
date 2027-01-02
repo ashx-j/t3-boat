@@ -1,6 +1,6 @@
 import { AttachmentCreateUploadUrlInput } from "@t3tools/contracts/assets";
 import { BoatKeptVm } from "@t3tools/contracts/boat/cloudState";
-import { BoatConversation } from "@t3tools/contracts/boat/threadMove";
+import { BoatConversation, BoatConversationNow } from "@t3tools/contracts/boat/threadMove";
 import { BoatLocalWorkInput } from "@t3tools/contracts/boat/localWork";
 import {
   BoatKeptLaunch,
@@ -129,6 +129,8 @@ const TransferClaim = Schema.Struct({
   tryId: Schema.String,
   at: Schema.Number,
   started: Schema.Boolean,
+  /** For a moved thread that went on since the send was saved. */
+  conversation: Schema.optionalKey(BoatConversationNow),
 });
 export type TransferClaim = typeof TransferClaim.Type;
 const ClaimJson = Schema.fromJsonString(TransferClaim);

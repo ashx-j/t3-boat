@@ -1447,15 +1447,16 @@ it.effect("refuses a second snapshot when a moved thread's completed transfer is
 it.effect("fails a move once nobody can reach its machine, and then takes its files again", () =>
   Effect.gen(function* () {
     const { server } = yield* fakeVms;
+    const fs = yield* FileSystem.FileSystem;
+    const head = "a".repeat(40);
+    let pushed = "limit=500\nbytesReceived=5";
     const vm = server(Effect.never, {
       transferVm: () =>
         Effect.succeed({
           address: "https://vm.example",
           ready: Effect.void,
           run: (command) =>
-            Effect.succeed(
-              reply(command.includes("echo retired") ? "retired" : "limit=500\nbytesReceived=5"),
-            ),
+            Effect.succeed(reply(command.includes("echo retired") ? "retired" : pushed)),
         }),
     });
     yield* Effect.gen(function* () {
@@ -1483,8 +1484,18 @@ it.effect("fails a move once nobody can reach its machine, and then takes its fi
         isTaken: true,
       });
       assert.isUndefined((yield* transferProgress("receiving"))?.transfer?.started);
+      const wentOnTo = (lastPosition: number) => ({
+        lastPosition,
+        unsettledAt: null,
+        messages: [...conversation.messages, { ...conversation.messages[0]!, text: "Went on" }],
+      });
+      yield* sends.readTransfer(threadId, {
+        claimId: second.claimId!,
+        conversation: wentOnTo(18),
+      });
       yield* gone(second.claimId);
-      const { state } = (yield* awaitSend("failed"))!;
+      const { state, original } = (yield* awaitSend("failed"))!;
+      assert.equal(original?.lastPosition, 18);
       assert.include(state.phase === "failed" && state.failure, {
         transferProblem: "disconnected",
       });
@@ -1492,6 +1503,18 @@ it.effect("fails a move once nobody can reach its machine, and then takes its fi
       const again = (yield* sends.readTransfer(threadId, claim))!;
       assert.notEqual(again.tryId, first.tryId);
       assert.equal((yield* transferProgress("receiving"))?.transfer?.tryId, again.tryId);
+      yield* sends.readTransfer(threadId, {
+        claimId: again.claimId!,
+        conversation: wentOnTo(19),
+      });
+      pushed = `complete\n${head}\n${head}\nnone\nbranch=main\nstart=${head}\nhead=${head}\ndone`;
+      const waiting = yield* Effect.forkChild(transferProgress("arrived"));
+      yield* TestClock.adjust("10 seconds");
+      assert.equal((yield* Fiber.join(waiting))?.original?.lastPosition, 19);
+      const { payload } = yield* decodeThreadSendRecord(
+        yield* fs.readFileString((yield* folder) + "/send.json"),
+      );
+      assert.deepInclude(payload?.conversation, wentOnTo(19));
     }).pipe(Effect.provide(vm));
   }).pipe(Effect.provide(layerServerDisk)),
 );

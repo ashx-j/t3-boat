@@ -67,6 +67,14 @@ export const BoatConversation = Schema.Struct({
 });
 export type BoatConversation = typeof BoatConversation.Type;
 
+/** What of a conversation can change while its move waits. */
+export const BoatConversationNow = Schema.Struct({
+  unsettledAt,
+  lastPosition: NonNegativeInt,
+  messages: BoatConversation.fields.messages,
+});
+export type BoatConversationNow = typeof BoatConversationNow.Type;
+
 export const BoatSendConversationInput = Schema.Struct({
   ...BoatStartThreadVmInput.fields,
   baseRef: Schema.optionalKey(GitRefName),

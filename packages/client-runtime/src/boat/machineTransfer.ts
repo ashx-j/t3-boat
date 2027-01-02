@@ -9,11 +9,14 @@ import type {
   RepositoryIdentity,
 } from "@t3tools/contracts/environment";
 import { BOAT_WS_METHODS } from "@t3tools/contracts/boat/rpc";
+import type { BoatOriginal } from "@t3tools/contracts/boat/threadMove";
+import * as Cause from "effect/Cause";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schedule from "effect/Schedule";
 import * as Stream from "effect/Stream";
+import * as HttpClient from "effect/http/HttpClient";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 import type * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import type { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
@@ -41,7 +44,13 @@ import {
   projectRefQuery,
   projectLocalWork,
 } from "./localWork.ts";
-import { type MachineTransfer, runSendTerminal, runTransferTerminal } from "./transferTerminal.ts";
+import { lastTurnPosition, readConversation, readTurns } from "./threadMove.ts";
+import {
+  isLost,
+  type MachineTransfer,
+  runSendTerminal,
+  runTransferTerminal,
+} from "./transferTerminal.ts";
 
 const terminal = {
   open: (args: TerminalOpenInput) => request(WS_METHODS.terminalOpen, args),
@@ -202,12 +211,14 @@ export const sendProjectFiles = Effect.fn("Boat.sendProjectFiles")(function* (in
   readonly source: EnvironmentId;
   readonly projectId: ProjectId;
   readonly threadId: ThreadId;
+  /** Of a move, the thread that it takes along. */
+  readonly original?: BoatOriginal;
   /** What this client knows of the machine by now. */
   readonly readMachine: () => SendMachine;
   /** The try that another window began, or nobody yet. */
   readonly recoverTryId?: string;
 }) {
-  const { starter, source, threadId, recoverTryId, readMachine } = input;
+  const { starter, source, threadId, original, recoverTryId, readMachine } = input;
   let machine = readMachine();
   // A retry first checks the previous VM copy, even when the project machine is offline.
   const ticket = yield* runEnvironmentRpcCommand(starter, BOAT_WS_METHODS.readTransfer, {
@@ -266,12 +277,39 @@ export const sendProjectFiles = Effect.fn("Boat.sendProjectFiles")(function* (in
     }
     if (typeof machine === "string") return yield* fail(machine);
     const { cwd, os, serverVersion, folder, remoteName } = machine;
-    const context = yield* Effect.context<Effect.Services<typeof isWanted>>();
+    const context = yield* Effect.context<
+      Effect.Services<typeof isWanted> | HttpClient.HttpClient
+    >();
     const started = runEnvironmentRpcCommand(starter, BOAT_WS_METHODS.readTransfer, {
       threadId,
       claimId,
       startedTryId: tryId,
     }).pipe(Effect.timeout("5 seconds"), Effect.ignore, Effect.provideContext(context));
+    /** The original can have gone on since the starter saved its conversation. */
+    const refreshConversation = Effect.gen(function* () {
+      if (!original) return null;
+      const { turns } = yield* readTurns(original.threadId);
+      // A window before this one can have sent a later conversation for the same try.
+      if (!recoverTryId && lastTurnPosition(turns) === original.lastPosition) return null;
+      const conversation = yield* readConversation(original.threadId);
+      if (!conversation) return "working" as const;
+      yield* runEnvironmentRpcCommand(starter, BOAT_WS_METHODS.readTransfer, {
+        threadId,
+        claimId,
+        acceptsFolder: true,
+        conversation,
+      }).pipe(Effect.timeout("1 minute"));
+      return null;
+    }).pipe(
+      Effect.provideContext(context),
+      Effect.catchCauseIf(
+        (cause) => !isLost(cause) && !Cause.hasInterrupts(cause),
+        (cause) =>
+          Effect.logWarning("Could not read the conversation of a moved thread", { cause }).pipe(
+            Effect.as("disconnected" as const),
+          ),
+      ),
+    );
     const ownClaim = checkClaim.pipe(Effect.provideContext(context));
     /** Another window uses the same terminal once it took over, and this one can learn that late. */
     const whileHeld = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
@@ -295,6 +333,7 @@ export const sendProjectFiles = Effect.fn("Boat.sendProjectFiles")(function* (in
             awaitConnection,
             isWanted: isWanted.pipe(Effect.provideContext(context)),
             onStarted: started,
+            beforePacking: refreshConversation,
           },
           {
             cwd,

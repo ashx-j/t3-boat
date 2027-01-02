@@ -19,6 +19,7 @@ import { OrchestrationV2GetShellSnapshotError } from "../orchestrationV2.ts";
 import { BoatAccountInput, BoatAccountStatus } from "./account.ts";
 import { BoatAgentFiles, BoatSetAgentSourceInput } from "./agentFiles.ts";
 import {
+  BoatConversationNow,
   BoatDiscardMoveResult,
   BoatImportThreadError,
   BoatImportThreadInput,
@@ -178,6 +179,11 @@ const BoatReadTransferRpc = Rpc.make(BOAT_WS_METHODS.readTransfer, {
     acceptsGitHubBranch: Schema.optionalKey(Schema.Boolean),
     recoverTryId: Schema.optionalKey(Schema.String),
     startedTryId: Schema.optionalKey(Schema.String),
+    /**
+     * With `claimId`, right before the files of a moved thread are packed: the conversation that they
+     * belong to. The original accepts messages while its move waits or has failed.
+     */
+    conversation: Schema.optionalKey(BoatConversationNow),
   }),
   success: BoatReadTransferResult,
   error: EnvironmentAuthorizationError,

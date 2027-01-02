@@ -6,6 +6,7 @@ import {
 } from "@t3tools/contracts/baseSchemas";
 import type {
   BoatConversation,
+  BoatConversationNow,
   BoatDiscardMoveResult,
   BoatMoveTarget,
   BoatSendConversationInput,
@@ -193,6 +194,7 @@ export class BoatThreadSends extends Context.Service<
         acceptsGitHubBranch?: boolean;
         recoverTryId?: string;
         startedTryId?: string;
+        conversation?: BoatConversationNow;
       },
     ) => Effect.Effect<BoatReadTransferResult>;
     readonly retry: (input: BoatRetrySendInput) => Effect.Effect<void, BoatThreadSendError>;
@@ -296,6 +298,19 @@ function withoutTransfer(
 ) {
   const { transfer: _saved, localWork: _asked, ...payload } = record.payload;
   return { ...record, payload, localWork };
+}
+
+/** With the conversation that the files of this try belong to. */
+function withConversation(record: ThreadSendRecord, claimed: TransferClaim | undefined) {
+  const { original, payload, transfer } = record;
+  const conversation = claimed?.tryId === transfer?.tryId ? claimed?.conversation : undefined;
+  if (!conversation || !original || !payload?.conversation) return record;
+  const { messages, ...position } = conversation;
+  return {
+    ...record,
+    original: { ...original, ...position },
+    payload: { ...payload, conversation: { ...payload.conversation, ...position, messages } },
+  };
 }
 
 /** As the server stores an upload, which gives an SVG its suffix. */
@@ -819,7 +834,7 @@ const make = Effect.gen(function* () {
     const unbornFolder = saved.local
       ? record.localWork?.unborn && record.localWork.checkout
       : work.unborn && payload.project?.source === "files" && payload.project.originalFolder;
-    const next = {
+    const arrived = {
       ...record,
       ...(record.source === "files" && {
         files: {
@@ -835,8 +850,10 @@ const make = Effect.gen(function* () {
       transfer: { ...transfer, tryId, phase: "arrived" as const, bytes },
       payload: updated,
     };
+    const claimed = (yield* SubscriptionRef.get(sends)).get(threadId)?.claimed;
+    const next = withConversation(arrived, claimed);
     yield* persist(next);
-    return { record: next, payload: updated };
+    return { record: next, payload: next.payload ?? updated };
   });
 
   const attempt = Effect.fn("BoatThreadSends.attempt")(function* (
@@ -952,7 +969,9 @@ const make = Effect.gen(function* () {
       threadId,
       reason: failure.reason,
     });
-    const record = yield* current(threadId);
+    const send = (yield* SubscriptionRef.get(sends)).get(threadId);
+    // The VM can have the files of this try after all, and another try then takes them.
+    const record = send && withConversation(send.record, send.claimed);
     if (record?.payload == null || record.state.phase !== "pending") return;
     // A move can already have a thread and must replay the same continuation, even on refusal.
     const payload =
@@ -1516,17 +1535,31 @@ const make = Effect.gen(function* () {
     let work = record.localWork;
     let branch = payload.localWork?.branch ?? null;
     if (!from && !local) {
-      const packed = yield* localWork.pack({
-        projectId,
-        includeUncommitted,
-        files: true,
-        baseRef: baseRef ?? null,
-        repositoryUrl: record.repositoryUrl,
-        ...(payload.conversation && { original: payload.conversation.source }),
-      });
+      const folder = path.join(yield* folderOf(record.threadId), ATTACHMENTS);
+      const start = payload.localWork?.start;
+      // The saved conversation is from the same moment. The thread can have gone on since.
+      const packed =
+        record.original && record.checkout && start
+          ? yield* localWork
+              .completeSnapshot({
+                projectId,
+                ...record.checkout,
+                baseRef: null,
+                start,
+                branch,
+                bundlePath: path.join(folder, BUNDLE_FILE),
+              })
+              .pipe(Effect.map((snapshot) => ({ ...snapshot, sent: record.localWork })))
+          : yield* localWork.pack({
+              projectId,
+              includeUncommitted,
+              files: true,
+              baseRef: baseRef ?? null,
+              repositoryUrl: record.repositoryUrl,
+              ...(payload.conversation && { original: payload.conversation.source }),
+            });
       if (!packed.push) return yield* failed("invalid-workspace");
-      const folder = yield* folderOf(record.threadId);
-      const target = path.join(folder, ATTACHMENTS, PUSH_FOLDER);
+      const target = path.join(folder, PUSH_FOLDER);
       yield* fs.remove(target, { recursive: true, force: true }).pipe(
         Effect.andThen(fs.rename(packed.push.repository, target)),
         Effect.mapError(() => failed("not-saved")),
@@ -2093,22 +2126,23 @@ const make = Effect.gen(function* () {
     ),
     send,
     readTransfer: Effect.fn("BoatThreadSends.readTransfer")(function* (threadId, options) {
-      const { claim, claimId, source, recoverTryId, startedTryId } = options ?? {};
+      const { claim, claimId, source, recoverTryId, startedTryId, conversation } = options ?? {};
       yield* Deferred.await(loaded);
       if (claimId !== undefined) {
         const at = yield* Clock.currentTimeMillis;
-        const isHeld = yield* SubscriptionRef.modify(sends, (all) => {
+        const held = yield* SubscriptionRef.modify(sends, (all) => {
           const send = all.get(threadId);
           if (
             send?.claimed?.id !== claimId ||
             send.claimed.tryId !== send.record.transfer?.tryId ||
             send.record.state.phase !== "pending"
           )
-            return [false, all];
-          const claimed = { ...send.claimed, at };
-          return [true, new Map(all).set(threadId, { ...send, claimed })];
+            return [null, all];
+          const claimed = { ...send.claimed, at, ...(conversation && { conversation }) };
+          return [claimed, new Map(all).set(threadId, { ...send, claimed })];
         });
-        if (!isHeld) {
+        if (held && conversation) yield* saveClaim(threadId, held);
+        if (!held) {
           const other = (yield* SubscriptionRef.get(sends)).get(threadId)?.claimed;
           if (!other || other.id === claimId) return null;
           const { tryId } = other;
@@ -2150,13 +2184,13 @@ const make = Effect.gen(function* () {
       );
       const found = Option.getOrNull(ticket);
       if (!claim || !found) return found;
-      const claimed: TransferClaim = {
+      const own: TransferClaim = {
         id: yield* random.uuidV4(),
         tryId: found.tryId,
         at: yield* Clock.currentTimeMillis,
         started: false,
       };
-      const isClaimed = yield* SubscriptionRef.modify(sends, (all) => {
+      const claimed = yield* SubscriptionRef.modify(sends, (all) => {
         const send = all.get(threadId);
         if (
           !send ||
@@ -2165,14 +2199,17 @@ const make = Effect.gen(function* () {
           send.record.transfer?.tryId !== found.tryId ||
           send.ticket?.tryId !== found.tryId ||
           (send.claimed?.tryId === found.tryId &&
-            (claimed.at - send.claimed.at <
+            (own.at - send.claimed.at <
               (send.claimed.started ? STARTED_CLAIM_MS : UNSTARTED_CLAIM_MS) ||
-              receivedSince(send.record, claimed.at - STARTED_CLAIM_MS)))
+              receivedSince(send.record, own.at - STARTED_CLAIM_MS)))
         )
-          return [false, all];
-        return [true, new Map(all).set(threadId, { ...send, claimed })];
+          return [null, all];
+        // The script of the window before can still run, with the files of its conversation.
+        const { tryId, conversation } = send.claimed ?? {};
+        const claimed = tryId === own.tryId && conversation ? { ...own, conversation } : own;
+        return [claimed, new Map(all).set(threadId, { ...send, claimed })];
       });
-      if (!isClaimed) return null;
+      if (!claimed) return null;
       yield* saveClaim(threadId, claimed);
       return { ...found, claimId: claimed.id };
     }),

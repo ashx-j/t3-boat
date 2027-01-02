@@ -883,7 +883,8 @@ Proposed:
   Before the first transfer ticket is available, a move can try again on the same VM or another.
   An older VM that failed the clone could not register its ticket and may be replaced. A move
   with a ticket otherwise stays on that VM, including during automatic fallback.
-  If the files never arrived, another try takes a fresh snapshot. If those of a move had arrived and
+  If the files never arrived, another try takes a fresh snapshot, and a move reads its conversation
+  again with it. If those of a move had arrived and
   are gone, it reports `snapshot-lost`, and "Move again" cancels it and asks once more what to take along.
 - A VM that sleeps cannot take a push, and Boat does not wake it for one. So the user's machine wakes it
   before it registers the token.
@@ -1050,8 +1051,14 @@ Decided:
 - A starter with `boatThreadMoves` accepts a `conversation` in place of `launch` in `boat.sendThread`.
   It saves the snapshot before answering. For local work the starter looks up the original thread's
   checkout, including a detached one. On another machine the transfer packs the thread's folder as
-  it is when packing starts, even if its branch changed while the dialog was open. A starter accepts
-  only 1 pending or failed move per original. Other windows show that move.
+  it is when packing starts, even if its branch changed while the dialog was open.
+- The files and the conversation of a move are from the same moment, because the original can go on
+  while the move waits or has failed. Right before packing on another machine, the window that runs
+  the transfer reads the original again. If it went on, the starter first saves its new conversation
+  with that try. While the original works, nothing is packed and the move fails. Work that the
+  starter packed itself stays as it was at the first try. A message that starts in the seconds
+  between that read and Git's snapshot is not caught.
+- A starter accepts only 1 pending or failed move per original. Other windows show that move.
 - `boat.discardMove` leaves the original alone. If delivery lost its reply, the starter asks the VM for
   the continuation id. A confirmed move returns the error `sent` and keeps its link. After launch,
   any other result says `mayHaveArrived` because the VM may still be starting the continuation.
