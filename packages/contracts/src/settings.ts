@@ -27,6 +27,7 @@ import {
   TrimmedString,
 } from "./baseSchemas.ts";
 import { canonicalJsonDigest } from "./canonicalDigest.ts";
+import { BoatMachineSize } from "./boat/machineSize.ts";
 import { UsageLimitSourceId } from "./usageLimitSourceId.ts";
 import { UsageModelFilter } from "./usage.ts";
 import { SecretProviderId, SecretProviderSlug } from "./secretReference.ts";
@@ -1532,9 +1533,7 @@ export const CloudSpeechCredentials = Schema.Struct({
 
 const BoatSetupCommands = TrimmedString.check(Schema.isMaxLength(20_000));
 
-/** Boat's names for the machines that every plan has. */
-export const BoatMachineSize = Schema.Literals(["small", "default"]);
-export type BoatMachineSize = typeof BoatMachineSize.Type;
+export { BoatMachineSize };
 
 export const BoatVmStartup = Schema.Literals(["send", "compose", "select", "spare"]);
 export type BoatVmStartup = typeof BoatVmStartup.Type;

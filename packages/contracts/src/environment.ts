@@ -147,6 +147,8 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   boatFolderResults: Schema.optionalKey(Schema.Boolean),
   boatThreadStorage: Schema.optionalKey(Schema.Boolean),
   boatTransfers: Schema.optionalKey(Schema.Boolean),
+  /** A cloud VM that can run a delegated task for the server that started it. */
+  boatDelegates: Schema.optionalKey(Schema.Boolean),
   projectWorktreeCleanup: Schema.optionalKey(Schema.Boolean),
   settledWorktreeCleanup: Schema.optionalKey(Schema.Boolean),
   worktreesDirectory: Schema.optionalKey(Schema.Boolean),

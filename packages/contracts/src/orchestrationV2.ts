@@ -50,6 +50,7 @@ import {
   TurnItemId,
 } from "./baseSchemas.ts";
 import { AuthMcpClientAccess } from "./auth.ts";
+import { BoatMachineSize } from "./boat/machineSize.ts";
 import { AssetImageDimensions } from "./assets.ts";
 import { ChatAttachment } from "./chatAttachment.ts";
 import { ThreadGuestShare } from "./guestShare.ts";
@@ -1175,6 +1176,20 @@ const DedupedBodyMarker = Schema.optionalKey(Schema.Literal(true));
  * of in a child thread here: that environment and the ordinary thread it runs
  * as there. Such a task has no `childThreadId`.
  */
+/**
+ * What binds a task to the VM that this server started for it. It outlives the delivery record, so a
+ * task that has it never falls back to a linked environment.
+ */
+export const OrchestrationV2CloudTask = Schema.Struct({
+  /** The message there whose run carries the task. */
+  messageId: MessageId,
+  size: BoatMachineSize,
+  isolation: Schema.Literals(["shared", "worktree"]),
+  /** Of what the caller asked for. A retry with another intent is refused. */
+  fingerprint: Schema.String,
+});
+export type OrchestrationV2CloudTask = typeof OrchestrationV2CloudTask.Type;
+
 export const OrchestrationV2RemoteTaskChild = Schema.Struct({
   environmentId: EnvironmentId,
   threadId: ThreadId,
@@ -1183,6 +1198,8 @@ export const OrchestrationV2RemoteTaskChild = Schema.Struct({
   title: Schema.optional(Schema.String),
   /** The run there that carries the task; absent on tasks recorded before it was kept. */
   runId: Schema.optional(RunId),
+  /** Set for a child on a cloud VM of this server. Absent for one in a linked environment. */
+  cloud: Schema.optional(OrchestrationV2CloudTask),
   /**
    * Nothing is left to stop there: a stop reached it, was refused for good, or the thread
    * or link is gone. A run ending there by itself sets it too, unless the task here was
@@ -4415,6 +4432,10 @@ const OrchestrationV2InternalCommand = Schema.Union([
     commandId: CommandId,
     parentThreadId: ThreadId,
     taskId: NodeId,
+    /** The run there, for a task that was recorded before its thread there had one. */
+    remoteRunId: Schema.optional(RunId),
+    /** What the thread there really runs on, when that was settled there. */
+    modelSelection: Schema.optional(ModelSelection),
   }),
   /**
    * Completes a delegated task that ran in a linked environment, with what its

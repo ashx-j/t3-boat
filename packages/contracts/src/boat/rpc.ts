@@ -24,6 +24,21 @@ import {
   BoatImportThreadInput,
   BoatMoveTarget,
 } from "./threadMove.ts";
+import {
+  BoatDelegateReceipt,
+  BoatInterruptDelegateInput,
+  BoatLaunchDelegateInput,
+  BoatReadDelegateInput,
+  BoatSendDelegateInput,
+  BoatWaitDelegateInput,
+} from "./delegate.ts";
+import {
+  OrchestratorMcpFailure,
+  OrchestratorMcpThreadInterruptResult,
+  OrchestratorMcpThreadReadResult,
+  OrchestratorMcpThreadSendResult,
+  OrchestratorMcpThreadWaitResult,
+} from "../orchestratorMcp.ts";
 import { BoatCloudState } from "./cloudState.ts";
 import { BoatLocalWork, BoatReadLocalWorkInput } from "./localWork.ts";
 import { BoatSetUpTemplateInput } from "./template.ts";
@@ -111,6 +126,11 @@ export const BOAT_WS_METHODS = {
   getThreadWork: "boat.getThreadWork",
   takeThreadWork: "boat.takeThreadWork",
   serveThreadWork: "boat.serveThreadWork",
+  launchDelegate: "boat.launchDelegate",
+  readDelegate: "boat.readDelegate",
+  waitDelegate: "boat.waitDelegate",
+  sendDelegate: "boat.sendDelegate",
+  interruptDelegate: "boat.interruptDelegate",
 } as const;
 
 const BoatAccountRpc = Rpc.make(BOAT_WS_METHODS.account, {
@@ -356,6 +376,31 @@ export const BoatRpcGroup = RpcGroup.make(
     success: BoatServedThreadWork,
     error: Schema.Union([BoatThreadBranchError, EnvironmentAuthorizationError]),
   }),
+  Rpc.make(BOAT_WS_METHODS.launchDelegate, {
+    payload: BoatLaunchDelegateInput,
+    success: BoatDelegateReceipt,
+    error: Schema.Union([OrchestratorMcpFailure, EnvironmentAuthorizationError]),
+  }),
+  Rpc.make(BOAT_WS_METHODS.readDelegate, {
+    payload: BoatReadDelegateInput,
+    success: OrchestratorMcpThreadReadResult,
+    error: Schema.Union([OrchestratorMcpFailure, EnvironmentAuthorizationError]),
+  }),
+  Rpc.make(BOAT_WS_METHODS.waitDelegate, {
+    payload: BoatWaitDelegateInput,
+    success: OrchestratorMcpThreadWaitResult,
+    error: Schema.Union([OrchestratorMcpFailure, EnvironmentAuthorizationError]),
+  }),
+  Rpc.make(BOAT_WS_METHODS.sendDelegate, {
+    payload: BoatSendDelegateInput,
+    success: OrchestratorMcpThreadSendResult,
+    error: Schema.Union([OrchestratorMcpFailure, EnvironmentAuthorizationError]),
+  }),
+  Rpc.make(BOAT_WS_METHODS.interruptDelegate, {
+    payload: BoatInterruptDelegateInput,
+    success: OrchestratorMcpThreadInterruptResult,
+    error: Schema.Union([OrchestratorMcpFailure, EnvironmentAuthorizationError]),
+  }),
 );
 
 /** Their part of `CLIENT_GUARDED_RPC_SCOPES`. */
@@ -385,6 +430,11 @@ export const BOAT_CLIENT_GUARDED_RPC_SCOPES = {
   // The answer is a pairing link with full access to the VM.
   [BOAT_WS_METHODS.pairThreadVm]: AuthAccessWriteScope,
   [BOAT_WS_METHODS.wakeThreadVm]: AuthAccessWriteScope,
+  [BOAT_WS_METHODS.launchDelegate]: AuthOrchestrationOperateScope,
+  [BOAT_WS_METHODS.readDelegate]: AuthOrchestrationOperateScope,
+  [BOAT_WS_METHODS.waitDelegate]: AuthOrchestrationOperateScope,
+  [BOAT_WS_METHODS.sendDelegate]: AuthOrchestrationOperateScope,
+  [BOAT_WS_METHODS.interruptDelegate]: AuthOrchestrationOperateScope,
 } as const;
 
 /** Every scope of a call that needs more than the one above, or null for any other call. */

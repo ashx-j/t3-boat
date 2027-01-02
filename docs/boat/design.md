@@ -155,6 +155,22 @@ Proposed:
   official server does not have this tool. An agent there can ask the user to move its thread, see
   [Moving a started thread](#moving-a-started-thread).
 
+## Delegating to Cloud
+
+Proposed in the [delegation plan](delegation.md). The decisions below still describe ordinary
+cloud threads. The plan calls out which decisions would change for delegates.
+
+- A parent can choose Cloud in `delegate_task`. It gets a task and the reserved environment id
+  before the VM is ready, so it can keep working. Each new Cloud request gets a separate VM.
+  The parent can choose its size or use the starter's setting.
+- To put siblings on the same VM, the parent names the environment it got back. Choose the
+  checkout separately. Starting a VM with a shared checkout includes the parent's eligible
+  local edits. Each independent worktree starts at the captured commit.
+- The parent thread owns its delegated VMs. Each child has its own result, follow-ups and
+  recoverable work. Stopping one child leaves the others running.
+- A cloud parent still delegates on its own VM by default. The goal is to let it request a new
+  VM even when the user's other machines are off. How to authorize that is still open.
+
 ## Boat access
 
 Decided:

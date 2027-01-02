@@ -8,6 +8,7 @@ import {
 import type { AuthSessionId } from "@t3tools/contracts/baseSchemas";
 import { BOAT_WS_METHODS, BoatRpcGroup } from "@t3tools/contracts/boat/rpc";
 import { OrchestrationV2GetShellSnapshotError } from "@t3tools/contracts/orchestrationV2";
+import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import * as Effect from "effect/Effect";
 import * as Stream from "effect/Stream";
 
@@ -26,6 +27,15 @@ import * as LocalWork from "./LocalWork.ts";
 import * as ThreadVmImport from "./ThreadVmImport.ts";
 import * as ThreadVmLosses from "./ThreadVmLosses.ts";
 import { readThreadPresence } from "./ThreadVmThreads.ts";
+
+// Replaced by the VM's side of cloud delegation.
+const notADelegate = () =>
+  Effect.fail(
+    new OrchestratorMcpFailure({
+      code: "capability_denied",
+      message: "This machine runs no delegated task.",
+    }),
+  );
 
 /** Gives the handlers for a connection with `scopes`, over the services that the server has once. */
 export const makeBoatRpcLayer = Effect.gen(function* () {
@@ -130,5 +140,10 @@ export const makeBoatRpcLayer = Effect.gen(function* () {
         results.take(input, scopes.includes(AuthFilesystemWriteScope)),
       [BOAT_WS_METHODS.serveThreadWork]: (input) => results.serve(input),
       [BOAT_WS_METHODS.createThreadBranch]: (input) => branches.create(input),
+      [BOAT_WS_METHODS.launchDelegate]: notADelegate,
+      [BOAT_WS_METHODS.readDelegate]: notADelegate,
+      [BOAT_WS_METHODS.waitDelegate]: notADelegate,
+      [BOAT_WS_METHODS.sendDelegate]: notADelegate,
+      [BOAT_WS_METHODS.interruptDelegate]: notADelegate,
     });
 });
