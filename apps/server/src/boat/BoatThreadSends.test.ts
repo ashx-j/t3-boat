@@ -186,6 +186,7 @@ const fakeVms = Effect.gen(function* () {
               Effect.andThen(Queue.offer(calls, "sign in")),
               Effect.andThen(signIn),
             ),
+          signInIfAwake: () => Effect.never,
           remove: (environmentId) => Effect.andThen(Queue.offer(removals, environmentId), removed),
           forget: () => Effect.void,
         }),

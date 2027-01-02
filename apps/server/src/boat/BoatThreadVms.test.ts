@@ -1,8 +1,25 @@
+// oxlint-disable effecttsgo/node-builtin-import -- A fake VM serves its calls over a real socket.
+import * as NodeHttp from "node:http";
 import * as NodeUtil from "node:util";
 
+import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
 import { assert, it } from "@effect/vitest";
-import { CommandId, EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
+import {
+  CommandId,
+  EnvironmentId,
+  MessageId,
+  ProjectId,
+  RunId,
+  ThreadId,
+} from "@t3tools/contracts/baseSchemas";
+import { BoatSendDelegateInput, BoatWaitDelegateInput } from "@t3tools/contracts/boat/delegate";
+import { BOAT_WS_METHODS } from "@t3tools/contracts/boat/rpc";
 import type { BoatThreadVm } from "@t3tools/contracts/boat/threadVm";
+import {
+  OrchestratorMcpFailure,
+  OrchestratorMcpThreadSendResult,
+  OrchestratorMcpThreadWaitResult,
+} from "@t3tools/contracts/orchestratorMcp";
 import * as Clock from "effect/Clock";
 import * as ConfigProvider from "effect/ConfigProvider";
 import * as DateTime from "effect/DateTime";
@@ -21,6 +38,11 @@ import * as Tracer from "effect/Tracer";
 import * as TestClock from "effect/testing/TestClock";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientResponse from "effect/http/HttpClientResponse";
+import * as HttpServerRequest from "effect/http/HttpServerRequest";
+import * as Rpc from "effect/rpc/Rpc";
+import * as RpcGroup from "effect/rpc/RpcGroup";
+import * as RpcSerialization from "effect/rpc/RpcSerialization";
+import * as RpcServer from "effect/rpc/RpcServer";
 
 import { makeMcpTestBaseLayer } from "../../testkit/McpToolkitSupport.ts";
 import * as ServerConfig from "../config.ts";
@@ -32,6 +54,8 @@ import * as BoatApi from "./BoatApi.ts";
 import * as BoatTemplateVm from "./BoatTemplateVm.ts";
 import * as BoatThreadVms from "./BoatThreadVms.ts";
 import * as BoatThreadVmTimers from "./BoatThreadVmTimers.ts";
+import * as CloudTaskThreads from "./CloudTaskThreads.ts";
+import type { CloudVmAway } from "./CloudTaskThreads.ts";
 import type { ThreadVmRecord } from "./ThreadVmRecord.ts";
 import { decodeThreadVmRequest } from "./ThreadVmRequest.ts";
 
@@ -78,6 +102,8 @@ interface FakeVm {
   environmentVersion: number;
   /** Whether T3 Code on it answers. */
   serving: boolean;
+  /** In place of its address on Boat. Has a port, as the local fake Boat's do. */
+  url?: string;
   record: Partial<ThreadVmRecord>;
   /** In place of the pairing link that it was asked for. */
   pairUrl?: string;
@@ -166,7 +192,7 @@ const fakeBoat = (options: {
     name: null,
     state: sandboxes.get(id)!.state,
     labels: { ...sandboxes.get(id)!.fork.labels, ...sandboxes.get(id)!.labels },
-    url: `https://${id}.on.boat.dev`,
+    url: sandboxes.get(id)!.url ?? `https://${id}.on.boat.dev`,
     subdomain: id,
     archiveAfter: null,
     stoppedAt: sandboxes.get(id)!.stoppedAt ?? null,
@@ -393,7 +419,10 @@ const fakeBoat = (options: {
     const id = /^https:\/\/(.+)-3773\.on\.boat\.dev\/\.well-known\/t3\/environment$/.exec(
       request.url,
     )?.[1];
-    const sandbox = id === undefined ? undefined : sandboxes.get(id);
+    const sandbox =
+      id === undefined
+        ? [...sandboxes.values()].find(({ url }) => url && request.url.startsWith(url))
+        : sandboxes.get(id);
     return sandbox?.serving && sandbox.state === "ready"
       ? Effect.succeed(
           HttpClientResponse.fromWeb(
@@ -460,6 +489,54 @@ const becomesReady = (sandbox: FakeVm) => {
   sandbox.serving = true;
   sandbox.record = { phase: "ready", workspacePath: "/home/vm/app" };
 };
+
+const WaitDelegate = Rpc.make(BOAT_WS_METHODS.waitDelegate, {
+  payload: BoatWaitDelegateInput,
+  success: OrchestratorMcpThreadWaitResult,
+  error: OrchestratorMcpFailure,
+});
+const SendDelegate = Rpc.make(BOAT_WS_METHODS.sendDelegate, {
+  payload: BoatSendDelegateInput,
+  success: OrchestratorMcpThreadSendResult,
+  error: OrchestratorMcpFailure,
+});
+
+/** T3 Code on a VM, as far as a delegated task needs it. */
+const serveVm = Effect.fnUntraced(function* (calls: {
+  readonly wait: (
+    input: BoatWaitDelegateInput["input"],
+  ) => Effect.Effect<OrchestratorMcpThreadWaitResult>;
+  readonly send: (
+    input: BoatSendDelegateInput["input"],
+  ) => Effect.Effect<OrchestratorMcpThreadSendResult>;
+}) {
+  const authorizations = new Array<string | undefined>();
+  const group = RpcGroup.make(WaitDelegate, SendDelegate);
+  const { protocol, httpEffect } = yield* RpcServer.makeProtocolWithHttpEffectWebsocket.pipe(
+    Effect.provide(RpcSerialization.layerJson),
+  );
+  yield* RpcServer.make(group).pipe(
+    Effect.provide(
+      group.toLayer({
+        [BOAT_WS_METHODS.waitDelegate]: ({ input }) => calls.wait(input),
+        [BOAT_WS_METHODS.sendDelegate]: ({ input }) => calls.send(input),
+      }),
+    ),
+    Effect.provideService(RpcServer.Protocol, protocol),
+    Effect.forkScoped,
+  );
+  const server = yield* NodeHttpServer.make(NodeHttp.createServer, { port: 0, host: "127.0.0.1" });
+  yield* server.serve(
+    Effect.gen(function* () {
+      const { headers } = yield* HttpServerRequest.HttpServerRequest;
+      authorizations.push(headers.authorization);
+      return yield* httpEffect;
+    }),
+  );
+  const { address } = server;
+  if (address._tag === "UnixPathAddress") return yield* Effect.die("expected a TCP address");
+  return { authorizations, url: `http://127.0.0.1:${address.port}` };
+});
 
 type State = BoatThreadVm["state"];
 const awaitState = (name: string, matches: (state: State) => boolean) =>
@@ -1663,6 +1740,98 @@ it.layer(layerProject)("BoatThreadVms", (it) => {
       assert.deepStrictEqual(stuck.failure, { reason: "timed-out" });
       assert.strictEqual(calls.resumes.length, 3);
     }).pipe(Effect.provide(layer));
+  });
+
+  it.effect("follows a task with one sign-in, and wakes the VM for a message only", () => {
+    const { sandboxes, calls, layer } = fakeBoat({ onServerStart: becomesReady });
+    const seen: Array<unknown> = [];
+    const logger = Logger.make(({ message, cause }) => void seen.push(message, cause));
+    const environmentId = vm("vm-1");
+    const threadId = ThreadId.make("child");
+    const parent = { environmentId: vm("starter"), threadId: ThreadId.make("parent") };
+    const waited = { threadId, runId: RunId.make("run-1"), status: "running" as const };
+    return Effect.gen(function* () {
+      const vms = yield* BoatThreadVms.BoatThreadVms;
+      const tasks = yield* CloudTaskThreads.CloudTaskThreads;
+      const look = { parent, input: { threadId } };
+      const stateOf = <A>(call: Effect.Effect<A, OrchestratorMcpFailure | CloudVmAway>) =>
+        Effect.map(Effect.flip(call), (error) => "state" in error && error.state);
+
+      yield* startVm("vm-1");
+      const sandbox = sandboxes.get("box-1")!;
+      const waits: Array<number | undefined> = [];
+      const sends: Array<string | undefined> = [];
+      const served = yield* serveVm({
+        wait: ({ timeoutMs }) => {
+          waits.push(timeoutMs);
+          if (waits.length === 3) {
+            sandbox.state = "archived";
+            return Effect.die("The VM is gone.");
+          }
+          return Effect.succeed({ ...waited, timedOut: waits.length === 1 });
+        },
+        send: ({ clientRequestId }) => {
+          sends.push(clientRequestId);
+          return Effect.succeed({
+            ...waited,
+            messageId: MessageId.make("message-2"),
+            delivery: "started" as const,
+          });
+        },
+      });
+      sandbox.url = served.url;
+      // The last list that anybody asked for still has it as running.
+      yield* vms.read;
+      yield* TestClock.adjust("1 minute");
+      sandbox.state = "archived";
+      const commands = sandbox.commands.length;
+      for (const call of [
+        stateOf(tasks.read(environmentId, look)),
+        stateOf(tasks.wait(environmentId, look)),
+        stateOf(tasks.interrupt(environmentId, look)),
+      ]) {
+        assert.equal(yield* call, "asleep");
+      }
+      assert.equal(yield* stateOf(tasks.read(vm("never-was"), look)), "gone");
+      const awake = yield* Effect.forkChild(tasks.awaitAwake(environmentId), {
+        startImmediately: true,
+      });
+      assert.deepStrictEqual(calls.resumes, []);
+      assert.lengthOf(sandbox.commands, commands);
+
+      const sent = yield* Effect.forkChild(
+        tasks.send(environmentId, { parent, input: { threadId, message: "Also the tests." } }),
+      );
+      yield* TestClock.adjust("2 seconds");
+      assert.equal((yield* Fiber.join(sent)).delivery, "started");
+      assert.equal(yield* Fiber.join(awake), "awake");
+      assert.lengthOf(calls.resumes, 1);
+      assert.isString(sends[0]);
+
+      const long = { parent, input: { threadId, timeoutMs: 100_000 } };
+      assert.isFalse((yield* tasks.wait(environmentId, long)).timedOut);
+      assert.deepStrictEqual(waits, [45_000, 45_000]);
+      const issued = () => sandbox.commands.filter((line) => line.includes("session issue"));
+      assert.lengthOf(issued(), 1);
+      assert.deepStrictEqual(served.authorizations, [`Bearer ${TOKEN}`]);
+      // The VM falls asleep under a wait.
+      assert.equal(yield* stateOf(tasks.wait(environmentId, long)), "asleep");
+      assert.lengthOf(calls.resumes, 1);
+
+      sandbox.state = "ready";
+      yield* tasks.wait(environmentId, look);
+      assert.lengthOf(issued(), 2);
+      yield* TestClock.adjust("2 minutes");
+      assert.include(sandbox.commands.at(-1)!, "auth session revoke 'session-1'");
+      assert.notInclude(NodeUtil.inspect(seen, { depth: 12 }), TOKEN);
+    }).pipe(
+      Effect.provide(
+        CloudTaskThreads.layer.pipe(
+          Layer.provideMerge(layer),
+          Layer.provideMerge(Logger.layer([logger])),
+        ),
+      ),
+    );
   });
 
   it.effect("gives nothing to a VM that only says itself that it is for this project", () => {

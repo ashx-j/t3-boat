@@ -105,6 +105,8 @@ const ACCEPTS_COMMANDS: ReadonlySet<string> = new Set(["ready", "idle", "running
 export const PAIRING_MINUTES = 1;
 /** A short session for settings before the project is ready or when the VM wakes. */
 const SETTINGS_SESSION_MINUTES = 5;
+/** For following a delegated task. Renewed while that goes on. */
+export const TASK_SESSION_MINUTES = 15;
 const REVOKE_TIMEOUT = "20 seconds";
 
 const T3 = 'PATH="$HOME/.local/bin:$PATH" t3';
@@ -212,6 +214,13 @@ export class BoatThreadVms extends Context.Service<
       /** Whether the sign-in may also change the settings of the VM's T3 Code. */
       readonly changesSettings?: boolean;
     }) => Effect.Effect<BoatVmSession, BoatThreadVmError, Scope.Scope>;
+    /**
+     * Signs in for the thread of a delegated task, as `signIn` does, but never wakes the VM and does
+     * not wait for other work on it. Fails when T3 Code on a running VM does not answer.
+     */
+    readonly signInIfAwake: (
+      environmentId: EnvironmentId,
+    ) => Effect.Effect<BoatVmSession | "asleep" | "gone", BoatThreadVmError, Scope.Scope>;
     /**
      * Deletes the VM of a thread without waking it, and then forgets it. Never deletes a sandbox that
      * could be something else. Ends other work on the VM first. When it fails, nothing has changed.
@@ -1182,31 +1191,39 @@ const make = Effect.gen(function* () {
 
   type ReachedVm = Effect.Success<ReturnType<typeof reach>>;
   type SignInInput = Parameters<BoatThreadVms["Service"]["signIn"]>[0];
-  type SessionRequest = Omit<SignInInput, "environmentId" | "projectId" | "repairs"> | "settings";
+  type SessionRequest =
+    | Omit<SignInInput, "environmentId" | "projectId" | "repairs">
+    | "settings"
+    | "task";
   const issueSession = Effect.fn("BoatThreadVms.issueSession")(function* (
     { sandboxId, address, earlier }: ReachedVm,
     input: SessionRequest,
   ) {
-    const settingsOnly = input === "settings";
-    const folder = settingsOnly ? null : earlier?.workspacePath;
-    if (!settingsOnly && folder == null) return yield* failed("vm-failed");
+    const inProject = input !== "settings" && input !== "task";
+    const folder = inProject ? earlier?.workspacePath : null;
+    if (inProject && folder == null) return yield* failed("vm-failed");
     if (
-      !settingsOnly &&
+      inProject &&
       input.scratch !== undefined &&
       input.scratch !== (earlier?.source === "empty")
     ) {
       return yield* projectFailed("Only a thread without a project can start without a worktree.");
     }
     const enterProject = folder == null ? "cd" : `cd ${quote(folder)}`;
-    const scopes = settingsOnly
-      ? CHANGE_SETTINGS
-      : ` --scope orchestration:operate${input.changesSettings ? CHANGE_SETTINGS : ""}`;
-    const ttlMinutes = settingsOnly ? SETTINGS_SESSION_MINUTES : input.ttlMinutes;
+    const scopes =
+      input === "settings"
+        ? CHANGE_SETTINGS
+        : ` --scope orchestration:operate${inProject && input.changesSettings ? CHANGE_SETTINGS : ""}`;
+    const ttlMinutes = inProject
+      ? input.ttlMinutes
+      : input === "task"
+        ? TASK_SESSION_MINUTES
+        : SETTINGS_SESSION_MINUTES;
     const { stdout, timedOut } = yield* run(
       sandboxId,
       [
         enterProject,
-        settingsOnly || earlier?.source === "empty" || earlier?.source === "files"
+        !inProject || earlier?.source === "empty" || earlier?.source === "files"
           ? "echo"
           : findBranch(input.branch),
         `${T3} auth session issue --scope orchestration:read${scopes} --ttl ${ttlMinutes}m --label 'T3 Code send' --json`,
@@ -1487,6 +1504,25 @@ const make = Effect.gen(function* () {
     );
   });
 
+  const signInIfAwake = Effect.fn("BoatThreadVms.signInIfAwake")(function* (
+    environmentId: EnvironmentId,
+  ) {
+    if (yield* isForgotten(environmentId)) return "gone" as const;
+    const sandbox = yield* find(environmentId);
+    if (sandbox === undefined || isLost(sandbox)) return "gone" as const;
+    if (powerOf(sandbox) !== "awake") return "asleep" as const;
+    const address = sandbox.url === null ? null : portAddress(sandbox.url, DEFAULT_PORT);
+    const vm = { sandboxId: sandbox.id, environmentId, existed: true, repairs: false };
+    if (
+      !ACCEPTS_COMMANDS.has(sandbox.state) ||
+      address === null ||
+      !(yield* answersAs(address, vm))
+    ) {
+      return yield* failed("timed-out");
+    }
+    return yield* signInTo({ ...vm, address, woke: false, earlier: undefined }, "task");
+  });
+
   const mark = (environmentId: EnvironmentId) =>
     SubscriptionRef.update(forgotten, (ids) => new Set(ids).add(environmentId));
 
@@ -1597,6 +1633,7 @@ const make = Effect.gen(function* () {
     transferVm,
     clearTransfer,
     signIn,
+    signInIfAwake,
     remove,
     forget,
   });
