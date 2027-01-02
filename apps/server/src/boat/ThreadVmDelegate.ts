@@ -36,6 +36,7 @@ import * as ThreadLaunch from "../orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import * as ThreadMessageIntake from "../orchestration-v2/ThreadMessageIntake.ts";
 import * as DocumentText from "../provider/DocumentText.ts";
+import * as CloudFollowUps from "./CloudFollowUps.ts";
 import * as ThreadVm from "./ThreadVm.ts";
 import { makeIsDeliverySession } from "./ThreadVmImport.ts";
 import { ThreadVmNewWork } from "./ThreadVmNewWork.ts";
@@ -242,8 +243,7 @@ const make = Effect.gen(function* () {
       environmentId: request.environmentId,
       capabilities: new Set(["orchestration"]),
       issuedAt: 0,
-      // Without the session, so a retry through a new one finds what the first one did.
-      requestNamespace: `boat-delegate:${parent.environmentId}:${parent.threadId}:${threadId}`,
+      requestNamespace: CloudFollowUps.requestNamespaceOf(parent, threadId),
       thread: undefined,
       client: {
         sessionId,

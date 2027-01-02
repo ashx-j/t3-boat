@@ -1,6 +1,7 @@
 import {
   CommandId,
   EnvironmentId,
+  type MessageId,
   type ProjectId,
   type ThreadId,
 } from "@t3tools/contracts/baseSchemas";
@@ -12,7 +13,7 @@ import type {
 } from "@t3tools/contracts/boat/threadMove";
 import { threadMoveMessageId } from "@t3tools/contracts/orchestratorMcp";
 import type { BoatCloudState } from "@t3tools/contracts/boat/cloudState";
-import type { BoatDelegateReceipt } from "@t3tools/contracts/boat/delegate";
+import type { BoatDelegateParent, BoatDelegateReceipt } from "@t3tools/contracts/boat/delegate";
 import type { BoatLocalWork, BoatLocalWorkInput } from "@t3tools/contracts/boat/localWork";
 import type { BoatDeleteThreadInput } from "@t3tools/contracts/boat/threadDelete";
 import {
@@ -100,6 +101,7 @@ import {
   SENDS_FOLDER,
   UNFINISHED_PREFIX,
   uploadOf,
+  type CloudFollowUp,
   type ThreadSendRecord,
   type TransferClaim,
 } from "./ThreadSendRecord.ts";
@@ -149,6 +151,11 @@ type DelegateRecord = ThreadSendRecord & {
   readonly delegate: NonNullable<ThreadSendRecord["delegate"]>;
 };
 type DelegateTarget = Pick<ThreadSendRecord, "environmentId" | "threadId">;
+/** A message to the thread of a delegate that its parent's log does not have yet. */
+export interface OpenFollowUp extends DelegateTarget {
+  readonly parent: BoatDelegateParent;
+  readonly followUp: CloudFollowUp;
+}
 type DelegateOutcome =
   | { readonly state: "launched"; readonly receipt: BoatDelegateReceipt }
   | {
@@ -259,6 +266,10 @@ export class BoatThreadSends extends Context.Service<
     readonly outcomeOf: (target: DelegateTarget) => Effect.Effect<DelegateOutcome>;
     readonly withdraw: (target: DelegateTarget) => Effect.Effect<"withdrawn" | "mayRun">;
     readonly reconcile: (open: ReadonlySet<ThreadId>) => Effect.Effect<void>;
+    /** Replaces an earlier one of the same message. Keeps nothing for a delegate without a record. */
+    readonly saveFollowUp: (open: OpenFollowUp) => Effect.Effect<void, BoatThreadSendError>;
+    readonly endFollowUp: (target: DelegateTarget, messageId: MessageId) => Effect.Effect<void>;
+    readonly openFollowUps: Effect.Effect<ReadonlyArray<OpenFollowUp>>;
   }
 >()("t3/boat/BoatThreadSends") {}
 
@@ -1775,6 +1786,30 @@ const make = Effect.gen(function* () {
     );
   });
 
+  const changeFollowUps = (
+    target: DelegateTarget,
+    change: (current: ReadonlyArray<CloudFollowUp>) => ReadonlyArray<CloudFollowUp>,
+  ) =>
+    Deferred.await(loaded).pipe(
+      Effect.andThen(
+        locks.withLock(
+          target.threadId,
+          Effect.gen(function* () {
+            const record = yield* delegateOf(target);
+            if (!record) return;
+            const { followUps: current = [], ...delegate } = record.delegate;
+            const followUps = change(current);
+            yield* save({
+              ...record,
+              delegate: { ...delegate, ...(followUps.length > 0 && { followUps }) },
+            });
+          }),
+        ),
+      ),
+      Effect.tapError((cause) => Effect.logError("Could not save a follow-up", { cause })),
+      Effect.mapError(() => failed("not-saved")),
+    );
+
   const move = Effect.fn("BoatThreadSends.move")(function* (input: BoatSendConversationInput) {
     const { conversation } = input;
     const { source, title, group, modelSelection, runtimeMode, interactionMode } = conversation;
@@ -2621,6 +2656,33 @@ const make = Effect.gen(function* () {
     outcomeOf: awaitOutcome,
     withdraw,
     reconcile,
+    saveFollowUp: Effect.fn("BoatThreadSends.saveFollowUp")((open) =>
+      changeFollowUps(open, (current) => [
+        ...current.filter(({ messageId }) => messageId !== open.followUp.messageId),
+        open.followUp,
+      ]),
+    ),
+    endFollowUp: Effect.fn("BoatThreadSends.endFollowUp")((target, ended) =>
+      changeFollowUps(
+        target,
+        (current) => current.filter(({ messageId }) => messageId !== ended),
+        // The next start then finds its task in the log.
+      ).pipe(Effect.ignore),
+    ),
+    openFollowUps: Deferred.await(loaded).pipe(
+      Effect.andThen(SubscriptionRef.get(sends)),
+      Effect.map((all) =>
+        [...all.values()].flatMap(
+          ({ record: { environmentId, threadId, delegate } }) =>
+            delegate?.followUps?.map((followUp) => ({
+              environmentId,
+              threadId,
+              parent: delegate.parent,
+              followUp,
+            })) ?? [],
+        ),
+      ),
+    ),
   });
 });
 

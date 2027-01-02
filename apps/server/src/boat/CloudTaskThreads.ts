@@ -67,7 +67,14 @@ export class CloudTaskThreads extends Context.Service<
     readonly read: Call<BoatReadDelegateInput, OrchestratorMcpThreadReadResult>;
     readonly wait: Call<BoatWaitDelegateInput, OrchestratorMcpThreadWaitResult>;
     readonly interrupt: Call<BoatInterruptDelegateInput, OrchestratorMcpThreadInterruptResult>;
-    readonly send: Call<BoatSendDelegateInput, OrchestratorMcpThreadSendResult>;
+    readonly send: (
+      environmentId: EnvironmentId,
+      input: BoatSendDelegateInput,
+      /** Runs each time right before the message leaves for the VM. Its failure keeps it here. */
+      beforeContact?: Effect.Effect<void, OrchestratorMcpFailure>,
+    ) => ReturnType<Call<BoatSendDelegateInput, OrchestratorMcpThreadSendResult>>;
+    /** The answer to a message that the VM has, as it was at first. Never wakes the VM. */
+    readonly sendAgain: Call<BoatSendDelegateInput, OrchestratorMcpThreadSendResult>;
     /** Returns once Boat reports the VM as running, or as gone. Asks Boat no more than others do. */
     readonly awaitAwake: (environmentId: EnvironmentId) => Effect.Effect<"awake" | "gone">;
   }
@@ -198,6 +205,18 @@ const make = Effect.gen(function* () {
         )
       : Effect.succeed(input);
 
+  const sendIfAwake = (
+    environmentId: EnvironmentId,
+    request: BoatSendDelegateInput,
+    beforeContact: Effect.Effect<void, OrchestratorMcpFailure> = Effect.void,
+  ) =>
+    ask(environmentId, (client) =>
+      Effect.andThen(
+        beforeContact,
+        client[BOAT_WS_METHODS.sendDelegate](request).pipe(Effect.timeout(CALL_TIMEOUT)),
+      ),
+    );
+
   return CloudTaskThreads.of({
     read: Effect.fn("CloudTaskThreads.read")((environmentId, input) =>
       ask(environmentId, (client) =>
@@ -235,20 +254,32 @@ const make = Effect.gen(function* () {
         ),
       );
     }),
-    send: Effect.fn("CloudTaskThreads.send")(function* (environmentId, request) {
+    sendAgain: Effect.fn("CloudTaskThreads.sendAgain")((environmentId, request) =>
+      sendIfAwake(environmentId, request),
+    ),
+    send: Effect.fn("CloudTaskThreads.send")(function* (
+      environmentId,
+      request,
+      beforeContact = Effect.void,
+    ) {
       const input = yield* withRequestId(request.input);
       let mayHaveArrived = false;
       const notConfirmed = () =>
         new OrchestratorMcpFailure({
           code: "orchestration_error",
-          message: `The cloud VM stopped answering during the send, so it may have got the message. To repeat it without sending it twice, use clientRequestId "${input.clientRequestId}".`,
+          message: `The cloud VM stopped answering during the send, so it may have got the message. If it did, this thread still gets a task for it. To repeat it without sending it twice, use clientRequestId "${input.clientRequestId}".`,
         });
-      const send = ask(environmentId, (client) => {
-        mayHaveArrived = true;
-        return client[BOAT_WS_METHODS.sendDelegate]({ ...request, input }).pipe(
-          Effect.timeout(CALL_TIMEOUT),
-        );
-      });
+      const send = sendIfAwake(
+        environmentId,
+        { ...request, input },
+        beforeContact.pipe(
+          Effect.tap(() =>
+            Effect.sync(() => {
+              mayHaveArrived = true;
+            }),
+          ),
+        ),
+      );
       return yield* send.pipe(
         Effect.catchIf(
           (error) => error._tag === "CloudVmAway" && error.state === "asleep",

@@ -15,7 +15,7 @@ import {
   BoatStartThreadVmInput,
   BoatThreadProject,
 } from "@t3tools/contracts/boat/threadVm";
-import { EnvironmentId, GitRefName } from "@t3tools/contracts/baseSchemas";
+import { EnvironmentId, GitRefName, MessageId, RunId } from "@t3tools/contracts/baseSchemas";
 import type { ChatAttachment } from "@t3tools/contracts/chatAttachment";
 import { OrchestrationV2DelegatedFrom } from "@t3tools/contracts/orchestrationV2";
 import * as Schema from "effect/Schema";
@@ -30,6 +30,20 @@ const { state: _state, ...ListedFields } = BoatThreadSend.fields;
 export const SENDS_FOLDER = "boat-sends";
 /** Of a folder in it that is still being filled. The next start removes one that a crash left. */
 export const UNFINISHED_PREFIX = "new-";
+
+/** A later message of the parent, from before the VM is woken for it until the parent's log has its task. */
+export const CloudFollowUp = Schema.Struct({
+  /** The id that the VM gives the message, also to a repeated one. */
+  messageId: MessageId,
+  /** The turn that sent it. Once that one is stopped, nothing may start for it any more. */
+  parentRunId: RunId,
+  clientRequestId: Schema.String,
+  message: Schema.String,
+  mode: Schema.optionalKey(Schema.Literals(["auto", "queue", "steer", "restart"])),
+  /** Whether it has left for the VM, which may have it since. */
+  contacted: Schema.Boolean,
+});
+export type CloudFollowUp = typeof CloudFollowUp.Type;
 
 /**
  * `send.json` in a send's folder. Next to it, `attachments/<n>` has the bytes of the launch's
@@ -54,6 +68,7 @@ export const ThreadSendRecord = Schema.Struct({
       withdrawn: Schema.optionalKey(Schema.Literal(true)),
       /** Failed because its files were gone. */
       lost: Schema.optionalKey(Schema.Literal(true)),
+      followUps: Schema.optionalKey(Schema.Array(CloudFollowUp)),
     }),
   ),
   /** Survives removal of the payload. A folder merge must use this exact snapshot. */

@@ -5,6 +5,7 @@ import {
   CommandId,
   EnvironmentId,
   MessageId,
+  RunId,
   ProjectId,
   ThreadId,
 } from "@t3tools/contracts/baseSchemas";
@@ -1959,16 +1960,33 @@ it.effect("delivers a released delegate once across a restart, also if GitHub de
         }),
     });
     const launched = { state: "launched" as const, receipt: receiptOf(request) };
+    const messageId = MessageId.make("message:later");
+    const followUp = (contacted: boolean) => ({
+      ...target,
+      parent: PARENT,
+      followUp: {
+        messageId,
+        parentRunId: RunId.make("run:parent"),
+        clientRequestId: "later",
+        message: "Check the tests too.",
+        contacted,
+      },
+    });
     yield* Effect.gen(function* () {
       const sends = yield* BoatThreadSends.BoatThreadSends;
       yield* sends.release(target);
       assert.deepEqual(yield* sends.outcomeOf(target), launched);
       yield* sends.release(target);
       assert.equal(yield* sends.withdraw(target), "mayRun");
+      yield* sends.saveFollowUp(followUp(false));
+      yield* sends.saveFollowUp(followUp(true));
     }).pipe(Effect.provide(restarted));
     yield* Effect.gen(function* () {
       const sends = yield* BoatThreadSends.BoatThreadSends;
       assert.deepEqual(yield* sends.outcomeOf(target), launched);
+      assert.deepEqual(yield* sends.openFollowUps, [followUp(true)]);
+      yield* sends.endFollowUp(target, messageId);
+      assert.deepEqual(yield* sends.openFollowUps, []);
     }).pipe(Effect.provide(server(Effect.never)));
     assert.lengthOf(delivered.mock.calls, 1);
     const [delivery] = delivered.mock.calls[0]!;
