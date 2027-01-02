@@ -13277,6 +13277,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       ...(command.remoteResultRunId === undefined
         ? {}
         : { remoteResultRunId: command.remoteResultRunId }),
+      ...(command.remoteCheckout === undefined ? {} : { remoteCheckout: command.remoteCheckout }),
       ...(owner !== undefined && task.completionDelivery === undefined
         ? {
             completionDelivery: {

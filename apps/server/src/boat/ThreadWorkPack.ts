@@ -48,6 +48,8 @@ export const PACKING_PREFIX = "packing-";
 /** A list of threads shows these, so they stay few and short. */
 export const NAMED_PATHS = 5;
 export const MAX_PATH_CHARS = 200;
+/** An agent reads these one by one, and a manifest has room for them. */
+const INHERITED_PATHS = 20;
 
 type LeftOut = ThreadCopyWork["leftOut"][number];
 
@@ -206,6 +208,37 @@ const makeWith = Effect.fnUntraced(function* (
       paths: entries.map((entry) => entry.split("\t").slice(2).join("\t")),
       additions: sum(0),
       deletions: sum(1),
+    };
+  });
+
+  /** Which of the changes in `sent` are still in `last`, by what each file has there. */
+  const readInherited = Effect.fnUntraced(function* (
+    store: string,
+    start: string,
+    sent: string,
+    last: string,
+  ) {
+    const filesOf = Effect.fnUntraced(function* (commit: string) {
+      const raw = ["diff-tree", "-r", "-z", "--raw", "--no-abbrev", "--no-renames", start, commit];
+      const fields = CheckoutWork.splitPaths(yield* read(store, [`--git-dir=${store}`, ...raw]));
+      const files = new Map<string, string>();
+      for (let at = 0; at + 1 < fields.length; at += 2) {
+        const [, mode, , oid] = fields[at]!.split(" ");
+        files.set(fields[at + 1]!, `${mode} ${oid}`);
+      }
+      return files;
+    });
+    const [before, after] = yield* Effect.all([filesOf(sent), filesOf(last)]);
+    const named = (files: ReadonlyArray<string>) => ({
+      count: files.length,
+      paths: CheckoutWork.firstPaths(files, INHERITED_PATHS).map((file) =>
+        file.slice(0, MAX_PATH_CHARS),
+      ),
+    });
+    const files = [...before.keys()].filter((file) => after.has(file));
+    return {
+      ...named(files),
+      edited: named(files.filter((file) => before.get(file) !== after.get(file))),
     };
   });
 
@@ -571,6 +604,11 @@ const makeWith = Effect.fnUntraced(function* (
       additions: all.additions,
       deletions: all.deletions,
       fingerprint,
+      base: start ?? base,
+      ...(start !== null &&
+        sentChanges !== null && {
+          inherited: yield* readInherited(store, start, sentChanges, last),
+        }),
     };
     if (input.result) {
       const packed = yield* packResult(store, checkout, last);

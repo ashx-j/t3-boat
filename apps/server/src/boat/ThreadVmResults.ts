@@ -3,6 +3,8 @@ import * as NodeCrypto from "node:crypto";
 
 import {
   latestProviderTurnForAttempt,
+  type OrchestrationV2ConversationMessage,
+  type OrchestrationV2Run,
   type OrchestrationV2ThreadShell,
 } from "@t3tools/contracts/orchestrationV2";
 import {
@@ -40,6 +42,20 @@ const within = (text: string) =>
 
 /** Starts a turn that goes on with earlier work: an answer to a question, or the end of a usage limit. */
 const goesOn = (messageId: string) => /^(async-answer|limit-resume):/.test(messageId);
+
+/** What a thread was asked for, oldest first. A message that joined a running turn has no run of its own. */
+export const askedRuns = (
+  messages: ReadonlyArray<OrchestrationV2ConversationMessage>,
+  runs: ReadonlyArray<OrchestrationV2Run>,
+) =>
+  runs
+    .toSorted((a, b) => a.ordinal - b.ordinal)
+    .flatMap((run) => {
+      const message = messages.find(({ id }) => id === run.userMessageId);
+      return message && !message.notification && !message.delegatedCompletion && !goesOn(message.id)
+        ? [{ launchRunId: run.id, messageId: message.id, sender: message.linkedSender }]
+        : [];
+    });
 
 /** The newest ones that fit in the file. */
 const fitting = (results: ReadonlyArray<DelegatedResult>) => {
@@ -147,18 +163,7 @@ export const make = Effect.fn("ThreadVmResults.make")(function* (folder: string)
           ["messages", "runs"],
           { messageRoles: ["user"] },
         );
-        // A message that joined a running turn has no run of its own, and no task.
-        const asked = runs
-          .toSorted((a, b) => a.ordinal - b.ordinal)
-          .flatMap((run) => {
-            const message = messages.find(({ id }) => id === run.userMessageId);
-            return message &&
-              !message.notification &&
-              !message.delegatedCompletion &&
-              !goesOn(message.id)
-              ? [{ launchRunId: run.id, messageId: message.id, sender: message.linkedSender }]
-              : [];
-          });
+        const asked = askedRuns(messages, runs);
         const last = asked.at(-1);
         if (last) newest.add(last.launchRunId);
         const seen = new Set<string>();
@@ -187,16 +192,16 @@ export const make = Effect.fn("ThreadVmResults.make")(function* (folder: string)
       }
       return results.length === 0 ? null : yield* save(results, newest);
     }),
-    /** Names the bundle in the newest result, which is the only one that it can belong to. */
+    /** Names the work in the newest result, which is the only one that it can belong to. */
     withWork: Effect.fn("ThreadVmResults.withWork")(function* (
       { file, newest, results }: WrittenResults,
       threadId: DelegatedResult["threadId"],
-      work: NonNullable<DelegatedResult["work"]>,
+      left: Pick<DelegatedResult, "work" | "checkout">,
     ) {
       const isOfWork = (result: DelegatedResult) =>
         result.threadId === threadId && newest.has(result.launchRunId);
       if (!results.some(isOfWork)) return file;
-      const named = results.map((result) => (isOfWork(result) ? { ...result, work } : result));
+      const named = results.map((result) => (isOfWork(result) ? { ...result, ...left } : result));
       return (yield* save(named, newest)).file;
     }),
   };

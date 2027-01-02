@@ -38,6 +38,7 @@ import {
   THREAD_COPY_MANIFEST,
   type ThreadCopyManifest,
 } from "./ThreadCopyFormat.ts";
+import { checkoutOf } from "./ThreadCopyRecord.ts";
 import type { ThreadVmRequest } from "./ThreadVmRequest.ts";
 import * as ThreadVmResults from "./ThreadVmResults.ts";
 import { makeThreadVmThreads } from "./ThreadVmThreads.ts";
@@ -314,11 +315,15 @@ export const make = Effect.fn("ThreadVmCopy.make")(function* (request: ThreadVmR
       );
       if (written === null) return;
       const manifest = written;
+      const checkout = checkoutOf(work);
       const kept =
-        file === null || results === null
+        results === null || (file === null && checkout === undefined)
           ? manifest.files
           : yield* delegated
-              .withWork(results, thread.id, { sha256: file.sha256, fingerprint: work.fingerprint })
+              .withWork(results, thread.id, {
+                ...(file && { work: { sha256: file.sha256, fingerprint: work.fingerprint } }),
+                ...(checkout && { checkout }),
+              })
               .pipe(
                 Effect.timeout(MARK_LIMIT),
                 Effect.catch((cause) =>

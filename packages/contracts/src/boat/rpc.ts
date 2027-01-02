@@ -31,13 +31,13 @@ import {
   BoatReadDelegateInput,
   BoatSendDelegateInput,
   BoatWaitDelegateInput,
+  BoatWaitDelegateResult,
 } from "./delegate.ts";
 import {
   OrchestratorMcpFailure,
   OrchestratorMcpThreadInterruptResult,
   OrchestratorMcpThreadReadResult,
   OrchestratorMcpThreadSendResult,
-  OrchestratorMcpThreadWaitResult,
 } from "../orchestratorMcp.ts";
 import { BoatCloudState } from "./cloudState.ts";
 import { BoatLocalWork, BoatReadLocalWorkInput } from "./localWork.ts";
@@ -388,7 +388,7 @@ export const BoatRpcGroup = RpcGroup.make(
   }),
   Rpc.make(BOAT_WS_METHODS.waitDelegate, {
     payload: BoatWaitDelegateInput,
-    success: OrchestratorMcpThreadWaitResult,
+    success: BoatWaitDelegateResult,
     error: Schema.Union([OrchestratorMcpFailure, EnvironmentAuthorizationError]),
   }),
   Rpc.make(BOAT_WS_METHODS.sendDelegate, {

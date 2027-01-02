@@ -1215,6 +1215,15 @@ export const OrchestrationV2RemoteTaskChild = Schema.Struct({
 });
 export type OrchestrationV2RemoteTaskChild = typeof OrchestrationV2RemoteTaskChild.Type;
 
+/** The checkout of a remote child right after its task settled. */
+export const OrchestrationV2RemoteCheckout = Schema.Struct({
+  /** The same for the same commits and files. Null when there was nothing to bring back. */
+  version: Schema.NullOr(Schema.String),
+  /** The commit that the work starts from. Null for a folder without Git. */
+  base: Schema.NullOr(Schema.String),
+});
+export type OrchestrationV2RemoteCheckout = typeof OrchestrationV2RemoteCheckout.Type;
+
 export const OrchestrationV2Subagent = Schema.Struct({
   id: NodeId,
   threadId: ThreadId,
@@ -1229,6 +1238,8 @@ export const OrchestrationV2Subagent = Schema.Struct({
   remoteChild: Schema.optional(OrchestrationV2RemoteTaskChild),
   /** The remote run that answered this task, even if other sends joined that run. */
   remoteResultRunId: Schema.optional(RunId),
+  /** Absent when nobody could tell, as when the thread there was asked for something else since. */
+  remoteCheckout: Schema.optional(OrchestrationV2RemoteCheckout),
   nativeTaskRef: Schema.NullOr(OrchestrationV2ProviderRef),
   prompt: Schema.String,
   title: Schema.NullOr(Schema.String),
@@ -4452,6 +4463,7 @@ const OrchestrationV2InternalCommand = Schema.Union([
     result: Schema.String,
     executedModel: Schema.optional(Schema.String),
     remoteResultRunId: Schema.optional(RunId),
+    remoteCheckout: Schema.optional(OrchestrationV2RemoteCheckout),
     /**
      * `ran-out`: the run there ended by itself; `stopped`: a stop from here reached it. Either
      * sets `remoteChild.stoppedThere` on a task this report completes. On a task already

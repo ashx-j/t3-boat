@@ -1,4 +1,10 @@
-import type { AuthSessionId, CommandId, MessageId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type {
+  AuthSessionId,
+  CommandId,
+  MessageId,
+  RunId,
+  ThreadId,
+} from "@t3tools/contracts/baseSchemas";
 import type {
   BoatDelegateParent,
   BoatDelegateReceipt,
@@ -7,6 +13,7 @@ import type {
   BoatReadDelegateInput,
   BoatSendDelegateInput,
   BoatWaitDelegateInput,
+  BoatWaitDelegateResult,
 } from "@t3tools/contracts/boat/delegate";
 import type { OrchestrationV2Run } from "@t3tools/contracts/orchestrationV2";
 import {
@@ -14,7 +21,6 @@ import {
   type OrchestratorMcpThreadInterruptResult,
   OrchestratorMcpThreadReadResult,
   type OrchestratorMcpThreadSendResult,
-  type OrchestratorMcpThreadWaitResult,
 } from "@t3tools/contracts/orchestratorMcp";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
@@ -36,9 +42,15 @@ import * as ThreadLaunch from "../orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import * as ThreadMessageIntake from "../orchestration-v2/ThreadMessageIntake.ts";
 import * as DocumentText from "../provider/DocumentText.ts";
+import { checkoutOf } from "./ThreadCopyRecord.ts";
 import * as ThreadVm from "./ThreadVm.ts";
 import { makeIsDeliverySession } from "./ThreadVmImport.ts";
 import { ThreadVmNewWork } from "./ThreadVmNewWork.ts";
+import { askedRuns } from "./ThreadVmResults.ts";
+import { makeThreadVmThreads } from "./ThreadVmThreads.ts";
+
+/** The parent waits for the answer, which must not wait long for a large checkout. */
+const CHECKOUT_LIMIT = "10 seconds";
 
 type Call<Input, Result> = (
   input: Input,
@@ -52,7 +64,7 @@ export class ThreadVmDelegate extends Context.Service<
     /** Only for the session that delivers the thread. A repeat gives the first call's receipt. */
     readonly launch: Call<BoatLaunchDelegateInput, BoatDelegateReceipt>;
     readonly read: Call<BoatReadDelegateInput, OrchestratorMcpThreadReadResult>;
-    readonly wait: Call<BoatWaitDelegateInput, OrchestratorMcpThreadWaitResult>;
+    readonly wait: Call<BoatWaitDelegateInput, BoatWaitDelegateResult>;
     readonly send: Call<BoatSendDelegateInput, OrchestratorMcpThreadSendResult>;
     readonly interrupt: Call<BoatInterruptDelegateInput, OrchestratorMcpThreadInterruptResult>;
   }
@@ -88,6 +100,7 @@ const isParent = (
 
 const make = Effect.gen(function* () {
   const request = yield* ThreadVm.ThreadVm;
+  const vm = request && (yield* makeThreadVmThreads(request));
   const newWork = yield* ThreadVmNewWork;
   const threads = yield* ThreadManagement.ThreadManagementService;
   const launches = yield* ThreadLaunch.ThreadLaunchService;
@@ -293,6 +306,31 @@ const make = Effect.gen(function* () {
     );
   });
 
+  /** What a settled run left, or undefined once the thread was asked for anything else. */
+  const readCheckout = Effect.fn("ThreadVmDelegate.readCheckout")(
+    function* (threadId: ThreadId, runId: RunId) {
+      const isNewest = threads
+        .getThreadRecords(threadId, ["messages", "runs"], { messageRoles: ["user"] })
+        .pipe(
+          Effect.map(({ messages, runs }) => {
+            const asked = askedRuns(messages, runs);
+            const { messageId } = asked.find(({ launchRunId }) => launchRunId === runId) ?? {};
+            return messageId !== undefined && messageId === asked.at(-1)?.messageId;
+          }),
+        );
+      const thread = yield* threads.getThreadShell(threadId);
+      if (!vm || !thread || !(yield* isNewest)) return undefined;
+      const { work } = yield* vm.readWork(thread, null, null);
+      return (yield* isNewest) ? checkoutOf(work) : undefined;
+    },
+    Effect.timeout(CHECKOUT_LIMIT),
+    Effect.catch((cause) =>
+      Effect.logWarning("Could not name the work of a delegated task", { cause }).pipe(
+        Effect.as(undefined),
+      ),
+    ),
+  );
+
   return ThreadVmDelegate.of({
     launch,
     read: Effect.fn("ThreadVmDelegate.read")(function* ({ parent, input }, sessionId) {
@@ -317,10 +355,15 @@ const make = Effect.gen(function* () {
         }
         timeoutMs = until - (yield* Clock.currentTimeMillis);
       }
-      return yield* orchestrator.waitForThread(
+      const waited = yield* orchestrator.waitForThread(
         { ...scope, questionCursor, approvalCursor },
         { ...input, timeoutMs, ...(runId && { runId }) },
       );
+      const checkout =
+        waited.resultRun && waited.runId !== null
+          ? yield* readCheckout(input.threadId, waited.runId)
+          : undefined;
+      return { ...waited, ...(checkout && { checkout }) };
     }),
     send: Effect.fn("ThreadVmDelegate.send")(function* ({ parent, input }, sessionId) {
       const scope = yield* authorize(parent, input.threadId, sessionId);

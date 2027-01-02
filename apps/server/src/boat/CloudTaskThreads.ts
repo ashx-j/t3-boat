@@ -4,6 +4,7 @@ import type {
   BoatReadDelegateInput,
   BoatSendDelegateInput,
   BoatWaitDelegateInput,
+  BoatWaitDelegateResult,
 } from "@t3tools/contracts/boat/delegate";
 import { BOAT_WS_METHODS } from "@t3tools/contracts/boat/rpc";
 import type { EnvironmentAuthorizationError } from "@t3tools/contracts/auth";
@@ -12,7 +13,6 @@ import {
   type OrchestratorMcpThreadInterruptResult,
   type OrchestratorMcpThreadReadResult,
   type OrchestratorMcpThreadSendResult,
-  type OrchestratorMcpThreadWaitResult,
 } from "@t3tools/contracts/orchestratorMcp";
 import type * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
@@ -65,7 +65,7 @@ export class CloudTaskThreads extends Context.Service<
   CloudTaskThreads,
   {
     readonly read: Call<BoatReadDelegateInput, OrchestratorMcpThreadReadResult>;
-    readonly wait: Call<BoatWaitDelegateInput, OrchestratorMcpThreadWaitResult>;
+    readonly wait: Call<BoatWaitDelegateInput, BoatWaitDelegateResult>;
     readonly interrupt: Call<BoatInterruptDelegateInput, OrchestratorMcpThreadInterruptResult>;
     readonly send: Call<BoatSendDelegateInput, OrchestratorMcpThreadSendResult>;
     /** Returns once Boat reports the VM as running, or as gone. Asks Boat no more than others do. */

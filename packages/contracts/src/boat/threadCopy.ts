@@ -13,6 +13,12 @@ import { ThreadGroup } from "../orchestrationV2.ts";
 import { BoatProblem } from "./account.ts";
 import { readUnknownAs } from "./unknown.ts";
 
+const NamedFiles = Schema.Struct({
+  count: NonNegativeInt,
+  /** The first few. */
+  paths: Schema.Array(Schema.String),
+});
+
 /**
  * What a cloud thread's checkout has and GitHub lacks: the commits of its branch, and its uncommitted
  * and new files. Without what the user sent along with the thread. Ignored files only show in `leftOut`.
@@ -52,6 +58,16 @@ export const BoatThreadWork = Schema.Struct({
   changedFiles: NonNegativeInt,
   additions: NonNegativeInt,
   deletions: NonNegativeInt,
+  /** The commit that the thread started from, or the newest one that GitHub has of its branch. */
+  base: Schema.optionalKey(Schema.String),
+  /** Uncommitted changes that came along with the thread and are still in the work. */
+  inherited: Schema.optionalKey(
+    Schema.Struct({
+      ...NamedFiles.fields,
+      /** The ones that the thread changed further. */
+      edited: NamedFiles,
+    }),
+  ),
   /** The first few repositories saved without history, including a shallow checkout at the root. */
   folderRepositories: Schema.optionalKey(Schema.Array(Schema.String)),
   /** What only the VM has. */

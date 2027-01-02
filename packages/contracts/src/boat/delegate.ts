@@ -4,6 +4,7 @@ import { EnvironmentId, MessageId, RunId, RuntimeRequestId, ThreadId } from "../
 import { ModelSelection } from "../modelSelection.ts";
 import {
   OrchestrationV2DelegatedFrom,
+  OrchestrationV2RemoteCheckout,
   OrchestrationV2ThreadLaunchInput,
 } from "../orchestrationV2.ts";
 import {
@@ -11,6 +12,7 @@ import {
   OrchestratorMcpThreadReadInput,
   OrchestratorMcpThreadSendInput,
   OrchestratorMcpThreadWaitInput,
+  OrchestratorMcpThreadWaitResult,
 } from "../orchestratorMcp.ts";
 
 /**
@@ -69,6 +71,16 @@ export const BoatWaitDelegateInput = Schema.Struct({
   approvalCursor: Schema.optionalKey(Schema.NullOr(RuntimeRequestId)),
 });
 export type BoatWaitDelegateInput = typeof BoatWaitDelegateInput.Type;
+
+export const BoatWaitDelegateResult = Schema.Struct({
+  ...OrchestratorMcpThreadWaitResult.fields,
+  /**
+   * With `resultRun`, while nobody asked the thread for anything else. Also absent when the VM could
+   * not read its checkout in time.
+   */
+  checkout: Schema.optionalKey(OrchestrationV2RemoteCheckout),
+});
+export type BoatWaitDelegateResult = typeof BoatWaitDelegateResult.Type;
 
 export const BoatSendDelegateInput = Schema.Struct({
   parent: BoatDelegateParent,

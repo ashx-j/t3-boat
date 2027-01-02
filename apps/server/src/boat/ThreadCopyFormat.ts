@@ -13,6 +13,7 @@ import {
 import { ModelSelection } from "@t3tools/contracts/modelSelection";
 import { BoatThreadCopy, BoatThreadWork } from "@t3tools/contracts/boat/threadCopy";
 import {
+  OrchestrationV2RemoteCheckout,
   OrchestrationV2ThreadHistoryPage,
   OrchestrationV2ThreadStreamItem,
   ThreadGroup,
@@ -131,6 +132,8 @@ export const DelegatedResult = Schema.Struct({
       fingerprint: ThreadCopyWork.fields.fingerprint,
     }),
   ),
+  /** Under the same condition, also when the work did not fit in the copy. */
+  checkout: Schema.optionalKey(OrchestrationV2RemoteCheckout),
 });
 export type DelegatedResult = typeof DelegatedResult.Type;
 

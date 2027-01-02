@@ -4,6 +4,7 @@ import {
   BoatStoredFile,
   BoatThreadCopy,
 } from "@t3tools/contracts/boat/threadCopy";
+import type { OrchestrationV2RemoteCheckout } from "@t3tools/contracts/orchestrationV2";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Schema from "effect/Schema";
@@ -153,6 +154,20 @@ export function describeWork(work: ThreadWorkRecord): BoatThreadCopy["work"] {
     state: isWorkComing(work) ? "coming" : summary.state,
     savedAt: work.held?.savedAt ?? null,
   };
+}
+
+/** Names the work, or undefined when nothing tells it from other work of the thread. */
+export function checkoutOf({
+  base,
+  fingerprint,
+  resultFingerprint,
+  state,
+}: Pick<BoatThreadCopy["work"], "base" | "resultFingerprint" | "state"> & {
+  readonly fingerprint?: string | null;
+}): OrchestrationV2RemoteCheckout | undefined {
+  // A stop can leave large files out. This one also counts them, so it is the same in a direct fetch.
+  const version = resultFingerprint ?? fingerprint ?? null;
+  return version === null && state !== "none" ? undefined : { version, base: base ?? null };
 }
 
 /**

@@ -511,5 +511,37 @@ it.effect(
         first,
         ["message:second", "run:second", "Answer to second"],
       ]);
+
+      const worktreePath = yield* fs.makeTempDirectoryScoped();
+      const { execute, read } = yield* CheckoutWork.make;
+      yield* execute(worktreePath, ["init", "--quiet"]);
+      const asT3 = { env: CheckoutWork.T3_IDENTITY };
+      yield* execute(worktreePath, ["commit", "--quiet", "--allow-empty", "-m", "first"], asT3);
+      yield* execute(worktreePath, ["update-ref", startRef(THREAD), "HEAD"]);
+      yield* fs.writeFileString(`${worktreePath}/new`, "1");
+      yield* sink.write({
+        events: [
+          {
+            id: EventId.make("moved"),
+            type: "thread.metadata-updated",
+            threadId: THREAD,
+            occurredAt: now,
+            payload: { ...thread, delegatedFrom: parent, worktreePath },
+          },
+        ],
+      });
+      yield* ask("third", 4, parent);
+      yield* answer("third", 4);
+      yield* TestClock.withLive(copy.write);
+      const { folder, manifest } = yield* readDisk;
+      const file = manifest!.files.find(({ kind }) => kind === "results")!;
+      const { results } = yield* fs
+        .readFileString(`${folder}/${file.name}`)
+        .pipe(Effect.flatMap(decodeDelegatedResults));
+      const base = (yield* read(worktreePath, ["rev-parse", "HEAD"])).trim();
+      assert.deepStrictEqual(
+        results.map(({ checkout }) => checkout),
+        [undefined, undefined, { version: manifest!.work.fingerprint!, base }],
+      );
     }).pipe(Effect.scoped, Effect.provide(makeMcpTestBaseLayer({ prefix: "thread-vm-results-" }))),
 );
