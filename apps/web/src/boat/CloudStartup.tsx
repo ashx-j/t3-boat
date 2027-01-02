@@ -20,6 +20,7 @@ import { msg, useMessages } from "gt-react";
 import type { ReactNode } from "react";
 
 import {
+  ActiveStep,
   SetupStepRow,
   type SetupLead,
   WorktreeSetupCard,
@@ -27,7 +28,7 @@ import {
 import { useEnvironmentLabel } from "../state/environments";
 import { type DraftId } from "../composerDraftStore";
 import { cancelPacking } from "./handOver";
-import { startingMoveAtom, threadMoves } from "./cloudMoveActions";
+import { moveStartupAtom, startingMoveAtom, threadMoves } from "./cloudMoveActions";
 import { handOverAtom, startupAtom } from "./startups";
 import { packingOfHostAtom, threadSends } from "./threadSends";
 import { CancelStartup, type SendControls, useSendControls } from "./useCloudSend";
@@ -54,24 +55,30 @@ function CloudSteps({
     repositoryUrl:
       startup.repositoryUrl ?? (described?.source === "github" ? described.repositoryUrl : null),
   };
-  return startup.steps.map((step) => {
-    const { label, detail } = cloudStepText(startup, step, names, m);
-    return (
-      <div key={step.id}>
-        <SetupStepRow
-          id={step.id}
-          environmentId={starterId}
-          status={step.status}
-          label={label}
-          detail={detail}
-          startedAt={step.startedAt}
-          endedAt={step.endedAt}
-          live={step.status === "running"}
-        />
-        {step.status === "failed" ? failure : null}
-      </div>
-    );
-  });
+  const active = startup.steps.find(({ status }) => status === "running");
+  return (
+    <>
+      <ActiveStep label={active ? cloudStepText(startup, active, names, m).label : null} />
+      {startup.steps.map((step) => {
+        const { label, detail } = cloudStepText(startup, step, names, m);
+        return (
+          <div key={step.id}>
+            <SetupStepRow
+              id={step.id}
+              environmentId={starterId}
+              status={step.status}
+              label={label}
+              detail={detail}
+              startedAt={step.startedAt}
+              endedAt={step.endedAt}
+              live={step.status === "running"}
+            />
+            {step.status === "failed" ? failure : null}
+          </div>
+        );
+      })}
+    </>
+  );
 }
 
 function CancelPacking({
@@ -143,10 +150,11 @@ export function useCloudStartup(input: {
   // Until the title is there, only the composer knows whether the message is still on its way.
   const isHandedOver = useAtomValue(handOverAtom(vmId), (handOver) => !!handOver?.title);
   if (startup === null || (sentThreadId ?? startup.id) !== threadId) return null;
-  const { isMove, state } = startup;
+  const { state } = startup;
   if (state === null && !input.isSending && !isHandedOver) return null;
   const sentAt = state?.phase === "sent" ? Date.parse(state.sentAt) : null;
   if (setup !== null) {
+    if (state?.phase === "unknown") return null;
     const isLater =
       sentAt !== null && Date.parse(setup.startedAt) > sentAt + SETUP_STARTS_WITHIN_MS;
     const isRunning = runStatus !== "preparing" && runStatus !== "starting";
@@ -167,7 +175,7 @@ export function useCloudStartup(input: {
     setup: setup ?? placeholder(threadId, startup, failure ? "failed" : "running"),
     lead: {
       label: m(msg("Cloud startup")),
-      title: isOver ? null : (failure?.title ?? startupTitle(isMove, m)),
+      title: isOver ? null : (failure?.title ?? startupTitle(startup, m)),
       steps: <CloudSteps vmId={vmId} startup={startup} failure={failure?.content} />,
       // From here on, the card's own buttons act on the VM.
       ...(setup === null && {
@@ -195,7 +203,7 @@ export function useMoveCard(
       ? { hostId: move.hostId, send: move.send }
       : null;
   const vmId = entry?.send.environmentId ?? starting;
-  const startup = useAtomValue(startupAtom(vmId));
+  const startup = useAtomValue(moveStartupAtom(threadKey));
   const controls = useSendControls(entry);
   if (vmId === null || startup === null) return null;
   const failure = controls?.failure ?? null;
@@ -213,7 +221,7 @@ export function useMoveCard(
         onOpenTerminal={null}
         lead={{
           label: m(msg("Cloud startup")),
-          title: failure?.title ?? startupTitle(true, m),
+          title: failure?.title ?? startupTitle(startup, m),
           withHeader: true,
           steps: (
             <CloudSteps

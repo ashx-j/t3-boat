@@ -56,7 +56,7 @@ import { sentThreads } from "../state/threads";
 import { waitForAtomValue } from "../state/waitForAtomValue";
 import { buildThreadRouteParams } from "../threadRoutes";
 import type { ChatMessage } from "../types";
-import { handOverAtom, machineTime } from "./startups";
+import { machineTime, startHandOver } from "./startups";
 import { isTakingBackAtom, takeBack } from "./takeBack";
 import { isCopyOnlyAtom, threadSends } from "./threadSends";
 import { useAgentFilesNotice } from "./useAgentFilesNotice";
@@ -273,7 +273,7 @@ export function useSendControls(
     const starterPicksVm = host?.startsWithFiles && host.canDelete && host.canSend;
     const newVm = !starterPicksVm && needsNewVm(failure) ? nextVmId(environmentId) : undefined;
     if (newVm) {
-      appAtomRegistry.set(handOverAtom(newVm), {
+      startHandOver(newVm, {
         id: send.original?.handoffId ?? threadId,
         title: null,
         starterId: hostId,
@@ -365,7 +365,7 @@ export function useSendControls(
     };
   }
   return {
-    summary: startupTitle(isMove, m),
+    summary: startupTitle({ isMove, state }, m),
     failure: null,
     // The message is on the VM by then, so nothing can take it back.
     actions:

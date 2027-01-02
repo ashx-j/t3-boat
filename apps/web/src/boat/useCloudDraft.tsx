@@ -59,7 +59,7 @@ import { boatEnvironment } from "../state/boat";
 
 import { useCloudSetup } from "./CloudSetup";
 import { cancelPacking, forgetHandOver, keepsEarlierHandOver } from "./handOver";
-import { handOverAtom, machineTime } from "./startups";
+import { handOverAtom, machineTime, startHandOver } from "./startups";
 import { sendProjectFiles, settleLocalWork } from "./localWork";
 import { chooseLocalWork, leaveCloud, ownLocalWork } from "./localWorkChoice";
 import { canRunInCloud, cloudHostsAtom, putDraftInCloud, startVm } from "./pickCloud";
@@ -281,7 +281,7 @@ export function useCloudDraft(input: {
               if (current?.environmentId === cloud.environmentId) startVm(draftId, current);
               const project = readProject(cloud.source);
               const described = cloud.project ?? (project && describeCloudProject(project));
-              appAtomRegistry.set(handOverAtom(cloud.environmentId), {
+              startHandOver(cloud.environmentId, {
                 id: draft.threadId,
                 title: null,
                 starterId,

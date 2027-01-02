@@ -2,7 +2,11 @@ import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchem
 import type { BoatThreadSend, BoatThreadSendFailure } from "@t3tools/contracts/boat/threadSend";
 import { describe, expect, it } from "@effect/vitest";
 
-import { type CloudHandOver, type CloudStartup, cloudStartup } from "./startup.ts";
+import * as Atom from "effect/reactivity/Atom";
+import * as AtomRegistry from "effect/reactivity/AtomRegistry";
+
+import { beginHandOver, type CloudHandOver, type CloudStartup, cloudStartup } from "./startup.ts";
+import type { CloudThreadSend } from "./threadSends.ts";
 
 const hostId = EnvironmentId.make("laptop");
 const threadId = ThreadId.make("thread");
@@ -113,6 +117,36 @@ describe("the startup of a cloud thread", () => {
     ]);
   });
 
+  it("does not come back once the machine delivered the message and no longer lists it", () => {
+    const registry = AtomRegistry.make();
+    const handOverAtom = Atom.make<CloudHandOver | null>(null).pipe(Atom.keepAlive);
+    const sendAtom = Atom.make<CloudThreadSend | null>(null).pipe(Atom.keepAlive);
+    beginHandOver(registry, handOverAtom, sendAtom, handOver);
+    let seconds = 0;
+    let startup: CloudStartup | null = null;
+    const list = (state: BoatThreadSend["state"] | null) => {
+      registry.set(sendAtom, state && { hostId, send: send(state) });
+      seconds += 1;
+      startup = cloudStartup({
+        handOver: registry.get(handOverAtom),
+        entry: registry.get(sendAtom),
+        vm: null,
+        isConnected: false,
+        previous: startup,
+        now: () => `2026-01-01T00:00:0${seconds}.000Z`,
+      });
+      return startup;
+    };
+    list({ phase: "waiting", vm: "starting" });
+    expect(registry.get(handOverAtom)).toBe(handOver);
+    list({ phase: "delivering" });
+    const sent = list({ phase: "sent", sentAt: startedAt });
+    expect(registry.get(handOverAtom)).toBeNull();
+    expect(sent?.startedAt).toBe(startedAt);
+    expect(sent?.steps[0]).toMatchObject({ id: "vm", startedAt });
+    expect(list(null)).toBeNull();
+  });
+
   it("fails at the step that stopped", () => {
     const failedAt = (failure: BoatThreadSendFailure, change: Partial<BoatThreadSend> = {}) =>
       follow()({ entry: { hostId, send: send({ phase: "failed", failure }, change) } });
@@ -130,11 +164,31 @@ describe("the startup of a cloud thread", () => {
       "vm:done clone:done send:failed connect:pending",
     );
 
-    const next = follow();
-    next({ entry: { hostId, send: send({ phase: "waiting", vm: "cloning" }) } });
-    const refused = send({ phase: "failed", failure: { reason: "refused", message: "" } });
-    expect(next({ entry: { hostId, send: refused } })).toBe(
-      "vm:done clone:failed send:pending connect:pending",
+    const cloning = send({ phase: "waiting", vm: "cloning" });
+    const afterClone = (failure: BoatThreadSendFailure) => {
+      const next = follow();
+      next({ entry: { hostId, send: cloning } });
+      return next({ entry: { hostId, send: send({ phase: "failed", failure }) } });
+    };
+    const inClone = "vm:done clone:failed send:pending connect:pending";
+    expect(afterClone({ reason: "refused", message: "" })).toBe(inClone);
+    expect(afterClone({ reason: "timed-out" })).toBe(inClone);
+    const noSpace = { reason: "refused", message: "", transferProblem: "no-space" } as const;
+    const inFallback = "vm:done clone:skipped files:failed send:pending connect:pending";
+    expect(afterClone(noSpace)).toBe(inFallback);
+
+    // After a reload only the machine's own list of VMs tells how far this one was.
+    const afterReload = (failure: BoatThreadSendFailure, vm: "cloning" | "ready" | null) =>
+      follow()({ vm, entry: { hostId, send: send({ phase: "failed", failure }) } });
+    expect(afterReload(noSpace, "cloning")).toBe(inFallback);
+    expect(afterReload({ reason: "timed-out" }, "ready")).toBe(
+      "vm:done clone:done send:failed connect:pending",
+    );
+    expect(afterReload({ reason: "timed-out" }, null)).toBe(
+      "vm:failed clone:pending send:pending connect:pending",
+    );
+    expect(afterReload({ reason: "refused", message: "" }, null)).toBe(
+      "vm:done clone:done send:failed connect:pending",
     );
   });
 });

@@ -76,7 +76,7 @@ function StageIcon({ status }: { status: WorktreeSetupStage["status"] }) {
     case "done":
       return <CheckIcon aria-hidden className={className} />;
     case "running":
-      return <Spinner size="md" className="shrink-0" />;
+      return <Spinner size="md" className="shrink-0" aria-hidden />;
     case "failed":
       return <XIcon aria-hidden className={className} />;
     case "warning":
@@ -86,6 +86,32 @@ function StageIcon({ status }: { status: WorktreeSetupStage["status"] }) {
     case "pending":
       return <CircleIcon aria-hidden className={className} />;
   }
+}
+
+function stageStatusText(status: WorktreeSetupStage["status"], resolve: MessageResolver): string {
+  switch (status) {
+    case "done":
+      return resolve(msg({ context: "worktree setup stage status" })`Done`);
+    case "running":
+      return resolve(msg({ context: "worktree setup stage status" })`In progress`);
+    case "failed":
+      return resolve(msg({ context: "worktree setup stage status" })`Failed`);
+    case "warning":
+      return resolve(msg({ context: "worktree setup stage status" })`Warning`);
+    case "skipped":
+      return resolve(msg({ context: "worktree setup stage status" })`Skipped`);
+    case "pending":
+      return resolve(msg({ context: "worktree setup stage status" })`Not started`);
+  }
+}
+
+/** Tells screen readers which step runs now. It stays mounted, or they miss the first change. */
+export function ActiveStep({ label }: { label: string | null }) {
+  return (
+    <span className="sr-only" aria-live="polite">
+      {label}
+    </span>
+  );
 }
 
 function stageRowClassName(status: WorktreeSetupStage["status"]): string {
@@ -198,6 +224,7 @@ export function SetupStepRow({
   endedAt: string | null;
   live: boolean;
 }) {
+  const m = useMessages();
   const running = status === "running";
   return (
     <WorkLogRow
@@ -219,6 +246,7 @@ export function SetupStepRow({
       }
       trailing={
         <>
+          <span className="sr-only">{stageStatusText(status, m)}</span>
           {detail ? (
             <span
               dir="ltr"
@@ -243,6 +271,12 @@ export function SetupStepRow({
   );
 }
 
+const stageLabel = (
+  { id }: WorktreeSetupStage,
+  scriptName: string | null,
+  resolve: MessageResolver,
+) => (id === "setup-script" && scriptName ? scriptName : worktreeSetupStageLabel(id, resolve));
+
 function StageRow({
   environmentId,
   stage,
@@ -258,8 +292,7 @@ function StageRow({
 }) {
   const gt = useGT();
   const m = useMessages();
-  const label =
-    stage.id === "setup-script" && scriptName ? scriptName : worktreeSetupStageLabel(stage.id, m);
+  const label = stageLabel(stage, scriptName, m);
   const running = stage.status === "running";
   const trailing =
     stage.status === "pending"
@@ -421,7 +454,9 @@ export function WorktreeSetupCard({
   embedded?: boolean;
 }) {
   const gt = useGT();
+  const m = useMessages();
   const running = snapshot.phase === "running";
+  const activeStage = running && snapshot.stages.find((stage) => stage.status === "running");
   const checkingProject = snapshot.stages.some(
     (stage) => stage.id === "check-project" && stage.status === "running",
   );
@@ -441,6 +476,9 @@ export function WorktreeSetupCard({
       aria-label={lead?.label ?? gt`Worktree setup`}
       data-worktree-setup-phase={snapshot.phase}
     >
+      <ActiveStep
+        label={activeStage ? stageLabel(activeStage, snapshot.setupScript?.name ?? null, m) : null}
+      />
       {showHeader ? (
         <SetupHeaderRow
           environmentId={environmentId}

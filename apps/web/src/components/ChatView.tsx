@@ -4096,6 +4096,15 @@ export default function ChatView(props: ChatViewProps) {
   // The end of the timeline holds the thread's present and next turns: what it is doing now,
   // its lifecycle status, guest messages awaiting you, then your queued messages.
   const cloudMoveCard = useMoveCard(routeThreadRef, activeThreadShell);
+  const handoffRows =
+    pendingHandoff && cloudMoveCard ? (
+      <>
+        {cloudMoveCard}
+        {pendingHandoff}
+      </>
+    ) : (
+      (cloudMoveCard ?? pendingHandoff)
+    );
   const timelineFooter =
     !mergeBackPending &&
     !hasThreadNow &&
@@ -4103,10 +4112,10 @@ export default function ChatView(props: ChatViewProps) {
     pendingGuestMessageCount === 0 &&
     !hasQueuedTurns &&
     missingWorkspace === null ? (
-      (pendingHandoff ?? cloudMoveCard)
+      handoffRows
     ) : (
       <>
-        {pendingHandoff ?? cloudMoveCard}
+        {handoffRows}
         {mergeBackPending ? (
           <div className="chat-content-lane">
             <PendingMergeBackRow />

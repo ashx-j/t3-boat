@@ -3,6 +3,8 @@ import type { BoatLocalWork } from "@t3tools/contracts/boat/localWork";
 import type { BoatThreadSend, BoatThreadSendFailure } from "@t3tools/contracts/boat/threadSend";
 import type { BoatThreadVm } from "@t3tools/contracts/boat/threadVm";
 import { formatBytes } from "@t3tools/shared/formatBytes";
+import type * as Atom from "effect/reactivity/Atom";
+import type * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import { mSource, msg, part, plural, type M } from "gt-i18n";
 
 import { sameData } from "../state/sameData.ts";
@@ -61,29 +63,54 @@ export interface CloudStartup {
   readonly state: BoatThreadSend["state"] | null;
 }
 
+/** Keeps a hand-over until the machine has delivered it, because its list drops a sent one later. */
+export function beginHandOver<HandOver extends CloudHandOver>(
+  registry: AtomRegistry.AtomRegistry,
+  handOverAtom: Atom.Writable<HandOver | null>,
+  sendAtom: Atom.Atom<CloudThreadSend | null>,
+  handOver: HandOver,
+) {
+  registry.set(handOverAtom, handOver);
+  const stop = registry.subscribe(sendAtom, (entry) => {
+    const { id, startedAt } = registry.get(handOverAtom) ?? {};
+    const isCurrent = id === handOver.id && startedAt === handOver.startedAt;
+    const isSent = entry?.send.state.phase === "sent" && startupId(entry.send) === id;
+    if (isCurrent && !isSent) return;
+    stop();
+    if (isCurrent) registry.set(handOverAtom, null);
+  });
+}
+
 type Progress = Pick<CloudStep, "id" | "status">;
+
+const startupId = ({ original, threadId }: BoatThreadSend) => original?.handoffId ?? threadId;
 
 const isUp = (vm: VmPhase | null) => vm === "cloning" || vm === "ready";
 
-/** Where a send stopped, from its failure and from the step that this client saw last. */
+/** The step that a failure names. Null for a reason that can come up at several of them. */
 function failedStep(
   { source = "github", transfer }: BoatThreadSend,
   failure: BoatThreadSendFailure,
-  last: CloudStepId | undefined,
-): CloudStepId {
+): CloudStepId | null {
   switch (failure.reason) {
     case "project-failed":
       return source === "github" ? "clone" : transfer ? "files" : "vm";
     case "refused":
-      if (failure.transferProblem !== undefined) return "files";
-      return last ?? (transfer && transfer.phase !== "arrived" ? "files" : "send");
+      return failure.transferProblem === undefined ? null : "files";
     case "model-unavailable":
     case "agent-unavailable":
     case "no-answer":
-    case "unknown":
       return "send";
-    default:
+    case "project-not-on-github":
+    case "template-missing":
+    case "template-outdated":
+    case "vm-failed":
       return "vm";
+    case "boat":
+    case "project-not-found":
+    case "timed-out":
+    case "unknown":
+      return null;
   }
 }
 
@@ -126,9 +153,11 @@ function sendSteps(
   previous: CloudStartup | null,
 ): ReadonlyArray<Progress> {
   const { localWork, original, repositoryUrl, source = "github", state, transfer } = send;
+  // Any step would be a guess.
+  if (state.phase === "unknown") return [];
   const isOver = state.phase === "delivering" || state.phase === "sent";
   // The send itself says "starting" for a VM that is ready and has nothing to do for it yet.
-  const vm = state.phase !== "waiting" ? null : known === "ready" ? known : state.vm;
+  const vm = state.phase === "waiting" && known !== "ready" ? state.vm : known;
   const arrives = transfer?.ready === true || (transfer?.bytes ?? 0) > 0;
   const arrived = isOver || transfer?.phase === "arrived";
   const pack = { id: "pack", status: "done" } as const;
@@ -174,9 +203,29 @@ function sendSteps(
   const last = previous?.steps.find(
     ({ id, status }) => id !== "pack" && (status === "running" || status === "failed"),
   )?.id;
-  const wanted = failedStep(send, state.failure, last);
+  // A page that opens now only has what the machine still says of the VM.
+  const reached = Math.max(
+    steps.findIndex(({ status }) => status === "running" || status === "pending"),
+    steps.findIndex(({ id }) => id === last),
+  );
+  // Only a VM that runs can refuse, even if nothing else tells that it does.
+  const isRefusal = state.failure.reason === "refused" && steps[reached]?.id === "vm";
+  const wanted =
+    failedStep(send, state.failure) ??
+    (isRefusal ? (transfer && !arrived ? "files" : "send") : null);
+  const clone = steps.findIndex(({ id }) => id === "clone");
+  if (wanted === "files" && !transfer && reached <= clone) {
+    // GitHub refused the clone, and the machine could not pack its checkout instead.
+    return [
+      ...steps.slice(0, clone).map(({ id }) => ({ id, status: "done" }) as const),
+      { id: "clone", status: "skipped" },
+      { id: "files", status: "failed" },
+      ...steps.slice(clone + 1).map(({ id }) => ({ id, status: "pending" }) as const),
+    ];
+  }
   const at = steps.findIndex(({ id }) => id === wanted);
-  const failed = at < 0 ? steps.findIndex(({ id }) => id === "send") : at;
+  const failed =
+    at >= 0 ? at : wanted === null ? reached : steps.findIndex(({ id }) => id === "send");
   return steps.map((step, index) => ({
     id: step.id,
     status:
@@ -232,14 +281,14 @@ export function cloudStartup(input: {
 }): CloudStartup | null {
   const { entry, vm } = input;
   const send = entry?.send;
-  const sendId = send && (send.original?.handoffId ?? send.threadId);
+  const sendId = send && startupId(send);
   const handOver = !sendId || sendId === input.handOver?.id ? input.handOver : null;
   const id = sendId ?? handOver?.id;
   const starterId = entry?.hostId ?? handOver?.starterId;
   if (id === undefined || starterId === undefined) return null;
-  const startedAt = handOver?.startedAt ?? send?.createdAt ?? "";
-  const previous =
-    input.previous?.id === id && input.previous.startedAt === startedAt ? input.previous : null;
+  const before = input.previous?.id === id ? input.previous : null;
+  const startedAt = handOver?.startedAt ?? before?.startedAt ?? send?.createdAt ?? "";
+  const previous = before?.startedAt === startedAt ? before : null;
   const isOtherVm = send !== undefined && /-try-\d+$/.test(send.environmentId);
   const isNew = !send || (isOtherVm && handOver !== null);
   const source = (send ? send.source : handOver?.source) ?? "github";
@@ -268,11 +317,13 @@ export function cloudStartup(input: {
       input.now(starterId),
     ),
     packs,
-    filesFrom: send?.transfer?.from ?? handOver?.filesFrom ?? starterId,
+    filesFrom: send?.transfer?.from ?? handOver?.filesFrom ?? previous?.filesFrom ?? starterId,
     transfer: send?.transfer,
-    repositoryUrl: send?.repositoryUrl ?? handOver?.repositoryUrl ?? null,
+    repositoryUrl:
+      send?.repositoryUrl ?? handOver?.repositoryUrl ?? previous?.repositoryUrl ?? null,
     hasWorktree:
       !isMove &&
+      steps.length > 0 &&
       (source === "github" || (source === "files" && !!packs?.work && !packs.work.folder)),
     state: send?.state ?? null,
   };
@@ -338,5 +389,10 @@ const packedText = (work: BoatLocalWork, choice: LocalWorkChoice, resolve: M) =>
   );
 };
 
-export const startupTitle = (isMove: boolean, resolve: M = mSource) =>
-  isMove ? resolve(msg("Moving to Cloud…")) : resolve(msg("Starting in Cloud…"));
+export function startupTitle(
+  { isMove, state }: Pick<CloudStartup, "isMove" | "state">,
+  resolve: M = mSource,
+) {
+  if (state?.phase === "unknown") return resolve(msg("Update this app to see the progress"));
+  return isMove ? resolve(msg("Moving to Cloud…")) : resolve(msg("Starting in Cloud…"));
+}

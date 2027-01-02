@@ -47,7 +47,7 @@ import { waitForAtomValue } from "../state/waitForAtomValue";
 import { holdMoveVm } from "./draftVms";
 import { sendProjectFiles } from "./localWork";
 import { cloudHostsAtom, cloudProjectWithSettings } from "./pickCloud";
-import { handOverAtom, machineTime } from "./startups";
+import { createStartupAtom, handOverAtom, machineTime, startHandOver } from "./startups";
 import { isOnThreadVm } from "./threadSends";
 
 const QUIET = { reportFailure: false, reportDefect: false };
@@ -114,6 +114,17 @@ export const startingMoveAtom = Atom.family((threadKey: string) =>
   Atom.make((get) => get(startingAtom).get(threadKey) ?? null),
 );
 
+/** From the original's side, which still has to offer a way out after its cloud thread is deleted. */
+export const moveStartupAtom = Atom.family((threadKey: string) =>
+  createStartupAtom((get) => {
+    const move = get(threadMoves.moveAtom(threadKey));
+    if (isMovingToCloud(move) && move?.send)
+      return { vmId: move.send.environmentId, entry: { hostId: move.hostId, send: move.send } };
+    const vmId = get(startingMoveAtom(threadKey));
+    return vmId && { vmId, entry: null };
+  }),
+);
+
 /** Null once the starter has the conversation, otherwise the error and any instructions for a retry. */
 export async function startCloudMove(
   input: Omit<Parameters<typeof moveToCloud>[0], "handoffId" | "project">,
@@ -142,7 +153,7 @@ export async function startCloudMove(
   const vmId = cloudMoveVmRequest(destination).environmentId;
   const { starterId } = input;
   const files = requestsFiles(input.card?.environmentId);
-  appAtomRegistry.set(handOverAtom(vmId), {
+  startHandOver(vmId, {
     id: destination.handoffId,
     title: null,
     starterId,
