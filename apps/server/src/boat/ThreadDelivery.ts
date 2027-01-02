@@ -294,8 +294,10 @@ const delegateOnVm = Effect.fn("ThreadDelivery.delegateOnVm")(function* (
   client: VmClient,
   session: BoatVmSession,
   input: BoatLaunchDelegateInput,
+  beforeLaunch: Effect.Effect<void, ThreadDeliveryError> = Effect.void,
 ) {
   yield* registerDelivery(session);
+  yield* beforeLaunch;
   return yield* client[BOAT_WS_METHODS.launchDelegate](input).pipe(
     Effect.timeout(LAUNCH_TIMEOUT),
     Effect.catchTags({
@@ -508,12 +510,17 @@ export const deliver = Effect.fn("ThreadDelivery.deliver")(
             },
       initialMessage: { ...message, text, attachments, ...(onVm && { context: onVm }) },
     };
-    yield* input.beforeLaunch();
     if (parent) {
-      const receipt = yield* delegateOnVm(client, session, { parent, launch: onVmLaunch });
+      const receipt = yield* delegateOnVm(
+        client,
+        session,
+        { parent, launch: onVmLaunch },
+        input.beforeLaunch(),
+      );
       yield* link;
       return receipt;
     }
+    yield* input.beforeLaunch();
     yield* client[ORCHESTRATION_V2_WS_METHODS.launchThread](onVmLaunch).pipe(
       Effect.timeout(LAUNCH_TIMEOUT),
       Effect.catchTags({
