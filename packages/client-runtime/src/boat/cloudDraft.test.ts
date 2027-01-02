@@ -198,8 +198,9 @@ describe("the local work of a cloud draft", () => {
       ...input,
     });
     if (!request) return null;
-    const { launch, localWork, project } = request;
+    const { launch, localWork, project, checkout } = request;
     return {
+      ...(checkout && { checkout }),
       ...(project && { project }),
       ...(launch.workspaceStrategy.type === "root" && { root: true }),
       localWork,
@@ -629,6 +630,17 @@ describe("the local work of a cloud draft", () => {
     expect(
       await send({ cloud: remote, work: "away", draft: { ...draft, branch: "origin/main" } }),
     ).toMatchObject({ baseRef: "main", localWork: undefined });
+    expect(
+      await send({
+        cloud: { ...cloud, project },
+        work: "gone",
+        draft: { ...draft, branch: "origin/main" },
+      }),
+    ).toEqual({
+      baseRef: "main",
+      localWork: undefined,
+      checkout: { repositoryUrl: "https://github.com/fork/repo", subdirectory: "app" },
+    });
     const literal = { ...draft, branch: "origin/release" };
     for (const [isLocal, baseRef] of [
       [true, "origin/release"],
@@ -659,6 +671,7 @@ describe("the local work of a cloud draft", () => {
         isFiles: false,
         isRemote: false,
         awayMachine: null,
+        isFolderGone: false,
         ...input,
       });
       return said && `${said.tone}: ${said.label}`;

@@ -663,12 +663,10 @@ const make = Effect.gen(function* () {
     }
     if (Option.isNone(found)) return yield* failed("project-not-found");
     const project = found.value;
-    // A retry can still clone the project once its folder is gone.
-    if (
-      expectedCheckout &&
-      !files &&
-      !(yield* fs.exists(project.workspaceRoot).pipe(Effect.orElseSucceed(() => true)))
-    ) {
+    const isGone = !(yield* fs
+      .exists(project.workspaceRoot)
+      .pipe(Effect.orElseSucceed(() => true)));
+    if (expectedCheckout && !files && isGone) {
       return {
         project,
         repository: repositoryName(expectedCheckout.repositoryUrl),
@@ -677,6 +675,8 @@ const make = Effect.gen(function* () {
     }
     const identity = yield* enrichment.readRepositoryIdentity(project.workspaceRoot);
     const repository = gitHubRepository(identity);
+    // A VM for its files could not take the clone that the send of this draft asks for.
+    if (isGone && repository === null) return yield* failed("project-not-found");
     if ((files || repository === null) && !(yield* folders.isScratchProject(projectId))) {
       const rootPath =
         identity?.rootPath ??

@@ -13,11 +13,13 @@ import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schedule from "effect/Schedule";
+import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 import type * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import type { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { VcsStatusResult } from "@t3tools/contracts/git";
+import { FilesystemBrowseError } from "@t3tools/contracts/filesystem";
 import { WS_METHODS } from "@t3tools/contracts/rpc";
 import type {
   TerminalAttachInput,
@@ -181,6 +183,18 @@ export const refreshProjectWork = (input: Parameters<typeof readProjectWork>[0])
   readProjectWork(input).pipe(
     Effect.timeout("2500 millis"),
     Effect.orElseSucceed(() => null),
+  );
+
+const isBrowseError = Schema.is(FilesystemBrowseError);
+
+/** Whether a project's folder does not exist, which a folder that nobody can read does not count as. */
+export const isProjectFolderGone = (cwd: string) =>
+  request(WS_METHODS.filesystemBrowse, { partialPath: `${cwd}/` }).pipe(
+    Effect.as(false),
+    Effect.catchIf(
+      (error) => isBrowseError(error) && error.pathMissing === true,
+      () => Effect.succeed(true),
+    ),
   );
 
 /** While the user writes, so that a slow fetch is over by the time of the send. */

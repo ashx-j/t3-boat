@@ -436,6 +436,10 @@ Proposed:
   If the check cannot finish, the draft stays in the composer. While that machine is away, the client
   uses the branch list it loaded earlier. If the machine disconnects after the user pressed Send, the
   message goes back to the composer, because the draft never said that local work stays behind.
+  If the folder of a GitHub project does not exist, the thread starts from GitHub and the app says
+  that local work does not come along. Nothing can bring that work back by reconnecting, so the send
+  goes on even if the draft did not say so before. Only a missing path counts. A folder that exists
+  and that Git cannot read still refuses the send, because it can hold work that GitHub lacks.
   The composer lists edits on another
   branch only when the checkout has confirmed which branch the send uses.
   The starter saves the resolved branch once, including for sends that leave local work behind.

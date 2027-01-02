@@ -1,5 +1,7 @@
 // oxlint-disable effecttsgo/node-builtin-import -- the fake file system removes files synchronously, so that no wait depends on real time
 import * as NodeFS from "node:fs";
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
 import * as NodeUtil from "node:util";
 
 import { assert, it } from "@effect/vitest";
@@ -1096,6 +1098,39 @@ it.layer(layerProject)("BoatThreadVms", (it) => {
       sandbox.state = "archived";
       yield* within(1, wake({ environmentId: external.environmentId, repairs: true }));
       assert.deepStrictEqual(sandbox.settings, ["external", "external"]);
+    }).pipe(Effect.provide(layer));
+  });
+
+  it.effect("clones what the send names once the project's folder is gone", () => {
+    const projectId = ProjectId.make("project-gone");
+    const checkout = { repositoryUrl: "https://github.com/Me/App", subdirectory: null };
+    const { sandboxes, layer } = fakeBoat({
+      onServerStart: (sandbox) => {
+        sandbox.serving = true;
+        sandbox.record = { projectId, phase: "ready", checkout };
+      },
+    });
+    return Effect.gen(function* () {
+      const vms = yield* BoatThreadVms.BoatThreadVms;
+      const projects = yield* ProjectService.ProjectService;
+      const workspaceRoot = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-boat-gone-"));
+      yield* projects.create({
+        commandId: CommandId.make("create-gone-project"),
+        projectId,
+        title: "Gone",
+        workspaceRoot,
+      });
+      NodeFS.rmdirSync(workspaceRoot);
+      const request = { ...input("vm-1"), projectId };
+      // The draft's own start cannot know what to clone, and must not leave a VM that waits for files.
+      const draft = yield* Effect.flip(vms.ready(request));
+      assert.equal(draft.failure.reason, "project-not-found");
+      assert.equal(sandboxes.size, 0);
+      yield* within(1, vms.ready({ ...request, expectedCheckout: checkout }));
+      const { project } = yield* decodeThreadVmRequest(
+        sandboxes.get("box-1")!.fork.env!.T3_BOAT_VM!,
+      );
+      assert.deepInclude(project, checkout);
     }).pipe(Effect.provide(layer));
   });
 

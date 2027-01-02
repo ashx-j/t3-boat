@@ -134,6 +134,7 @@ type SendInput = BoatStartThreadVmInput & {
   readonly defaultModel?: ModelSelection;
   readonly localWorkChoice?: BoatSendMessageInput["localWorkChoice"];
   readonly localWork?: BoatLocalWorkInput;
+  readonly checkout?: BoatSendMessageInput["checkout"];
   /**
    * The base of the local work for a launch that names none. A repeated call may have another one,
    * as T3 Code renames a thread's branch.
@@ -1292,11 +1293,14 @@ const make = Effect.gen(function* () {
       return yield* failed("invalid-workspace");
     }
     if (input.project?.source === "files" && !from) return yield* failed("invalid-workspace");
+    if (input.checkout && (scratch || input.project || input.localWork))
+      return yield* failed("invalid-workspace");
     const agent = input.launch.creationSource === "mcp";
     const localCheckout =
-      !scratch && !input.project && !input.files && (agent || !input.localWork)
+      input.checkout ??
+      (!scratch && !input.project && !input.files && (agent || !input.localWork)
         ? yield* localWork.githubCheckout(projectId)
-        : null;
+        : null);
     if (agent && !scratch && !input.project && !localCheckout) {
       const vm = EnvironmentId.make(`cloud-${yield* random.uuidV4()}`);
       yield* startForPacking(vm, projectId);
