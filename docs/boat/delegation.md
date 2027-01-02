@@ -53,7 +53,8 @@ There is no live sync with the parent. Use the existing Cloud exclusions, size l
 disclosures. A review prompt does not enforce read-only access. VM placement does not grant
 new provider permissions or quota. Keep native provider subagents unchanged.
 
-Users can ask for Cloud by name and open the delegated child like any remote task. Keep the
+Cloud is an ordinary choice for the agent, like a linked machine: the user can ask for it by name
+but does not have to. Users open the delegated child like any remote task. Keep the
 existing machine selector for top-level threads. No placement preferences, CPU heuristics,
 pooling of unrelated threads, recently finished VM reuse or command execution feature.
 

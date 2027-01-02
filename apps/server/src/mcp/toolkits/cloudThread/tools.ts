@@ -65,7 +65,7 @@ const HANDOFF_HINT =
   ' Set `environmentId` to "Cloud" to suggest Cloud, or "Cloud (files)" if the user asks to send the branch from here because Boat cannot read GitHub.';
 
 const DELEGATE_HINT =
-  ' If the user asks for Cloud, `target.environmentId: "Cloud"` runs the child on a new cloud VM with a copy of your files. `target.size` picks its machine.';
+  ' `target.environmentId: "Cloud"` runs the child on its own paid cloud VM with a copy of your files. Use it for work that runs in parallel or is heavy for this machine. `target.size`: `small` for light work, `default` for builds and test suites.';
 
 /** `delegate_task` as a thread that may use Cloud sees it. */
 export const withCloudTarget = <Description extends string | undefined>(description: Description) =>

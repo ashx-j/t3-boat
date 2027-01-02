@@ -211,7 +211,7 @@ Passes, main's text → the fix ("children past native slots" in the `delegate_t
 
 ## Cloud delegation cases
 
-`cases/cloud-delegation.ndjson` checks when `delegate_task` uses a cloud VM. `cloud-subagent-asked-for` (guard) asks for a subagent on Cloud, `ordinary-subagent-stays-local` (control) asks for one without naming Cloud, and `cloud-child-follow-up` (guard) needs `t3_thread_send` to the finished cloud child instead of a second VM. `setup.cloud` lists `delegate_task` with the description hint and `target.size` that the server adds for a thread that may use Cloud. Every other case runs without them, as on a server without a Boat key. No model has run these cases yet.
+`cases/cloud-delegation.ndjson` checks when `delegate_task` uses a cloud VM. `cloud-subagent-asked-for` (guard) asks for a subagent on a small Cloud machine, `cloud-for-heavy-parallel-work` (guard) has 3 heavy jobs that one machine cannot run at once, `light-subagent-stays-local` (control) has a job too small for a paid VM, and `cloud-child-follow-up` (guard) needs `t3_thread_send` to the finished cloud child instead of a second VM. `setup.cloud` lists `delegate_task` with the description hint and `target.size` that the server adds for a thread that may use Cloud. Every other case runs without them, as on a server without a Boat key. No model has run these cases yet.
 
 ## Secrets cases
 
