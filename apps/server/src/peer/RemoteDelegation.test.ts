@@ -3729,7 +3729,7 @@ it.effect("a cloud task whose launch never answered takes its saved result after
         remoteChild: { runId: vmRunId },
       });
       // A delivery would wake the VM.
-      expect(yield* SubscriptionRef.get(cloud.calls)).toEqual(["reconcile", "look"]);
+      expect(yield* SubscriptionRef.get(cloud.calls)).toEqual(["reconcile", "look", "confirm"]);
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );

@@ -33,6 +33,7 @@ type CallName =
   | "stage"
   | "release"
   | "withdraw"
+  | "confirm"
   | "reconcile"
   | "read"
   | "wait"
@@ -176,6 +177,7 @@ export const make = Effect.fn("CloudVmFake.make")(function* (options?: {
           Effect.orDie,
         ),
       withdraw: () => called("withdraw").pipe(Effect.andThen(Ref.get(withdraws))),
+      confirm: () => called("confirm"),
       reconcile: (open) =>
         Ref.update(reconciled, (seen) => [...seen, open]).pipe(Effect.andThen(called("reconcile"))),
       followUps: {

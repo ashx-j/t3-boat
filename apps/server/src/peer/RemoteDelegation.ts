@@ -1295,6 +1295,8 @@ const make = Effect.gen(function* () {
     { executedModel, launchRunId, resultRunId, status, text }: DelegatedResult,
   ) {
     if (remote.runId === undefined) {
+      // Before the task ends, or the next start takes its open delivery for one to take back.
+      if (isUndelivered(remote)) yield* cloudTasks.confirm(remote, launchRunId);
       const bound = { runId: launchRunId, modelSelection: undefined };
       yield* startHere(parentThreadId, taskId, remote, bound);
     }

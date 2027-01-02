@@ -4,6 +4,7 @@ import {
   MessageId,
   ThreadId,
   type NodeId,
+  type RunId,
 } from "@t3tools/contracts/baseSchemas";
 import { BoatMachineSize } from "@t3tools/contracts/boat/machineSize";
 import type {
@@ -139,6 +140,8 @@ export class CloudTasks extends Context.Service<
     readonly withdraw: (
       child: OrchestrationV2RemoteTaskChild,
     ) => Effect.Effect<"withdrawn" | "mayRun">;
+    /** Ends a delivery without an answer, because the VM's disk shows `runId` for its message. */
+    readonly confirm: (child: OrchestrationV2RemoteTaskChild, runId: RunId) => Effect.Effect<void>;
     /**
      * Once per start of the server, with the threads of the open cloud tasks of every parent log.
      * Drops what was staged before the start and never recorded, and withdraws what was released
@@ -272,6 +275,7 @@ const make = Effect.gen(function* () {
       return { state: "failed" as const, message: deliveryFailure(failure, mayRun), mayRun };
     }),
     withdraw: sends.withdraw,
+    confirm: sends.confirm,
     reconcile: sends.reconcile,
     followUps: {
       save: (open) => sends.saveFollowUp(open).pipe(Effect.mapError(notSaved)),
