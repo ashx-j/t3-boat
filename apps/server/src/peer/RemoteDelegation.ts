@@ -1259,21 +1259,13 @@ const make = Effect.gen(function* () {
       const delivery = yield* cloudTasks.delivery(remote).pipe(Effect.raceFirst(endedHere));
       if ("endedHere" in delivery) return false;
       if (delivery.state !== "launched") {
-        const mayRun = delivery.state === "failed" && delivery.mayRun;
-        yield* complete(
-          parentThreadId,
-          taskId,
-          "failed",
-          delivery.state === "lost" ? DELIVERY_LOST : delivery.message,
-          mayRun ? undefined : "ran-out",
-        );
-        if (mayRun) {
-          yield* threads.dispatch({
-            type: "delegated_task.remote.stop",
-            commandId: CommandId.make(`command:remote-task-stop:${taskId}:delivery`),
-            parentThreadId,
-            taskId,
-          });
+        if (delivery.state === "failed" && delivery.mayRun) {
+          // An interrupted task without a confirmed stop owes one, also after a crash right here.
+          const result = `${delivery.message} This server stops it there as soon as the VM answers.`;
+          yield* complete(parentThreadId, taskId, "interrupted", result, undefined);
+        } else {
+          const result = delivery.state === "lost" ? DELIVERY_LOST : delivery.message;
+          yield* complete(parentThreadId, taskId, "failed", result, "ran-out");
         }
         return yield* settled(parentThreadId, taskId);
       }
@@ -1620,7 +1612,8 @@ const make = Effect.gen(function* () {
           Effect.forkIn(followers, { startImmediately: true }),
         );
         const open = yield* projections.getOpenRemoteDelegatedTasks;
-        yield* reconcileCloudTasks(open).pipe(Effect.forkIn(followers));
+        // Before the followers, which release what was recorded and take back what was cancelled.
+        yield* reconcileCloudTasks(open);
         yield* Effect.forEach(
           Map.groupBy(open, (task) => task.parentThreadId),
           Effect.fn("RemoteDelegation.recoverParent")(function* ([parentThreadId, tasks]) {

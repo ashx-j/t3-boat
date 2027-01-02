@@ -3017,7 +3017,8 @@ it.effect("a cloud task that cannot be recorded starts no VM", () =>
       const refused = yield* delegateToCloud(a);
       expect(refused.isError).toBe(true);
       expect(yield* tasksOf(a)).toEqual([]);
-      expect(yield* SubscriptionRef.get(cloud.calls)).toEqual(["stage", "withdraw"]);
+      // A retry may still need the files, so they are left to the next start.
+      expect(yield* SubscriptionRef.get(cloud.calls)).toEqual(["stage"]);
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
@@ -3103,11 +3104,37 @@ it.effect("a restarted laptop goes on with a cloud task that was not launched ye
       yield* cloud.awaitCall("release");
       yield* Scope.close(first, Exit.void);
 
+      yield* SubscriptionRef.set(cloud.calls, []);
       yield* a.remote.start();
-      yield* cloud.awaitCall("reconcile");
+      yield* cloud.awaitCall("release");
+      expect(yield* SubscriptionRef.get(cloud.calls)).toEqual(["reconcile", "release"]);
       expect(yield* Ref.get(cloud.reconciled)).toEqual([new Set([remoteChild.threadId])]);
       yield* launchOnVm(cloud, "completed", "No findings.");
       expect(yield* taskResult(a, taskId)).toMatchObject({ result: "No findings." });
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect("a cloud task cancelled right before a crash is taken back, not released again", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { cloud, openLaptop, a } = yield* setupCloud;
+      const first = yield* Scope.fork(yield* Effect.scope);
+      const before = yield* openLaptop.pipe(Scope.provide(first));
+      const { taskId, remoteChild } = acceptedByCloud(yield* delegateToCloud(before));
+      yield* cloud.awaitCall("release");
+      yield* Ref.set(cloud.during, { withdraw: Effect.never });
+      yield* before.call("task_cancel", { taskId }, cloudScope);
+      yield* cloud.awaitCall("withdraw");
+      yield* Scope.close(first, Exit.void);
+
+      yield* Ref.set(cloud.during, {});
+      yield* SubscriptionRef.set(cloud.calls, []);
+      yield* a.remote.start();
+      const task = yield* taskWhen(a, (seen) => seen.remoteChild?.stoppedThere === true);
+      expect(task.status).toBe("cancelled");
+      expect(yield* SubscriptionRef.get(cloud.calls)).toEqual(["reconcile", "withdraw"]);
+      expect(yield* Ref.get(cloud.reconciled)).toEqual([new Set([remoteChild.threadId])]);
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
@@ -3116,19 +3143,22 @@ it.effect.each([
   {
     delivery: { state: "failed", message: "Boat refused the VM.", mayRun: false },
     result: "Boat refused the VM.",
+    status: "failed",
     stops: false,
   },
   {
     delivery: { state: "failed", message: "The VM stopped answering.", mayRun: true },
     result: "The VM stopped answering.",
+    status: "interrupted",
     stops: true,
   },
   {
     delivery: { state: "lost" },
     result: "no longer has the files",
+    status: "failed",
     stops: false,
   },
-] as const)("a cloud delivery that ends with $delivery fails its task", (ended) =>
+] as const)("a cloud delivery whose answer is $result ends its task", (ended) =>
   Effect.scoped(
     Effect.gen(function* () {
       const { cloud, a } = yield* setupCloud;
@@ -3139,7 +3169,7 @@ it.effect.each([
         a,
         ({ id, remoteChild }) => id === taskId && remoteChild?.stoppedThere === true,
       );
-      expect(task.status).toBe("failed");
+      expect(task.status).toBe(ended.status);
       expect(task.result).toContain(ended.result);
       expect((yield* SubscriptionRef.get(cloud.calls)).includes("interrupt")).toBe(ended.stops);
     }),

@@ -251,12 +251,10 @@ const make = Effect.gen(function* () {
           .pipe(
             Effect.catch(
               Effect.fnUntraced(function* (error) {
-                // An error can follow the commit, and a task in the log is accepted. An unreadable
-                // log says neither, so the files stay until the next start compares them with it.
+                // An error can follow the commit, and a task in the log is accepted. The files of
+                // one that is not stay staged: a retry uses them, or the next start drops them.
                 const recorded = yield* recordedTask.pipe(Effect.mapError(unreadable));
-                if (recorded !== undefined) return;
-                yield* cloudTasks.withdraw(remoteChild);
-                return yield* dispatchFailure(error);
+                if (recorded === undefined) return yield* dispatchFailure(error);
               }),
             ),
           );
