@@ -476,6 +476,7 @@ it.effect(
       const { space, fileSystem } = yield* makeDisk;
       const copy = yield* ThreadVmCopy.make(REQUEST).pipe(
         Effect.provideService(FileSystem.FileSystem, fileSystem),
+        TestClock.withLive,
       );
       const resultsAtStop = Effect.gen(function* () {
         // Work that goes on is looked at for a moment.
