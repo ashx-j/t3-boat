@@ -26,6 +26,12 @@ import { Spinner } from "./ui/spinner";
 const NOT_NEW_ATOM = Atom.make(false);
 const NO_CONNECTION_ATOM = Atom.make(null);
 
+const CONNECTING_PREFIX = "machine-connecting:";
+
+/** Whether this banner only says that a machine connects or wakes, which a startup card can show too. */
+export const isConnectingBanner = ({ id }: ComposerBannerStackItem) =>
+  id.startsWith(CONNECTING_PREFIX);
+
 export async function wake(input: {
   readonly environmentId: EnvironmentId;
   readonly evenFailed?: boolean;
@@ -122,11 +128,15 @@ export function useMachineSleepBanner(
     variant: "default",
     group: "environment",
   } as const;
+  const connecting = {
+    ...item,
+    id: `${CONNECTING_PREFIX}${environment.environmentId}`,
+    icon: <Spinner size="xs" aria-hidden="true" />,
+  };
   const isUp = sleep === undefined || sleep.power === "awake";
   if (isNew && (isUp || sleep.power === "unknown")) {
     return {
-      ...item,
-      icon: <Spinner size="xs" aria-hidden="true" />,
+      ...connecting,
       title: <span aria-live="polite">{gt`Connecting to ${{ machine }}`}</span>,
     };
   }
@@ -138,8 +148,7 @@ export function useMachineSleepBanner(
   if (power === "unknown" && problem === null) return null;
   if (power === "starting" || (power !== "unknown" && problem === null && isWaking(sleep))) {
     return {
-      ...item,
-      icon: <Spinner size="xs" aria-hidden="true" />,
+      ...connecting,
       title: <span aria-live="polite">{gt`Waking ${{ machine }}`}</span>,
     };
   }
