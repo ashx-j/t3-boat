@@ -7,6 +7,7 @@ import type {
   BoatReadDelegateInput,
   BoatSendDelegateInput,
   BoatWaitDelegateInput,
+  BoatWaitDelegateResult,
 } from "@t3tools/contracts/boat/delegate";
 import type { OrchestrationV2Run } from "@t3tools/contracts/orchestrationV2";
 import {
@@ -14,8 +15,8 @@ import {
   type OrchestratorMcpThreadInterruptResult,
   OrchestratorMcpThreadReadResult,
   type OrchestratorMcpThreadSendResult,
-  type OrchestratorMcpThreadWaitResult,
 } from "@t3tools/contracts/orchestratorMcp";
+import { canonicalJsonDigest } from "@t3tools/contracts/canonicalDigest";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
@@ -54,7 +55,7 @@ export class ThreadVmDelegate extends Context.Service<
     /** Only for the session that delivers the thread. A repeat gives the first call's receipt. */
     readonly launch: Call<BoatLaunchDelegateInput, BoatDelegateReceipt>;
     readonly read: Call<BoatReadDelegateInput, OrchestratorMcpThreadReadResult>;
-    readonly wait: Call<BoatWaitDelegateInput, OrchestratorMcpThreadWaitResult>;
+    readonly wait: Call<BoatWaitDelegateInput, BoatWaitDelegateResult>;
     readonly send: Call<BoatSendDelegateInput, OrchestratorMcpThreadSendResult>;
     readonly interrupt: Call<BoatInterruptDelegateInput, OrchestratorMcpThreadInterruptResult>;
   }
@@ -258,7 +259,7 @@ const make = Effect.gen(function* () {
     } satisfies McpInvocationScope;
   });
 
-  /** The run of this message, or undefined if it gets none within the time. */
+  /** The run of this message before any continuation, or undefined if it gets none within the time. */
   const awaitRunOf = Effect.fn("ThreadVmDelegate.awaitRunOf")(function* (
     threadId: ThreadId,
     messageId: MessageId,
@@ -268,27 +269,41 @@ const make = Effect.gen(function* () {
       .getThreadEventSequence(threadId)
       .pipe(Effect.mapError(unavailable));
     const read = threads
-      .getThreadRecords(threadId, ["messages", "runs"], {
+      .getThreadRecords(threadId, ["messages", "runs", "turnItems"], {
         messageIds: [messageId],
         runForMessageId: messageId,
+        firstUserMessageItemForMessageId: messageId,
       })
       .pipe(Effect.mapError(unavailable));
-    const { messages, runs } = yield* read;
-    if (messages.length === 0) {
+    const ownRun = ({
+      runs: [run],
+      turnItems: [item],
+    }: Effect.Success<typeof read>): BoatWaitDelegateResult["message"] =>
+      run && {
+        runId: run.id,
+        status: run.status,
+        joined:
+          item?.type === "user_message" &&
+          item.runId === run.id &&
+          (item.inputIntent === "steer" || item.inputIntent === "promoted_queued_to_steer"),
+      };
+    const first = yield* read;
+    if (first.messages.length === 0) {
       return yield* new OrchestratorMcpFailure({
         code: "run_not_found",
         message: "The thread on the cloud VM has no such message.",
       });
     }
-    if (runs[0]) return runs[0].id;
+    const found = ownRun(first);
+    if (found) return found;
     return yield* threads.streamStoredEventsFrom({ threadId, afterSequence }).pipe(
       Stream.mapError(unavailable),
       Stream.filter(
         ({ event }) => event.type === "run.created" || event.type === "message.updated",
       ),
       Stream.mapEffect(() => read),
-      Stream.map(({ runs }) => runs[0]?.id),
-      Stream.filter((runId) => runId !== undefined),
+      Stream.map(ownRun),
+      Stream.filter((run) => run !== undefined),
       Stream.runHead,
       Effect.timeoutOption(timeoutMs),
       Effect.map(Option.flatten),
@@ -311,6 +326,7 @@ const make = Effect.gen(function* () {
     ) {
       const scope = yield* authorize(parent, input.threadId, sessionId);
       let { runId, timeoutMs = DEFAULT_WAIT_TIMEOUT_MS } = input;
+      let message: BoatWaitDelegateResult["message"];
       if (runId === undefined && messageId !== undefined) {
         timeoutMs = Math.min(MAX_WAIT_TIMEOUT_MS, Math.max(1, timeoutMs));
         const until = (yield* Clock.currentTimeMillis) + timeoutMs;
@@ -319,17 +335,19 @@ const make = Effect.gen(function* () {
           .pipe(Effect.timeoutOption(timeoutMs), Effect.map(Option.isSome));
         if (isHandled) {
           const left = Math.max(1, until - (yield* Clock.currentTimeMillis));
-          runId = yield* awaitRunOf(input.threadId, messageId, left);
+          message = yield* awaitRunOf(input.threadId, messageId, left);
         }
-        if (runId === undefined) {
+        if (message === undefined) {
           return { threadId: input.threadId, runId: null, status: "queued", timedOut: true };
         }
+        ({ runId } = message);
         timeoutMs = until - (yield* Clock.currentTimeMillis);
       }
-      return yield* orchestrator.waitForThread(
+      const waited = yield* orchestrator.waitForThread(
         { ...scope, questionCursor, approvalCursor },
         { ...input, timeoutMs, ...(runId && { runId }) },
       );
+      return { ...waited, ...(message && { message }) };
     }),
     send: Effect.fn("ThreadVmDelegate.send")(function* ({ parent, input }, sessionId) {
       const scope = yield* authorize(parent, input.threadId, sessionId);
@@ -343,8 +361,32 @@ const make = Effect.gen(function* () {
       return yield* sending.withLock(messageId, sent);
     }),
     interrupt: Effect.fn("ThreadVmDelegate.interrupt")(function* ({ parent, input }, sessionId) {
-      const scope = yield* authorize(parent, input.threadId, sessionId);
-      return yield* orchestrator.interruptThread(scope, input);
+      const { threadId, runId, clientRequestId } = input;
+      const scope = yield* authorize(parent, threadId, sessionId);
+      let stopped = yield* orchestrator.interruptThread(scope, input);
+      const thread = yield* threads.getThreadShell(threadId).pipe(Effect.mapError(unavailable));
+      if (!thread || !runId || input.stop || stopped.status === "interrupt_requested")
+        return stopped;
+      // It ended, but runs that go on with its work can still be there, which a wait counts as its own.
+      const { openRuns = [] } = yield* threads
+        .waitForThread({
+          projectId: thread.projectId,
+          threadId,
+          runId,
+          timeoutMs: 1,
+          untilDelegatedWorkSettled: true,
+        })
+        .pipe(Effect.mapError(unavailable));
+      for (const open of openRuns) {
+        stopped = yield* orchestrator.interruptThread(scope, {
+          ...input,
+          runId: open.id,
+          ...(clientRequestId && {
+            clientRequestId: canonicalJsonDigest([clientRequestId, open.id]),
+          }),
+        });
+      }
+      return stopped;
     }),
   });
 });
