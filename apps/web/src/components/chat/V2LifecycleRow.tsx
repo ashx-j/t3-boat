@@ -586,7 +586,7 @@ function SubagentTimelineLink(props: {
   const result = cloud?.failure
     ? `${cloud.failure} ${closedNote}`
     : (agent?.result ?? props.result)?.trim();
-  const progress = (agent?.progress ?? props.progress)?.trim();
+  const progress = (cloud?.step ?? agent?.progress ?? props.progress)?.trim();
   const settled = SETTLED_SUBAGENT_STATUSES.has(status ?? liveStatus);
   const rawDetail = settled ? result || progress : progress || result;
   const detail = subagentCardDetail(rawDetail || props.background?.prompt.slice(0, 500));
@@ -598,7 +598,7 @@ function SubagentTimelineLink(props: {
   };
   const tooltip =
     cloud && closedNote ? (
-      <CloudTaskNote title={props.title} failure={cloud.failure} note={closedNote} />
+      <CloudTaskNote title={props.title} task={cloud} />
     ) : (
       <SubagentTimelineTooltip
         {...props}

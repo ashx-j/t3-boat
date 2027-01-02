@@ -1,6 +1,7 @@
 import { useAtomValue } from "@effect/atom-react";
+import { describeCloudProject } from "@t3tools/client-runtime/boat/cloud-draft";
 import { cloudTaskThread } from "@t3tools/client-runtime/boat/cloud-task";
-import { scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { scopeProjectRef, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
   isOrchestrationV2WorkActive,
@@ -8,12 +9,14 @@ import {
   type OrchestrationV2Subagent,
 } from "@t3tools/contracts/orchestrationV2";
 import * as Atom from "effect/reactivity/Atom";
-import { useGT, useMessages } from "gt-react";
+import { msg, useGT, useMessages } from "gt-react";
 
 import { threadRelationshipStatusLabel } from "../components/chat/ThreadRelationshipIcon";
 import { useMachineSleepLabel } from "../components/machineSleep";
-import { useQuietThreadShellSelector } from "../state/entities";
+import { useProject, useQuietThreadShellSelector } from "../state/entities";
+import { useEnvironmentLabel } from "../state/environments";
 import { textDirection } from "../textDirection";
+import { createStartupAtom } from "./startups";
 import { awaitsSendAtom, cloudOfHostAtom, threadSends } from "./threadSends";
 
 const NOT_GONE_ATOM = Atom.make(false);
@@ -29,6 +32,28 @@ const isVmGoneAtom = Atom.family((starterId: EnvironmentId) =>
     ),
   ),
 );
+
+const delegateAtom = Atom.family((starterId: EnvironmentId) =>
+  Atom.family((vmId: EnvironmentId) =>
+    Atom.make(
+      (get) =>
+        get(cloudOfHostAtom(starterId))?.delegates?.find(
+          ({ environmentId }) => environmentId === vmId,
+        ) ?? null,
+    ),
+  ),
+);
+
+const delegateStartupAtom = Atom.family((starterId: EnvironmentId) =>
+  Atom.family((vmId: EnvironmentId) =>
+    createStartupAtom((get) => {
+      const send = get(delegateAtom(starterId)(vmId));
+      return send && { vmId, entry: { hostId: starterId, send } };
+    }),
+  ),
+);
+
+const NOTHING_ATOM = Atom.make(null);
 
 type Shell = Parameters<Parameters<typeof useQuietThreadShellSelector>[1]>[0];
 const isShell = (shell: Shell) => shell !== null;
@@ -55,10 +80,29 @@ export function useCloudTask(
   const isGone = useAtomValue(
     remoteChild ? isVmGoneAtom(starterId)(remoteChild.environmentId) : NOT_GONE_ATOM,
   );
+  const waiting = remoteChild?.runId === undefined ? remoteChild : undefined;
+  const send = useAtomValue(
+    waiting ? delegateAtom(starterId)(waiting.environmentId) : NOTHING_ATOM,
+  );
+  const startup = useAtomValue(
+    waiting ? delegateStartupAtom(starterId)(waiting.environmentId) : NOTHING_ATOM,
+  );
+  const project = useProject(send && scopeProjectRef(starterId, send.projectId));
+  const starter = useEnvironmentLabel(starterId) ?? m(msg("your machine"));
   const sleepLabel = useMachineSleepLabel(remoteChild?.environmentId ?? null);
   if (!remoteChild) return null;
-  const { closedNote, failure, isStarting } = cloudTaskThread(
-    { remoteChild, status: task.status, result: task.result, isListed, isGone },
+  const described = project && describeCloudProject(project);
+  const { closedNote, failure, isStarting, step } = cloudTaskThread(
+    {
+      remoteChild,
+      status: task.status,
+      result: task.result,
+      startup,
+      starter,
+      repositoryUrl: described?.source === "github" ? described.repositoryUrl : null,
+      isListed,
+      isGone,
+    },
     m,
   );
   const wasStopped = task.status === "interrupted" || task.status === "cancelled";
@@ -79,6 +123,7 @@ export function useCloudTask(
       : isHeldUp
         ? sleepLabel
         : null,
+    step,
     closedNote,
     failure,
   };
@@ -86,25 +131,24 @@ export function useCloudTask(
 
 /** The tooltip of a task whose thread cannot be opened. */
 export function CloudTaskNote({
-  note,
-  failure,
   title,
+  task: { closedNote, failure, step },
 }: {
   readonly title: string;
-  readonly failure: string | null;
-  readonly note: string;
+  readonly task: NonNullable<ReturnType<typeof useCloudTask>>;
 }) {
+  const detail = failure ?? step;
   return (
     <span className="block max-w-80 whitespace-normal wrap-break-word">
       <span className="block font-medium" dir={textDirection(title)}>
         {title}
       </span>
-      {failure ? (
+      {detail ? (
         <span className="block" dir="auto">
-          {failure}
+          {detail}
         </span>
       ) : null}
-      <span className="block text-muted-foreground">{note}</span>
+      <span className="block text-muted-foreground">{closedNote}</span>
     </span>
   );
 }

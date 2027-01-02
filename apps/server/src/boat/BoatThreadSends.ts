@@ -185,6 +185,7 @@ export class BoatThreadSends extends Context.Service<
         BoatCloudState,
         | "threadVms"
         | "sends"
+        | "delegates"
         | "packing"
         | "moves"
         | "cancelledMoves"
@@ -255,7 +256,7 @@ export class BoatThreadSends extends Context.Service<
      * the first one saved. `CloudTasks` says what each of these five promises.
      */
     readonly stage: (input: DelegateInput) => Effect.Effect<DelegateRecord, BoatThreadSendError>;
-    readonly release: (target: DelegateTarget) => Effect.Effect<void>;
+    readonly release: (target: DelegateTarget) => Effect.Effect<void, BoatThreadSendError>;
     readonly outcomeOf: (target: DelegateTarget) => Effect.Effect<DelegateOutcome>;
     readonly withdraw: (target: DelegateTarget) => Effect.Effect<"withdrawn" | "mayRun">;
     readonly reconcile: (open: ReadonlySet<ThreadId>) => Effect.Effect<void>;
@@ -358,10 +359,9 @@ function listed(
     files: _files,
     payload: _payload,
     state,
-    ...send
+    ...rest
   } = record;
-  // Until the VM has the thread, only its parent shows it, and only that one can take it back.
-  if (delegate && state.phase !== "sent") return undefined;
+  const send = { ...rest, ...(delegate && { delegatedFrom: delegate.parent }) };
   switch (state.phase) {
     case "staged":
     case "discarded":
@@ -373,7 +373,6 @@ function listed(
     case "sent":
       return {
         ...send,
-        ...(delegate && { delegatedFrom: delegate.parent }),
         state: { phase: "sent", sentAt: DateTime.formatIso(DateTime.makeUnsafe(state.at)) },
       };
     case "pending": {
@@ -390,6 +389,10 @@ function listed(
     }
   }
 }
+
+/** Until the VM has its thread, only its parent shows it, and only that one can take it back. */
+const isUnsentDelegate = ({ delegatedFrom, state }: BoatThreadSend) =>
+  delegatedFrom !== undefined && state.phase !== "sent";
 
 const isDelegate = (record: ThreadSendRecord | undefined): record is DelegateRecord =>
   record?.delegate !== undefined;
@@ -432,6 +435,18 @@ function shown(all: ReadonlyMap<ThreadId, Send>, onBoat: OnBoat): ReadonlyArray<
   const sent = sends.filter(({ record }) => record.state.phase === "sent");
   const hidden = new Set(sent.toSorted((a, b) => sentAt(b) - sentAt(a)).slice(MAX_LISTED_SENT));
   return sends.filter((send) => !hidden.has(send));
+}
+
+function sendsOf(
+  all: ReadonlyMap<ThreadId, Send>,
+  threadVms: ReadonlyArray<BoatThreadVm>,
+  onBoat: OnBoat,
+) {
+  const sends = shown(all, onBoat).flatMap((send) => listed(send, threadVms) ?? []);
+  return {
+    sends: sends.filter((send) => !isUnsentDelegate(send)),
+    delegates: sends.filter(isUnsentDelegate),
+  };
 }
 
 const make = Effect.gen(function* () {
@@ -684,14 +699,18 @@ const make = Effect.gen(function* () {
       exists ? isOnVm(record, payload) : Effect.succeed(false),
     );
 
-  /** Ends a delegate that no VM has the message of. Its VM can go once this is saved. */
-  const takeBack = Effect.fn("BoatThreadSends.takeBack")(function* (record: ThreadSendRecord) {
+  /** Ends a withdrawn delegate. Once this is saved, its VM can go unless the message is there. */
+  const takeBack = Effect.fn("BoatThreadSends.takeBack")(function* (
+    record: ThreadSendRecord,
+    mayHaveArrived = false,
+  ) {
     const at = yield* Clock.currentTimeMillis;
     yield* forgetMessage({
       ...record,
       // A staged one never had a VM.
-      ...(record.state.phase !== "staged" && { replacedVms: [record.environmentId] }),
-      state: { phase: "discarded", at, mayHaveArrived: false },
+      ...(record.state.phase !== "staged" &&
+        !mayHaveArrived && { replacedVms: [record.environmentId] }),
+      state: { phase: "discarded", at, mayHaveArrived },
     });
   });
 
@@ -958,8 +977,9 @@ const make = Effect.gen(function* () {
     let ready = false;
     const hasArrived =
       record.delegate !== undefined && payload.launched && (yield* isDelegateOnVm(record, payload));
-    if (record.delegate?.withdrawn && !hasArrived) {
-      return yield* takeBack(record).pipe(
+    if (record.delegate?.withdrawn) {
+      // A launch would go on with what is stuck there, so the caller stops what arrived.
+      return yield* takeBack(record, hasArrived).pipe(
         Effect.tapError((cause) => Effect.logError("Could not take a delegate back", { cause })),
         Effect.mapError(() => new ThreadDeliveryError({ failure: { reason: "no-answer" } })),
       );
@@ -1018,17 +1038,17 @@ const make = Effect.gen(function* () {
     const receipt = yield* ThreadDelivery.deliver({
       session,
       ...(record.delegate && { parent: record.delegate.parent }),
-      handOverSettings: (client) =>
-        needsSettings
-          ? agentFiles.handOverSettings({
-              sandboxId: session.sandboxId,
-              environmentId,
-              projectId,
-              // By the sign-in.
-              projectScope: payload.project ? "external" : "local",
-              connect: Effect.succeed(client),
-            })
-          : Effect.void,
+      ...(needsSettings && {
+        handOverSettings: (client) =>
+          agentFiles.handOverSettings({
+            sandboxId: session.sandboxId,
+            environmentId,
+            projectId,
+            // By the sign-in.
+            projectScope: payload.project ? "external" : "local",
+            connect: Effect.succeed(client),
+          }),
+      }),
       projectId,
       launch,
       ...(payload.conversation && { conversation: payload.conversation }),
@@ -1677,7 +1697,11 @@ const make = Effect.gen(function* () {
           yield* save({ ...record, state: { phase: "pending" } });
         } else if (phase !== "pending" || (yield* FiberMap.has(deliveries, threadId))) return;
         yield* deliverInBackground(threadId);
-      }).pipe(Effect.ignore({ log: true }), Effect.uninterruptible),
+      }).pipe(
+        Effect.tapError((cause) => Effect.logError("Could not release a delegate", { cause })),
+        Effect.mapError(() => failed("not-saved")),
+        Effect.uninterruptible,
+      ),
     );
   });
 
@@ -1701,17 +1725,19 @@ const make = Effect.gen(function* () {
   const stopDelegate = Effect.fn("BoatThreadSends.stopDelegate")(
     function* (target: DelegateTarget) {
       const { environmentId, threadId } = target;
-      if (!(yield* delegateOf(target))) {
-        // Nobody knows what it came to, unless there is no VM either.
-        return (yield* vms.exists(environmentId)) ? "mayRun" : "withdrawn";
-      }
+      const mayRunOnVm = Effect.map(vms.exists(environmentId), (exists) =>
+        exists ? ("mayRun" as const) : ("withdrawn" as const),
+      );
+      // Nobody knows what it came to, unless there is no VM either.
+      if (!(yield* delegateOf(target))) return yield* mayRunOnVm;
       unclaimed.delete(threadId);
       yield* FiberMap.remove(deliveries, threadId);
       yield* saveAgain(threadId);
       const record = yield* delegateOf(target);
-      if (!record || record.state.phase === "sent") return "mayRun";
+      if (!record || record.state.phase === "sent") return yield* mayRunOnVm;
       const { delegate, payload, state } = record;
-      if (state.phase === "discarded") return state.mayHaveArrived ? "mayRun" : "withdrawn";
+      if (state.phase === "discarded")
+        return state.mayHaveArrived ? yield* mayRunOnVm : "withdrawn";
       const withdrawn = { ...record, delegate: { ...delegate, withdrawn: true as const } };
       // Also if the disk is full, so that no `release` pays for it.
       if (payload) yield* put(threadId, (send) => ({ ...send, record: withdrawn }));
@@ -2360,7 +2386,7 @@ const make = Effect.gen(function* () {
             Stream.zipLatest(vms.onBoat),
             Stream.zipLatestWith(SubscriptionRef.changes(sends), ([threadVms, onBoat], all) => ({
               threadVms,
-              sends: shown(all, onBoat).flatMap((send) => listed(send, threadVms) ?? []),
+              ...sendsOf(all, threadVms, onBoat),
               storageThreads: [...all.values()].flatMap(({ record }) =>
                 record.state.phase === "sent"
                   ? [{ environmentId: record.environmentId, threadId: record.threadId }]

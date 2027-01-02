@@ -398,7 +398,9 @@ function RemoteSubagentRow(props: {
     .get(remoteChild.environmentId)
     ?.find((entry) => entry.instanceId === subagent.providerInstanceId);
   const resultPreview = formatCompactPreview(subagentDetailPreview(subagent));
-  const preview = cloud?.failure ? `${cloud.failure} ${closedNote}` : (resultPreview ?? closedNote);
+  const preview = cloud?.failure
+    ? `${cloud.failure} ${closedNote}`
+    : (cloud?.step ?? resultPreview ?? closedNote);
 
   return (
     <div role="listitem">
@@ -451,7 +453,7 @@ function RemoteSubagentRow(props: {
         tooltip={
           <TooltipPopup side="left">
             {cloud && closedNote ? (
-              <CloudTaskNote title={title} failure={cloud.failure} note={closedNote} />
+              <CloudTaskNote title={title} task={cloud} />
             ) : (
               <>
                 <span className="block font-medium">{title}</span>

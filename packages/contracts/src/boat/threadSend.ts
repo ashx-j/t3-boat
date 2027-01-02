@@ -104,7 +104,7 @@ export const BoatThreadSend = Schema.Struct({
   runtimeMode: Schema.NullOr(RuntimeMode),
   /** The group that the thread starts in. */
   group: Schema.NullOr(ThreadGroup),
-  /** The thread whose agent delegated this one. Listed only once it is sent. */
+  /** The thread whose agent delegated this one. */
   delegatedFrom: Schema.optionalKey(OrchestrationV2DelegatedFrom),
   /** Null when the send did not ask for it. */
   localWork: Schema.NullOr(BoatLocalWork),

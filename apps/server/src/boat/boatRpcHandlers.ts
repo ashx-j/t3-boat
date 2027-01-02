@@ -59,10 +59,11 @@ export const makeBoatRpcLayer = Effect.gen(function* () {
           Stream.map(([template, threads, forcedStops, agentFilesProblems]) => ({
             template,
             ...threads,
+            ...(!scopes.includes(AuthFilesystemReadScope) && {
+              sends: BoatThreadSends.withoutFileNames(threads.sends),
+              delegates: BoatThreadSends.withoutFileNames(threads.delegates ?? []),
+            }),
             forcedStops,
-            sends: scopes.includes(AuthFilesystemReadScope)
-              ? threads.sends
-              : BoatThreadSends.withoutFileNames(threads.sends),
             agentFilesProblems,
           })),
         ),

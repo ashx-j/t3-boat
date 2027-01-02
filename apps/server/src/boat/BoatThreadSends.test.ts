@@ -1906,7 +1906,7 @@ it.effect("pays for a delegate only once its parent recorded it, and drops any o
       yield* sends.reconcile(new Set());
       assert.isTrue(yield* fs.exists(sendFolder));
       const listed = yield* sends.changes.pipe(Stream.runHead, Effect.map(Option.getOrThrow));
-      assert.deepEqual(listed.sends, []);
+      assert.deepEqual([listed.sends, listed.delegates], [[], []]);
     }).pipe(Effect.provide(server(Effect.never)));
     yield* Effect.gen(function* () {
       const sends = yield* BoatThreadSends.BoatThreadSends;
@@ -1938,6 +1938,12 @@ it.effect("delivers a released delegate once across a restart, also if GitHub de
       yield* sends.reconcile(new Set([target.threadId]));
       yield* sends.release(target);
       assert.equal(yield* Queue.take(calls), "start");
+      const waiting = yield* Effect.flatMap(Stream.runHead(sends.changes), Effect.fromOption);
+      assert.deepEqual(waiting.sends, []);
+      assert.deepEqual(
+        waiting.delegates?.map(({ delegatedFrom, state }) => [delegatedFrom, state.phase]),
+        [[PARENT, "waiting"]],
+      );
     }).pipe(Effect.provide(server(Effect.never)));
     assert.isEmpty(delivered.mock.calls);
 
@@ -2040,7 +2046,7 @@ it.effect("neither pays for a delegate nor calls it withdrawn before that is on 
         fs.rename(`${record}.old`, record),
       );
       yield* breakDisk;
-      yield* sends.release(target);
+      assert.equal(yield* reasonOf(sends.release(target)), "not-saved");
       yield* TestClock.adjust("1 minute");
       assert.deepEqual(yield* Queue.clear(calls), []);
       yield* repairDisk;
@@ -2190,9 +2196,11 @@ it.effect.each([true, false])(
         answers = true;
         assert.equal(yield* sends.withdraw(target), arrived ? "mayRun" : "withdrawn");
         if (arrived) {
-          const receipt = receiptOf(request);
-          assert.deepEqual(yield* sends.outcomeOf(target), { state: "launched", receipt });
-          assert.deepEqual(yield* Queue.clear(launches), [request.launch.commandId]);
+          // Another launch would go on with a preparation that is stuck there.
+          assert.deepEqual(yield* Queue.clear(launches), []);
+          const ended = { state: "failed" as const, failure: null, mayRun: true };
+          assert.deepEqual(yield* sends.outcomeOf(target), ended);
+          assert.equal(yield* sends.withdraw(target), "mayRun");
           assert.deepEqual(yield* Queue.clear(removals), []);
         } else {
           assert.equal(yield* Queue.take(removals), request.environmentId);

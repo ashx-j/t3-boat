@@ -431,7 +431,7 @@ function RemoteSubagentRow(props: {
         </TooltipTrigger>
         <TooltipPopup side="left">
           {cloud && closedNote ? (
-            <CloudTaskNote title={title} failure={cloud.failure} note={closedNote} />
+            <CloudTaskNote title={title} task={cloud} />
           ) : (
             <LineageTooltipContent
               title={title}

@@ -1,29 +1,19 @@
-import { DELEGATE_START_FAILED } from "@t3tools/contracts/boat/delegate";
 import {
   isOrchestrationV2WorkActive,
   type OrchestrationV2RemoteTaskChild,
   type OrchestrationV2Subagent,
 } from "@t3tools/contracts/orchestrationV2";
-import * as Option from "effect/Option";
-import * as Schema from "effect/Schema";
 import { mSource, msg, type M } from "gt-i18n";
 
 import { remoteChildHasThread } from "../state/threadSubagents.ts";
-
-const decodeReason = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.String));
-
-/** The cause of a failed start, without the words around it that are for an agent. */
-function startFailure(result: string | null | undefined): string | null {
-  const text = result?.trim();
-  if (!text) return null;
-  if (!text.startsWith(DELEGATE_START_FAILED)) return text;
-  const quoted = text.slice(DELEGATE_START_FAILED.length).replace(/\.$/, "");
-  return Option.getOrElse(decodeReason(quoted), () => quoted);
-}
+import { type CloudStartup, cloudStepText } from "./startup.ts";
+import { threadSendFailureText } from "./threadSends.ts";
 
 export interface CloudTaskThread {
   /** Cloud does not run the task yet. */
   readonly isStarting: boolean;
+  /** What the startup does now. */
+  readonly step: string | null;
   /** Null when the thread can be opened, else why it cannot and what the user can do. */
   readonly closedNote: string | null;
   /** Why the task never ran. */
@@ -36,6 +26,11 @@ export function cloudTaskThread(
     readonly remoteChild: OrchestrationV2RemoteTaskChild;
     readonly status: OrchestrationV2Subagent["status"];
     readonly result: string | null | undefined;
+    /** Null once the VM has the thread, and when the starter does not say. */
+    readonly startup: CloudStartup | null;
+    /** The machine that starts the VM and sends the files. */
+    readonly starter: string;
+    readonly repositoryUrl: string | null;
     /** Whether this client lists the thread, from its VM, from the starter or from a copy. */
     readonly isListed: boolean;
     /** Whether neither the VM nor a copy of the thread exists any more. */
@@ -43,24 +38,38 @@ export function cloudTaskThread(
   },
   resolve: M = mSource,
 ): CloudTaskThread {
-  const { isGone, isListed, remoteChild, result, status } = task;
+  const { isGone, isListed, remoteChild, repositoryUrl, result, starter, startup, status } = task;
   const hasThread = remoteChildHasThread(remoteChild);
   const isStarting = !hasThread && isOrchestrationV2WorkActive(status);
-  if (isListed || (hasThread && !isGone)) return { isStarting, closedNote: null, failure: null };
+  const open = { isStarting, step: null, closedNote: null, failure: null };
+  if (isListed || (hasThread && !isGone)) return open;
   if (hasThread) {
+    return { ...open, closedNote: resolve(msg("Its cloud machine and its thread are gone.")) };
+  }
+  if (isStarting) {
+    const step = startup?.steps.find(({ status }) => status === "running");
     return {
-      isStarting,
-      closedNote: resolve(msg("Its cloud machine and its thread are gone.")),
-      failure: null,
+      ...open,
+      step:
+        startup && step
+          ? cloudStepText(startup, step, { filesFrom: starter, repositoryUrl }, resolve).label
+          : null,
+      closedNote: resolve(msg("You can open it once Cloud has started.")),
     };
   }
+  if (status !== "failed") {
+    return { ...open, closedNote: resolve(msg("It has no thread to open.")) };
+  }
   return {
-    isStarting,
-    closedNote: isStarting
-      ? resolve(msg("You can open it once Cloud has started."))
-      : status === "failed"
-        ? resolve(msg("Ask the agent here to try again."))
-        : resolve(msg("It has no thread to open.")),
-    failure: status === "failed" ? startFailure(result) : null,
+    ...open,
+    closedNote: resolve(msg("Ask the agent here to try again.")),
+    failure:
+      startup?.state?.phase === "failed"
+        ? threadSendFailureText(startup.state.failure, resolve, {
+            starter,
+            machine: starter,
+            isTask: true,
+          })
+        : result?.trim() || null,
   };
 }
