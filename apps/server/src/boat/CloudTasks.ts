@@ -5,13 +5,17 @@ import {
   ThreadId,
   type NodeId,
 } from "@t3tools/contracts/baseSchemas";
-import type { BoatMachineSize } from "@t3tools/contracts/boat/machineSize";
+import { BoatMachineSize } from "@t3tools/contracts/boat/machineSize";
+import type {
+  BoatThreadSendError,
+  BoatThreadSendFailure,
+} from "@t3tools/contracts/boat/threadSend";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import type {
   OrchestrationV2DelegatedFrom,
   OrchestrationV2RemoteTaskChild,
 } from "@t3tools/contracts/orchestrationV2";
-import type { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
+import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import type { ProviderInteractionMode, RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import type { BoatDelegateReceipt } from "@t3tools/contracts/boat/delegate";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
@@ -20,6 +24,15 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Digest from "effect/crypto/Digest";
 import * as Hex from "effect/encoding/Hex";
+
+import { ThreadManagementService } from "../orchestration-v2/ThreadManagementService.ts";
+import * as ServerSettings from "../serverSettings.ts";
+import * as BoatTemplateVm from "./BoatTemplateVm.ts";
+import * as BoatThreadSends from "./BoatThreadSends.ts";
+import { failureText } from "./sendFailureText.ts";
+
+/** An agent waits for the answer, and Boat can be away. */
+const CAPABILITY_LIMIT = "5 seconds";
 
 /** What a cloud child needs, resolved by the caller. Nothing here is read again on a retry. */
 export interface CloudTaskRequest {
@@ -121,5 +134,109 @@ export class CloudTasks extends Context.Service<
   }
 >()("t3/boat/CloudTasks") {}
 
-// Replaced by the starter's side of cloud delegation.
-export const layer = Layer.mock(CloudTasks)({ capability: Effect.succeed(null) });
+const invalid = (message: string) =>
+  new OrchestratorMcpFailure({ code: "invalid_request", message });
+
+function stageFailure({ failure, message }: BoatThreadSendError, isolation: string) {
+  switch (failure.reason) {
+    case "other-send":
+      return invalid(
+        "This clientRequestId was already used for another cloud task. Use a new one for a new task.",
+      );
+    case "invalid-workspace":
+      return invalid(
+        isolation === "worktree"
+          ? 'isolation "worktree" starts from a commit, and this project has none. Use "shared".'
+          : message,
+      );
+    case "not-saved":
+      return new OrchestratorMcpFailure({ code: "orchestration_error", message });
+    default:
+      return invalid(message);
+  }
+}
+
+function deliveryFailure(failure: BoatThreadSendFailure | null, mayRun: boolean) {
+  if (failure === null) return "The cloud task was taken back, or its thread was deleted.";
+  if (mayRun) return "The cloud VM stopped answering, so the task may run there.";
+  return failureText(failure);
+}
+
+const make = Effect.gen(function* () {
+  const sends = yield* BoatThreadSends.BoatThreadSends;
+  const templates = yield* BoatTemplateVm.BoatTemplateVm;
+  const settings = yield* ServerSettings.ServerSettingsService;
+  const threads = yield* ThreadManagementService;
+
+  const readBoatSettings = settings.getSettings.pipe(Effect.map(({ boat }) => boat));
+
+  return CloudTasks.of({
+    capability: Effect.gen(function* () {
+      const { apiKey, machineSize } = yield* readBoatSettings;
+      if (!apiKey) return null;
+      yield* templates.find;
+      return { sizes: BoatMachineSize.literals, defaultSize: machineSize };
+    }).pipe(
+      Effect.timeout(CAPABILITY_LIMIT),
+      Effect.orElseSucceed(() => null),
+      Effect.withSpan("CloudTasks.capability"),
+    ),
+    stage: Effect.fn("CloudTasks.stage")(function* (request) {
+      const { fingerprint, ids, isolation, parent, title } = request;
+      const unreadable = () =>
+        new OrchestratorMcpFailure({
+          code: "orchestration_error",
+          message: "T3 Code could not read the calling thread or its settings.",
+        });
+      const thread = yield* threads
+        .getThreadShell(parent.threadId)
+        .pipe(Effect.mapError(unreadable));
+      if (!thread) return yield* unreadable();
+      const size =
+        request.size ?? (yield* readBoatSettings.pipe(Effect.mapError(unreadable))).machineSize;
+      const saved = yield* sends
+        .stage({
+          environmentId: ids.environmentId,
+          projectId: thread.projectId,
+          fingerprint,
+          parent,
+          size,
+          isolation,
+          launch: {
+            commandId: ids.launchCommandId,
+            creationSource: "mcp",
+            threadId: ids.threadId,
+            title,
+            modelSelection: request.modelSelection,
+            runtimeMode: request.runtimeMode,
+            interactionMode: request.interactionMode,
+            initialMessage: { messageId: ids.messageId, text: request.prompt, attachments: [] },
+          },
+        })
+        .pipe(Effect.mapError((error) => stageFailure(error, isolation)));
+      return {
+        environmentId: ids.environmentId,
+        threadId: ids.threadId,
+        label: "Cloud",
+        title: saved.title,
+        cloud: {
+          messageId: ids.messageId,
+          size: saved.delegate.size,
+          isolation: saved.delegate.isolation,
+          fingerprint: saved.fingerprint,
+        },
+      };
+    }),
+    release: sends.release,
+    delivery: Effect.fn("CloudTasks.delivery")(function* (child) {
+      const outcome = yield* sends.outcomeOf(child);
+      if (outcome.state !== "failed") return outcome;
+      const { failure, mayRun } = outcome;
+      return { state: "failed" as const, message: deliveryFailure(failure, mayRun), mayRun };
+    }),
+    withdraw: sends.withdraw,
+    reconcile: sends.dropStaged,
+  });
+});
+
+export const layer = Layer.effect(CloudTasks, make);
