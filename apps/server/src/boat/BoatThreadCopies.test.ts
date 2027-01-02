@@ -486,6 +486,7 @@ const makeWorld = Effect.gen(function* () {
         release: () => wakesOrChanges,
         outcomeOf: () => wakesOrChanges,
         withdraw: () => wakesOrChanges,
+        confirm: () => wakesOrChanges,
         reconcile: () => wakesOrChanges,
         saveFollowUp: () => wakesOrChanges,
         endFollowUp: () => wakesOrChanges,
@@ -646,6 +647,40 @@ it.layer(Layer.merge(NodeServices.layer, NodeCryptoLayer.layer))("BoatThreadCopi
         yield* copies.remove(INPUT);
         assert.deepStrictEqual(yield* resultWhen(() => true), []);
       }).pipe(Effect.provide(layerServer));
+    }),
+  );
+
+  it.effect("asks the same disk again for results that got damaged here", () =>
+    Effect.gen(function* () {
+      const { layerServer, stop, world } = yield* makeWorld;
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const textsWhen = (done: (now: BoatThreadCopies.DelegatedResults) => boolean) =>
+        BoatThreadCopies.BoatThreadCopies.use((copies) =>
+          copies.delegatedResults(INPUT).pipe(
+            Stream.filter(done),
+            Stream.runHead,
+            Effect.flatMap(Effect.fromOption),
+            Effect.map(({ results }) => results.map(({ text }) => text)),
+          ),
+        );
+      const folder = yield* Effect.gen(function* () {
+        const copies = yield* BoatThreadCopies.BoatThreadCopies;
+        world.result = "No findings.";
+        yield* stop("vm-1", "first");
+        yield* awaitCopy(isCurrent);
+        const { conversationPath } = yield* copies.get(INPUT);
+        return path.dirname(path.dirname(conversationPath));
+      }).pipe(Effect.provide(layerServer));
+      const [name] = (yield* fs.readDirectory(folder)).filter((file) =>
+        file.startsWith("results-"),
+      );
+      yield* fs.writeFileString(path.join(folder, name!), "{");
+      assert.deepStrictEqual(
+        yield* textsWhen(({ results }) => results.length > 0).pipe(Effect.provide(layerServer)),
+        ["No findings."],
+      );
+      assert.strictEqual(world.reads.filter((read) => read === "conversation.ndjson").length, 1);
     }),
   );
 

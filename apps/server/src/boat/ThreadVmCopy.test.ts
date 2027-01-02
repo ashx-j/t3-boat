@@ -511,5 +511,36 @@ it.effect(
         first,
         ["message:second", "run:second", "Answer to second"],
       ]);
+
+      // The user restarts the run with a message of their own.
+      yield* ask("third", 4, parent);
+      const runId = RunId.make("run:third");
+      const started = makeTurnItem(THREAD, TurnItemId.make("item:asked:third"), now, {
+        type: "user_message",
+        createdBy: "agent",
+        creationSource: "mcp",
+        messageId: MessageId.make("message:third"),
+        inputIntent: "turn_start",
+        text: "Third",
+        attachments: [],
+        runId,
+        ordinal: 9,
+      });
+      const userMessageId = MessageId.make("message:restart");
+      const message = makeMessage(THREAD, userMessageId, now, { role: "user", runId });
+      const run = makeRun(THREAD, runId, now, { status: "completed", ordinal: 4, userMessageId });
+      yield* answer("third", 4);
+      yield* sink.write({
+        events: [
+          turnItemUpdatedEvent("item:asked:third", started),
+          messageUpdatedEvent("restarted:third", message),
+          runEvent("restarted-run:third", "run.updated", run),
+        ],
+      });
+      assert.deepStrictEqual((yield* resultsAtStop).at(-1), [
+        "message:third",
+        "run:third",
+        "Answer to third",
+      ]);
     }).pipe(Effect.scoped, Effect.provide(makeMcpTestBaseLayer({ prefix: "thread-vm-results-" }))),
 );
