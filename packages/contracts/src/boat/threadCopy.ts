@@ -9,7 +9,7 @@ import {
   ThreadId,
 } from "../baseSchemas.ts";
 import { ModelSelection } from "../modelSelection.ts";
-import { ThreadGroup } from "../orchestrationV2.ts";
+import { OrchestrationV2DelegatedFrom, ThreadGroup } from "../orchestrationV2.ts";
 import { BoatProblem } from "./account.ts";
 import { readUnknownAs } from "./unknown.ts";
 
@@ -174,6 +174,8 @@ export const BoatThreadCopy = Schema.Struct({
   lastVisitedAt: ForwardCompatibleOptional(Schema.NullOr(IsoDateTime)),
   pinnedAt: ForwardCompatibleOptional(Schema.NullOr(IsoDateTime)),
   group: ForwardCompatibleOptional(Schema.NullOr(ThreadGroup)),
+  /** The thread whose agent delegated this one. */
+  delegatedFrom: ForwardCompatibleOptional(OrchestrationV2DelegatedFrom),
   savedAt: IsoDateTime,
   /**
    * What only the VM has. Always `tool-output`, `diffs`, `attachments` and `child-threads`. Also

@@ -167,6 +167,7 @@
     "./boat/agent-files": "./src/boat/agentFiles.ts",
     "./boat/archived-threads": "./src/boat/archivedThreads.ts",
     "./boat/cloud-draft": "./src/boat/cloudDraft.ts",
+    "./boat/cloud-task": "./src/boat/cloudTask.ts",
     "./boat/local-work": "./src/boat/localWork.ts",
     "./boat/machine-transfer": "./src/boat/machineTransfer.ts",
     "./boat/thread-copies": "./src/boat/threadCopies.ts",

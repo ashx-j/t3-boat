@@ -1965,6 +1965,14 @@ it.effect("delivers a released delegate once across a restart, also if GitHub de
       assert.deepEqual(yield* sends.outcomeOf(target), launched);
       yield* sends.release(target);
       assert.equal(yield* sends.withdraw(target), "mayRun");
+      const { sends: listed } = yield* Effect.flatMap(
+        Stream.runHead(sends.changes),
+        Effect.fromOption,
+      );
+      assert.deepEqual(
+        listed.map((send) => send.delegatedFrom),
+        [PARENT],
+      );
     }).pipe(Effect.provide(restarted));
     yield* Effect.gen(function* () {
       const sends = yield* BoatThreadSends.BoatThreadSends;

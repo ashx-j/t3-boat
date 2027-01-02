@@ -86,6 +86,7 @@ export const ThreadCopyManifest = Schema.Struct({
       lastVisitedAt: OptionalTime,
       pinnedAt: OptionalTime,
       group: ForwardCompatibleOptional(Schema.NullOr(ThreadGroup)),
+      delegatedFrom: BoatThreadCopy.fields.delegatedFrom,
       /** The thread's last event that is in the copy. */
       sequence: NonNegativeInt,
     }),

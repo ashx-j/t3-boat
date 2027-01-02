@@ -34,6 +34,7 @@ import { scopedThreadKey } from "../environment/scoped.ts";
 import type { EnvironmentCatalogState } from "../state/connections.ts";
 import type { EnvironmentShellState } from "../state/shell.ts";
 import { v2Project, v2ThreadShell } from "../state/orchestrationV2TestFixtures.ts";
+import { subagentRequest } from "../state/threadShell.ts";
 import { createCloudArchiveAtoms } from "./archivedThreads.ts";
 import type { CloudThreadCopies } from "./threadCopies.ts";
 import {
@@ -171,11 +172,11 @@ function setUp() {
     wakeProblem: null,
     wakeRequest: null,
   });
-  const emptyAtom = Atom.make<OrchestrationV2ShellSnapshot | null>(null);
+  const hostListAtom = Atom.make<OrchestrationV2ShellSnapshot | null>(null);
   const connectionAtom = Atom.make(
     AsyncResult.success<SupervisorConnectionState>(AVAILABLE_CONNECTION_STATE),
   );
-  const snapshotAtom = (id: EnvironmentId) => (id === vmId ? listAtom : emptyAtom);
+  const snapshotAtom = (id: EnvironmentId) => (id === vmId ? listAtom : hostListAtom);
   const sends = createThreadSendAtoms({
     catalogValueAtom: catalogAtom,
     sendsAtom: () => sendsAtom,
@@ -220,6 +221,7 @@ function setUp() {
       removedAtom,
       settlementsAtom,
       listAtom,
+      hostListAtom,
       statusAtom,
       familyAtom,
       presenceAtom,
@@ -469,6 +471,41 @@ describe("a finished thread with a copy", () => {
     set(atoms.listAtom, listOf(row));
     set(atoms.statusAtom, "live");
     expect(titles()).toEqual(["Before the rename"]);
+  });
+
+  it("stays the one child of its parent from its VM's first answer until only a copy is left", () => {
+    const { atoms, pair, set, threads } = setUp();
+    const delegatedFrom = {
+      environmentId: hostId,
+      threadId: ThreadId.make("parent"),
+      title: "Ship the release",
+    };
+    const children = () => threads().map((thread) => [thread.id, thread.delegatedFrom]);
+    const one = [[threadId, delegatedFrom]];
+    const parentWith = (
+      pendingBackgroundTasks: OrchestrationV2ThreadShell["pendingBackgroundTasks"],
+    ) =>
+      set(
+        atoms.hostListAtom,
+        listOf({ ...row, id: delegatedFrom.threadId, pendingBackgroundTasks }),
+      );
+    parentWith([{ taskId: "task", kind: "subagent" }]);
+    set(atoms.sendsAtom, [{ ...sent, delegatedFrom }]);
+    expect(children()).toEqual(one);
+    pair();
+    set(atoms.listAtom, listOf({ ...row, delegatedFrom }));
+    expect(children()).toEqual(one);
+    set(atoms.statusAtom, "live");
+    expect(children()).toEqual(one);
+    set(atoms.statusAtom, "cached");
+    set(atoms.copiesAtom, copiesOf({ delegatedFrom, needsAnswer: true }));
+    expect(children()).toEqual(one);
+    expect(threads().map(subagentRequest)).toEqual(["user_input"]);
+    parentWith([]);
+    expect(threads().map(subagentRequest)).toEqual([null]);
+    set(atoms.sendsAtom, []);
+    set(atoms.listAtom, null);
+    expect(children()).toEqual(one);
   });
 
   it("is where the user put it on the VM", () => {

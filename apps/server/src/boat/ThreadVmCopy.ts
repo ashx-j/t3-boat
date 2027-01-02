@@ -249,6 +249,8 @@ export const make = Effect.fn("ThreadVmCopy.make")(function* (request: ThreadVmR
         lastVisitedAt: thread.lastVisitedAt ?? null,
         pinnedAt: thread.pinnedAt ?? null,
         group: thread.group ?? null,
+        // A thread that an agent launched can have null here, whatever the type says.
+        delegatedFrom: thread.delegatedFrom ?? undefined,
         sequence,
       },
       files: [conversation.file],

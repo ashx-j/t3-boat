@@ -763,6 +763,7 @@ const make = Effect.gen(function* () {
     createdAt: thread.createdAt && DateTime.formatIso(DateTime.min(thread.createdAt, savedAt)),
     modelSelection: unlessLarge(thread.modelSelection),
     group: unlessLarge(thread.group),
+    delegatedFrom: unlessLarge(thread.delegatedFrom),
     archivedAt: thread.archivedAt && DateTime.formatIso(thread.archivedAt),
     settledAt: thread.settledAt && DateTime.formatIso(thread.settledAt),
     snoozedUntil: thread.snoozedUntil && DateTime.formatIso(thread.snoozedUntil),

@@ -373,6 +373,7 @@ function listed(
     case "sent":
       return {
         ...send,
+        ...(delegate && { delegatedFrom: delegate.parent }),
         state: { phase: "sent", sentAt: DateTime.formatIso(DateTime.makeUnsafe(state.at)) },
       };
     case "pending": {

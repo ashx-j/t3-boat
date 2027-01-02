@@ -274,6 +274,7 @@ export function withThreadCopy(
       title: copy.title,
       createdAt: utc(copy.createdAt) ?? endedAt ?? savedAt,
       modelSelection,
+      delegatedFrom: copy.delegatedFrom,
     });
   const known = {
     ...base,

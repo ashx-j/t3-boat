@@ -581,6 +581,18 @@ export function createSentThreadAtoms<E>(input: {
     }),
   );
 
+  /** The parent's agent answers a delegate that asks. Once it only waits, and the VM sleeps, the user has to. */
+  const withOpenQuestion = (get: Atom.AtomContext, thread: OrchestrationV2ThreadShell) => {
+    const { delegatedFrom, pendingRuntimeRequest } = thread;
+    if (!delegatedFrom || !pendingRuntimeRequest) return thread;
+    const parent = get(input.snapshotAtom(delegatedFrom.environmentId))?.threads.find(
+      ({ id }) => id === delegatedFrom.threadId,
+    );
+    return parent?.pendingBackgroundTasks?.some(({ kind }) => kind === "subagent")
+      ? { ...thread, pendingRuntimeRequest: { ...pendingRuntimeRequest, userOnly: true } }
+      : thread;
+  };
+
   /** The thread's row with its copy. Null when no copy counts. The lists leave an archived one out. */
   const copiedShellAtom = Atom.family((environmentId: EnvironmentId) =>
     Atom.make((get) => {
@@ -600,10 +612,13 @@ export function createSentThreadAtoms<E>(input: {
         row === null && snapshot !== null && get(input.arrivedAtom).includes(copy.threadId);
       return isPutAway
         ? null
-        : withThreadCopy(
-            row,
-            copy,
-            get(sends.projectAtom(environmentId))?.defaultModelSelection ?? undefined,
+        : withOpenQuestion(
+            get,
+            withThreadCopy(
+              row,
+              copy,
+              get(sends.projectAtom(environmentId))?.defaultModelSelection ?? undefined,
+            ),
           );
     }),
   );

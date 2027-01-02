@@ -1,6 +1,7 @@
 import { T, Var, msg, useGT, useMessages, type Msg } from "gt-react";
 import { textDirection } from "~/textDirection";
 import { runStopReasonLabel } from "@t3tools/client-runtime/contract-labels";
+import { CloudTaskNote, useCloudTask } from "../../boat/useCloudTask";
 import { ThreadHoverCardPopup } from "../ThreadHoverCard";
 import { AgentElapsed } from "./AgentElapsed";
 import { projectedSubagentsToRuntime } from "@t3tools/client-runtime/state/subagentRuntime";
@@ -60,6 +61,7 @@ import {
   EraserIcon,
   GitForkIcon,
   MessageSquareIcon,
+  MoonIcon,
 } from "lucide-react";
 
 import { Spinner } from "../ui/spinner";
@@ -546,7 +548,17 @@ function SubagentTimelineLink(props: {
   const m = useMessages();
   const threadId = props.threadId ?? agent?.childThreadId ?? null;
   // A task in a linked environment opens there, or read-only through this one.
-  const remoteOpener = useLinkedThreadOpener(props.parentRef, remote, props.title);
+  const cloud = useCloudTask(props.parentRef.environmentId, {
+    remoteChild: remote,
+    status: agent?.status ?? props.status,
+    result: agent?.result ?? props.result,
+  });
+  const closedNote = cloud?.closedNote ?? null;
+  const remoteOpener = useLinkedThreadOpener(
+    props.parentRef,
+    closedNote === null ? remote : undefined,
+    props.title,
+  );
   const trigger = useSideThreadTrigger();
   const canOpen = use(SideThreadsOpenContext);
   const open = !canOpen
@@ -560,9 +572,20 @@ function SubagentTimelineLink(props: {
   const status = props.event ? props.event.status : liveStatus;
   const requests = use(TimelineRowCtx)?.subagentRequests;
   const request = !props.event && threadId ? requests?.get(threadId) : undefined;
-  const attention = request === "approval" ? gt`Needs approval` : request ? gt`Needs input` : null;
-  const statusLabel = props.event?.label ?? attention ?? m(subagentStatusVisual(liveStatus).label);
-  const result = (agent?.result ?? props.result)?.trim();
+  const attention =
+    request === "approval"
+      ? gt`Needs approval`
+      : request
+        ? gt`Needs input`
+        : props.event
+          ? null
+          : (cloud?.attention ?? null);
+  const stateLabel = props.event ? null : cloud?.stateLabel;
+  const statusLabel =
+    props.event?.label ?? attention ?? stateLabel ?? m(subagentStatusVisual(liveStatus).label);
+  const result = cloud?.failure
+    ? `${cloud.failure} ${closedNote}`
+    : (agent?.result ?? props.result)?.trim();
   const progress = (agent?.progress ?? props.progress)?.trim();
   const settled = SETTLED_SUBAGENT_STATUSES.has(status ?? liveStatus);
   const rawDetail = settled ? result || progress : progress || result;
@@ -573,26 +596,29 @@ function SubagentTimelineLink(props: {
     startedAt: isoOrNull(agent?.startedAt ?? props.startedAt),
     completedAt: isoOrNull(agent?.completedAt ?? props.completedAt),
   };
-  const tooltip = (
-    <SubagentTimelineTooltip
-      {...props}
-      threadId={threadId}
-      remote={remote}
-      elapsed={
-        agent ? (
-          <AgentElapsed
-            environmentId={props.parentRef.environmentId}
-            agent={projectedSubagentsToRuntime([agent])[0]!}
-          />
-        ) : null
-      }
-      model={agent?.executedModel ?? agent?.model ?? null}
-      modelSelection={agent?.modelSelection}
-      status={liveStatus}
-      result={agent?.result ?? props.result}
-      progress={agent?.progress ?? props.progress}
-    />
-  );
+  const tooltip =
+    cloud && closedNote ? (
+      <CloudTaskNote title={props.title} failure={cloud.failure} note={closedNote} />
+    ) : (
+      <SubagentTimelineTooltip
+        {...props}
+        threadId={threadId}
+        remote={remote}
+        elapsed={
+          agent ? (
+            <AgentElapsed
+              environmentId={props.parentRef.environmentId}
+              agent={projectedSubagentsToRuntime([agent])[0]!}
+            />
+          ) : null
+        }
+        model={agent?.executedModel ?? agent?.model ?? null}
+        modelSelection={agent?.modelSelection}
+        status={liveStatus}
+        result={agent?.result ?? props.result}
+        progress={agent?.progress ?? props.progress}
+      />
+    );
   if (props.background) {
     const { action, onOpen } = props.background;
     const showDetail = detail && detail !== props.title;
@@ -644,7 +670,7 @@ function SubagentTimelineLink(props: {
           >
             {open && action ? action : statusLabel}
           </span>
-          {timing.startedAt ? (
+          {timing.startedAt && !stateLabel ? (
             <span className="min-w-8 shrink-0 text-end text-xs font-normal text-muted-foreground/70 tabular-nums">
               <AgentElapsed environmentId={props.parentRef.environmentId} agent={timing} compact />
             </span>
@@ -714,8 +740,12 @@ function SubagentTimelineLink(props: {
           </>
         ) : (
           <>
-            <AgentElapsed environmentId={props.parentRef.environmentId} agent={timing} />
-            {failed ? (
+            {stateLabel ?? (
+              <AgentElapsed environmentId={props.parentRef.environmentId} agent={timing} />
+            )}
+            {cloud?.isHeldUp ? (
+              <MoonIcon aria-hidden className="size-3.5" />
+            ) : failed ? (
               <XIcon aria-hidden className="size-3.5 text-destructive" />
             ) : liveStatus === "completed" ? (
               <CheckIcon aria-hidden className="size-3.5 text-success" />
