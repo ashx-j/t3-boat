@@ -46,6 +46,7 @@ import * as BoatThreadVms from "./BoatThreadVms.ts";
 import * as LocalWork from "./LocalWork.ts";
 import * as ThreadDelivery from "./ThreadDelivery.ts";
 import { decodeThreadSendRecord, encodeThreadSendRecord } from "./ThreadSendRecord.ts";
+import { ThreadDeliveryError } from "./VmClient.ts";
 
 const ENVIRONMENT = EnvironmentId.make("cloud-1");
 const THREAD = ThreadId.make("thread-1");
@@ -87,7 +88,8 @@ const LOCAL_WORK: BoatLocalWork = {
   githubBranch: "main",
   leftBehind: { ignoredFiles: 1, ignoredPaths: [".env"], lfsPaths: [], submodulePaths: [] },
 };
-const layerLocalWork = (beforePack: Effect.Effect<void>) =>
+type PackInput = Parameters<LocalWork.LocalWork["Service"]["pack"]>[0];
+const layerLocalWork = (beforePack: Effect.Effect<void>, packs: Queue.Queue<PackInput>) =>
   Layer.effect(
     LocalWork.LocalWork,
     Effect.map(FileSystem.FileSystem, (fs) => ({
@@ -105,8 +107,10 @@ const layerLocalWork = (beforePack: Effect.Effect<void>) =>
           };
         }).pipe(Effect.orDie),
       read: () => Effect.never,
-      pack: ({ files, baseRef }) =>
+      pack: (request) =>
         Effect.gen(function* () {
+          const { files, baseRef } = request;
+          yield* Queue.offer(packs, request);
           yield* beforePack;
           const bundlePath = yield* fs.makeTempFileScoped();
           yield* fs.writeFileString(bundlePath, "bundle");
@@ -135,6 +139,8 @@ const fakeVms = Effect.gen(function* () {
   const removals = yield* Queue.unbounded<EnvironmentId>();
   const starts = yield* Queue.unbounded<EnvironmentId>();
   const branches = yield* Queue.unbounded<string | null>();
+  const packs = yield* Queue.unbounded<PackInput>();
+  const sizes = yield* Queue.unbounded<string | undefined>();
   const server = (
     outcome: Outcome,
     {
@@ -178,7 +184,11 @@ const fakeVms = Effect.gen(function* () {
           wake: () => Effect.never,
           start: ({ environmentId }) => Queue.offer(starts, environmentId).pipe(Effect.asVoid),
           pair: () => Effect.never,
-          ready: () => Effect.andThen(Queue.offer(calls, "start"), ready),
+          ready: ({ size }) =>
+            Queue.offer(sizes, size).pipe(
+              Effect.andThen(Queue.offer(calls, "start")),
+              Effect.andThen(ready),
+            ),
           transferVm,
           clearTransfer,
           signIn: ({ branch }) =>
@@ -202,9 +212,9 @@ const fakeVms = Effect.gen(function* () {
           createNamedProject: () => Effect.never,
         }),
       ),
-      Layer.provide(layerLocalWork(beforePack)),
+      Layer.provide(layerLocalWork(beforePack, packs)),
     );
-  return { calls, starts, removals, branches, server };
+  return { calls, starts, removals, branches, packs, sizes, server };
 });
 
 const awaitSend = (phase: BoatThreadSend["state"]["phase"]) =>
@@ -1814,5 +1824,261 @@ it.effect("retries a missing project machine and returns the original draft on c
       assert.isUndefined(draft.localWork);
       assert.includeMembers(cleared, [ticket!.tryId, retry!.tryId]);
     }).pipe(Effect.provide(vm));
+  }).pipe(Effect.provide(layerServerDisk)),
+);
+
+const PARENT = {
+  environmentId: EnvironmentId.make("starter"),
+  threadId: ThreadId.make("parent"),
+  title: "Parent",
+};
+const delegateRequest = (id = "review") => ({
+  environmentId: EnvironmentId.make(`cloud-${id}`),
+  projectId: ProjectId.make("project-1"),
+  fingerprint: "intent",
+  parent: PARENT,
+  size: "small" as const,
+  isolation: "shared" as const,
+  launch: {
+    ...input("Review the changes").launch,
+    threadId: ThreadId.make(id),
+    creationSource: "mcp" as const,
+    initialMessage: { messageId: MessageId.make(`${id}:message`), text: "Review", attachments: [] },
+  },
+});
+const targetOf = ({ environmentId, launch }: ReturnType<typeof delegateRequest>) => ({
+  environmentId,
+  threadId: launch.threadId,
+});
+const receiptOf = ({ launch }: ReturnType<typeof delegateRequest>) => ({
+  threadId: launch.threadId,
+  messageId: launch.initialMessage.messageId,
+  runId: null,
+  modelSelection: launch.modelSelection,
+});
+const session = {
+  sessionId: "delivery",
+  sandboxId: "sandbox",
+  address: "https://vm.example",
+  token: Redacted.make("test"),
+  branch: null,
+  run: () => Effect.never,
+};
+const noAnswer = Effect.fail(new ThreadDeliveryError({ failure: { reason: "no-answer" } }));
+
+it.effect("pays for a delegate only once its parent recorded it, and drops any other", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const { server, calls, starts, removals, packs } = yield* fakeVms;
+    const request = delegateRequest();
+    const target = targetOf(request);
+    const first = yield* Effect.gen(function* () {
+      const sends = yield* BoatThreadSends.BoatThreadSends;
+      const clean = { ...request, isolation: "worktree" as const };
+      const scratch = ProjectId.make("scratch");
+      assert.equal(
+        yield* reasonOf(sends.stage({ ...clean, projectId: scratch })),
+        "invalid-workspace",
+      );
+      const staged = yield* sends.stage(request);
+      assert.equal(yield* reasonOf(sends.discard(target)), "not-found");
+      return staged;
+    }).pipe(Effect.provide(server(Effect.never)));
+    const [pack] = yield* Queue.clear(packs);
+    assert.include(pack, {
+      threadId: PARENT.threadId,
+      includeUncommitted: true,
+      isolation: "shared",
+    });
+    assert.notProperty(pack, "original");
+
+    const sendFolder = yield* folder;
+    yield* Effect.gen(function* () {
+      const sends = yield* BoatThreadSends.BoatThreadSends;
+      // Neither the files nor the settings of now count for a repeated call.
+      assert.deepEqual(yield* sends.stage({ ...request, size: "default" }), first);
+      assert.deepEqual(yield* Queue.clear(packs), []);
+      const changed = sends.stage({ ...request, fingerprint: "another" });
+      assert.equal(yield* reasonOf(changed), "other-send");
+      // That call came after the start, so its task can be on its way into the parent's log.
+      yield* sends.dropStaged(new Set());
+      assert.isTrue(yield* fs.exists(sendFolder));
+      const listed = yield* sends.changes.pipe(Stream.runHead, Effect.map(Option.getOrThrow));
+      assert.deepEqual(listed.sends, []);
+    }).pipe(Effect.provide(server(Effect.never)));
+    yield* Effect.gen(function* () {
+      const sends = yield* BoatThreadSends.BoatThreadSends;
+      yield* sends.dropStaged(new Set());
+      assert.isFalse(yield* fs.exists(sendFolder));
+      yield* sends.release(target);
+      assert.deepEqual(yield* sends.outcomeOf(target), { state: "lost" });
+    }).pipe(Effect.provide(server(Effect.never)));
+    assert.deepEqual(yield* Queue.clear(calls), []);
+    assert.deepEqual(yield* Queue.clear(starts), []);
+    assert.deepEqual(yield* Queue.clear(removals), []);
+  }).pipe(Effect.provide(layerServerDisk)),
+);
+
+it.effect("delivers a released delegate once across a restart, also if GitHub denies access", () =>
+  Effect.gen(function* () {
+    const { server, calls, sizes } = yield* fakeVms;
+    const request = delegateRequest();
+    const target = targetOf(request);
+    const head = "a".repeat(40);
+    using delivered = vi
+      .spyOn(ThreadDelivery, "deliver")
+      .mockImplementation(({ beforeLaunch }) => Effect.as(beforeLaunch(), receiptOf(request)));
+    yield* BoatThreadSends.BoatThreadSends.use(({ stage }) => stage(request)).pipe(
+      Effect.provide(server(Effect.never)),
+    );
+    yield* Effect.gen(function* () {
+      const sends = yield* BoatThreadSends.BoatThreadSends;
+      yield* sends.dropStaged(new Set([target.threadId]));
+      yield* sends.release(target);
+      assert.equal(yield* Queue.take(calls), "start");
+    }).pipe(Effect.provide(server(Effect.never)));
+    assert.isEmpty(delivered.mock.calls);
+
+    const restarted = server(Effect.never, {
+      ready: Effect.succeed(fallback),
+      signIn: Effect.succeed(session),
+      transferVm: () =>
+        Effect.succeed({
+          address: "https://vm.example",
+          ready: Effect.succeed(fallback),
+          run: (command) =>
+            Effect.succeed(
+              reply(
+                command.includes("boat-project")
+                  ? ""
+                  : `complete\n${head}\n${head}\nnone\nbranch=main\nstart=${head}\nhead=${head}\ndone`,
+              ),
+            ),
+        }),
+    });
+    const launched = { state: "launched" as const, receipt: receiptOf(request) };
+    yield* Effect.gen(function* () {
+      const sends = yield* BoatThreadSends.BoatThreadSends;
+      assert.deepEqual(yield* sends.outcomeOf(target), launched);
+      yield* sends.release(target);
+      assert.equal(yield* sends.withdraw(target), "mayRun");
+    }).pipe(Effect.provide(restarted));
+    yield* Effect.gen(function* () {
+      const sends = yield* BoatThreadSends.BoatThreadSends;
+      assert.deepEqual(yield* sends.outcomeOf(target), launched);
+    }).pipe(Effect.provide(server(Effect.never)));
+    assert.lengthOf(delivered.mock.calls, 1);
+    const [delivery] = delivered.mock.calls[0]!;
+    assert.deepEqual(delivery.delegate, PARENT);
+    assert.isUndefined(delivery.conversation);
+    assert.isTrue(delivery.localWork.prepared);
+    assert.equal(delivery.launch.commandId, request.launch.commandId);
+    assert.deepEqual([...new Set(yield* Queue.clear(sizes))], ["small"]);
+  }).pipe(Effect.provide(layerServerDisk)),
+);
+
+it.effect("takes a booting delegate back, and keeps at it until its VM is gone", () =>
+  Effect.gen(function* () {
+    const { server, calls, removals } = yield* fakeVms;
+    const request = delegateRequest();
+    const target = targetOf(request);
+    using delivered = vi.spyOn(ThreadDelivery, "deliver");
+    const away = new BoatDeleteThreadError({
+      failure: { reason: "boat", problem: { reason: "unreachable" } },
+    });
+    yield* Effect.gen(function* () {
+      const sends = yield* BoatThreadSends.BoatThreadSends;
+      yield* sends.stage(request);
+      yield* sends.release(target);
+      yield* Queue.take(calls);
+      assert.equal(yield* sends.withdraw(target), "withdrawn");
+      assert.equal(yield* Queue.take(removals), request.environmentId);
+    }).pipe(Effect.provide(server(Effect.never, { removed: Effect.fail(away) })));
+    const removed = Effect.succeed({ vm: "deleted" as const, keptBecause: null });
+    yield* Effect.gen(function* () {
+      const sends = yield* BoatThreadSends.BoatThreadSends;
+      assert.equal(yield* Queue.take(removals), request.environmentId);
+      yield* sends.stage(request);
+      yield* sends.release(target);
+      const outcome = yield* sends.outcomeOf(target);
+      assert.deepEqual(outcome, { state: "failed", failure: null, mayRun: false });
+      yield* TestClock.adjust("2 hours");
+      assert.deepEqual(yield* Queue.clear(removals), []);
+    }).pipe(Effect.provide(server(Effect.never, { removed })));
+    assert.deepEqual(yield* Queue.clear(calls), []);
+    assert.isEmpty(delivered.mock.calls);
+  }).pipe(Effect.provide(layerServerDisk)),
+);
+
+it.effect.each([true, false])(
+  "asks the VM before it takes back a delegate whose launch got no answer, arrived %s",
+  (arrived) =>
+    Effect.gen(function* () {
+      const { server, removals } = yield* fakeVms;
+      const request = delegateRequest();
+      const target = targetOf(request);
+      const launches = yield* Queue.unbounded<CommandId>();
+      let answers = false;
+      using _delivered = vi
+        .spyOn(ThreadDelivery, "deliver")
+        .mockImplementation(({ beforeLaunch, launch }) =>
+          Effect.gen(function* () {
+            yield* beforeLaunch();
+            yield* Queue.offer(launches, launch.commandId);
+            return answers ? receiptOf(request) : yield* noAnswer;
+          }),
+        );
+      using _asked = vi.spyOn(ThreadDelivery, "hasThread").mockReturnValue(Effect.succeed(arrived));
+      const vm = server(Effect.never, {
+        ready: Effect.void,
+        signIn: Effect.succeed(session),
+        removed: Effect.succeed({ vm: "deleted", keptBecause: null }),
+      });
+      yield* Effect.gen(function* () {
+        const sends = yield* BoatThreadSends.BoatThreadSends;
+        yield* sends.stage(request);
+        yield* sends.release(target);
+        yield* Queue.take(launches);
+        answers = true;
+        assert.equal(yield* sends.withdraw(target), arrived ? "mayRun" : "withdrawn");
+        if (arrived) {
+          const receipt = receiptOf(request);
+          assert.deepEqual(yield* sends.outcomeOf(target), { state: "launched", receipt });
+          assert.deepEqual(yield* Queue.clear(launches), [request.launch.commandId]);
+          assert.deepEqual(yield* Queue.clear(removals), []);
+        } else {
+          assert.equal(yield* Queue.take(removals), request.environmentId);
+          assert.deepEqual(yield* Queue.clear(launches), []);
+        }
+      }).pipe(Effect.provide(vm));
+    }).pipe(Effect.provide(layerServerDisk)),
+);
+
+it.effect("starts no VM for a delegate whose files are gone, and lets a VM that failed go", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const { server, calls, removals } = yield* fakeVms;
+    const removed = Effect.succeed({ vm: "not-found" as const, keptBecause: null });
+    yield* Effect.gen(function* () {
+      const sends = yield* BoatThreadSends.BoatThreadSends;
+      const lost = delegateRequest("lost");
+      yield* sends.stage(lost);
+      yield* fs.remove(`${yield* folder}/attachments`, { recursive: true });
+      yield* sends.release(targetOf(lost));
+      assert.deepEqual(yield* sends.outcomeOf(targetOf(lost)), { state: "lost" });
+      assert.equal(yield* Queue.take(removals), lost.environmentId);
+      assert.deepEqual(yield* Queue.clear(calls), []);
+
+      const refused = delegateRequest("refused");
+      yield* sends.stage(refused);
+      yield* sends.release(targetOf(refused));
+      assert.deepEqual(yield* sends.outcomeOf(targetOf(refused)), {
+        state: "failed",
+        failure: { reason: "template-missing" },
+        mayRun: false,
+      });
+      assert.equal(yield* Queue.take(removals), refused.environmentId);
+      assert.equal(yield* sends.withdraw(targetOf(refused)), "withdrawn");
+    }).pipe(Effect.provide(server(templateMissing, { removed })));
   }).pipe(Effect.provide(layerServerDisk)),
 );
