@@ -39,7 +39,9 @@ import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.t
 import * as ThreadMessageIntake from "../orchestration-v2/ThreadMessageIntake.ts";
 import * as DocumentText from "../provider/DocumentText.ts";
 import * as CloudFollowUps from "./CloudFollowUps.ts";
+import { forkParked } from "../serverActivation.ts";
 import * as ThreadVm from "./ThreadVm.ts";
+import * as ThreadVmCheckouts from "./ThreadVmCheckouts.ts";
 import { makeIsDeliverySession } from "./ThreadVmImport.ts";
 import { ThreadVmNewWork } from "./ThreadVmNewWork.ts";
 
@@ -91,6 +93,7 @@ const isParent = (
 
 const make = Effect.gen(function* () {
   const request = yield* ThreadVm.ThreadVm;
+  const checkouts = request && (yield* ThreadVmCheckouts.make(request));
   const newWork = yield* ThreadVmNewWork;
   const threads = yield* ThreadManagement.ThreadManagementService;
   const launches = yield* ThreadLaunch.ThreadLaunchService;
@@ -212,6 +215,7 @@ const make = Effect.gen(function* () {
         delegatedFrom: parent,
       }).pipe(Effect.provide(intake));
       const run = yield* findLaunched(input);
+      if (run && checkouts) yield* checkouts.watch(threadId, run.id);
       return run && receiptFor(run);
     }).pipe(
       // It can fail after the thread is there, or because the same launch ran at the same time.
@@ -311,6 +315,8 @@ const make = Effect.gen(function* () {
     );
   });
 
+  if (checkouts) yield* forkParked(checkouts.watchAll);
+
   return ThreadVmDelegate.of({
     launch,
     read: Effect.fn("ThreadVmDelegate.read")(function* ({ parent, input }, sessionId) {
@@ -347,11 +353,23 @@ const make = Effect.gen(function* () {
         { ...scope, questionCursor, approvalCursor },
         { ...input, timeoutMs, ...(runId && { runId }) },
       );
-      return { ...waited, ...(message && { message }) };
+      const checkout =
+        waited.resultRun && waited.runId !== null
+          ? yield* checkouts?.of(waited.runId) ?? Effect.undefined
+          : undefined;
+      return { ...waited, ...(message && { message }), ...(checkout && { checkout }) };
     }),
     send: Effect.fn("ThreadVmDelegate.send")(function* ({ parent, input }, sessionId) {
       const scope = yield* authorize(parent, input.threadId, sessionId);
-      const sent = newWork.await.pipe(Effect.andThen(orchestrator.sendToThread(scope, input)));
+      const sent = Effect.gen(function* () {
+        yield* newWork.await;
+        const result = yield* orchestrator.sendToThread(scope, input);
+        // A repeated call can be about a run that ended long ago.
+        if (checkouts && !ThreadManagement.isTerminalRunStatus(result.status)) {
+          yield* checkouts.watch(input.threadId, result.runId);
+        }
+        return result;
+      });
       if (input.clientRequestId === undefined) return yield* sent;
       const messageId = OrchestratorMcp.stableOperationMessageId({
         scope,

@@ -14,11 +14,14 @@ import type { BoatLaunchDelegateInput } from "@t3tools/contracts/boat/delegate";
 import type { OrchestrationV2Run } from "@t3tools/contracts/orchestrationV2";
 import type { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Latch from "effect/Latch";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 
 import {
@@ -39,6 +42,7 @@ import * as EventSink from "../orchestration-v2/EventSink.ts";
 import * as EventStore from "../orchestration-v2/EventStore.ts";
 import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
+import * as ProcessRunner from "../processRunner.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as DocumentText from "../provider/DocumentText.ts";
 import { stableOperationMessageId } from "../mcp/OrchestratorMcpService.ts";
@@ -46,6 +50,7 @@ import { requestNamespaceOf } from "./CloudFollowUps.ts";
 import * as ThreadVm from "./ThreadVm.ts";
 import * as ThreadVmDelegate from "./ThreadVmDelegate.ts";
 import { DELIVERY_SESSION_FILE } from "./ThreadVmImport.ts";
+import { startRef } from "./ThreadVmLocalWork.ts";
 import { ThreadVmNewWork } from "./ThreadVmNewWork.ts";
 
 const PROJECT = ProjectId.make("project-1");
@@ -63,6 +68,7 @@ const adapter = makeScriptedProviderAdapter({
 });
 
 const layer = ThreadVmDelegate.layer.pipe(
+  Layer.provideMerge(ProcessRunner.layer),
   Layer.provide(DocumentText.layer),
   Layer.provideMerge(
     makeMcpTestBaseLayer({
@@ -124,6 +130,52 @@ const setUp = Effect.gen(function* () {
     lastEvent: events.latestApplicationSequence,
   };
 });
+
+it.effect("names what a task left once, whatever changes its files afterwards", () =>
+  Effect.gen(function* () {
+    const { delegates, runs } = yield* setUp;
+    const { run } = yield* ProcessRunner.ProcessRunner;
+    const fs = yield* FileSystem.FileSystem;
+    const project = yield* (yield* ProjectService.ProjectService).getById(PROJECT);
+    const { workspaceRoot: cwd } = Option.getOrThrow(project);
+    const git = (...args: ReadonlyArray<string>) =>
+      run({ command: "git", args: ["-c", "user.name=t", "-c", "user.email=t@t", ...args], cwd });
+    yield* git("init", "--quiet");
+    yield* git("commit", "--quiet", "--allow-empty", "--message", "first");
+    yield* git("update-ref", startRef(THREAD), "HEAD");
+    const { runId } = yield* delegates.launch(delegate, DELIVERY);
+    yield* fs.writeFileString(`${cwd}/new`, "1");
+    const end = Effect.fnUntraced(function* (ended: OrchestrationV2Run) {
+      const now = yield* DateTime.now;
+      const payload = { ...ended, status: "completed" as const, completedAt: now };
+      yield* (yield* EventSink.EventSinkV2).write({
+        events: [runEvent(`ended:${ended.id}`, "run.updated", payload)],
+      });
+    });
+    yield* end((yield* runs)[0]!);
+    const left = delegates
+      .wait(
+        {
+          parent,
+          messageId: MESSAGE,
+          input: { threadId: THREAD, timeoutMs: 1000, untilDelegatedWorkSettled: true },
+        },
+        FOLLOWER,
+      )
+      .pipe(Effect.map((waited) => [waited.resultRun?.runId, waited.checkout] as const));
+    const [resultRunId, checkout] = yield* left;
+    assert.equal(resultRunId, runId);
+    assert.isString(checkout?.version);
+    assert.equal(checkout?.base, (yield* git("rev-parse", "HEAD")).stdout.trim());
+
+    yield* fs.writeFileString(`${cwd}/new`, "by a terminal");
+    yield* delegates.send(
+      { parent, input: { threadId: THREAD, message: "Also the tests.", mode: "queue" } },
+      FOLLOWER,
+    );
+    assert.deepStrictEqual(yield* left, [runId!, checkout]);
+  }).pipe(Effect.provide(layer)),
+);
 
 const codeOf = <A, R>(effect: Effect.Effect<A, OrchestratorMcpFailure, R>) =>
   effect.pipe(
@@ -212,6 +264,10 @@ it.effect("serves a task to its own parent only, and a look at it is no activity
       creationSource: "web",
     });
 
+    // The preparation of the launch goes on by itself until here.
+    yield* threads
+      .streamStoredEventsFrom({ threadId: THREAD, afterSequence: 0, eventType: "run.updated" })
+      .pipe(Stream.runHead);
     // What `ThreadVmSleep` takes for output is an event.
     const before = yield* lastEvent;
     for (const [from, threadId] of [

@@ -1,3 +1,4 @@
+import type { ProjectId } from "@t3tools/contracts/baseSchemas";
 import {
   BoatThreadBranchError,
   type BoatCreateThreadBranchInput,
@@ -59,6 +60,15 @@ export class BoatThreadBranches extends Context.Service<
     readonly create: (
       input: BoatCreateThreadBranchInput,
     ) => Effect.Effect<BoatCreateThreadBranchResult, BoatThreadBranchError>;
+    /**
+     * The same of work that the caller took from the copies already. With `isNew`, a branch that an
+     * earlier call made of it is left alone, because the user can have added commits there.
+     */
+    readonly createFrom: (
+      projectId: ProjectId,
+      work: BoatThreadCopies.HeldThreadWork,
+      isNew?: boolean,
+    ) => Effect.Effect<BoatCreateThreadBranchResult, BoatThreadBranchError>;
   }
 >()("t3/boat/BoatThreadBranches") {}
 
@@ -79,9 +89,7 @@ const make = Effect.gen(function* () {
   /** By the repository, which several projects can share. */
   const locks = yield* KeyedLock.make<string>();
 
-  const readProject = Effect.fn("BoatThreadBranches.readProject")(function* ({
-    projectId,
-  }: BoatCreateThreadBranchInput) {
+  const readProject = Effect.fn("BoatThreadBranches.readProject")(function* (projectId: ProjectId) {
     const project = yield* projects.getById(projectId).pipe(
       Effect.flatMap(Effect.fromOption),
       Effect.mapError(() => failed("project-not-found")),
@@ -336,13 +344,9 @@ const make = Effect.gen(function* () {
     });
   });
 
-  const create = Effect.fn("BoatThreadBranches.create")(
-    function* (input: BoatCreateThreadBranchInput) {
-      const { cwd, remotes, repository } = yield* readProject(input);
-      const work = yield* copies.takeWork(input);
-      if (input.expectedFingerprint && input.expectedFingerprint !== work.fingerprint) {
-        return yield* failed("not-here-yet");
-      }
+  const createFrom = Effect.fn("BoatThreadBranches.createFrom")(
+    function* (projectId: ProjectId, work: BoatThreadCopies.HeldThreadWork, isNew = false) {
+      const { cwd, remotes, repository } = yield* readProject(projectId);
       if (work.repository.toLowerCase() !== repository.toLowerCase()) {
         return yield* failed("other-repository");
       }
@@ -361,7 +365,7 @@ const make = Effect.gen(function* () {
       return yield* locks.withLock(
         commonDir,
         Effect.gen(function* () {
-          const existing = yield* findBranch(cwd, bundle.head);
+          const existing = isNew ? undefined : yield* findBranch(cwd, bundle.head);
           if (existing !== undefined) return { branch: existing, created: false, ...saved };
           const store = yield* makeStore(cwd, work.folder);
           const missing = yield* fetchBases(cwd, store, remotes, bundle.bases);
@@ -389,7 +393,6 @@ const make = Effect.gen(function* () {
     },
     (effect) =>
       effect.pipe(
-        Effect.scoped,
         Effect.catchTags({
           CheckoutWorkError: ({ message }) =>
             Effect.fail(new BoatThreadBranchError({ failure: { reason: "git-failed", message } })),
@@ -400,7 +403,20 @@ const make = Effect.gen(function* () {
       ),
   );
 
-  return BoatThreadBranches.of({ create });
+  const create = Effect.fn("BoatThreadBranches.create")(function* ({
+    expectedFingerprint,
+    projectId,
+    ...thread
+  }: BoatCreateThreadBranchInput) {
+    yield* readProject(projectId);
+    const work = yield* copies.takeWork(thread);
+    if (expectedFingerprint && expectedFingerprint !== work.fingerprint) {
+      return yield* failed("not-here-yet");
+    }
+    return yield* createFrom(projectId, work);
+  }, Effect.scoped);
+
+  return BoatThreadBranches.of({ create, createFrom });
 });
 
 export const layer = Layer.effect(BoatThreadBranches, make);

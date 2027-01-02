@@ -1,6 +1,6 @@
 # Delegating to Cloud
 
-Milestone for [cloud threads on Boat](design.md#delegating-to-cloud). Steps 1 and 2 are built, and the
+Milestone for [cloud threads on Boat](design.md#delegating-to-cloud). Steps 1 to 3 are built, and the
 feature is on once a Boat key is saved. Build on `cloud-threads` using
 [the fork's build process](building.md). The paths below
 refer to that branch. The older `docs/boat-plan` checkout predates the server code.

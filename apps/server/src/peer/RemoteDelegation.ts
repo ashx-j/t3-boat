@@ -12,6 +12,7 @@ import { type BoatWaitDelegateResult, isCloudLaunch } from "@t3tools/contracts/b
 import { canonicalJsonDigest } from "@t3tools/contracts/canonicalDigest";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import type {
+  OrchestrationV2RemoteCheckout,
   OrchestrationV2RemoteTaskChild,
   OrchestrationV2Subagent,
 } from "@t3tools/contracts/orchestrationV2";
@@ -806,6 +807,7 @@ const make = Effect.gen(function* () {
     answer?: {
       readonly runId: RunId;
       readonly executedModel: string | undefined;
+      readonly checkout: OrchestrationV2RemoteCheckout | undefined;
     },
   ) {
     const attempt = yield* random.uuidV4();
@@ -821,6 +823,7 @@ const make = Effect.gen(function* () {
         ...(stopCount === undefined ? {} : { stopCount }),
         ...(answer === undefined ? {} : { remoteResultRunId: answer.runId }),
         ...(answer?.executedModel === undefined ? {} : { executedModel: answer.executedModel }),
+        ...(answer?.checkout === undefined ? {} : { remoteCheckout: answer.checkout }),
       })
       .pipe(
         Effect.catch((error) =>
@@ -1267,7 +1270,12 @@ const make = Effect.gen(function* () {
     parentThreadId: ThreadId,
     taskId: NodeId,
     remote: OrchestrationV2RemoteTaskChild,
-    { runId, status }: Pick<OrchestratorMcpThreadRun, "runId" | "status">,
+    {
+      checkout,
+      runId,
+      status,
+    }: Pick<OrchestratorMcpThreadRun, "runId" | "status"> &
+      Pick<BoatWaitDelegateResult, "checkout">,
     readReply: Effect.Effect<
       { readonly text: string | undefined; readonly executedModel: string | undefined },
       E
@@ -1293,7 +1301,7 @@ const make = Effect.gen(function* () {
           reply.text ?? noReply(remote),
           "ran-out",
           undefined,
-          { runId, executedModel: reply.executedModel },
+          { runId, executedModel: reply.executedModel, checkout },
         );
       }),
     );
@@ -1304,7 +1312,7 @@ const make = Effect.gen(function* () {
     parentThreadId: ThreadId,
     taskId: NodeId,
     remote: OrchestrationV2RemoteTaskChild,
-    { executedModel, launchRunId, resultRunId, status, text }: DelegatedResult,
+    { checkout, executedModel, launchRunId, resultRunId, status, text }: DelegatedResult,
   ) {
     if (remote.runId === undefined) {
       // Before the task ends, or the next start takes its open delivery for one to take back.
@@ -1312,7 +1320,7 @@ const make = Effect.gen(function* () {
       const bound = { runId: launchRunId, modelSelection: undefined };
       yield* startHere(parentThreadId, taskId, remote, bound);
     }
-    const answer = { runId: resultRunId, status };
+    const answer = { runId: resultRunId, status, ...(checkout && { checkout }) };
     const reply = Effect.succeed({ text, executedModel });
     yield* completeWithAnswer(parentThreadId, taskId, remote, answer, reply);
     return yield* settled(parentThreadId, taskId);
@@ -1649,7 +1657,7 @@ const make = Effect.gen(function* () {
       parentThreadId,
       taskId,
       remote,
-      resultRun,
+      { ...resultRun, ...(waited.checkout && { checkout: waited.checkout }) },
       lastReply(scope, remote, runId, status === "failed", status === "completed"),
     );
     return yield* settled(parentThreadId, taskId);

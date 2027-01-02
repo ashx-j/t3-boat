@@ -61,6 +61,8 @@ import { taskPrompt } from "../../apps/server/src/mcp/delegatedTaskModes.ts";
 import * as McpInvocationContext from "../../apps/server/src/mcp/McpInvocationContext.ts";
 import { advertisedJsonSchema } from "../../apps/server/src/mcp/advertisedJsonSchema.ts";
 import {
+  CloudThreadToolkit,
+  whileDelegatingToCloud,
   withCloudTarget,
   withoutCloudSize,
 } from "../../apps/server/src/mcp/toolkits/cloudThread/tools.ts";
@@ -430,7 +432,7 @@ export const McpToolUseCase = Schema.Struct({
     harness: Schema.optional(Schema.Literals(["claude", "codex"])),
     /** false: the project is on no forge T3 reads, so T3 hides its forge tools. */
     forge: Schema.optional(Schema.Boolean),
-    /** true: the thread may use Cloud, so T3 lists `delegate_task` with its cloud target. */
+    /** true: the thread may use Cloud, so T3 lists its cloud target and the tool for its work. */
     cloud: Schema.optional(Schema.Boolean),
     /** delegate_task `role` for a delegated child. T3 builds the child's first message from it. */
     delegateRole: Schema.optional(OrchestratorMcpTaskRole),
@@ -602,7 +604,9 @@ const t3SourceTools: ReadonlyArray<Tool.Any> = [
   DeviceToolkit,
   HtmlToolkit,
   MessageToolkit,
-].flatMap((toolkit): ReadonlyArray<Tool.Any> => Object.values(toolkit.tools));
+]
+  .flatMap((toolkit): ReadonlyArray<Tool.Any> => Object.values(toolkit.tools))
+  .concat(CloudThreadToolkit.tools.t3_cloud_get_task_work);
 // McpHttpServer decodes arguments with each tool's JSON codec, which drops undeclared keys.
 const t3InputDecoders = new Map(
   t3SourceTools.map((tool) => [
@@ -667,6 +671,7 @@ const pastedSecret = (name: string, input: Readonly<Record<string, unknown>>) =>
 const hiddenFromSubagents = enabledWhen(McpInvocationContext.hiddenFromSubagents);
 const defaultAgentFeedback = DEFAULT_SERVER_SETTINGS.agentFeedback.mode;
 const hiddenWhileFeedbackOff = enabledWhen(McpInvocationContext.hiddenWhileFeedbackOff);
+const hiddenWithoutCloud = enabledWhen(whileDelegatingToCloud);
 // T3 lists PR and CI tools only to a thread whose project is on a forge it reads.
 const hiddenWithoutForge = enabledWhen(McpInvocationContext.hiddenWithoutForge);
 /**
@@ -696,6 +701,7 @@ const visibleT3Tools = (options: {
         !(options.arm === "raw" && forgeToolNames.has(tool.name)) &&
         ((options.agentFeedback ?? defaultAgentFeedback) !== "off" ||
           !hiddenWhileFeedbackOff.has(tool.name)) &&
+        (options.cloud === true || !hiddenWithoutCloud.has(tool.name)) &&
         (options.forge !== false || !hiddenWithoutForge.has(tool.name)) &&
         !(options.subagent === true && hiddenFromSubagents.has(tool.name)),
     )

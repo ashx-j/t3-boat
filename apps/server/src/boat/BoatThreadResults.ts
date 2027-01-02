@@ -20,6 +20,9 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
+import * as FetchHttpClient from "effect/http/FetchHttpClient";
+import * as HttpClient from "effect/http/HttpClient";
+import * as HttpClientRequest from "effect/http/HttpClientRequest";
 
 import * as ServerConfig from "../config.ts";
 import * as ProcessRunner from "../processRunner.ts";
@@ -39,11 +42,19 @@ import { connect, readVmConfig } from "./VmClient.ts";
 const PREPARE_MINUTES = 60;
 /** A download that is slower than this for its whole length ends. */
 const SLOWEST_BYTES_PER_SECOND = 256 * 1024;
+const DROP_LIMIT = "10 seconds";
 
 const failed = (reason: Exclude<BoatThreadBranchError["failure"]["reason"], "git-failed">) =>
   new BoatThreadBranchError({ failure: { reason } });
 const isBranchError = Schema.is(BoatThreadBranchError);
 const isVmError = Schema.is(BoatThreadVmError);
+
+interface TakeOptions {
+  /** For the new folder, in place of one that no other try has. */
+  readonly folderName?: string;
+  /** Leaves a branch alone that an earlier call made of the same work. */
+  readonly isNew?: boolean;
+}
 
 /** Fetches a thread's work straight from its VM, which wakes for that. */
 export class BoatThreadResults extends Context.Service<
@@ -58,7 +69,10 @@ export class BoatThreadResults extends Context.Service<
     readonly take: (
       input: BoatTakeThreadWorkInput,
       canWriteFiles: boolean,
+      options?: TakeOptions,
     ) => Effect.Effect<BoatTakeThreadWorkResult, BoatThreadBranchError>;
+    /** Gives back a ticket that nobody takes. It would keep the VM awake for 10 minutes. */
+    readonly drop: (input: BoatTakeThreadWorkInput) => Effect.Effect<void>;
     /** On the VM. */
     readonly serve: (
       input: BoatServeThreadWorkInput,
@@ -75,9 +89,18 @@ export const makeTakeWork = Effect.gen(function* () {
     cwd: string,
     ticket: BoatThreadWorkTicket,
     mode: BoatGetThreadWorkInput["mode"] = "branch",
-    inHome = false,
+    {
+      inHome = false,
+      isLocal = false,
+      isNew = false,
+    }: {
+      readonly inHome?: boolean;
+      /** For a ticket whose address is a repository on this machine. */
+      readonly isLocal?: boolean;
+      readonly isNew?: boolean;
+    } = {},
   ) {
-    const env = transferEnvironment({ ...ticket, mode, inHome }, false);
+    const env = transferEnvironment({ ...ticket, mode, inHome, isNew }, false, isLocal);
     if (!env) return yield* failed("not-accepted");
     const folder = yield* fs
       .makeTempDirectoryScoped({ directory: stateDir, prefix: "t3b-" })
@@ -112,6 +135,7 @@ const make = Effect.gen(function* () {
   const projects = yield* ProjectService.ProjectService;
   const enrichment = yield* ProjectEnrichmentService.ProjectEnrichmentService;
   const takeWork = yield* makeTakeWork;
+  const http = yield* HttpClient.HttpClient;
 
   /** By try. The VM drops one after as long. */
   const { stateDir } = yield* ServerConfig.ServerConfig;
@@ -267,14 +291,34 @@ const make = Effect.gen(function* () {
   const take = Effect.fn("BoatThreadResults.take")(function* (
     { tryId }: BoatTakeThreadWorkInput,
     canWriteFiles: boolean,
+    { folderName, isNew = false }: TakeOptions = {},
   ) {
     const prepared = tickets.get(tryId);
     if (!prepared) return yield* failed("network");
     if (prepared.mode === "folder" && !canWriteFiles) return yield* failed("write-denied");
     tickets.delete(tryId);
-    return yield* takeWork(prepared.cwd, prepared.ticket, prepared.mode, prepared.inHome);
+    const { cwd, inHome, mode, ticket } = prepared;
+    const name = (mode === "folder" && folderName) || ticket.name;
+    return yield* takeWork(cwd, { ...ticket, name }, mode, { inHome, isNew });
   });
-  return BoatThreadResults.of({ get, take, serve });
+
+  const drop = Effect.fn("BoatThreadResults.drop")(
+    function* ({ tryId }: BoatTakeThreadWorkInput) {
+      const prepared = tickets.get(tryId);
+      if (!prepared) return;
+      tickets.delete(tryId);
+      const { token, url } = prepared.ticket;
+      // As the script does once it is done with a ticket.
+      yield* HttpClientRequest.get(`${url}/done/info/refs?service=git-upload-pack`).pipe(
+        HttpClientRequest.bearerToken(token),
+        http.execute,
+      );
+    },
+    Effect.timeout(DROP_LIMIT),
+    Effect.ignore({ log: true }),
+    Effect.provideService(FetchHttpClient.RequestInit, { redirect: "error" }),
+  );
+  return BoatThreadResults.of({ get, take, drop, serve });
 });
 
 export const layer = Layer.effect(BoatThreadResults, make).pipe(Layer.provide(ProcessRunner.layer));

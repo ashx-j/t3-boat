@@ -30,6 +30,8 @@ export type TransferAction =
   | (TransferRemote & {
       readonly mode: "branch" | "folder";
       readonly inHome?: boolean;
+      /** Leaves a branch alone that an earlier try made of the same work. */
+      readonly isNew?: boolean;
       readonly baseCommit?: string;
       readonly unbornFolder?: string;
       readonly name: string;
@@ -37,7 +39,8 @@ export type TransferAction =
       readonly bytes: number;
     });
 
-export function transferEnvironment(action: TransferAction, windows: boolean) {
+/** `allowsLocal` also takes the address of a repository on this machine, which no VM may name. */
+export function transferEnvironment(action: TransferAction, windows: boolean, allowsLocal = false) {
   const isSend = action.mode === "send" || action.mode === "count";
   const env: Record<string, string> = {
     T3CODE_TERMINAL_SHELL: windows ? "cmd.exe" : "/bin/sh",
@@ -50,6 +53,7 @@ export function transferEnvironment(action: TransferAction, windows: boolean) {
     T3B_ACTION: isSend ? sendScript : takeScript,
     T3B_REST: isSend ? sendRestScript : action.mode === "folder" ? takeFolderScript : "",
     T3B_HOME: "inHome" in action && action.inHome ? "1" : "0",
+    T3B_NEW: "isNew" in action && action.isNew ? "1" : "0",
     T3B_MODE: action.mode,
     T3B_FILES: action.mode === "send" && !action.includeUncommitted ? "0" : "1",
     T3B_BRANCH_ONLY: action.mode === "send" && action.githubBranchOnly ? "1" : "0",
@@ -83,7 +87,11 @@ export function transferEnvironment(action: TransferAction, windows: boolean) {
       url.password ||
       url.search ||
       url.hash ||
-      !(url.protocol === "https:" || (url.protocol === "http:" && url.hostname === "127.0.0.1")) ||
+      !(
+        url.protocol === "https:" ||
+        (url.protocol === "http:" && url.hostname === "127.0.0.1") ||
+        (allowsLocal && url.protocol === "file:")
+      ) ||
       !/^[\w-]+$/.test(action.token)
     )
       return null;

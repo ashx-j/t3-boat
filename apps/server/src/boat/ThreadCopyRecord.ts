@@ -4,6 +4,7 @@ import {
   BoatStoredFile,
   BoatThreadCopy,
 } from "@t3tools/contracts/boat/threadCopy";
+import type { OrchestrationV2RemoteCheckout } from "@t3tools/contracts/orchestrationV2";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Schema from "effect/Schema";
@@ -159,6 +160,28 @@ export function describeWork(work: ThreadWorkRecord): BoatThreadCopy["work"] {
     state: isWorkComing(work) ? "coming" : summary.state,
     savedAt: work.held?.savedAt ?? null,
   };
+}
+
+/** What stays behind in almost every checkout, or is no loss. */
+const EXPECTED_ON_VM: ReadonlySet<string> = new Set(["files", "ignored"]);
+export const isLeftBehind = ({ reason }: BoatThreadCopy["work"]["leftOut"][number]) =>
+  !EXPECTED_ON_VM.has(reason);
+
+/** Names the work, or undefined when nothing tells it from other work of the thread. */
+export function checkoutOf({
+  base,
+  fingerprint,
+  leftOut,
+  resultFingerprint,
+  state,
+}: Pick<BoatThreadCopy["work"], "base" | "leftOut" | "resultFingerprint" | "state"> & {
+  readonly fingerprint?: string | null;
+}): OrchestrationV2RemoteCheckout | undefined {
+  // A stop can leave large files out. This one also counts them, so it is the same in a direct fetch.
+  const version = resultFingerprint ?? fingerprint ?? null;
+  if (version === null && state !== "none") return undefined;
+  const omitted = version === null ? leftOut.filter(isLeftBehind) : [];
+  return { version, base: base ?? null, ...(omitted.length > 0 && { omitted }) };
 }
 
 /**

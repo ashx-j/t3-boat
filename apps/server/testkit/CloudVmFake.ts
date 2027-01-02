@@ -7,7 +7,10 @@ import {
   TurnItemId,
 } from "@t3tools/contracts/baseSchemas";
 import { canonicalJsonDigest } from "@t3tools/contracts/canonicalDigest";
-import type { OrchestrationV2RunStatus } from "@t3tools/contracts/orchestrationV2";
+import type {
+  OrchestrationV2RemoteCheckout,
+  OrchestrationV2RunStatus,
+} from "@t3tools/contracts/orchestrationV2";
 import {
   OrchestratorMcpFailure,
   type OrchestratorMcpPendingApproval,
@@ -60,6 +63,8 @@ interface VmState {
   readonly runs: ReadonlyArray<FakeRun>;
   readonly pendingQuestions: ReadonlyArray<RuntimeRequestId>;
   readonly pendingApproval: OrchestratorMcpPendingApproval | null;
+  /** What a wait for an ended run says that it left. */
+  readonly checkout?: OrchestrationV2RemoteCheckout;
 }
 
 const EPOCH = "1970-01-01T00:00:00.000Z";
@@ -326,6 +331,7 @@ export const make = Effect.fn("CloudVmFake.make")(function* (options?: {
             }),
           ...(asksAnew(state) ? { pendingQuestionRequestIds: state.pendingQuestions } : {}),
           ...(needsOtherApproval(state) ? { pendingApproval: state.pendingApproval } : {}),
+          ...(run && ended(run) && state.checkout ? { checkout: state.checkout } : {}),
         };
       }),
       interrupt: Effect.fnUntraced(function* (_environmentId, input) {

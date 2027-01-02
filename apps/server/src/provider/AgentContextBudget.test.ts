@@ -26,6 +26,7 @@ import * as AgentFiles from "../boat/AgentFiles.ts";
 import * as BoatApi from "../boat/BoatApi.ts";
 import * as BoatTemplateVm from "../boat/BoatTemplateVm.ts";
 import * as CloudDelegation from "../boat/CloudDelegation.ts";
+import * as CloudTaskWork from "../boat/CloudTaskWork.ts";
 import * as BoatThreadSends from "../boat/BoatThreadSends.ts";
 import * as BoatThreadVms from "../boat/BoatThreadVms.ts";
 import * as BoatLocalWork from "../boat/LocalWork.ts";
@@ -322,6 +323,9 @@ const layerPeersAndHandoff = Layer.mergeAll(
 
 const layerAdvertisedTools = McpHttpServer.layerTools.pipe(
   Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
+  Layer.provide(
+    Layer.succeed(CloudTaskWork.CloudTaskWork, { get: () => Effect.die("No test calls a tool.") }),
+  ),
   Layer.provide(PullRequestSyncReactor.layer),
   Layer.provide(
     BoatThreadSends.layer.pipe(

@@ -451,6 +451,10 @@ const T3_MCP_TOOL_DEFINITIONS = {
     ["Update", "Updating", "Updated", "environment preferences"],
     "environment-update",
   ),
+  t3_cloud_get_task_work: tool(
+    ["Bring back", "Bringing back", "Brought back", "the work of a cloud task"],
+    "task-status",
+  ),
   t3_cloud_set_up: tool(["Set up", "Setting up", "Set up", "cloud threads"], "environment-update"),
   t3_theme_read: tool(["Read", "Reading", "Read", "themes"], "theme-read"),
   t3_theme_set: tool(["Set", "Setting", "Set", "the theme"], "theme-set"),
