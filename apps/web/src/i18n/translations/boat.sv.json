@@ -229,6 +229,7 @@
   "f3d6329e49155a25": "Markera tråden som ej klar",
   "62430a10261a50af": "Markera tråden som klar",
   "7c4d9c0ab538950e": "Cloud är inte tillgängligt",
+  "05abcbf8c241f09a": [["machine"], " är inte längre ansluten. Återanslut den för att ta med lokalt arbete, eller skicka igen för att starta från GitHub."],
   "daa1feb1c19ca247": "Återställer bilagor",
   "6958c12e7c5bf16f": "Försök igen",
   "2713f967f437f01d": "Det gick inte att ta bort tråden",

@@ -229,6 +229,7 @@
   "f3d6329e49155a25": "Cofnij dokończenie wątku",
   "62430a10261a50af": "Dokończ wątek",
   "7c4d9c0ab538950e": "Cloud jest niedostępny",
+  "05abcbf8c241f09a": ["Utracono połączenie z ", ["machine"], ". Połącz ponownie, aby dołączyć lokalną pracę, albo wyślij jeszcze raz, aby zacząć od GitHuba."],
   "daa1feb1c19ca247": "Przywracanie załączników",
   "6958c12e7c5bf16f": "Ponów",
   "2713f967f437f01d": "Nie udało się usunąć wątku",

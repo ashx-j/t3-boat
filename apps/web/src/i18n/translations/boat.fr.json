@@ -229,6 +229,7 @@
   "f3d6329e49155a25": "Rouvrir le fil",
   "62430a10261a50af": "Clore le fil",
   "7c4d9c0ab538950e": "Cloud n’est pas disponible",
+  "05abcbf8c241f09a": [["machine"], " n’est plus connectée. Reconnectez-la pour inclure le travail local, ou renvoyez le message pour partir de GitHub."],
   "daa1feb1c19ca247": "Restauration des pièces jointes",
   "6958c12e7c5bf16f": "Réessayer",
   "2713f967f437f01d": "Échec de la suppression du fil",

@@ -9,6 +9,7 @@ import type {
   RepositoryIdentity,
 } from "@t3tools/contracts/environment";
 import { BOAT_WS_METHODS } from "@t3tools/contracts/boat/rpc";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schedule from "effect/Schedule";
@@ -222,83 +223,109 @@ export const sendProjectFiles = Effect.fn("Boat.sendProjectFiles")(function* (in
   if (!claimId) return;
   const fail = (problem: string) =>
     runEnvironmentRpcCommand(starter, BOAT_WS_METHODS.failTransfer, { threadId, claimId, problem });
-  /** Also keeps other windows from taking over. A starter that does not answer may still want it. */
-  const isWanted = runEnvironmentRpcCommand(starter, BOAT_WS_METHODS.readTransfer, {
+  const lost = yield* Deferred.make<void>();
+  /** Also keeps other windows from taking over. Null if the starter does not answer. */
+  const checkClaim = runEnvironmentRpcCommand(starter, BOAT_WS_METHODS.readTransfer, {
     threadId,
     claimId,
     acceptsFolder: true,
   }).pipe(
-    Effect.map((current) => current?.tryId === tryId),
+    Effect.map((current) =>
+      current?.tryId !== tryId
+        ? ("over" as const)
+        : current.isTaken
+          ? ("taken" as const)
+          : ("held" as const),
+    ),
+    Effect.tap((claim) => (claim === "taken" ? Deferred.succeed(lost, undefined) : Effect.void)),
     Effect.timeout("10 seconds"),
-    Effect.orElseSucceed(() => true),
+    Effect.orElseSucceed(() => null),
   );
+  const isWanted = Effect.map(checkClaim, (claim) => claim === "held" || claim === null);
   yield* isWanted.pipe(
     Effect.delay("20 seconds"),
     Effect.repeat({ while: (wanted) => wanted }),
     Effect.forkScoped,
   );
-  if (machine === "disconnected" || (recoverTryId && typeof machine === "string")) {
-    yield* Effect.sync(() => {
-      machine = readMachine();
-      return typeof machine === "object";
-    }).pipe(
-      Effect.repeat({
-        until: (isBack) => isBack,
-        schedule: Schedule.spaced("1 second").pipe(
-          Schedule.upTo({ duration: AWAY_LIMIT[recoverTryId ? "recovers" : "begins"] }),
+  const transfer = Effect.gen(function* () {
+    if (machine === "disconnected" || (recoverTryId && typeof machine === "string")) {
+      yield* Effect.sync(() => {
+        machine = readMachine();
+        return typeof machine === "object";
+      }).pipe(
+        Effect.repeat({
+          until: (isBack) => isBack,
+          schedule: Schedule.spaced("1 second").pipe(
+            Schedule.upTo({ duration: AWAY_LIMIT[recoverTryId ? "recovers" : "begins"] }),
+          ),
+        }),
+        Effect.raceFirst(
+          runEnvironmentCommand(source, keepReconnecting).pipe(Effect.catch(() => Effect.never)),
         ),
-      }),
-      Effect.raceFirst(
-        runEnvironmentCommand(source, keepReconnecting).pipe(Effect.catch(() => Effect.never)),
-      ),
-    );
-  }
-  if (typeof machine === "string") return yield* fail(machine);
-  const { cwd, os, serverVersion, folder, remoteName } = machine;
-  const context = yield* Effect.context<Effect.Services<typeof isWanted>>();
-  const started = runEnvironmentRpcCommand(starter, BOAT_WS_METHODS.readTransfer, {
-    threadId,
-    startedTryId: tryId,
-  }).pipe(Effect.timeout("5 seconds"), Effect.ignore, Effect.provideContext(context));
-  let recovers = recoverTryId !== undefined;
-  do {
-    const result = yield* runEnvironmentCommand(
-      source,
-      runSendTerminal(
-        {
-          ...terminal,
-          awaitConnection,
-          isWanted: isWanted.pipe(Effect.provideContext(context)),
-          onStarted: started,
-        },
-        {
-          cwd,
-          os,
-          serverVersion,
-          threadId,
-          tryId,
-          action: {
-            mode: "send",
-            ...(folder !== undefined && { folder }),
-            url,
-            token,
-            base: baseRef ?? null,
-            remoteName,
-            includeUncommitted: includeUncommitted === true,
-            ...(canUseGitHub && { canUseGitHub }),
-            ...(ticket.githubBranchOnly && { githubBranchOnly: true }),
-            ...(ticket.repositoryUrl && { repositoryUrl: ticket.repositoryUrl }),
+      );
+    }
+    if (typeof machine === "string") return yield* fail(machine);
+    const { cwd, os, serverVersion, folder, remoteName } = machine;
+    const context = yield* Effect.context<Effect.Services<typeof isWanted>>();
+    const started = runEnvironmentRpcCommand(starter, BOAT_WS_METHODS.readTransfer, {
+      threadId,
+      claimId,
+      startedTryId: tryId,
+    }).pipe(Effect.timeout("5 seconds"), Effect.ignore, Effect.provideContext(context));
+    const ownClaim = checkClaim.pipe(Effect.provideContext(context));
+    /** Another window uses the same terminal once it took over, and this one can learn that late. */
+    const whileHeld = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+      ownClaim.pipe(
+        Effect.repeat({ until: (claim) => claim !== null, schedule: Schedule.spaced("1 second") }),
+        Effect.flatMap((claim) => (claim === "taken" ? Effect.never : effect)),
+      );
+    let recovers = recoverTryId !== undefined;
+    do {
+      const result = yield* runEnvironmentCommand(
+        source,
+        runSendTerminal(
+          {
+            attach: terminal.attach,
+            open: (args) => whileHeld(terminal.open(args)),
+            write: (args) => whileHeld(terminal.write(args)),
+            close: (args) =>
+              Effect.flatMap(ownClaim, (claim) =>
+                claim === "held" || claim === "over" ? terminal.close(args) : Effect.void,
+              ),
+            awaitConnection,
+            isWanted: isWanted.pipe(Effect.provideContext(context)),
+            onStarted: started,
           },
-        },
-        recovers,
-      ),
-    ).pipe(Effect.orElseSucceed(() => ({ status: "disconnected" }) as const));
-    if (result.status === "await-answer") return;
-    // The VM has the authoritative refusal, including both byte counts.
-    if (result.status === "refused" && result.reason !== "no-space") return;
-    yield* fail(result.status === "refused" ? result.reason : result.status);
-    // The starter keeps a transfer whose files still arrive, although this window lost the machine.
-    if (result.status !== "disconnected") return;
-    recovers = true;
-  } while (yield* isWanted);
+          {
+            cwd,
+            os,
+            serverVersion,
+            threadId,
+            tryId,
+            action: {
+              mode: "send",
+              ...(folder !== undefined && { folder }),
+              url,
+              token,
+              base: baseRef ?? null,
+              remoteName,
+              includeUncommitted: includeUncommitted === true,
+              ...(canUseGitHub && { canUseGitHub }),
+              ...(ticket.githubBranchOnly && { githubBranchOnly: true }),
+              ...(ticket.repositoryUrl && { repositoryUrl: ticket.repositoryUrl }),
+            },
+          },
+          recovers,
+        ),
+      ).pipe(Effect.orElseSucceed(() => ({ status: "disconnected" }) as const));
+      if (result.status === "await-answer") return;
+      // The VM has the authoritative refusal, including both byte counts.
+      if (result.status === "refused" && result.reason !== "no-space") return;
+      yield* fail(result.status === "refused" ? result.reason : result.status);
+      // The starter keeps a transfer whose files still arrive, although this window lost the machine.
+      if (result.status !== "disconnected") return;
+      recovers = true;
+    } while (yield* isWanted);
+  });
+  yield* Effect.raceFirst(transfer, Deferred.await(lost));
 }, Effect.scoped);

@@ -1,4 +1,8 @@
+import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { BOAT_WS_METHODS } from "@t3tools/contracts/boat/rpc";
+import { WS_METHODS } from "@t3tools/contracts/rpc";
 import {
+  type TerminalAttachStreamEvent,
   type TerminalCloseInput,
   TerminalOpenInput,
   TerminalSessionLookupError,
@@ -7,6 +11,7 @@ import {
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
+import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
@@ -14,6 +19,11 @@ import * as SubscriptionRef from "effect/SubscriptionRef";
 import * as TestClock from "effect/testing/TestClock";
 import { expect, it } from "@effect/vitest";
 
+import { PrimaryConnectionTarget } from "../connection/model.ts";
+import * as EnvironmentRegistry from "../connection/registry.ts";
+import * as EnvironmentSupervisor from "../connection/supervisor.ts";
+import * as EnvironmentSessions from "../state/environmentSessions.ts";
+import { sendProjectFiles } from "./machineTransfer.ts";
 import {
   runSendTerminal,
   runTransferTerminal,
@@ -214,5 +224,81 @@ it.effect(
       yield* SubscriptionRef.set(connected, false);
       yield* TestClock.adjust("4 minutes");
       expect(yield* Fiber.join(running)).toEqual({ status: "disconnected" });
+    }),
+);
+
+it.effect.each(["keeps its claim", "sees the script end", "only renews its claim"] as const)(
+  "leaves the terminal to the window that took over, when the earlier one %s",
+  (wakes) =>
+    Effect.gen(function* () {
+      const calls: string[] = [];
+      const typed = yield* Deferred.make<void>();
+      const events = yield* Queue.unbounded<TerminalAttachStreamEvent>();
+      const ticket = { ...remote, tryId: "first", claimId: "a", ready: true, maxBytes: 500 };
+      let isTaken = false;
+      const starter = {
+        [BOAT_WS_METHODS.readTransfer]: () =>
+          Effect.sync(() => (isTaken ? { ...ticket, url: "", token: "", isTaken } : ticket)),
+        [BOAT_WS_METHODS.failTransfer]: () => Effect.sync(() => void calls.push("fail")),
+      };
+      const session = { threadId: "cloud-transfer-thread-first", terminalId: "send" };
+      const laptop = {
+        [WS_METHODS.terminalOpen]: () => Effect.succeed({ history: "$" }),
+        [WS_METHODS.terminalWrite]: () => Deferred.succeed(typed, undefined),
+        [WS_METHODS.terminalAttach]: () => Stream.fromQueue(events),
+        [WS_METHODS.terminalClose]: () => Effect.sync(() => void calls.push("close")),
+      };
+      const supervise = Effect.fnUntraced(function* (name: string, client: object) {
+        return {
+          target: new PrimaryConnectionTarget({
+            environmentId: EnvironmentId.make(name),
+            label: name,
+            httpBaseUrl: "https://machine.test",
+            wsBaseUrl: "wss://machine.test",
+          }),
+          session: yield* SubscriptionRef.make(Option.some({ client })),
+          state: yield* SubscriptionRef.make({ phase: "connected" }),
+        } as unknown as EnvironmentSupervisor.EnvironmentSupervisor["Service"];
+      });
+      const machines = new Map([
+        ["starter", yield* supervise("starter", starter)],
+        ["laptop", yield* supervise("laptop", laptop)],
+      ]);
+      const registry = {
+        run: (id, effect) =>
+          Effect.provideService(
+            effect,
+            EnvironmentSupervisor.EnvironmentSupervisor,
+            machines.get(id)!,
+          ),
+      } as Partial<EnvironmentRegistry.EnvironmentRegistry["Service"]>;
+      const running = yield* sendProjectFiles({
+        starter: EnvironmentId.make("starter"),
+        source: EnvironmentId.make("laptop"),
+        projectId: ProjectId.make("project"),
+        threadId: ThreadId.make("thread"),
+        readMachine: () => ({
+          cwd: "/work",
+          os: "linux",
+          serverVersion: "0.1.11",
+          remoteName: "origin",
+        }),
+      }).pipe(
+        Effect.provideService(
+          EnvironmentRegistry.EnvironmentRegistry,
+          registry as EnvironmentRegistry.EnvironmentRegistry["Service"],
+        ),
+        Effect.provideService(EnvironmentSessions.EnvironmentSessions, {
+          authorize: () => Effect.void,
+        } as unknown as EnvironmentSessions.EnvironmentSessions["Service"]),
+        Effect.forkChild,
+      );
+      yield* Deferred.await(typed);
+      isTaken = wakes !== "keeps its claim";
+      if (wakes === "only renews its claim") yield* TestClock.adjust("20 seconds");
+      else
+        yield* Queue.offer(events, { type: "exited", ...session, exitCode: 1, exitSignal: null });
+      yield* Fiber.join(running);
+      expect(calls).toEqual(isTaken ? [] : ["close", "fail"]);
     }),
 );

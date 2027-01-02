@@ -433,7 +433,10 @@ Proposed:
   branch or worktree that has the same name takes precedence. A partial list cannot rule one out.
   When the status read cannot tell, the client checks the full name against local refs and HEAD
   on the project machine before sending. A branch without a first commit exists only in HEAD.
-  If the check cannot finish, the draft stays in the composer. The composer lists edits on another
+  If the check cannot finish, the draft stays in the composer. While that machine is away, the client
+  uses the branch list it loaded earlier. If the machine disconnects after the user pressed Send, the
+  message goes back to the composer, because the draft never said that local work stays behind.
+  The composer lists edits on another
   branch only when the checkout has confirmed which branch the send uses.
   The starter saves the resolved branch once, including for sends that leave local work behind.
   GitHub, file transfers and retries use it literally. A missing branch needs a fetch on that machine.
@@ -532,10 +535,14 @@ Proposed:
   can come before the VM boots. The sending window claims the try with that call. Other windows follow
   the saved byte count. Each claim has its own id. Only the newest one can report a failure through
   `boat.failTransfer`, or a window that comes back late would end a transfer that works. The starter
-  keeps the claim on its disk, so a restart changes none of this.
+  keeps the claim on its disk, so a restart changes none of this. The renewals are only in memory, so a
+  restarted starter gives the claim its full time again.
 - The sending window renews its claim while it works on the transfer. Another window can take the try
   over once nobody has renewed it for a while and no bytes arrive, also after the script started. A
-  window that closed or reloaded therefore does not leave the transfer to the 10-minute limit.
+  window that closed or reloaded therefore does not leave the transfer to the 10-minute limit. Both
+  windows use the same terminal, so that the new one can follow a script that still runs. A window whose
+  computer slept learns late that it lost the claim. It asks the starter before it opens, types into or
+  closes that terminal.
 - When the project's machine disconnects, the card says that it waits for it by name. The window picks
   up the same terminal when the machine is back. If T3 Code restarted there, its terminal is gone and
   the window runs the script again. After 3 minutes the window reports `disconnected`. A try that

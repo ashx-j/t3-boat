@@ -229,6 +229,7 @@
   "f3d6329e49155a25": "Quitar hilo de resueltos",
   "62430a10261a50af": "Resolver hilo",
   "7c4d9c0ab538950e": "Cloud no está disponible",
+  "05abcbf8c241f09a": [["machine"], " ya no está conectada. Vuelve a conectarla para incluir el trabajo local o envía de nuevo para empezar desde GitHub."],
   "daa1feb1c19ca247": "Restaurando archivos adjuntos",
   "6958c12e7c5bf16f": "Reintentar",
   "2713f967f437f01d": "No se pudo eliminar el hilo",

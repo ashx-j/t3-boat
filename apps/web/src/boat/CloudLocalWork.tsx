@@ -516,7 +516,9 @@ function LocalWorkControl({
             {notice.count}
           </span>
         )}
-        <ComposerContextLabel>{notice.label}</ComposerContextLabel>
+        <ComposerContextLabel staysVisible={awayMachine !== null}>
+          {notice.label}
+        </ComposerContextLabel>
       </PopoverTrigger>
       <PopoverPopup
         align="end"

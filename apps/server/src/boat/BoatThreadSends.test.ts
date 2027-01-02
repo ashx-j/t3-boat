@@ -663,6 +663,8 @@ it.effect(
         yield* sends.failTransfer(late());
         yield* sends.readTransfer(THREAD, { startedTryId: early.tryId });
         assert.isTrue((yield* transferProgress("waiting"))?.transfer?.started);
+        // The renewals of this time are lost with the restart.
+        yield* TestClock.adjust("80 seconds");
       }).pipe(Effect.provide(server(Effect.never, { transferVm: () => Effect.succeed(vm) })));
       yield* Effect.gen(function* () {
         const sends = yield* BoatThreadSends.BoatThreadSends;
@@ -1475,7 +1477,12 @@ it.effect("fails a move once nobody can reach its machine, and then takes its fi
       yield* TestClock.adjust("20 seconds");
       const second = (yield* sends.readTransfer(threadId, claim))!;
       assert.equal(second.tryId, first.tryId);
-      assert.isNull(yield* sends.readTransfer(threadId, { claimId: first.claimId! }));
+      const late = { claimId: first.claimId!, startedTryId: first.tryId };
+      assert.include(yield* sends.readTransfer(threadId, late), {
+        tryId: first.tryId,
+        isTaken: true,
+      });
+      assert.isUndefined((yield* transferProgress("receiving"))?.transfer?.started);
       yield* gone(second.claimId);
       const { state } = (yield* awaitSend("failed"))!;
       assert.include(state.phase === "failed" && state.failure, {

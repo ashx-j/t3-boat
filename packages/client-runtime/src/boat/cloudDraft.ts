@@ -339,7 +339,12 @@ async function cloudDraftBase(
 ) {
   const files = cloud.project?.source === "files";
   if (cloud.project?.source === "empty") return null;
-  if (work === "away") return projectRefQuery(draft.branch, remote ?? "origin");
+  if (work === "away") {
+    const branch = projectRefQuery(draft.branch, remote ?? "origin");
+    const isLocal =
+      draft.branch !== null && branch !== draft.branch && (await localBranchExists(draft.branch));
+    return isLocal ? draft.branch : branch;
+  }
   if (cloud.starterId === cloud.source.environmentId && !files) {
     if (localWorkChoice(cloud, work) !== "none") return draft.branch;
     const isOnGitHub = work !== null && work.githubBranch !== null;

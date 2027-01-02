@@ -229,6 +229,7 @@
   "f3d6329e49155a25": "Reabrir thread",
   "62430a10261a50af": "Concluir thread",
   "7c4d9c0ab538950e": "O Cloud não está disponível",
+  "05abcbf8c241f09a": [["machine"], " não está mais conectada. Reconecte-a para incluir o trabalho local ou envie novamente para começar do GitHub."],
   "daa1feb1c19ca247": "Restaurando anexos",
   "6958c12e7c5bf16f": "Tentar novamente",
   "2713f967f437f01d": "Falha ao excluir a thread",

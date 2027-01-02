@@ -1993,7 +1993,8 @@ const make = Effect.gen(function* () {
           transfer?.from && state.phase === "pending" ? yield* readClaim(threadId) : undefined;
         const send: Send = {
           record,
-          ...(claimed && { claimed }),
+          // The disk has no renewals, so the window gets its full time from now.
+          ...(claimed && { claimed: { ...claimed, at: now } }),
           delivering: record.payload?.launched ?? false,
           expired: state.phase === "sent" && now - state.at > REMEMBERED_FOR_MS,
         };
@@ -2107,7 +2108,12 @@ const make = Effect.gen(function* () {
           const claimed = { ...send.claimed, at };
           return [true, new Map(all).set(threadId, { ...send, claimed })];
         });
-        if (!isHeld) return null;
+        if (!isHeld) {
+          const other = (yield* SubscriptionRef.get(sends)).get(threadId)?.claimed;
+          if (!other || other.id === claimId) return null;
+          const { tryId } = other;
+          return { url: "", token: "", tryId, isTaken: true, ready: false, maxBytes: null };
+        }
       }
       if (startedTryId !== undefined) {
         const claimed = yield* SubscriptionRef.modify(sends, (all) => {

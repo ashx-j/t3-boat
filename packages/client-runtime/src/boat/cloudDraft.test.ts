@@ -629,6 +629,16 @@ describe("the local work of a cloud draft", () => {
     expect(
       await send({ cloud: remote, work: "away", draft: { ...draft, branch: "origin/main" } }),
     ).toMatchObject({ baseRef: "main", localWork: undefined });
+    const literal = { ...draft, branch: "origin/release" };
+    for (const [isLocal, baseRef] of [
+      [true, "origin/release"],
+      [false, "release"],
+    ] as const) {
+      const localBranchExists = async () => isLocal;
+      expect(
+        (await send({ cloud: remote, work: "away", draft: literal, localBranchExists }))?.baseRef,
+      ).toBe(baseRef);
+    }
     const empty = { source: "empty" as const, title: "Scratch", environmentId: host.environmentId };
     expect(await send({ cloud: { ...remote, project: empty } })).toEqual({
       project: empty,

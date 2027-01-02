@@ -52,6 +52,7 @@ import {
   useEnvironmentConnectedWithConfig,
   useEnvironmentLabel,
 } from "../state/environments";
+import { readInitialBranchRefs } from "../state/queries";
 import { readEnvironmentScopeDenied } from "../state/session";
 import { vcsEnvironment } from "../state/vcs";
 import { useStableCallback } from "../hooks/useStableCallback";
@@ -218,6 +219,8 @@ export function useCloudDraft(input: {
   };
 
   const keepsEarlierRef = useRef(false);
+  /** Whether the draft said at the send that local work stays behind. */
+  const saidAwayRef = useRef(false);
   const packedVm = draft?.cloud?.environmentId ?? null;
   const handOver = useAtomValue(handOverAtom(packedVm), (current) =>
     current !== null && current.id === draft?.threadId ? current : null,
@@ -294,6 +297,7 @@ export function useCloudDraft(input: {
             /** Call it while the composer still has the message. */
             prepare: () => {
               keepsEarlierRef.current = keepsEarlierHandOver(draftId, canHaveSend);
+              saidAwayRef.current = !isSourceConnected;
               const current = useComposerDraftStore.getState().getDraftSession(draftId)?.cloud;
               if (current?.environmentId === cloud.environmentId) startVm(draftId, current);
               const project = readProject(cloud.source);
@@ -323,6 +327,21 @@ export function useCloudDraft(input: {
               appAtomRegistry.set(refusalAtom(draftId), null);
               update({});
               const settled = await settleLocalWork(latestCloud, latest.branch);
+              if (
+                settled === "away" &&
+                !saidAwayRef.current &&
+                localWorkChoice(latestCloud, null) !== "none"
+              ) {
+                appAtomRegistry.set(handOverOfVm, null);
+                if (!keepsEarlierRef.current) forgetHandOver(draftId);
+                return AsyncResult.fail(
+                  new Error(
+                    m(
+                      msg`${{ machine: machineName }} is no longer connected. Reconnect it to include local work, or send again to start from GitHub.`,
+                    ),
+                  ),
+                );
+              }
               const work = settled === "away" ? null : settled;
               const project = readProject(latestCloud.source);
               const choice = localWorkChoice(latestCloud, work);
@@ -331,13 +350,17 @@ export function useCloudDraft(input: {
                 draft: latest,
                 remoteName: project ? githubRemote(project.repositoryIdentity) : null,
                 localBranchExists: async (name) =>
-                  project
-                    ? readLocalBranch(appAtomRegistry, vcsEnvironment, {
-                        environmentId: latestCloud.source.environmentId,
-                        cwd: project.workspaceRoot,
-                        name,
-                      })
-                    : null,
+                  !project
+                    ? null
+                    : settled === "away"
+                      ? (
+                          await readInitialBranchRefs(project.environmentId, project.workspaceRoot)
+                        ).some((ref) => !ref.isRemote && ref.name === name)
+                      : readLocalBranch(appAtomRegistry, vcsEnvironment, {
+                          environmentId: latestCloud.source.environmentId,
+                          cwd: project.workspaceRoot,
+                          name,
+                        }),
                 work: settled,
                 pullRequestUrl: checkoutPullRequestUrlToLink(latest),
                 commandId: CommandId.make(randomUUID()),
