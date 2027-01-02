@@ -9,11 +9,14 @@ import type {
   RepositoryIdentity,
 } from "@t3tools/contracts/environment";
 import { BOAT_WS_METHODS } from "@t3tools/contracts/boat/rpc";
+import type { BoatOriginal } from "@t3tools/contracts/boat/threadMove";
+import * as Cause from "effect/Cause";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schedule from "effect/Schedule";
 import * as Stream from "effect/Stream";
+import * as HttpClient from "effect/http/HttpClient";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 import type * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import type { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
@@ -41,7 +44,19 @@ import {
   projectRefQuery,
   projectLocalWork,
 } from "./localWork.ts";
-import { type MachineTransfer, runSendTerminal, runTransferTerminal } from "./transferTerminal.ts";
+import {
+  type CloudConversation,
+  isWorking,
+  lastTurnPosition,
+  readConversation,
+  readTurns,
+} from "./threadMove.ts";
+import {
+  isLost,
+  type MachineTransfer,
+  runSendTerminal,
+  runTransferTerminal,
+} from "./transferTerminal.ts";
 
 const terminal = {
   open: (args: TerminalOpenInput) => request(WS_METHODS.terminalOpen, args),
@@ -202,12 +217,14 @@ export const sendProjectFiles = Effect.fn("Boat.sendProjectFiles")(function* (in
   readonly source: EnvironmentId;
   readonly projectId: ProjectId;
   readonly threadId: ThreadId;
+  /** Of a move, the thread that it takes along. */
+  readonly original?: BoatOriginal;
   /** What this client knows of the machine by now. */
   readonly readMachine: () => SendMachine;
   /** The try that another window began, or nobody yet. */
   readonly recoverTryId?: string;
 }) {
-  const { starter, source, threadId, recoverTryId, readMachine } = input;
+  const { starter, source, threadId, original, recoverTryId, readMachine } = input;
   let machine = readMachine();
   // A retry first checks the previous VM copy, even when the project machine is offline.
   const ticket = yield* runEnvironmentRpcCommand(starter, BOAT_WS_METHODS.readTransfer, {
@@ -266,7 +283,9 @@ export const sendProjectFiles = Effect.fn("Boat.sendProjectFiles")(function* (in
     }
     if (typeof machine === "string") return yield* fail(machine);
     const { cwd, os, serverVersion, folder, remoteName } = machine;
-    const context = yield* Effect.context<Effect.Services<typeof isWanted>>();
+    const context = yield* Effect.context<
+      Effect.Services<typeof isWanted> | HttpClient.HttpClient
+    >();
     const started = runEnvironmentRpcCommand(starter, BOAT_WS_METHODS.readTransfer, {
       threadId,
       claimId,
@@ -279,6 +298,40 @@ export const sendProjectFiles = Effect.fn("Boat.sendProjectFiles")(function* (in
         Effect.repeat({ until: (claim) => claim !== null, schedule: Schedule.spaced("1 second") }),
         Effect.flatMap((claim) => (claim === "taken" ? Effect.never : effect)),
       );
+    /** The original can have gone on since the starter saved its conversation. */
+    const beforePacking = Effect.gen(function* () {
+      if (!original) return yield* whileHeld(Effect.succeed(null));
+      const { turns } = yield* readTurns(original.threadId);
+      let packing = lastTurnPosition(turns);
+      let conversation: CloudConversation | null = null;
+      // A window before this one can have sent a later conversation for the same try.
+      if (recoverTryId || packing !== original.lastPosition) {
+        conversation = yield* readConversation(original.threadId);
+        if (!conversation) return "working" as const;
+        packing = conversation.lastPosition;
+      }
+      const saved = yield* runEnvironmentRpcCommand(starter, BOAT_WS_METHODS.readTransfer, {
+        threadId,
+        claimId,
+        acceptsFolder: true,
+        packing,
+        ...(conversation && { conversation }),
+      }).pipe(Effect.timeout("1 minute"));
+      if (!saved) return "not-saved" as const;
+      const now = yield* whileHeld(readTurns(original.threadId));
+      return isWorking(now.turns) || lastTurnPosition(now.turns) !== packing
+        ? ("working" as const)
+        : null;
+    }).pipe(
+      Effect.provideContext(context),
+      Effect.catchCauseIf(
+        (cause) => !isLost(cause) && !Cause.hasInterrupts(cause),
+        (cause) =>
+          Effect.logWarning("Could not read the conversation of a moved thread", { cause }).pipe(
+            Effect.as("disconnected" as const),
+          ),
+      ),
+    );
     let recovers = recoverTryId !== undefined;
     do {
       const result = yield* runEnvironmentCommand(
@@ -287,7 +340,7 @@ export const sendProjectFiles = Effect.fn("Boat.sendProjectFiles")(function* (in
           {
             attach: terminal.attach,
             open: (args) => whileHeld(terminal.open(args)),
-            write: (args) => whileHeld(terminal.write(args)),
+            write: terminal.write,
             close: (args) =>
               Effect.flatMap(ownClaim, (claim) =>
                 claim === "held" || claim === "over" ? terminal.close(args) : Effect.void,
@@ -295,6 +348,7 @@ export const sendProjectFiles = Effect.fn("Boat.sendProjectFiles")(function* (in
             awaitConnection,
             isWanted: isWanted.pipe(Effect.provideContext(context)),
             onStarted: started,
+            beforePacking,
           },
           {
             cwd,

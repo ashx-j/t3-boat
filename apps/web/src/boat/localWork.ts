@@ -67,7 +67,14 @@ function projectTransfer(get: <A>(atom: Atom.Atom<A>) => A, { hostId, send }: Tr
             AsyncResult.isSuccess(session) ? session.value : null,
             project?.isScratch ? thread?.worktreePath : undefined,
           );
-  return { starter: hostId, source, projectId, threadId, machine } as const;
+  return {
+    starter: hostId,
+    source,
+    projectId,
+    threadId,
+    machine,
+    ...(original && { original }),
+  } as const;
 }
 
 /** Has the machine with the project push the files of a message or a moved thread to its VM. */

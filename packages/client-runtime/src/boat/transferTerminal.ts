@@ -47,7 +47,9 @@ interface Terminal<R> {
   readonly close: (input: TerminalCloseInput) => Effect.Effect<unknown, Error, R>;
 }
 
-interface SendTerminal<R> extends Terminal<R> {
+interface SendTerminal<R, P extends string> extends Terminal<R> {
+  /** Runs right before the script packs the files. A problem keeps it from that. */
+  readonly beforePacking?: Effect.Effect<P | null, Error, R>;
   /** Waits until the machine has a connection, or until it has none. */
   readonly awaitConnection: (connected: boolean) => Effect.Effect<unknown, never, R>;
   /** Whether the VM still waits for the files of this try. */
@@ -75,14 +77,14 @@ const isAway = Schema.is(
   Schema.Union([TerminalSessionLookupError, EnvironmentRpcUnavailableError]),
 );
 
-const isLost = (cause: Cause.Cause<unknown>) =>
+export const isLost = (cause: Cause.Cause<unknown>) =>
   isLostTransportCause(cause) ||
   cause.reasons.some((reason) => reason._tag === "Fail" && isAway(reason.error));
 
 const hasStarted = (history: string) => terminalText(history).includes("T3B:started!");
 
-const runTerminal = Effect.fn("Boat.runTransferTerminal")(function* <R>(
-  terminal: Terminal<R>,
+const runTerminal = Effect.fn("Boat.runTransferTerminal")(function* <R, P extends string>(
+  terminal: Terminal<R> & Pick<SendTerminal<R, P>, "beforePacking">,
   input: MachineTransfer,
   resumes = false,
 ) {
@@ -144,10 +146,21 @@ const runTerminal = Effect.fn("Boat.runTransferTerminal")(function* <R>(
       if (!isResult) yield* close;
       return { status: "unavailable" } as const;
     }
-    if (!hasStarted(opened.history))
-      yield* terminal
-        .write({ ...session, data: "git --version\rgit t3b\rexit\r" })
-        .pipe(Effect.onError(() => (isResult ? Effect.void : close)));
+    if (!hasStarted(opened.history)) {
+      const problem = yield* (terminal.beforePacking ?? Effect.succeed(null)).pipe(
+        Effect.tap((found) => (found ? close : Effect.void)),
+        Effect.andThen((found) =>
+          found
+            ? Effect.succeed(found)
+            : Effect.as(
+                terminal.write({ ...session, data: "git --version\rgit t3b\rexit\r" }),
+                null,
+              ),
+        ),
+        Effect.onError(() => (isResult ? Effect.void : close)),
+      );
+      if (problem) return { status: problem } as const;
+    }
   }
   let history = "";
   let started = false;
@@ -190,14 +203,13 @@ const MAX_RECONNECTS = 20;
 
 /** Runs a script and returns how it ended. */
 export const runTransferTerminal = <R>(terminal: Terminal<R>, input: MachineTransfer) =>
-  runTerminal(terminal, input).pipe(unavailable);
+  runTerminal<R, never>(terminal, input).pipe(unavailable);
 
 /** The same for a push to a VM, which goes on after the machine lost its connection or restarted. */
-export const runSendTerminal = Effect.fn("Boat.runSendTerminal")(function* <R>(
-  terminal: SendTerminal<R>,
-  input: MachineTransfer,
-  recovers: boolean,
-) {
+export const runSendTerminal = Effect.fn("Boat.runSendTerminal")(function* <
+  R,
+  P extends string = never,
+>(terminal: SendTerminal<R, P>, input: MachineTransfer, recovers: boolean) {
   for (let reconnects = 0; reconnects < MAX_RECONNECTS; reconnects++) {
     const connected = yield* terminal
       .awaitConnection(true)

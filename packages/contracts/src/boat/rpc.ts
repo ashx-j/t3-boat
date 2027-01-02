@@ -14,11 +14,12 @@ import {
   EnvironmentAuthorizationError,
 } from "../auth.ts";
 import { ScopedProjectRef } from "../environment.ts";
-import { MessageId, ThreadId } from "../baseSchemas.ts";
+import { MessageId, NonNegativeInt, ThreadId } from "../baseSchemas.ts";
 import { OrchestrationV2GetShellSnapshotError } from "../orchestrationV2.ts";
 import { BoatAccountInput, BoatAccountStatus } from "./account.ts";
 import { BoatAgentFiles, BoatSetAgentSourceInput } from "./agentFiles.ts";
 import {
+  BoatConversationNow,
   BoatDiscardMoveResult,
   BoatImportThreadError,
   BoatImportThreadInput,
@@ -178,6 +179,13 @@ const BoatReadTransferRpc = Rpc.make(BOAT_WS_METHODS.readTransfer, {
     acceptsGitHubBranch: Schema.optionalKey(Schema.Boolean),
     recoverTryId: Schema.optionalKey(Schema.String),
     startedTryId: Schema.optionalKey(Schema.String),
+    /**
+     * With `claimId`, right before the files of a moved thread are packed: the last turn that they
+     * belong to. Null if the files must stay.
+     */
+    packing: Schema.optionalKey(NonNegativeInt),
+    /** With `packing`, when the original went on since the starter saved its conversation. */
+    conversation: Schema.optionalKey(BoatConversationNow),
   }),
   success: BoatReadTransferResult,
   error: EnvironmentAuthorizationError,

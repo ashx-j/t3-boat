@@ -1056,6 +1056,10 @@ export function transferProblemText(
       return resolve(
         msg`The project on ${{ machine }} now belongs to another repository. Restore its GitHub remote, then try again.`,
       );
+    case "working":
+      return resolve(
+        msg`The original thread is working on ${{ machine }}. Wait until it is done, then try again.`,
+      );
     case "disconnected":
       return resolve(msg`Reconnect ${{ machine }}, then try again.`);
     case "permission":

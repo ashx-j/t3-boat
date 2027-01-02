@@ -99,7 +99,7 @@ const layerLocalWork = (beforePack: Effect.Effect<void>) =>
             branch: baseRef ?? "main",
             push: {
               repository: yield* fs.makeTempDirectoryScoped(),
-              bytes: 1,
+              bytes: 2,
               head: "a".repeat(40),
             },
           };
@@ -1050,6 +1050,11 @@ const conversation = {
     { role: "user" as const, text: "The first snapshot", createdAt: "2026-01-01T00:00:00Z" },
   ],
 };
+const wentOnTo = (lastPosition: number) => ({
+  lastPosition,
+  unsettledAt: null,
+  messages: [...conversation.messages, { ...conversation.messages[0]!, text: `${lastPosition}` }],
+});
 const move = {
   environmentId: ENVIRONMENT,
   projectId: ProjectId.make("scratch"),
@@ -1094,42 +1099,62 @@ it.effect("a files retry packs the agent's original worktree branch even without
   }).pipe(Effect.provide(layerServerDisk)),
 );
 
-it.effect("a local files retry keeps its VM when the client disconnects during packing", () =>
-  Effect.gen(function* () {
-    yield* saveNotes;
-    const { server, starts, removals } = yield* fakeVms;
-    const gate = yield* Queue.unbounded<void>();
-    const denied = Effect.fail(
-      new BoatThreadVmError({
-        failure: {
-          reason: "project-failed",
-          githubAccess: true,
-          repositoryUrl: fromAnotherMachine.project.repositoryUrl,
-          message: "No access",
-        },
-      }),
-    );
-    yield* Effect.gen(function* () {
-      const sends = yield* BoatThreadSends.BoatThreadSends;
-      const request = input();
-      yield* sends.send(request);
-      yield* awaitSend("failed");
-      const retry = yield* Effect.forkScoped(
-        sends.retry({
-          environmentId: ENVIRONMENT,
-          threadId: THREAD,
-          filesFrom: { projectId: request.projectId },
+it.effect.each([
+  ["message packs the files again", input(), 1],
+  [
+    "move sends its saved files",
+    {
+      environmentId: ENVIRONMENT,
+      projectId: input().projectId,
+      conversation,
+      localWork: { includeUncommitted: true },
+    },
+    2,
+  ],
+] as const)(
+  "a local files retry of a %s, on 1 VM even if the client disconnects",
+  ([, request, bytes]) =>
+    Effect.gen(function* () {
+      yield* saveNotes;
+      const fs = yield* FileSystem.FileSystem;
+      const { server, starts, removals } = yield* fakeVms;
+      const gate = yield* Queue.unbounded<void>();
+      const denied = Effect.fail(
+        new BoatThreadVmError({
+          failure: {
+            reason: "project-failed",
+            githubAccess: true,
+            repositoryUrl: fromAnotherMachine.project.repositoryUrl,
+            message: "No access",
+          },
         }),
       );
-      const vm = yield* Queue.take(starts);
-      const leaving = yield* Effect.forkScoped(Fiber.interrupt(retry));
-      yield* Queue.offer(gate, undefined);
-      yield* Fiber.join(leaving);
-      assert.notEqual(vm, ENVIRONMENT);
-      assert.equal((yield* sends.detailsOf(THREAD))?.environmentId, vm);
-      assert.deepStrictEqual(yield* Queue.clear(removals), []);
-    }).pipe(Effect.provide(server(denied, { beforePack: Queue.take(gate) })));
-  }).pipe(Effect.provide(layerServerDisk)),
+      yield* Effect.gen(function* () {
+        const sends = yield* BoatThreadSends.BoatThreadSends;
+        const sending = yield* Effect.forkScoped(sends.send(request));
+        if ("localWork" in request) yield* Queue.offer(gate, undefined);
+        yield* Fiber.join(sending);
+        const { threadId } = (yield* awaitSend("failed"))!;
+        const retry = yield* Effect.forkScoped(
+          sends.retry({
+            environmentId: ENVIRONMENT,
+            threadId,
+            filesFrom: { projectId: request.projectId },
+          }),
+        );
+        const vm = yield* Queue.take(starts);
+        const leaving = yield* Effect.forkScoped(Fiber.interrupt(retry));
+        yield* Queue.offer(gate, undefined);
+        yield* Fiber.join(leaving);
+        assert.notEqual(vm, ENVIRONMENT);
+        assert.equal((yield* sends.detailsOf(threadId))?.environmentId, vm);
+        assert.deepStrictEqual(yield* Queue.clear(removals), []);
+        const { payload } = yield* decodeThreadSendRecord(
+          yield* fs.readFileString((yield* folder) + "/send.json"),
+        );
+        assert.equal(payload?.transfer?.local?.bytes, bytes);
+      }).pipe(Effect.provide(server(denied, { beforePack: Queue.take(gate) })));
+    }).pipe(Effect.provide(layerServerDisk)),
 );
 
 it.effect.each([false, true])(
@@ -1447,15 +1472,16 @@ it.effect("refuses a second snapshot when a moved thread's completed transfer is
 it.effect("fails a move once nobody can reach its machine, and then takes its files again", () =>
   Effect.gen(function* () {
     const { server } = yield* fakeVms;
+    const fs = yield* FileSystem.FileSystem;
+    const head = "a".repeat(40);
+    let pushed = "limit=500\nbytesReceived=5";
     const vm = server(Effect.never, {
       transferVm: () =>
         Effect.succeed({
           address: "https://vm.example",
           ready: Effect.void,
           run: (command) =>
-            Effect.succeed(
-              reply(command.includes("echo retired") ? "retired" : "limit=500\nbytesReceived=5"),
-            ),
+            Effect.succeed(reply(command.includes("echo retired") ? "retired" : pushed)),
         }),
     });
     yield* Effect.gen(function* () {
@@ -1483,8 +1509,14 @@ it.effect("fails a move once nobody can reach its machine, and then takes its fi
         isTaken: true,
       });
       assert.isUndefined((yield* transferProgress("receiving"))?.transfer?.started);
+      yield* sends.readTransfer(threadId, {
+        claimId: second.claimId!,
+        packing: 18,
+        conversation: wentOnTo(18),
+      });
       yield* gone(second.claimId);
-      const { state } = (yield* awaitSend("failed"))!;
+      const { state, original } = (yield* awaitSend("failed"))!;
+      assert.equal(original?.lastPosition, 18);
       assert.include(state.phase === "failed" && state.failure, {
         transferProblem: "disconnected",
       });
@@ -1492,8 +1524,83 @@ it.effect("fails a move once nobody can reach its machine, and then takes its fi
       const again = (yield* sends.readTransfer(threadId, claim))!;
       assert.notEqual(again.tryId, first.tryId);
       assert.equal((yield* transferProgress("receiving"))?.transfer?.tryId, again.tryId);
+      yield* sends.readTransfer(threadId, {
+        claimId: again.claimId!,
+        packing: 19,
+        conversation: wentOnTo(19),
+      });
+      pushed = `complete\n${head}\n${head}\nnone\nbranch=main\nstart=${head}\nhead=${head}\ndone`;
+      const waiting = yield* Effect.forkChild(transferProgress("arrived"));
+      yield* TestClock.adjust("10 seconds");
+      assert.equal((yield* Fiber.join(waiting))?.original?.lastPosition, 19);
+      const { payload } = yield* decodeThreadSendRecord(
+        yield* fs.readFileString((yield* folder) + "/send.json"),
+      );
+      assert.deepInclude(payload?.conversation, wentOnTo(19));
     }).pipe(Effect.provide(vm));
   }).pipe(Effect.provide(layerServerDisk)),
+);
+
+it.effect.each([true, false])(
+  "never pairs the files of a move with a later conversation, earlier files arrived: %s",
+  (hasArrived) =>
+    Effect.gen(function* () {
+      const { server } = yield* fakeVms;
+      const fs = yield* FileSystem.FileSystem;
+      const complete = `complete\n${"a".repeat(40)}\n${"a".repeat(40)}\nnone\nbranch=main\nstart=${"a".repeat(40)}\nhead=${"a".repeat(40)}\ndone`;
+      let answer: (command: string) => string = () => "limit=500";
+      const vm = server(Effect.never, {
+        transferVm: () =>
+          Effect.succeed({
+            address: "https://vm.example",
+            ready: Effect.void,
+            run: (command) => Effect.succeed(reply(answer(command))),
+          }),
+      });
+      yield* Effect.gen(function* () {
+        const sends = yield* BoatThreadSends.BoatThreadSends;
+        const { project, projectId, localWork } = fromAnotherMachine;
+        yield* sends.send({ ...move, project, projectId, localWork });
+        const { threadId } = (yield* transferProgress("waiting"))!;
+        const claim = sends
+          .readTransfer(threadId, { claim: true, source: { environmentId: source, projectId } })
+          .pipe(Effect.map((ticket) => ({ tryId: ticket!.tryId, claimId: ticket!.claimId! })));
+        const pack = (claimId: string, packing: number) =>
+          sends.readTransfer(threadId, { claimId, packing, conversation: wentOnTo(packing) });
+        const first = yield* claim;
+        assert.isNotNull(yield* pack(first.claimId, 18));
+        yield* sends.readTransfer(threadId, { startedTryId: first.tryId });
+
+        answer = () => "";
+        yield* TestClock.adjust("2 minutes");
+        const second = yield* claim;
+        assert.equal(second.tryId, first.tryId);
+        assert.isNull(yield* pack(second.claimId, 19));
+
+        answer = (command) =>
+          !command.includes(first.tryId) ? "limit=500" : hasArrived ? complete : "retired";
+        const arrival = yield* Effect.forkChild(transferProgress("arrived"));
+        yield* TestClock.adjust("10 seconds");
+        if (!hasArrived) {
+          const third = yield* claim;
+          assert.notEqual(third.tryId, first.tryId);
+          const claimFile = (yield* folder) + "/attachments/claim.json";
+          yield* fs.remove(claimFile);
+          yield* fs.makeDirectory(claimFile);
+          assert.isNull(yield* pack(third.claimId, 19));
+          yield* fs.remove(claimFile, { recursive: true });
+          assert.isNotNull(yield* pack(third.claimId, 19));
+          answer = () => complete;
+          yield* TestClock.adjust("10 seconds");
+        }
+        const position = hasArrived ? 18 : 19;
+        assert.equal((yield* Fiber.join(arrival))?.original?.lastPosition, position);
+        const { payload } = yield* decodeThreadSendRecord(
+          yield* fs.readFileString((yield* folder) + "/send.json"),
+        );
+        assert.deepInclude(payload?.conversation, wentOnTo(position));
+      }).pipe(Effect.provide(vm));
+    }).pipe(Effect.provide(layerServerDisk)),
 );
 
 it.effect.each([

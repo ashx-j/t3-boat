@@ -152,7 +152,13 @@ function SendFailure({
     <div className="mt-0.5 mb-2 ml-8 flex flex-col items-start gap-2" role="alert">
       <p className="max-w-prose text-muted-foreground text-sm leading-relaxed wrap-anywhere">
         {text}
-        {sendsAgain ? ` ${m(msg("Trying again sends the files as they are then."))}` : null}
+        {sendsAgain
+          ? ` ${m(
+              isMove
+                ? msg("Trying again sends the messages and files as they are then.")
+                : msg("Trying again sends the files as they are then."),
+            )}`
+          : null}
       </p>
       <div className="flex max-w-full flex-wrap gap-1.5">
         {sources.map(({ project, machine }, index) => (
