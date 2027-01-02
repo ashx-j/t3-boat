@@ -9,6 +9,7 @@ import * as SecureRandom from "effect/crypto/SecureRandom";
 
 import * as BoatTemplateVm from "../../../boat/BoatTemplateVm.ts";
 import * as BoatThreadSends from "../../../boat/BoatThreadSends.ts";
+import * as CloudTaskWork from "../../../boat/CloudTaskWork.ts";
 import { failureText } from "../../../boat/sendFailureText.ts";
 import * as ThreadDelivery from "../../../boat/ThreadDelivery.ts";
 import { normalizeGitHubUrl } from "../../../boat/ThreadVmRequest.ts";
@@ -229,6 +230,12 @@ const handlers = {
               next: `Tell the user it runs in the cloud. The T3 tools here cannot read, message or stop it.${hint}`,
             }),
       };
+    }),
+  ),
+  t3_cloud_get_task_work: McpToolAccess.writesOwnerWork("bring back a cloud task's work", (input) =>
+    Effect.gen(function* () {
+      const { scope } = yield* readCaller();
+      return yield* (yield* CloudTaskWork.CloudTaskWork).get(scope, input);
     }),
   ),
   t3_cloud_set_up: McpToolAccess.either(

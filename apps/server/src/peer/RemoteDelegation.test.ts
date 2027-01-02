@@ -3005,8 +3005,11 @@ it.effect("a cloud task is recorded before its VM starts, and keeps the run that
         remoteChild: { label: "Cloud" },
       });
       // It ended before the laptop heard that it started.
+      const checkout = { version: "version-1", base: "commit-1" };
+      yield* SubscriptionRef.update(cloud.vm, (state) => ({ ...state, checkout }));
       yield* launchOnVm(cloud, "completed", "No findings.");
-      const task = yield* taskResult(a, delegated.taskId);
+      const { taskId } = delegated;
+      const task = yield* taskResult(a, taskId);
       expect(recorded).toEqual([
         ["stage", 0],
         ["release", 1],
@@ -3015,11 +3018,17 @@ it.effect("a cloud task is recorded before its VM starts, and keeps the run that
         status: "completed",
         result: "No findings.",
         model: "gpt-5.4-on-vm",
+        remoteCheckout: checkout,
         remoteChild: {
           runId: vmRunId,
           stoppedThere: true,
           cloud: { size: "small", isolation: "shared" },
         },
+      });
+      const status = yield* a.call("task_status", { taskId }, cloudScope);
+      expect(status.structuredContent).toMatchObject({
+        summary: "No findings.",
+        next: expect.stringContaining(`t3_cloud_get_task_work with taskId "${taskId}"`),
       });
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
@@ -3456,7 +3465,10 @@ it.effect(
           ...left,
           results: [
             ...left.results,
-            leftOnVm(remoteChild, bound.remoteChild!.cloud!.messageId, "No findings."),
+            {
+              ...leftOnVm(remoteChild, bound.remoteChild!.cloud!.messageId, "No findings."),
+              checkout: { version: null, base: null },
+            },
           ],
         }));
         expect(yield* taskResult(a, taskId)).toMatchObject({
@@ -3477,6 +3489,9 @@ it.effect(
         expect(runs.flatMap((run) => run.delegatedCompletion?.delivery?.taskIds ?? [])).toEqual([
           taskId,
         ]);
+        // It left no files, so there is nothing to bring back.
+        const status = yield* again.call("task_status", { taskId }, cloudScope);
+        expect(status.structuredContent).not.toHaveProperty("next");
       }),
     ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );

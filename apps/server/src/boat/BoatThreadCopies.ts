@@ -206,7 +206,10 @@ export interface HeldThreadWork {
   readonly title: string;
   readonly repository: string;
   readonly savedAt: string;
+  /** Only of the newest work that the VM saved, and while it has all of it. */
   readonly fingerprint?: string;
+  /** What the VM says of this bundle. Absent when it is from an earlier stop. */
+  readonly work?: BoatThreadCopy["work"];
 }
 
 /**
@@ -307,12 +310,14 @@ const rowOf = ({
     work,
     ...row
   } = copy;
+  // Only an agent that fetches the work reads it, and a list would send it to every client.
+  const { inherited: _inherited, ...described } = describeWork(work);
   return [
     {
       environmentId,
       ...row,
       ...seen,
-      work: describeWork(work),
+      work: described,
       isReadable,
       ...(origin && { origin }),
       ...(storageHost && { storageHost }),
@@ -1874,6 +1879,8 @@ const make = Effect.gen(function* () {
           work.summary.state === "saved" &&
           !work.summary.leftOut.some(({ reason }) => reason === "too-large") &&
           work.summary.fingerprint && { fingerprint: work.summary.fingerprint }),
+        ...(work.wanted?.sha256 === work.held.sha256 &&
+          work.summary.state === "saved" && { work: describeWork(work) }),
       };
     }).pipe(
       // A newer bundle took the place in between.

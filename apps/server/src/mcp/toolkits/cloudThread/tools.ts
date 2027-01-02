@@ -1,5 +1,6 @@
 import {
   EnvironmentId,
+  NodeId,
   ProjectId,
   ThreadId,
   TrimmedNonEmptyString,
@@ -26,6 +27,7 @@ import * as Toolkit from "effect/ai/Toolkit";
 import { ThreadVm } from "../../../boat/ThreadVm.ts";
 import * as BoatTemplateVm from "../../../boat/BoatTemplateVm.ts";
 import * as BoatThreadSends from "../../../boat/BoatThreadSends.ts";
+import * as CloudTaskWork from "../../../boat/CloudTaskWork.ts";
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as ManagedProjectFolders from "../../../project/ManagedProjectFolders.ts";
 import * as ProviderRegistry from "../../../provider/ProviderRegistry.ts";
@@ -60,6 +62,9 @@ const cloudScope = () => {
   const scope = Context.getOrUndefined(fiber.context, McpInvocationContext.McpInvocationContext);
   return scope?.boatKey && scope.thread ? scope : undefined;
 };
+
+/** For a tool that only makes sense for a thread that can have cloud tasks. */
+export const whileDelegatingToCloud = (): boolean => cloudScope()?.cloudDelegation === true;
 
 const HANDOFF_HINT =
   ' Set `environmentId` to "Cloud" to suggest Cloud, or "Cloud (files)" if the user asks to send the branch from here because Boat cannot read GitHub.';
@@ -188,4 +193,38 @@ const CloudSetUpTool = Tool.make("t3_cloud_set_up", {
   ],
 }).annotate(Tool.Destructive, false);
 
-export const CloudThreadToolkit = Toolkit.make(CloudThreadStartTool, CloudSetUpTool);
+const CloudGetTaskWorkTool = Tool.make("t3_cloud_get_task_work", {
+  description:
+    "Bring the files that a finished cloud task of yours left to this machine, as a new branch or a new folder. Your checkout stays as it is, and nothing is merged or pushed. Merge or copy what you need yourself. It uses a saved copy when there is one. Otherwise it wakes the task's paid VM.",
+  parameters: Schema.Struct({
+    taskId: NodeId,
+    as: Schema.Literals(["branch", "folder"]).annotate({
+      description: "`branch` for a Git project. `folder` for a plain folder or no project.",
+    }),
+    clientRequestId: Schema.optional(
+      OrchestratorMcpClientRequestId.annotate({
+        description:
+          "The same one returns the same branch or folder. Omit it unless you need a second copy.",
+      }),
+    ),
+  }),
+  success: CloudTaskWork.CloudTaskWorkResult,
+  failure: OrchestratorMcpFailure,
+  failureMode: "return",
+  dependencies: [
+    McpInvocationContext.McpInvocationContext,
+    ThreadManagementService.ThreadManagementService,
+    CloudTaskWork.CloudTaskWork,
+  ],
+})
+  .annotate(Tool.Title, "Bring back a cloud task's work")
+  .annotate(Tool.Readonly, false)
+  .annotate(Tool.Destructive, false)
+  .annotate(Tool.Idempotent, true)
+  .annotate(McpSchema.EnabledWhen, whileDelegatingToCloud);
+
+export const CloudThreadToolkit = Toolkit.make(
+  CloudThreadStartTool,
+  CloudSetUpTool,
+  CloudGetTaskWorkTool,
+);

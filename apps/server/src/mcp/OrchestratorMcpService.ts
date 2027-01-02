@@ -749,6 +749,15 @@ function cloudTaskNext(state: RemoteDelegation.CloudTaskState) {
     : ORCHESTRATOR_MCP_RUNNING_TASK_NEXT;
 }
 
+/** Says where the files of a finished cloud task are, or undefined when it left none. */
+function cloudWorkNext({ id, remoteCheckout }: OrchestrationV2Subagent) {
+  if (remoteCheckout?.version === null) return undefined;
+  const call = `t3_cloud_get_task_work with taskId ${JSON.stringify(id)} brings them here as a new branch or folder.`;
+  return remoteCheckout === undefined
+    ? `If the task changed files, they are on its cloud VM. ${call}`
+    : `The task left files on its cloud VM. ${call}`;
+}
+
 function workingTaskStatus(runStatus: OrchestrationV2Run["status"]) {
   return runStatus === "queued" || runStatus === "starting" ? runStatus : "running";
 }
@@ -2778,6 +2787,12 @@ const make = Effect.gen(function* () {
           ? task.status
           : "completed";
     const terminal = isTerminalTaskStatus(status);
+    const next =
+      cloud !== undefined
+        ? cloudTaskNext(cloud)
+        : terminal && task.remoteChild?.cloud !== undefined && scope.cloudDelegation
+          ? cloudWorkNext(task)
+          : undefined;
     if (
       acknowledgeTerminal &&
       terminal &&
@@ -2841,7 +2856,7 @@ const make = Effect.gen(function* () {
       hasPendingQuestion: (cloud?.pendingQuestions ?? 0) > 0,
       pendingApproval: cloud?.pendingApproval ?? null,
       waitTimedOut,
-      ...(cloud === undefined ? {} : { next: cloudTaskNext(cloud) }),
+      ...(next === undefined ? {} : { next }),
     } satisfies OrchestratorMcpDelegateTaskResult;
   });
 

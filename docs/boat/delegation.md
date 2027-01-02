@@ -1,7 +1,8 @@
 # Delegating to Cloud
 
 Proposed milestone for [cloud threads on Boat](design.md#delegating-to-cloud). Step 1 is built and
-stays off unless the server starts with `T3CODE_BOAT_DELEGATION=1`. Step 2 turns it on. Build on `cloud-threads` using [the fork's build process](building.md). The paths below
+stays off unless the server starts with `T3CODE_BOAT_DELEGATION=1`. Step 2 turns it on. Step 3 is
+built too and shows only while delegation is on. Build on `cloud-threads` using [the fork's build process](building.md). The paths below
 refer to that branch. The older `docs/boat-plan` checkout predates the server code.
 
 **First demo.** Ask a local parent to have Claude review its uncommitted changes in Cloud. Keep

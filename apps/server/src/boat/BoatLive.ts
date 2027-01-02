@@ -18,6 +18,7 @@ import * as BoatThreadVms from "./BoatThreadVms.ts";
 import * as BoatThreadVmTimers from "./BoatThreadVmTimers.ts";
 import * as CloudTaskResults from "./CloudTaskResults.ts";
 import * as CloudTaskThreads from "./CloudTaskThreads.ts";
+import * as CloudTaskWork from "./CloudTaskWork.ts";
 import * as CloudTasks from "./CloudTasks.ts";
 import * as BoatLocalWork from "./LocalWork.ts";
 import * as ThreadVmImport from "./ThreadVmImport.ts";
@@ -47,13 +48,19 @@ export const layer = Layer.mergeAll(
   BoatThreadDeletes.layer,
   BoatThreadCopyRelay.layer,
   BoatThreadVmLinks.layer,
-  BoatThreadBranches.layer,
-  BoatThreadResults.layer,
   ThreadVmImport.layer.pipe(Layer.provide(RuntimeLayer.layerEventSink)),
   ThreadVmLosses.layer.pipe(Layer.provide(ProjectionStore.layer)),
   CloudTasks.layer,
-  CloudTaskResults.layer,
-  CloudTaskThreads.layer,
+  CloudTaskWork.layer.pipe(
+    Layer.provideMerge(
+      Layer.mergeAll(
+        BoatThreadBranches.layer,
+        BoatThreadResults.layer,
+        CloudTaskResults.layer,
+        CloudTaskThreads.layer,
+      ),
+    ),
+  ),
 ).pipe(
   Layer.provideMerge(Layer.merge(BoatThreadSends.layer, BoatThreadCopies.layer)),
   Layer.provideMerge(Layer.merge(BoatThreadVms.layer, BoatLocalWork.layer)),

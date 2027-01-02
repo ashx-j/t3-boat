@@ -2,12 +2,43 @@ import { assert } from "@effect/vitest";
 import { CommandId, ProjectId } from "@t3tools/contracts/baseSchemas";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
+import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
+import * as Stream from "effect/Stream";
 
 import * as ProcessRunner from "../processRunner.ts";
 import * as ProjectService from "../project/ProjectService.ts";
+import * as BoatThreadCopies from "./BoatThreadCopies.ts";
 
 export const PROJECT = ProjectId.make("project-1");
+
+const notAsked = () => Effect.die("Only the work is asked for.");
+
+/** Copies that only hand over work. */
+export const layerCopiesWith = (
+  takeWork: BoatThreadCopies.BoatThreadCopies["Service"]["takeWork"],
+) =>
+  Layer.succeed(BoatThreadCopies.BoatThreadCopies, {
+    changes: Stream.never,
+    forcedStops: Stream.never,
+    read: notAsked(),
+    setSettlement: notAsked,
+    syncStorage: notAsked,
+    deletionOrigin: notAsked,
+    readWorkChunk: notAsked,
+    remove: notAsked,
+    forget: notAsked,
+    threadOf: notAsked,
+    follow: () => Stream.never,
+    get: notAsked,
+    noteUnreadable: notAsked,
+    answersFor: notAsked,
+    isAsleep: notAsked,
+    awaitWake: notAsked,
+    delegatedResults: () => Stream.never,
+    look: notAsked,
+    takeWork,
+  });
 
 /** GitHub, the user's checkout of it, and the clone on a VM. */
 export const makeCheckouts = Effect.gen(function* () {

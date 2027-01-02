@@ -37,7 +37,8 @@ export type TransferAction =
       readonly bytes: number;
     });
 
-export function transferEnvironment(action: TransferAction, windows: boolean) {
+/** `allowsLocal` also takes the address of a repository on this machine, which no VM may name. */
+export function transferEnvironment(action: TransferAction, windows: boolean, allowsLocal = false) {
   const isSend = action.mode === "send" || action.mode === "count";
   const env: Record<string, string> = {
     T3CODE_TERMINAL_SHELL: windows ? "cmd.exe" : "/bin/sh",
@@ -83,7 +84,11 @@ export function transferEnvironment(action: TransferAction, windows: boolean) {
       url.password ||
       url.search ||
       url.hash ||
-      !(url.protocol === "https:" || (url.protocol === "http:" && url.hostname === "127.0.0.1")) ||
+      !(
+        url.protocol === "https:" ||
+        (url.protocol === "http:" && url.hostname === "127.0.0.1") ||
+        (allowsLocal && url.protocol === "file:")
+      ) ||
       !/^[\w-]+$/.test(action.token)
     )
       return null;

@@ -58,6 +58,8 @@ export class BoatThreadResults extends Context.Service<
     readonly take: (
       input: BoatTakeThreadWorkInput,
       canWriteFiles: boolean,
+      /** For the new folder, in place of one that no other try has. */
+      folderName?: string,
     ) => Effect.Effect<BoatTakeThreadWorkResult, BoatThreadBranchError>;
     /** On the VM. */
     readonly serve: (
@@ -76,8 +78,10 @@ export const makeTakeWork = Effect.gen(function* () {
     ticket: BoatThreadWorkTicket,
     mode: BoatGetThreadWorkInput["mode"] = "branch",
     inHome = false,
+    /** For a ticket whose address is a repository on this machine. */
+    isLocal = false,
   ) {
-    const env = transferEnvironment({ ...ticket, mode, inHome }, false);
+    const env = transferEnvironment({ ...ticket, mode, inHome }, false, isLocal);
     if (!env) return yield* failed("not-accepted");
     const folder = yield* fs
       .makeTempDirectoryScoped({ directory: stateDir, prefix: "t3b-" })
@@ -267,12 +271,15 @@ const make = Effect.gen(function* () {
   const take = Effect.fn("BoatThreadResults.take")(function* (
     { tryId }: BoatTakeThreadWorkInput,
     canWriteFiles: boolean,
+    folderName?: string,
   ) {
     const prepared = tickets.get(tryId);
     if (!prepared) return yield* failed("network");
     if (prepared.mode === "folder" && !canWriteFiles) return yield* failed("write-denied");
     tickets.delete(tryId);
-    return yield* takeWork(prepared.cwd, prepared.ticket, prepared.mode, prepared.inHome);
+    const { cwd, inHome, mode, ticket } = prepared;
+    const name = (mode === "folder" && folderName) || ticket.name;
+    return yield* takeWork(cwd, { ...ticket, name }, mode, inHome);
   });
   return BoatThreadResults.of({ get, take, serve });
 });

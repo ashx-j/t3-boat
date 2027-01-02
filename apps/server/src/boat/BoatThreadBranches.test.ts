@@ -3,15 +3,13 @@ import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
-import * as Stream from "effect/Stream";
 
 import { makeMcpTestBaseLayer } from "../../testkit/McpToolkitSupport.ts";
 import * as ProcessRunner from "../processRunner.ts";
 import * as BoatThreadBranches from "./BoatThreadBranches.ts";
-import * as BoatThreadCopies from "./BoatThreadCopies.ts";
 import * as CheckoutWork from "./CheckoutWork.ts";
 import { validateBundle } from "./threadBundle.ts";
-import { makeCheckouts, PROJECT } from "./checkouts.testkit.ts";
+import { layerCopiesWith, makeCheckouts, PROJECT } from "./checkouts.testkit.ts";
 import * as ThreadWorkPack from "./ThreadWorkPack.ts";
 import { BUNDLE_REF, startRef, UNBORN_BUNDLE_REF } from "./ThreadVmLocalWork.ts";
 
@@ -48,38 +46,20 @@ const makeWorld = Effect.gen(function* () {
     held.file = `${folder}/${previous.file?.name}`;
     return previous;
   });
-  const notAsked = () => Effect.die("Only the work is asked for.");
-  const layerCopies = Layer.succeed(BoatThreadCopies.BoatThreadCopies, {
-    changes: Stream.never,
-    forcedStops: Stream.never,
-    read: notAsked(),
-    setSettlement: notAsked,
-    syncStorage: notAsked,
-    deletionOrigin: notAsked,
-    readWorkChunk: notAsked,
-    remove: notAsked,
-    forget: notAsked,
-    threadOf: notAsked,
-    follow: () => Stream.never,
-    get: notAsked,
-    noteUnreadable: notAsked,
-    answersFor: notAsked,
-    isAsleep: notAsked,
-    awaitWake: notAsked,
-    takeWork: () =>
-      Effect.gen(function* () {
-        const own = yield* fs.makeTempDirectoryScoped({ directory: home });
-        yield* fs.copyFile(held.file, `${own}/work.bundle`);
-        return {
-          folder: own,
-          bundlePath: `${own}/work.bundle`,
-          title: "Fix it",
-          repository: held.repository,
-          ...(previous?.work.fingerprint && { fingerprint: previous.work.fingerprint }),
-          savedAt: "2026-12-01T10:00:00.000Z",
-        };
-      }).pipe(Effect.orDie),
-  });
+  const layerCopies = layerCopiesWith(() =>
+    Effect.gen(function* () {
+      const own = yield* fs.makeTempDirectoryScoped({ directory: home });
+      yield* fs.copyFile(held.file, `${own}/work.bundle`);
+      return {
+        folder: own,
+        bundlePath: `${own}/work.bundle`,
+        title: "Fix it",
+        repository: held.repository,
+        ...(previous?.work.fingerprint && { fingerprint: previous.work.fingerprint }),
+        savedAt: "2026-12-01T10:00:00.000Z",
+      };
+    }).pipe(Effect.orDie),
+  );
   const { create } = yield* Effect.service(BoatThreadBranches.BoatThreadBranches).pipe(
     Effect.provide(BoatThreadBranches.layer.pipe(Layer.provide(layerCopies))),
   );
