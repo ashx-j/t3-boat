@@ -310,10 +310,17 @@ const make = Effect.gen(function* () {
         questionCursor,
         approvalCursor,
       }),
-    interrupt: (scope, { environmentId, threadId }, input) =>
+    interrupt: (scope, { environmentId, threadId, cloud }, input) =>
       cloudThreads.interrupt(environmentId, {
         parent: cloudParent(scope),
-        input: { ...input, threadId },
+        input: {
+          ...input,
+          threadId,
+          // Tasks share the thread there, and the VM answers a known id without stopping anything.
+          ...(input.clientRequestId !== undefined && {
+            clientRequestId: canonicalJsonDigest([cloud?.messageId ?? null, input.clientRequestId]),
+          }),
+        },
       }),
   };
   const transportOf = (remote: OrchestrationV2RemoteTaskChild) =>
@@ -738,25 +745,22 @@ const make = Effect.gen(function* () {
   )(function* (request) {
     const { parentThreadId, remoteChild } = request;
     const messageId = remoteChild.cloud?.messageId;
-    const recorded = threads.getThreadRecords(parentThreadId, ["subagents"]).pipe(
-      Effect.map(
-        ({ subagents }) =>
-          subagents.find(
-            (task) =>
-              task.remoteChild?.cloud !== undefined &&
-              task.remoteChild.environmentId === remoteChild.environmentId &&
-              task.remoteChild.threadId === remoteChild.threadId &&
-              ((task.remoteChild.cloud.messageId === messageId &&
-                // One that ended because its message never arrived. This run is of a repeat.
-                !(
-                  task.result !== null &&
-                  task.remoteChild.runId === undefined &&
-                  remoteChild.runId !== undefined
-                )) ||
-                (remoteChild.runId !== undefined && task.remoteChild.runId === remoteChild.runId)),
-          )?.id,
-      ),
-    );
+    const recorded = threads
+      .getThreadRecords(parentThreadId, ["subagents"])
+      .pipe(
+        Effect.map(
+          ({ subagents }) =>
+            subagents.find(
+              (task) =>
+                task.remoteChild?.cloud !== undefined &&
+                task.remoteChild.environmentId === remoteChild.environmentId &&
+                task.remoteChild.threadId === remoteChild.threadId &&
+                (task.remoteChild.cloud.messageId === messageId ||
+                  (remoteChild.runId !== undefined &&
+                    task.remoteChild.runId === remoteChild.runId)),
+            )?.id,
+        ),
+      );
     const record = dispatchPastRefusal(request).pipe(
       Effect.map(
         ({ storedEvents }) =>
@@ -1152,11 +1156,19 @@ const make = Effect.gen(function* () {
         known.add(id);
         continue;
       }
+      const messageId = MessageId.make(`message:${prefix}${id}`);
+      const { messages } = yield* threads.getThreadRecords(parentThreadId, ["messages"], {
+        messageIds: [messageId],
+      });
+      if (messages.length > 0) {
+        known.add(id);
+        continue;
+      }
       yield* dispatchPastRefusal({
         type: "message.dispatch",
         commandId: CommandId.make(`server:${prefix}${id}`),
         threadId: parentThreadId,
-        messageId: MessageId.make(`message:${prefix}${id}`),
+        messageId,
         text:
           remote.cloud === undefined
             ? remoteQuestionNotice(taskId, remote.environmentId, remote.threadId, id)
@@ -1295,6 +1307,8 @@ const make = Effect.gen(function* () {
     { executedModel, launchRunId, resultRunId, status, text }: DelegatedResult,
   ) {
     if (remote.runId === undefined) {
+      // Before the task ends, or the next start takes its open delivery for one to take back.
+      if (isUndelivered(remote)) yield* cloudTasks.confirm(remote, launchRunId);
       const bound = { runId: launchRunId, modelSelection: undefined };
       yield* startHere(parentThreadId, taskId, remote, bound);
     }
@@ -1408,9 +1422,10 @@ const make = Effect.gen(function* () {
         const undelivered = isUndelivered(remote);
         const withdrawn = undelivered && (yield* cloudTasks.withdraw(remote)) === "withdrawn";
         const stop = isUnbound(remote)
-          ? findRunThere(scope, remote).pipe(
-              Effect.flatMap((runId) => stopTaskThere(scope, { ...remote, runId }, key)),
-            )
+          ? // A repeat that is still on its way arrives first. None starts after the task ended.
+            cloudTasks.followUps
+              .withLock(remote.cloud!.messageId, findRunThere(scope, remote))
+              .pipe(Effect.flatMap((runId) => stopTaskThere(scope, { ...remote, runId }, key)))
           : stopTaskThere(scope, remote, key);
         yield* (
           withdrawn
@@ -1820,6 +1835,16 @@ const make = Effect.gen(function* () {
     pendingRequests: 0,
     pendingApproval: null,
   };
+  /** What is known without the VM. An approval that its follower saw stands until the follower sees it end. */
+  const unreadState = ({ id }: OrchestrationV2Subagent) =>
+    SubscriptionRef.get(approvals).pipe(
+      Effect.map((known) => known.get(id) ?? null),
+      Effect.map((pendingApproval) => ({
+        ...unknownState,
+        pendingApproval,
+        pendingRequests: pendingApproval === null ? 0 : 1,
+      })),
+    );
   const cloudState = Effect.fn("RemoteDelegation.cloudState")(
     function* (scope: ThreadScope, task: OrchestrationV2Subagent) {
       const remote = task.remoteChild;
@@ -1839,18 +1864,19 @@ const make = Effect.gen(function* () {
         pendingApproval: (yield* SubscriptionRef.get(approvals)).get(task.id) ?? null,
       };
     },
-    (effect, _scope, { remoteChild }) =>
+    (effect, _scope, task) =>
       Effect.catchTags(effect, {
         CloudVmAway: Effect.fnUntraced(function* ({ state }) {
+          const { remoteChild } = task;
           const unconfirmed = remoteChild !== undefined && remoteChild.runId === undefined;
           if (state !== "asleep" || remoteChild === undefined) {
-            return { ...unknownState, unconfirmed };
+            return { ...(yield* unreadState(task)), unconfirmed };
           }
           const left = yield* cloudResults.find(remoteChild);
           const unproven = left.state === "none" ? left.reason : null;
           return { ...unknownState, asleep: true, unconfirmed, unproven };
         }),
-        OrchestratorMcpFailure: () => Effect.succeed(unknownState),
+        OrchestratorMcpFailure: () => unreadState(task),
       }),
   );
 
@@ -1969,7 +1995,7 @@ const unsettledDelivery = () =>
 
 /** Of a later message to a cloud child, when this server or the connection broke off during the send. */
 export const NEVER_ARRIVED =
-  "The send broke off, and the cloud child did not get the message. Nothing runs for it. Send it again if it still matters.";
+  "The send broke off, and the cloud child did not get the message. Nothing runs for it. If it still matters, send it again with a new clientRequestId.";
 
 const DELIVERY_LOST =
   "This server no longer has the files of the task, so it never started. Delegate it again with a new clientRequestId.";

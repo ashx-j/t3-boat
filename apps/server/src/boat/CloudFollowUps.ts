@@ -6,9 +6,11 @@ import {
   type ThreadId,
 } from "@t3tools/contracts/baseSchemas";
 import type { BoatDelegateParent } from "@t3tools/contracts/boat/delegate";
+import { canonicalJsonDigest } from "@t3tools/contracts/canonicalDigest";
 import type {
   OrchestrationV2RemoteTaskChild,
   OrchestrationV2RunStatus,
+  OrchestrationV2Subagent,
 } from "@t3tools/contracts/orchestrationV2";
 import {
   OrchestratorMcpFailure,
@@ -46,9 +48,9 @@ interface Recorded {
 }
 
 /**
- * Messages to a cloud child after its first one. Each is saved before the VM is woken or asked, until
- * the parent's log has the task of its run. So an answer finds its way back although this server
- * stopped in between, and nothing goes on for a parent that was stopped.
+ * Messages to a cloud child after its first one. Each is saved here from before the VM is woken or
+ * asked, until the parent's log has its task. From then on only the task says what came of it, and a
+ * `clientRequestId` names one message for good: a repeat of one that ended without a run is refused.
  */
 export class CloudFollowUps extends Context.Service<
   CloudFollowUps,
@@ -73,6 +75,21 @@ const parentStopped = () =>
     code: "parent_not_active",
     message: "This thread was stopped, so nothing starts on the cloud VM for it.",
   });
+
+const reused = (clientRequestId: string) =>
+  new OrchestratorMcpFailure({
+    code: "invalid_request",
+    message: `clientRequestId ${clientRequestId} was already used for another message or mode, so this message was not sent. Use a new clientRequestId.`,
+  });
+
+const spent = (clientRequestId: string, { id, status }: OrchestrationV2Subagent) =>
+  new OrchestratorMcpFailure({
+    code: "invalid_request",
+    message: `The message with clientRequestId ${clientRequestId} ended as ${status}, so it is not sent again. task_status with ${id} says why. To send it anyway, use a new clientRequestId.`,
+  });
+
+const isSpent = ({ remoteChild, result }: OrchestrationV2Subagent) =>
+  result !== null && remoteChild?.runId === undefined;
 
 const isThreadNotFound = Schema.is(ProjectionStore.ProjectionStoreThreadNotFoundError);
 
@@ -122,7 +139,21 @@ const make = Effect.gen(function* () {
         Effect.flatMap((stopped) => (stopped ? Effect.fail(parentStopped()) : Effect.never)),
       );
 
-  /** The task of the message in the parent's log. Refused for a turn that was stopped. */
+  const findTask = ({ environmentId, threadId, parent, followUp }: OpenFollowUp) =>
+    threads
+      .getThreadRecords(parent.threadId, ["subagents"])
+      .pipe(
+        Effect.map(({ subagents }) =>
+          subagents.find(
+            ({ remoteChild }) =>
+              remoteChild?.cloud?.messageId === followUp.messageId &&
+              remoteChild.environmentId === environmentId &&
+              remoteChild.threadId === threadId,
+          ),
+        ),
+      );
+
+  /** Records the task of the message in the parent's log. Refused for a turn that was stopped. */
   const record = Effect.fn("CloudFollowUps.record")(function* (
     open: OpenFollowUp,
     { messageId, run }: Recorded,
@@ -154,10 +185,7 @@ const make = Effect.gen(function* () {
     const key = [parentThreadId, environmentId, messageId].map(encodeURIComponent).join(":");
     return yield* remoteDelegation.recordCloudTask({
       type: "delegated_task.remote.request",
-      // Of its own without a run: that task can end before a repeated send brings the message there.
-      commandId: CommandId.make(
-        `command:remote-followup:${key}${run === undefined ? ":unconfirmed" : ""}`,
-      ),
+      commandId: CommandId.make(`command:remote-followup:${key}`),
       parentThreadId,
       parentRunId: parentRun.id,
       parentNodeId: parentRun.rootNodeId,
@@ -209,7 +237,7 @@ const make = Effect.gen(function* () {
           // Archived since, for example. The run can still have an answer.
           Effect.catchTags({ OrchestratorMcpFailure: () => Effect.undefined }),
         );
-      return { run: { runId, status }, steered: first?.delivery === "steered" };
+      return { run: { runId, status }, steered: first && first.delivery === "steered" };
     }).pipe(
       Effect.catchTags({
         CloudVmAway: (away) =>
@@ -255,28 +283,41 @@ const make = Effect.gen(function* () {
     // A repeated send took care of it.
     if (open === undefined) return true;
     const { environmentId, threadId, parent, followUp } = open;
+    const task = yield* findTask(open);
+    if (task !== undefined) {
+      yield* follow(open, task.id);
+      yield* end(open);
+      return true;
+    }
     const stopped = yield* isParentStopped(open);
-    const found = followUp.contacted ? yield* findOnVm(open) : "absent";
+    const onVm = yield* findOnVm(open);
+    // One that did not leave can still be there, if it only repeated a message that steered.
+    const found = typeof onVm === "string" && !followUp.contacted ? "absent" : onVm;
     if (found === "asleep" || found === "gone") {
       if (stopped && found === "asleep") return false;
       // Its follower looks once the VM is awake, and the parent sees what the task waits for.
       if (!stopped) yield* follow(open, yield* record(open, { messageId }));
     } else if (found === "absent") {
       if (unanswered && !stopped) yield* reportLost(open);
-    } else if (!found.steered) {
-      if (stopped) {
+    } else if (stopped) {
+      if (found.steered === undefined) {
+        yield* Effect.logWarning("Left a run on a cloud VM that may be another message's", {
+          environmentId,
+          runId: found.run.runId,
+        });
+      } else if (!found.steered) {
         yield* cloudThreads.interrupt(environmentId, {
           parent,
           input: {
             threadId,
             runId: found.run.runId,
             reason: "Stopped with its parent.",
-            clientRequestId: `stop:${followUp.clientRequestId}`,
+            clientRequestId: canonicalJsonDigest(["stop", messageId]),
           },
         });
-      } else {
-        yield* follow(open, yield* record(open, { messageId, run: found.run }));
       }
+    } else if (!found.steered) {
+      yield* follow(open, yield* record(open, { messageId, run: found.run }));
     }
     yield* end(open);
     return true;
@@ -317,15 +358,32 @@ const make = Effect.gen(function* () {
       Effect.flatMap((stopped) => (stopped ? Effect.fail(parentStopped()) : Effect.void)),
     );
     yield* assertNotStopped;
-    const earlier = yield* findOpen(messageId);
-    let current = {
-      ...open,
-      followUp: { ...followUp, contacted: earlier?.followUp.contacted ?? false },
-    };
-    yield* followUps.save(current);
-    const beforeContact = Effect.gen(function* () {
+    const task = yield* findTask(open).pipe(Effect.mapError(unreadable));
+    const earlier = (yield* findOpen(messageId))?.followUp;
+    if (
+      (task !== undefined && task.prompt !== followUp.message) ||
+      (earlier !== undefined &&
+        (earlier.message !== followUp.message ||
+          (earlier.mode ?? "auto") !== (followUp.mode ?? "auto")))
+    ) {
+      return yield* reused(clientRequestId);
+    }
+    if (task !== undefined && isSpent(task)) return yield* spent(clientRequestId, task);
+    let current = { ...open, followUp: { ...followUp, contacted: earlier?.contacted ?? false } };
+    if (task === undefined) yield* followUps.save(current);
+    const assertWanted = Effect.gen(function* () {
       yield* assertNotStopped;
-      if (current.followUp.contacted) return;
+      if (task === undefined) return;
+      const {
+        subagents: [now],
+      } = yield* threads
+        .getThreadRecords(parent.threadId, ["subagents"], { subagentIds: [task.id] })
+        .pipe(Effect.mapError(unreadable));
+      if (now !== undefined && isSpent(now)) return yield* spent(clientRequestId, now);
+    });
+    const beforeContact = Effect.gen(function* () {
+      yield* assertWanted;
+      if (task !== undefined || current.followUp.contacted) return;
       const contacted = { ...open, followUp: { ...followUp, contacted: true } };
       yield* followUps.save(contacted);
       current = contacted;
@@ -337,9 +395,19 @@ const make = Effect.gen(function* () {
       .send(
         environmentId,
         { parent, input: { ...input, clientRequestId } },
-        Effect.uninterruptible(beforeContact),
+        { beforeWake: assertWanted, beforeContact: Effect.uninterruptible(beforeContact) },
       )
       .pipe(Effect.raceFirst(failOnStop(open, afterSequence)), restore, Effect.exit);
+    const answer = (sent: OrchestratorMcpThreadSendResult, taskId: NodeId) => ({
+      ...sent,
+      taskId,
+      ...(sent.delivery === "queued" && { next: QUEUED_NEXT }),
+    });
+    if (task !== undefined) {
+      const sent = yield* exit;
+      yield* follow(open, task.id);
+      return answer(sent, task.id);
+    }
     if (Exit.isFailure(exit)) {
       const unanswered = Cause.hasInterrupts(exit.cause);
       yield* unanswered || current.followUp.contacted ? settleLater(unanswered) : end(current);
@@ -367,7 +435,7 @@ const make = Effect.gen(function* () {
     );
     yield* end(current);
     yield* follow(current, taskId);
-    return { ...sent, taskId, ...(sent.delivery === "queued" && { next: QUEUED_NEXT }) };
+    return answer(sent, taskId);
   });
 
   const send: CloudFollowUps["Service"]["send"] = Effect.fn("CloudFollowUps.send")(function* (
