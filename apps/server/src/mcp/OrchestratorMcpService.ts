@@ -2875,6 +2875,8 @@ const make = Effect.gen(function* () {
         ),
         { concurrency: "unbounded" },
       ).pipe(
+        // Only the follower of a cloud child knows, and no log does.
+        Stream.merge(remoteDelegation.approvalNeeded(taskId)),
         Stream.mapError(streamError),
         Stream.mapEffect(() => readTask(scope, taskId, false, true)),
         Stream.filter(endsTaskWait),

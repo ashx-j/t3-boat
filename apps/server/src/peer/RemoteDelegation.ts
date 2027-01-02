@@ -43,6 +43,7 @@ import * as Option from "effect/Option";
 import * as Schedule from "effect/Schedule";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
+import * as SubscriptionRef from "effect/SubscriptionRef";
 import * as Tool from "effect/ai/Tool";
 import { withExecutedModelNote } from "@t3tools/provider-core/server/subagentProjection";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
@@ -197,6 +198,8 @@ export class RemoteDelegation extends Context.Service<
       scope: ThreadScope,
       task: OrchestrationV2Subagent,
     ) => Effect.Effect<CloudTaskState>;
+    /** Emits when a cloud child starts to wait for an approval, at once if it already does. */
+    readonly approvalNeeded: (taskId: NodeId) => Stream.Stream<OrchestratorMcpPendingApproval>;
     /**
      * Records the task of one message to a cloud child, once however often it is asked. An earlier
      * refusal does not count, because its cause can be gone.
@@ -257,7 +260,16 @@ const make = Effect.gen(function* () {
   const resultLocks = yield* KeyedLock.make<string>();
   const recordLocks = yield* KeyedLock.make<string>();
   /** What a cloud child waits for. Only its own follower, which reports it, changes it. */
-  const approvals = new Map<NodeId, OrchestratorMcpPendingApproval>();
+  const approvals = yield* SubscriptionRef.make<
+    ReadonlyMap<NodeId, OrchestratorMcpPendingApproval>
+  >(new Map());
+  const setApproval = (taskId: NodeId, approval: OrchestratorMcpPendingApproval | null) =>
+    SubscriptionRef.update(approvals, (known) => {
+      const next = new Map(known);
+      if (approval === null) next.delete(taskId);
+      else next.set(taskId, approval);
+      return next;
+    });
   const cloudTasks = yield* CloudTasks.CloudTasks;
   const cloudThreads = yield* CloudTaskThreads.CloudTaskThreads;
 
@@ -1169,7 +1181,7 @@ const make = Effect.gen(function* () {
       });
       const queued = runs.find((run) => run.status === "queued" && run.userMessageId === messageId);
       if (queued) {
-        yield* threads.dispatch({
+        yield* dispatchPastRefusal({
           type: "queued-run.cancel",
           commandId: CommandId.make(`cancel:${prefix}${id}`),
           threadId: parentThreadId,
@@ -1188,7 +1200,7 @@ const make = Effect.gen(function* () {
         known.add(id);
         continue;
       }
-      yield* threads.dispatch({
+      yield* dispatchPastRefusal({
         type: "message.dispatch",
         commandId: CommandId.make(`server:${prefix}${id}`),
         threadId: parentThreadId,
@@ -1463,7 +1475,7 @@ const make = Effect.gen(function* () {
           untilDelegatedWorkSettled: true,
         },
         canonicalJsonDigest([...questions].toSorted()),
-        approvals.get(taskId)?.requestId ?? null,
+        (yield* SubscriptionRef.get(approvals)).get(taskId)?.requestId ?? null,
       )
       .pipe(Effect.raceFirst(endedHere));
     // The next look reads the result and stops it there.
@@ -1471,8 +1483,7 @@ const make = Effect.gen(function* () {
     if (waited.pendingQuestionRequestIds !== undefined) {
       yield* syncQuestions(parentThreadId, taskId, questions, waited.pendingQuestionRequestIds);
     }
-    if (waited.pendingApproval === null) approvals.delete(taskId);
-    else if (waited.pendingApproval !== undefined) approvals.set(taskId, waited.pendingApproval);
+    if (waited.pendingApproval !== undefined) yield* setApproval(taskId, waited.pendingApproval);
     // With a request in the answer the child goes on, whatever `status` says.
     const stillRuns =
       waited.timedOut ||
@@ -1621,9 +1632,9 @@ const make = Effect.gen(function* () {
             return false;
           },
         }),
+        Effect.ensuring(setApproval(taskId, null)),
         Effect.ensuring(
           Effect.sync(() => {
-            approvals.delete(taskId);
             if (following.get(taskId) === state) following.delete(taskId);
           }),
         ),
@@ -1786,7 +1797,7 @@ const make = Effect.gen(function* () {
         asleep: false,
         pendingQuestions: thread.pendingQuestionRequestIds?.length ?? 0,
         pendingRequests: thread.pendingRequestCount,
-        pendingApproval: approvals.get(task.id) ?? null,
+        pendingApproval: (yield* SubscriptionRef.get(approvals)).get(task.id) ?? null,
       };
     },
     Effect.catchTags({
@@ -1869,6 +1880,12 @@ const make = Effect.gen(function* () {
     cancel,
     runStatus,
     cloudState,
+    approvalNeeded: (taskId) =>
+      SubscriptionRef.changes(approvals).pipe(
+        Stream.map((known) => known.get(taskId)),
+        Stream.changes,
+        Stream.filter((approval) => approval !== undefined),
+      ),
     follow: followInBackground,
     start,
   });

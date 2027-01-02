@@ -3411,6 +3411,43 @@ it.effect("a cloud child's question wakes its parent, and task_status shows its 
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
+it.effect("a cloud child's question reaches its parent although the log refused it at first", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { cloud, openLaptop, unreadableRow } = yield* setupCloud;
+      const retries = yield* steppedRetries;
+      const a = yield* openLaptop.pipe(
+        Effect.provideService(RemoteDelegation.FollowRetrySchedule, retries.schedule),
+      );
+      const { taskId } = acceptedByCloud(yield* delegateToCloud(a));
+      yield* launchOnVm(cloud, "running");
+      yield* cloud.awaitKnownApproval(null);
+      const parentRow = yield* unreadableRow("provider_threads", "provider-thread:laptop-parent");
+      yield* parentRow.corrupt;
+      yield* SubscriptionRef.update(cloud.vm, (state) => ({
+        ...state,
+        pendingQuestions: [RuntimeRequestId.make("request:1")],
+      }));
+      yield* Queue.take(retries.failed);
+      yield* parentRow.repair;
+      yield* Queue.offer(retries.retry, undefined);
+      const asked = yield* a.orchestrator
+        .streamStoredEventsFrom({
+          threadId: parentThreadId,
+          afterSequence: 0,
+          eventType: "message.updated",
+        })
+        .pipe(
+          Stream.filter(
+            ({ event }) => event.type === "message.updated" && event.payload.text.includes(taskId),
+          ),
+          Stream.runHead,
+        );
+      expect(Option.isSome(asked)).toBe(true);
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
 it.effect("a cloud task ends as interrupted once its VM is gone", () =>
   Effect.scoped(
     Effect.gen(function* () {
