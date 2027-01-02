@@ -146,6 +146,11 @@ export function putDraftInCloud(
     return;
   const source = { environmentId: project.environmentId, projectId: project.id };
   const placement = {
+    workspace: {
+      branch: draft.branch,
+      worktreePath: draft.worktreePath,
+      envMode: draft.envMode,
+    },
     environmentId: startableVmId(cloudDraftEnvironmentId(draft.threadId, source.projectId)),
     source,
     project: cloudProjectWithSettings(project),

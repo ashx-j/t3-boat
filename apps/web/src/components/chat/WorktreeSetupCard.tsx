@@ -26,6 +26,18 @@ import { useFormattingLocale } from "~/i18n/I18nProvider";
 import { tickLiveDuration } from "~/lib/tickTextContent";
 import { WorkLogRow } from "./WorkLog";
 
+/** What comes before the worktree's own stages, when its machine has to start first. */
+export interface SetupLead {
+  readonly label: string;
+  /** Instead of the text of the phase. */
+  readonly title: string | null;
+  readonly steps: ReactNode;
+  /** Instead of the card's own buttons. */
+  readonly actions?: ReactNode;
+  /** For a card without a Working row above it. */
+  readonly withHeader?: boolean;
+}
+
 interface WorktreeSetupCardProps {
   environmentId: EnvironmentId;
   snapshot: WorktreeSetupSnapshot;
@@ -122,16 +134,18 @@ function headerLabel(snapshot: WorktreeSetupSnapshot, resolve: MessageResolver):
 function SetupHeaderRow({
   environmentId,
   snapshot,
+  title,
 }: {
   environmentId: EnvironmentId;
   snapshot: WorktreeSetupSnapshot;
+  title: string | null;
 }) {
   const m = useMessages();
   const running = snapshot.phase === "running";
   const failed = snapshot.phase === "failed";
   const finishedWithFailedStage =
     snapshot.phase === "done" && snapshot.stages.some((stage) => stage.status === "failed");
-  const text = headerLabel(snapshot, m);
+  const text = title ?? headerLabel(snapshot, m);
   const tone = failed
     ? "text-destructive-foreground"
     : finishedWithFailedStage
@@ -165,6 +179,70 @@ function SetupHeaderRow({
   );
 }
 
+export function SetupStepRow({
+  environmentId,
+  id,
+  status,
+  label,
+  detail,
+  startedAt,
+  endedAt,
+  live,
+}: {
+  environmentId: EnvironmentId;
+  id: string;
+  status: WorktreeSetupStage["status"];
+  label: string;
+  detail: string | null;
+  startedAt: string | null;
+  endedAt: string | null;
+  live: boolean;
+}) {
+  const running = status === "running";
+  return (
+    <WorkLogRow
+      data-worktree-setup-stage={id}
+      data-worktree-setup-status={status}
+      icon={
+        <span className={cn("text-icon-muted", status === "pending" && "opacity-40")}>
+          <StageIcon status={status} />
+        </span>
+      }
+      label={
+        <span
+          ref={running ? observeVisibleAnimation : undefined}
+          className={cn("relative block truncate", stageRowClassName(status))}
+        >
+          {label}
+          {running ? <ShimmerOverlay>{label}</ShimmerOverlay> : null}
+        </span>
+      }
+      trailing={
+        <>
+          {detail ? (
+            <span
+              dir="ltr"
+              className="max-w-1/2 min-w-0 truncate text-xs text-muted-foreground tabular-nums"
+            >
+              {detail}
+            </span>
+          ) : null}
+          {status !== "skipped" && status !== "pending" ? (
+            <span className="shrink-0 text-xs text-muted-foreground tabular-nums empty:hidden">
+              <Elapsed
+                environmentId={environmentId}
+                startedAt={startedAt}
+                endedAt={endedAt}
+                live={live}
+              />
+            </span>
+          ) : null}
+        </>
+      }
+    />
+  );
+}
+
 function StageRow({
   environmentId,
   stage,
@@ -192,46 +270,16 @@ function StageRow({
           ? `${stage.percent}%`
           : stage.detail;
   return (
-    <WorkLogRow
-      data-worktree-setup-stage={stage.id}
-      data-worktree-setup-status={stage.status}
-      icon={
-        <span className={cn("text-icon-muted", stage.status === "pending" && "opacity-40")}>
-          <StageIcon status={stage.status} />
-        </span>
-      }
-      label={
-        <span
-          ref={running ? observeVisibleAnimation : undefined}
-          className={cn("relative block truncate", stageRowClassName(stage.status))}
-        >
-          {label}
-          {running ? <ShimmerOverlay>{label}</ShimmerOverlay> : null}
-        </span>
-      }
-      trailing={
-        <>
-          {trailing ? (
-            <span
-              dir="ltr"
-              className="max-w-1/2 min-w-0 truncate text-xs text-muted-foreground tabular-nums"
-            >
-              {trailing}
-            </span>
-          ) : null}
-          {stage.status !== "skipped" && stage.status !== "pending" ? (
-            <span className="shrink-0 text-xs text-muted-foreground tabular-nums empty:hidden">
-              <Elapsed
-                environmentId={environmentId}
-                startedAt={stage.startedAt}
-                // A stage interrupted by the setup ending stops with it.
-                endedAt={stage.endedAt ?? setupEndedAt}
-                live={setupRunning}
-              />
-            </span>
-          ) : null}
-        </>
-      }
+    <SetupStepRow
+      environmentId={environmentId}
+      id={stage.id}
+      status={stage.status}
+      label={label}
+      detail={trailing}
+      startedAt={stage.startedAt}
+      // A stage interrupted by the setup ending stops with it.
+      endedAt={stage.endedAt ?? setupEndedAt}
+      live={setupRunning}
     />
   );
 }
@@ -366,8 +414,10 @@ export function WorktreeSetupCard({
   onCancel,
   onWorkLocally,
   onOpenTerminal,
+  lead = null,
   embedded = false,
 }: WorktreeSetupCardProps & {
+  lead?: SetupLead | null;
   embedded?: boolean;
 }) {
   const gt = useGT();
@@ -379,19 +429,30 @@ export function WorktreeSetupCard({
   const setupStage = snapshot.stages.find((stage) => stage.id === "setup-script");
   const showTerminal = onOpenTerminal && setupStage && setupStage.status !== "pending";
   const collapsed = embedded && !running;
-  const showHeader = !embedded && !running && snapshot.phase !== "done";
+  const showHeader =
+    !embedded && ((!running && snapshot.phase !== "done") || lead?.withHeader === true);
   const showTail =
     setupStage !== undefined &&
     (setupStage.status === "failed" ||
       (setupStage.status === "running" && setupStage.tail.length > 0));
 
   return (
-    <section aria-label={gt`Worktree setup`} data-worktree-setup-phase={snapshot.phase}>
-      {showHeader ? <SetupHeaderRow environmentId={environmentId} snapshot={snapshot} /> : null}
+    <section
+      aria-label={lead?.label ?? gt`Worktree setup`}
+      data-worktree-setup-phase={snapshot.phase}
+    >
+      {showHeader ? (
+        <SetupHeaderRow
+          environmentId={environmentId}
+          snapshot={snapshot}
+          title={lead?.title ?? null}
+        />
+      ) : null}
       {collapsed ? (
         <CollapsedSummaryRow environmentId={environmentId} snapshot={snapshot} />
       ) : (
         <div className={showHeader ? "pt-1.5" : undefined}>
+          {lead?.steps}
           {snapshot.stages.map((stage) => (
             <div key={stage.id}>
               <StageRow
@@ -414,34 +475,40 @@ export function WorktreeSetupCard({
       ) : null}
 
       <div className="mt-0.5 ml-[calc(--spacing(6)+2px-(--spacing(2)-1px))] flex flex-wrap items-center gap-0.5">
-        <Button
-          type="button"
-          size="xs"
-          variant="ghost-muted"
-          aria-expanded={detailsOpen}
-          onClick={() => setDetailsOpen((open) => !open)}
-        >
-          {detailsOpen ? <ChevronDownIcon aria-hidden /> : <ChevronRightIcon aria-hidden />}
-          <T>Details</T>
-        </Button>
-        {showTerminal ? (
-          <Button type="button" size="xs" variant="ghost-muted" onClick={onOpenTerminal}>
-            <TerminalIcon aria-hidden />
-            <T>Open terminal</T>
-          </Button>
-        ) : null}
-        {onWorkLocally && !checkingProject ? (
-          <Button type="button" size="xs" variant="ghost-muted" onClick={onWorkLocally}>
-            <LaptopIcon aria-hidden />
-            <T>Work locally</T>
-          </Button>
-        ) : null}
-        {onCancel && running && !checkingProject ? (
-          <Button type="button" size="xs" variant="ghost-muted" onClick={onCancel}>
-            <XIcon aria-hidden />
-            <T>Cancel</T>
-          </Button>
-        ) : null}
+        {lead?.actions !== undefined ? (
+          lead.actions
+        ) : (
+          <>
+            <Button
+              type="button"
+              size="xs"
+              variant="ghost-muted"
+              aria-expanded={detailsOpen}
+              onClick={() => setDetailsOpen((open) => !open)}
+            >
+              {detailsOpen ? <ChevronDownIcon aria-hidden /> : <ChevronRightIcon aria-hidden />}
+              <T>Details</T>
+            </Button>
+            {showTerminal ? (
+              <Button type="button" size="xs" variant="ghost-muted" onClick={onOpenTerminal}>
+                <TerminalIcon aria-hidden />
+                <T>Open terminal</T>
+              </Button>
+            ) : null}
+            {onWorkLocally && !checkingProject ? (
+              <Button type="button" size="xs" variant="ghost-muted" onClick={onWorkLocally}>
+                <LaptopIcon aria-hidden />
+                <T>Work locally</T>
+              </Button>
+            ) : null}
+            {onCancel && running && !checkingProject ? (
+              <Button type="button" size="xs" variant="ghost-muted" onClick={onCancel}>
+                <XIcon aria-hidden />
+                <T>Cancel</T>
+              </Button>
+            ) : null}
+          </>
+        )}
       </div>
       {detailsOpen ? (
         <>

@@ -30,6 +30,10 @@ export interface EnvironmentOption {
   startOnPick?: EnvironmentId;
   /** The draft goes here once it can. Until then it lives on another environment of the list. */
   picked?: true;
+  /** It is starting, which its icon shows. */
+  busy?: true;
+  /** What else its tooltip says. */
+  hint?: string;
 }
 
 export function pickedEnvironmentId(

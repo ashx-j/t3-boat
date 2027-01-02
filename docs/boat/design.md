@@ -149,6 +149,9 @@ Proposed:
 - Cloud keeps the selected project, including a plain folder, on either kind of server. The draft
   names the machine sending the files and what stays there. A project outside GitHub needs a
   starter and a VM with `boatFileProjects`. An older starter or template needs an update.
+- The draft hides the choice of a worktree, because the VM decides that by the project. It remembers the
+  earlier choice and restores it when the user picks another machine. While a VM starts early, only the
+  machine picker shows it.
 - The check of the tools opens a "No project" draft. For triage the VM prepares its own playbook
   before the first turn and replaces the link to the file on the original machine.
 - `t3_cloud_thread_start` takes a project of the machine it runs on, a GitHub address or no project. An
@@ -911,11 +914,18 @@ Proposed:
   a draft that still holds only that is dropped once its thread exists, or it would be sent twice. The
   mark keeps the first version while the machine lists it or cannot be asked, so a later version that the
   machine refuses moves to the thread's composer.
-- While the machine packs a message, a draft for that VM says so and offers to cancel. The draft still
-  has all of the message then, so a crash loses nothing. The machine refuses a repeat of the cancelled
-  call too, because a client sends one after its connection drops. Saving the message before the packing
-  was rejected, because a refused or interrupted packing would then need a state of its own on every
-  client.
+- From Send until the agent starts, the timeline has 1 card. It is the card of T3's worktree setup with the
+  steps that lead to the VM above its stages, so the VM's own report continues it in place. A step is a
+  phase that the starter or the client sees. A time shows only where this client saw the step begin. A move
+  has the same card on both of its threads.
+- A failure shows on the step where it happened, with the reason and the way out. The composer keeps
+  only what the machine refuses before it has the message. Every failure also offers the message or
+  the original thread back.
+- While the machine packs a message, the card says so and offers to cancel. After a reload the draft
+  does that. The draft still has all of the message then, so a crash loses nothing. The machine refuses a
+  repeat of the cancelled call too, because a client sends one after its connection drops. Saving the
+  message before the packing was rejected, because a refused or interrupted packing would then need a
+  state of its own on every client.
 - A send that fails notifies like a turn that failed, in each web or desktop client that watched it wait.
   A phone gets nothing, because its notifications come from the machine that has the thread.
 - The draft sends its attachments to the starter for delivery. With a repository the thread starts in a
@@ -973,6 +983,10 @@ Proposed:
   The files could arrive with conflict markers, and the next commit on the VM would lose its second
   parent, because Git there knows nothing about the merge. The send says that the user wanted them, so a
   message that is taken back asks for them again.
+- The composer mentions local work only when there is some, when it could not be read or when something
+  stays that the user may expect to go. The label says what there is and what of it stays. Likely secrets
+  mark it as a warning. The tooltip of the machine picker holds the rule about ignored and `.env` files,
+  which also counts without local work.
 - In the app, everything goes along unless the user switches it off. Unpushed commits have a switch only
   if GitHub has the base, because the thread then can start from GitHub's version. Without them the
   uncommitted changes stay as well, because they were made on top of them. The picker's option to start

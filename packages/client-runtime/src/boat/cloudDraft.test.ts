@@ -18,7 +18,13 @@ import { PrimaryConnectionTarget } from "../connection/model.ts";
 import * as EnvironmentRegistry from "../connection/registry.ts";
 import * as EnvironmentSupervisor from "../connection/supervisor.ts";
 import * as EnvironmentSessions from "../state/environmentSessions.ts";
-import { changesElsewhere, goesAlong, projectLocalWork, takesLikelySecret } from "./localWork.ts";
+import {
+  changesElsewhere,
+  goesAlong,
+  localWorkNotice,
+  projectLocalWork,
+  takesLikelySecret,
+} from "./localWork.ts";
 import { prepareProjectWork, readLocalBranch, refreshProjectWork } from "./machineTransfer.ts";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { v2Project } from "../state/orchestrationV2TestFixtures.ts";
@@ -26,6 +32,7 @@ import { cloudConversationMessages } from "./threadMove.ts";
 
 import {
   askedLocalWork,
+  beforeCloudChange,
   cloudDraftAfterChange,
   cloudDraftEnvironmentId,
   cloudThreadSend,
@@ -142,6 +149,15 @@ describe("the VM of a cloud draft", () => {
     expect(cloudDraftAfterChange(draft, { projectRef: host })).toBe(cloud);
     expect(cloudDraftAfterChange(draft, { projectRef: desktop })).toBeUndefined();
     expect(cloudDraftAfterChange(draft, { environmentSelection: "auto" })).toBeUndefined();
+  });
+
+  it("gives the draft its earlier workspace back when it leaves Cloud", () => {
+    const workspace = { branch: "main", worktreePath: null, envMode: "local" } as const;
+    const inCloud = { branch: "origin/main", worktreePath: null, envMode: "worktree" } as const;
+    const draft = { ...host, ...inCloud, cloud: { ...cloud, workspace } };
+    expect(beforeCloudChange(draft, { projectRef: host })).toBe(draft);
+    expect(beforeCloudChange(draft, { cloud: null })).toMatchObject(workspace);
+    expect(beforeCloudChange({ ...draft, cloud }, { cloud: null })).toMatchObject(inCloud);
   });
 });
 
@@ -616,6 +632,39 @@ describe("the local work of a cloud draft", () => {
       root: true,
     });
     expect(await send({ cloud: { ...cloud, project: empty } })).toEqual({ root: true });
+  });
+
+  it("speaks up only for work that exists, could not be read or may hold a secret", () => {
+    const clean = { ...work, commits: 0, changedFiles: 0 };
+    const notice = (input: Partial<Parameters<typeof localWorkNotice>[0]>) => {
+      const said = localWorkNotice({
+        work: clean,
+        isReading: false,
+        choice: "all",
+        elsewhere: null,
+        isFolder: false,
+        isFiles: false,
+        isRemote: false,
+        ...input,
+      });
+      return said && `${said.tone}: ${said.label}`;
+    };
+    expect(notice({})).toBeNull();
+    expect(notice({ isReading: true })).toBeNull();
+    expect(notice({ work })).toBe("goes: 1 commit, 1 change");
+    expect(notice({ work, choice: "commits" })).toBe("goes: 1 commit · 1 change stays behind");
+    expect(notice({ work, choice: "none" })).toBe("stays: Local work stays behind");
+    const secret = { ...work, untrackedFiles: 1, untrackedPaths: ["credentials.json"] };
+    expect(notice({ work: secret })).toBe("secret: 1 commit, 2 changes");
+    expect(notice({ work: null })).toBe("unknown: Local work not checked");
+    expect(notice({ work: { ...clean, commitUnknown: true }, isFiles: true })).toBe(
+      "unknown: Commits not checked",
+    );
+    const unread = { ...clean, githubBranch: null };
+    expect(notice({ work: unread, isRemote: true })).toBe("unknown: Commits not checked");
+    expect(notice({ work: unread, isRemote: true, isReading: true })).toBe(
+      "reading: Reading local work",
+    );
   });
 
   it("is sent with the base as the user sees it, and without what the user leaves here", async () => {

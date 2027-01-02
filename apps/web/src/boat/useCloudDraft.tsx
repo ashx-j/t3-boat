@@ -4,15 +4,15 @@ import {
   draftStartTrigger,
   localWorkChoice,
   type CloudTurn,
-  type LocalWorkChoice,
+  describeCloudProject,
 } from "@t3tools/client-runtime/boat/cloud-draft";
 import {
   goesAlong,
   githubRemote,
   isLocalWorkRefusal,
-  localWorkText,
   smallerLocalWork,
 } from "@t3tools/client-runtime/boat/local-work";
+import type { CloudHandOver } from "@t3tools/client-runtime/boat/startup";
 import { isToolCheck } from "@t3tools/client-runtime/boat/tool-check";
 import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
@@ -20,7 +20,6 @@ import { runAtomCommand, squashAtomCommandFailure } from "@t3tools/client-runtim
 import { readLocalBranch } from "@t3tools/client-runtime/boat/machine-transfer";
 import { AuthFilesystemReadScope } from "@t3tools/contracts/auth";
 import { CommandId, type EnvironmentId } from "@t3tools/contracts/baseSchemas";
-import type { BoatLocalWork } from "@t3tools/contracts/boat/localWork";
 import { BoatThreadSendError } from "@t3tools/contracts/boat/threadSend";
 
 import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
@@ -59,7 +58,8 @@ import { appAtomRegistry } from "../rpc/atomRegistry";
 import { boatEnvironment } from "../state/boat";
 
 import { useCloudSetup } from "./CloudSetup";
-import { forgetHandOver, keepsEarlierHandOver } from "./handOver";
+import { cancelPacking, forgetHandOver, keepsEarlierHandOver } from "./handOver";
+import { handOverAtom, machineTime } from "./startups";
 import { sendProjectFiles, settleLocalWork } from "./localWork";
 import { chooseLocalWork, leaveCloud, ownLocalWork } from "./localWorkChoice";
 import { canRunInCloud, cloudHostsAtom, putDraftInCloud, startVm } from "./pickCloud";
@@ -77,20 +77,6 @@ const refusalAtom = Atom.family((_draftId: DraftId | null) =>
     /** Null if the draft had none yet. It gets one afterwards, which is no other base. */
     readonly branch: string | null;
     readonly askedForUncommitted: boolean;
-  } | null>(null).pipe(Atom.keepAlive),
-);
-
-/** The message on its way to the user's machine, which first packs the local work. */
-const handOverAtom = Atom.family((_draftId: DraftId | null) =>
-  Atom.make<{
-    readonly title: string;
-    readonly environmentId: EnvironmentId;
-    /** Null when none goes along. Its `work` is null when the checkout could not be read before. */
-    readonly packs: {
-      readonly work: BoatLocalWork | null;
-      readonly choice: LocalWorkChoice;
-    } | null;
-    readonly isDone: boolean;
   } | null>(null).pipe(Atom.keepAlive),
 );
 
@@ -217,45 +203,29 @@ export function useCloudDraft(input: {
   };
 
   const keepsEarlierRef = useRef(false);
-  const handOver = useAtomValue(handOverAtom(draftId));
-  const packs = handOver?.packs ?? null;
-  const packedVm = handOver?.environmentId ?? cloud?.environmentId ?? null;
+  const packedVm = draft?.cloud?.environmentId ?? null;
+  const handOver = useAtomValue(handOverAtom(packedVm), (current) =>
+    current !== null && current.id === draft?.threadId ? current : null,
+  );
   // Also after a reload, when only the machine knows that the message is on its way.
   const isPacking = useAtomValue(
     packingOfHostAtom(draft?.cloud?.starterId ?? null),
     (vms) => packedVm !== null && vms.includes(packedVm),
   );
-  const cancelPacking = async () => {
-    if (draftId === null || !draft?.cloud?.starterId || packedVm === null) return;
-    const result = await runAtomCommand(
-      appAtomRegistry,
-      boatEnvironment.discardSend,
-      {
-        environmentId: draft.cloud.starterId,
-        input: { environmentId: packedVm, onlyPacking: true },
-      },
-      // Too late for one that the machine has taken. Its thread has a button of its own.
-      QUIET,
-    );
-    if (result._tag === "Success") forgetHandOver(draftId);
-  };
-  const progressItem: ComposerBannerStackItem | null =
-    draft?.cloud && (input.isSending || handOver !== null || isPacking)
+  // After a reload the composer still has the message, and the draft shows no card.
+  const packingItem: ComposerBannerStackItem | null =
+    isPacking && !input.isSending && !handOver?.title && draftId && starterId && packedVm
       ? {
-          // The thread's page goes on with the same banner.
-          id: "cloud-send",
+          id: "cloud-packing",
           variant: "info",
           icon: <Spinner size="xs" aria-hidden="true" />,
-          title: (
-            <span aria-live="polite">
-              {isPacking || (packs !== null && !handOver?.isDone)
-                ? m(msg("Packing local work"))
-                : m(msg("Sending"))}
-            </span>
-          ),
-          description: packs?.work && localWorkText(packs.work, packs.choice, m),
-          actions: isPacking && (
-            <Button size="xs" variant="ghost" onClick={() => void cancelPacking()}>
+          title: <span aria-live="polite">{m(msg("Packing local work"))}</span>,
+          actions: (
+            <Button
+              size="xs"
+              variant="ghost"
+              onClick={() => void cancelPacking(draftId, starterId, packedVm)}
+            >
               {m(msg("Cancel"))}
             </Button>
           ),
@@ -293,7 +263,8 @@ export function useCloudDraft(input: {
     /** Also while the message is on its way, so that the page looks as the thread will. */
     active: draft?.cloud !== undefined,
     /** The thread that the draft is becoming. */
-    handOver,
+    handOver:
+      handOver?.title && packedVm ? { title: handOver.title, environmentId: packedVm } : null,
     onEnvironmentChange,
     /** Sends the draft to its VM through the user's machine. Null when it runs elsewhere. */
     send:
@@ -308,28 +279,35 @@ export function useCloudDraft(input: {
               keepsEarlierRef.current = keepsEarlierHandOver(draftId, canHaveSend);
               const current = useComposerDraftStore.getState().getDraftSession(draftId)?.cloud;
               if (current?.environmentId === cloud.environmentId) startVm(draftId, current);
+              const project = readProject(cloud.source);
+              const described = cloud.project ?? (project && describeCloudProject(project));
+              appAtomRegistry.set(handOverAtom(cloud.environmentId), {
+                id: draft.threadId,
+                title: null,
+                starterId,
+                startedAt: machineTime(starterId),
+                isMove: false,
+                source: described?.source ?? "github",
+                repositoryUrl: described?.source === "github" ? described.repositoryUrl : null,
+                packs: null,
+                filesFrom: null,
+                isPacking: false,
+              });
             },
             start: async ({ input: turn }: { readonly input: CloudTurn }) => {
               const latest = useComposerDraftStore.getState().getDraftSession(draftId) ?? draft;
               const latestCloud = latest.cloud ?? cloud;
-              const thread = {
-                title: turn.titleSeed ?? turn.message.text,
-                environmentId: latestCloud.environmentId,
-                packs: null,
-                isDone: false,
+              const handOverOfVm = handOverAtom(latestCloud.environmentId);
+              const update = (change: Partial<CloudHandOver>) => {
+                const current = appAtomRegistry.get(handOverOfVm);
+                if (current) appAtomRegistry.set(handOverOfVm, { ...current, ...change, title });
               };
+              const title = turn.titleSeed ?? turn.message.text;
               appAtomRegistry.set(refusalAtom(draftId), null);
-              appAtomRegistry.set(handOverAtom(draftId), thread);
+              update({});
               const work = await settleLocalWork(latestCloud, latest.branch);
               const project = readProject(latestCloud.source);
               const choice = localWorkChoice(latestCloud, work);
-              const handOver = {
-                ...thread,
-                packs: goesAlong(work, choice)
-                  ? { work: work?.onlyCommits ? null : work, choice }
-                  : null,
-              };
-              appAtomRegistry.set(handOverAtom(draftId), handOver);
               const input = await cloudThreadSend({
                 cloud: latestCloud,
                 draft: latest,
@@ -348,7 +326,7 @@ export function useCloudDraft(input: {
                 turn,
               });
               if (!input) {
-                appAtomRegistry.set(handOverAtom(draftId), null);
+                appAtomRegistry.set(handOverOfVm, null);
                 if (!keepsEarlierRef.current) forgetHandOver(draftId);
                 const source = latestCloud.source.environmentId;
                 const host = readEnvironment(source);
@@ -369,13 +347,21 @@ export function useCloudDraft(input: {
                 const branch = m(msg`Could not read: ${{ paths: latest.branch ?? "" }}`);
                 return AsyncResult.fail(new Error(`${branch}. ${reason}`));
               }
+              const from = input.localWork?.transferFrom ?? null;
+              update({
+                filesFrom: from,
+                packs:
+                  from === null && goesAlong(work, choice)
+                    ? { work: work?.onlyCommits ? null : work, choice }
+                    : null,
+                isPacking: true,
+              });
               const result = await runAtomCommand(
                 appAtomRegistry,
                 boatEnvironment.sendThread,
                 { environmentId: starterId, input },
                 QUIET,
               );
-              const from = input.localWork?.transferFrom;
               if (result._tag === "Success" && from) {
                 const { projectId } = input;
                 const { threadId } = turn;
@@ -384,10 +370,8 @@ export function useCloudDraft(input: {
                   send: { threadId, projectId, transfer: { from } },
                 });
               }
-              appAtomRegistry.set(
-                handOverAtom(draftId),
-                result._tag === "Success" ? { ...handOver, isDone: true } : null,
-              );
+              if (result._tag === "Success") update({ isPacking: false });
+              else appAtomRegistry.set(handOverOfVm, null);
               const error = result._tag === "Failure" ? squashAtomCommandFailure(result) : null;
               const hasEarlier =
                 isSendError(error) &&
@@ -414,7 +398,7 @@ export function useCloudDraft(input: {
           ? m(msg("Packing local work"))
           : null),
     bannerItem:
-      progressItem ??
+      packingItem ??
       (input.hasSecuredKey || !setup?.reason ? (problemItem ?? setup?.item) : setup.item),
     modelDisabledReason: (instanceId: ProviderInstanceId) => {
       const driver = providers.find((provider) => provider.instanceId === instanceId)?.driver;

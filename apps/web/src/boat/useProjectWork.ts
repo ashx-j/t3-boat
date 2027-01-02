@@ -44,6 +44,8 @@ export function useProjectWork(cloud: CloudDraft | null, baseRef: string | null)
     status,
     cwd: canRead ? cwd : null,
     remoteName,
+    /** Whether the branches that tell what GitHub has are still on their way. */
+    isListing: canRead && refs.isPending && !refs.isSuccess,
     work:
       !status.isSuccess || !canPreview
         ? null

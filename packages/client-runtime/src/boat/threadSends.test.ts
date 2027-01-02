@@ -4,6 +4,7 @@ import type { BoatThreadPresence } from "@t3tools/contracts/boat/threadDelete";
 import {
   BoatRetrySendInput,
   type BoatThreadSend,
+  type BoatThreadSendFailure,
   BoatThreadSendError,
 } from "@t3tools/contracts/boat/threadSend";
 import type {
@@ -41,7 +42,8 @@ import {
   fileSources,
   needsGitHubAccess,
   retryCloudSend,
-  threadSendProgressText,
+  sendActions,
+  type SendActionKind,
   createSentThreadAtoms,
   createThreadSendAtoms,
   watchFileTransfers,
@@ -286,21 +288,20 @@ describe("a thread that its machine still sends", () => {
     expect(claims).toEqual(["first", "second"]);
   });
 
-  it("shows bytes from the starter once its files start arriving", () => {
-    const waiting = send({ phase: "waiting", vm: "starting" });
-    const progress = (transfer: NonNullable<BoatThreadSend["transfer"]>) =>
-      threadSendProgressText({ ...waiting, transfer }, "Laptop");
-    const start = { tryId: "try", phase: "waiting", bytes: 0 } as const;
-    expect(progress(start)).toBe("Starting Cloud");
-    expect(progress({ ...start, from: hostId })).toBe("Starting Cloud");
-    expect(progress({ ...start, from: hostId, ready: true })).toBe("Sending");
-    expect(progress({ ...start, from: hostId, ready: true, started: true })).toBe(
-      "Preparing files on Laptop",
-    );
-    expect(progress({ ...start, phase: "receiving", bytes: 512 })).toBe(
-      "Sending files from Laptop · 512 bytes",
-    );
-    expect(progress({ ...start, phase: "arrived", bytes: 512 })).toBe("Starting Cloud");
+  it("offers the fix first and always a way to keep the message", () => {
+    const failures: ReadonlyArray<readonly [BoatThreadSendFailure, SendActionKind]> = [
+      [{ reason: "vm-failed" }, "retry"],
+      [{ reason: "template-outdated" }, "cloud-settings"],
+      [{ reason: "model-unavailable", model: "opus" }, "take-back"],
+      [{ reason: "agent-unavailable", agent: "Claude" }, "agent-sign-in"],
+      [{ reason: "project-failed", message: "", githubAccess: true }, "connect-github"],
+      [{ reason: "boat", problem: { reason: "payment-required" } }, "billing"],
+    ];
+    for (const [failure, first] of failures) {
+      const actions = sendActions(send({ phase: "failed", failure }), failure, false);
+      expect(actions[0]).toBe(first);
+      expect(actions).toEqual(expect.arrayContaining(["retry", "take-back"]));
+    }
   });
 
   it("keeps the source separate from the sender even before pairing and after a copy replaces the send", () => {
