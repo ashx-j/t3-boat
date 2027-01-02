@@ -194,6 +194,7 @@ export class BoatThreadSends extends Context.Service<
         acceptsGitHubBranch?: boolean;
         recoverTryId?: string;
         startedTryId?: string;
+        packing?: number;
         conversation?: BoatConversationNow;
       },
     ) => Effect.Effect<BoatReadTransferResult>;
@@ -474,7 +475,7 @@ const make = Effect.gen(function* () {
       });
     },
     Effect.provide(context),
-    Effect.ignore({ log: true }),
+    Effect.tapError((cause) => Effect.logError("Could not save a transfer claim", { cause })),
   );
   const readClaim = Effect.fn("BoatThreadSends.readClaim")(function* (threadId: ThreadId) {
     const file = path.join(yield* folderOf(threadId), ATTACHMENTS, CLAIM_FILE);
@@ -1048,6 +1049,38 @@ const make = Effect.gen(function* () {
   /** `asked` is true for a try that the user asked for. */
   const deliverInBackground = (threadId: ThreadId, asked = false) =>
     FiberMap.run(deliveries, threadId, run(threadId, asked)).pipe(Effect.asVoid);
+
+  /**
+   * The files of a try can be on the VM before the starter knows. So later ones get their own try,
+   * which first takes those of this one if they arrived.
+   */
+  const startNewTry = Effect.fn("BoatThreadSends.startNewTry")(
+    (threadId: ThreadId, claimId: string) =>
+      locks.withLock(
+        threadId,
+        Effect.gen(function* () {
+          const held = (yield* SubscriptionRef.get(sends)).get(threadId)?.claimed;
+          if (held?.id !== claimId) return;
+          yield* FiberMap.remove(deliveries, threadId);
+          const send = (yield* SubscriptionRef.get(sends)).get(threadId);
+          const record = send && withConversation(send.record, send.claimed);
+          if (record?.state.phase !== "pending") return;
+          const { payload, transfer } = record;
+          if (payload && transfer?.tryId === held.tryId && transfer.phase !== "arrived") {
+            const next = yield* newTransfer(transfer.from);
+            yield* save({
+              ...record,
+              transfer: next.transfer,
+              payload: { ...payload, transfer: { token: next.token, previous: transfer.tryId } },
+            }).pipe(
+              Effect.andThen(put(threadId, (send) => ({ ...send, ticket: null }))),
+              Effect.catch((cause) => Effect.logError("Could not save a new try", { cause })),
+            );
+          }
+          yield* deliverInBackground(threadId);
+        }).pipe(Effect.uninterruptible),
+      ),
+  );
 
   /** The file on this server, once a VM can take it. */
   const checkAttachment = Effect.fnUntraced(function* (attachment: ChatAttachment) {
@@ -2126,22 +2159,43 @@ const make = Effect.gen(function* () {
     ),
     send,
     readTransfer: Effect.fn("BoatThreadSends.readTransfer")(function* (threadId, options) {
-      const { claim, claimId, source, recoverTryId, startedTryId, conversation } = options ?? {};
+      const { claim, claimId, source, recoverTryId, startedTryId, packing, conversation } =
+        options ?? {};
       yield* Deferred.await(loaded);
       if (claimId !== undefined) {
         const at = yield* Clock.currentTimeMillis;
-        const held = yield* SubscriptionRef.modify(sends, (all) => {
+        const packs = packing !== undefined;
+        type Held = readonly [TransferClaim | "went-on" | null, ReadonlyMap<ThreadId, Send>];
+        const held = yield* SubscriptionRef.modify(sends, (all): Held => {
           const send = all.get(threadId);
           if (
             send?.claimed?.id !== claimId ||
             send.claimed.tryId !== send.record.transfer?.tryId ||
-            send.record.state.phase !== "pending"
+            send.record.state.phase !== "pending" ||
+            (packs && send.record.transfer.phase === "arrived")
           )
             return [null, all];
-          const claimed = { ...send.claimed, at, ...(conversation && { conversation }) };
+          const { original } = withConversation(send.record, send.claimed);
+          if (
+            packs &&
+            packing !== original?.lastPosition &&
+            (send.claimed.packing || !conversation)
+          )
+            return ["went-on", all];
+          const claimed = {
+            ...send.claimed,
+            at,
+            ...(packs && { packing: true, ...(conversation && { conversation }) }),
+          };
           return [claimed, new Map(all).set(threadId, { ...send, claimed })];
         });
-        if (held && conversation) yield* saveClaim(threadId, held);
+        if (held === "went-on") {
+          yield* startNewTry(threadId, claimId);
+          return null;
+        }
+        // After a restart, files without their claim would go with an older conversation.
+        if (held && packs && Exit.isFailure(yield* Effect.exit(saveClaim(threadId, held))))
+          return null;
         if (!held) {
           const other = (yield* SubscriptionRef.get(sends)).get(threadId)?.claimed;
           if (!other || other.id === claimId) return null;
@@ -2156,7 +2210,7 @@ const make = Effect.gen(function* () {
           const claimed = { ...send.claimed, started: true };
           return [claimed, new Map(all).set(threadId, { ...send, claimed })];
         });
-        if (claimed) yield* saveClaim(threadId, claimed);
+        if (claimed) yield* saveClaim(threadId, claimed).pipe(Effect.ignore);
         return null;
       }
       const ticket = yield* SubscriptionRef.changes(sends).pipe(
@@ -2204,13 +2258,12 @@ const make = Effect.gen(function* () {
               receivedSince(send.record, own.at - STARTED_CLAIM_MS)))
         )
           return [null, all];
-        // The script of the window before can still run, with the files of its conversation.
-        const { tryId, conversation } = send.claimed ?? {};
-        const claimed = tryId === own.tryId && conversation ? { ...own, conversation } : own;
+        // The window before can have packed the files, with the conversation that they belong to.
+        const claimed = send.claimed?.tryId === own.tryId ? { ...send.claimed, ...own } : own;
         return [claimed, new Map(all).set(threadId, { ...send, claimed })];
       });
       if (!claimed) return null;
-      yield* saveClaim(threadId, claimed);
+      yield* saveClaim(threadId, claimed).pipe(Effect.ignore);
       return { ...found, claimId: claimed.id };
     }),
     failTransfer: Effect.fn("BoatThreadSends.failTransfer")(({ threadId, claimId, problem }) =>

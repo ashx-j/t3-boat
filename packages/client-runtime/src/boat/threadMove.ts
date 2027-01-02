@@ -99,14 +99,16 @@ export const readTurns = (threadId: ThreadId) =>
     })),
   );
 
+export const isWorking = (turns: ReadonlyArray<Turn>) =>
+  turns.some(({ status }) =>
+    ORCHESTRATION_V2_HANDOFF_BLOCKING_RUN_STATUSES.some((blocking) => blocking === status),
+  );
+
 /** The conversation as a move takes it along. Null while the thread works. */
 export const readConversation = Effect.fn("Boat.readConversation")(function* (threadId: ThreadId) {
   // First, so that a message that comes in meanwhile counts as one after the snapshot.
   const { turns, unsettledAt } = yield* readTurns(threadId);
-  const isBusy = turns.some(({ status }) =>
-    ORCHESTRATION_V2_HANDOFF_BLOCKING_RUN_STATUSES.some((blocking) => blocking === status),
-  );
-  if (isBusy) return null;
+  if (isWorking(turns)) return null;
   const page = { group: "orchestration", method: "GET", timeoutMs: PAGE_TIMEOUT_MS } as const;
   const newest = { params: { threadId }, query: {} };
   const snapshot = yield* executeConnectedEnvironmentHttpRequest({

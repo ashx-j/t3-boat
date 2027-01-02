@@ -1055,9 +1055,13 @@ Decided:
 - The files and the conversation of a move are from the same moment, because the original can go on
   while the move waits or has failed. Right before packing on another machine, the window that runs
   the transfer reads the original again. If it went on, the starter first saves its new conversation
-  with that try. While the original works, nothing is packed and the move fails. Work that the
-  starter packed itself stays as it was at the first try. A message that starts in the seconds
-  between that read and Git's snapshot is not caught.
+  with that try, and without that save nothing is packed. A last look right before Git starts makes
+  the move fail if the original works or went on since. A message that starts after that look and
+  before Git's snapshot is not caught. Work that the starter packed itself stays as it was at the
+  first try.
+- All files of 1 try belong to 1 conversation, because they can be on the VM before the starter knows.
+  If a window takes over and the original went on since the files were packed, the starter begins a
+  new try, which first takes the earlier files with their own conversation if they arrived.
 - A starter accepts only 1 pending or failed move per original. Other windows show that move.
 - `boat.discardMove` leaves the original alone. If delivery lost its reply, the starter asks the VM for
   the continuation id. A confirmed move returns the error `sent` and keeps its link. After launch,

@@ -129,6 +129,8 @@ const TransferClaim = Schema.Struct({
   tryId: Schema.String,
   at: Schema.Number,
   started: Schema.Boolean,
+  /** Whether the files of a moved thread may be packed for this try, now or by an earlier window. */
+  packing: Schema.optionalKey(Schema.Boolean),
   /** For a moved thread that went on since the send was saved. */
   conversation: Schema.optionalKey(BoatConversationNow),
 });

@@ -44,7 +44,13 @@ import {
   projectRefQuery,
   projectLocalWork,
 } from "./localWork.ts";
-import { lastTurnPosition, readConversation, readTurns } from "./threadMove.ts";
+import {
+  type CloudConversation,
+  isWorking,
+  lastTurnPosition,
+  readConversation,
+  readTurns,
+} from "./threadMove.ts";
 import {
   isLost,
   type MachineTransfer,
@@ -285,21 +291,37 @@ export const sendProjectFiles = Effect.fn("Boat.sendProjectFiles")(function* (in
       claimId,
       startedTryId: tryId,
     }).pipe(Effect.timeout("5 seconds"), Effect.ignore, Effect.provideContext(context));
+    const ownClaim = checkClaim.pipe(Effect.provideContext(context));
+    /** Another window uses the same terminal once it took over, and this one can learn that late. */
+    const whileHeld = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+      ownClaim.pipe(
+        Effect.repeat({ until: (claim) => claim !== null, schedule: Schedule.spaced("1 second") }),
+        Effect.flatMap((claim) => (claim === "taken" ? Effect.never : effect)),
+      );
     /** The original can have gone on since the starter saved its conversation. */
-    const refreshConversation = Effect.gen(function* () {
-      if (!original) return null;
+    const beforePacking = Effect.gen(function* () {
+      if (!original) return yield* whileHeld(Effect.succeed(null));
       const { turns } = yield* readTurns(original.threadId);
+      let packing = lastTurnPosition(turns);
+      let conversation: CloudConversation | null = null;
       // A window before this one can have sent a later conversation for the same try.
-      if (!recoverTryId && lastTurnPosition(turns) === original.lastPosition) return null;
-      const conversation = yield* readConversation(original.threadId);
-      if (!conversation) return "working" as const;
-      yield* runEnvironmentRpcCommand(starter, BOAT_WS_METHODS.readTransfer, {
+      if (recoverTryId || packing !== original.lastPosition) {
+        conversation = yield* readConversation(original.threadId);
+        if (!conversation) return "working" as const;
+        packing = conversation.lastPosition;
+      }
+      const saved = yield* runEnvironmentRpcCommand(starter, BOAT_WS_METHODS.readTransfer, {
         threadId,
         claimId,
         acceptsFolder: true,
-        conversation,
+        packing,
+        ...(conversation && { conversation }),
       }).pipe(Effect.timeout("1 minute"));
-      return null;
+      if (!saved) return "not-saved" as const;
+      const now = yield* whileHeld(readTurns(original.threadId));
+      return isWorking(now.turns) || lastTurnPosition(now.turns) !== packing
+        ? ("working" as const)
+        : null;
     }).pipe(
       Effect.provideContext(context),
       Effect.catchCauseIf(
@@ -310,13 +332,6 @@ export const sendProjectFiles = Effect.fn("Boat.sendProjectFiles")(function* (in
           ),
       ),
     );
-    const ownClaim = checkClaim.pipe(Effect.provideContext(context));
-    /** Another window uses the same terminal once it took over, and this one can learn that late. */
-    const whileHeld = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
-      ownClaim.pipe(
-        Effect.repeat({ until: (claim) => claim !== null, schedule: Schedule.spaced("1 second") }),
-        Effect.flatMap((claim) => (claim === "taken" ? Effect.never : effect)),
-      );
     let recovers = recoverTryId !== undefined;
     do {
       const result = yield* runEnvironmentCommand(
@@ -325,7 +340,7 @@ export const sendProjectFiles = Effect.fn("Boat.sendProjectFiles")(function* (in
           {
             attach: terminal.attach,
             open: (args) => whileHeld(terminal.open(args)),
-            write: (args) => whileHeld(terminal.write(args)),
+            write: terminal.write,
             close: (args) =>
               Effect.flatMap(ownClaim, (claim) =>
                 claim === "held" || claim === "over" ? terminal.close(args) : Effect.void,
@@ -333,7 +348,7 @@ export const sendProjectFiles = Effect.fn("Boat.sendProjectFiles")(function* (in
             awaitConnection,
             isWanted: isWanted.pipe(Effect.provideContext(context)),
             onStarted: started,
-            beforePacking: refreshConversation,
+            beforePacking,
           },
           {
             cwd,

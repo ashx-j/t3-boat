@@ -342,12 +342,14 @@ it.effect.each(["keeps its claim", "sees the script end", "only renews its claim
 );
 
 it.effect.each([
-  ["has nothing new", 1, "completed", ["type"]],
-  ["went on", 2, "completed", ["conversation 2", "type"]],
-  ["is at work", 2, "running", ["close", "fail working"]],
+  ["has nothing new", 1, "completed", 1, ["pack 1", "type"]],
+  ["went on", 2, "completed", 2, ["pack 2 with messages", "type"]],
+  ["is at work", 2, "running", 2, ["close", "fail working"]],
+  ["goes on meanwhile", 2, "completed", 3, ["pack 2 with messages", "close", "fail working"]],
+  ["cannot be saved", 2, "completed", null, ["pack 2 with messages", "close", "fail not-saved"]],
 ] as const)(
   "sends the files of a moved thread with its latest messages when the original %s",
-  ([, ordinal, status, expected]) =>
+  ([, ordinal, status, ordinalAfter, expected]) =>
     Effect.gen(function* () {
       const calls: string[] = [];
       const done = yield* Deferred.make<void>();
@@ -356,25 +358,31 @@ it.effect.each([
           Effect.andThen(ends ? Deferred.succeed(done, undefined) : Effect.void),
         );
       const ticket = { ...remote, tryId: "first", claimId: "a", ready: true, maxBytes: 500 };
+      let saved = false;
       const running = yield* sendingFiles(
         {
           starter: {
             [BOAT_WS_METHODS.readTransfer]: ({
+              packing,
               conversation,
             }: {
+              packing?: number;
               conversation?: BoatConversationNow;
-            }) =>
-              Effect.as(
-                conversation ? call(`conversation ${conversation.lastPosition}`) : Effect.void,
-                ticket,
-              ),
+            }) => {
+              if (packing === undefined) return Effect.succeed(ticket);
+              saved = true;
+              return Effect.as(
+                call(`pack ${packing}${conversation ? " with messages" : ""}`),
+                ordinalAfter && ticket,
+              );
+            },
             [BOAT_WS_METHODS.failTransfer]: ({ problem }: { problem: string }) =>
               call(`fail ${problem}`, true),
           },
           laptop: {
             [ORCHESTRATION_V2_WS_METHODS.getThreadProjection]: () =>
               Effect.succeed({
-                runs: [{ id: "run", ordinal, status }],
+                runs: [{ id: "run", ordinal: saved ? ordinalAfter : ordinal, status }],
                 thread: { unsettledAt: null },
               }),
             [WS_METHODS.terminalOpen]: () => Effect.succeed({ history: "$" }),
