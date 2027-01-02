@@ -1,0 +1,223 @@
+import { assert, it } from "@effect/vitest";
+import {
+  AuthSessionId,
+  CommandId,
+  EnvironmentId,
+  MessageId,
+  ProjectId,
+  ThreadId,
+} from "@t3tools/contracts/baseSchemas";
+import type { BoatLaunchDelegateInput } from "@t3tools/contracts/boat/delegate";
+import type { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
+import * as FileSystem from "effect/FileSystem";
+import * as Layer from "effect/Layer";
+import * as TestClock from "effect/testing/TestClock";
+
+import {
+  makeMcpTestBaseLayer,
+  makeScriptedProviderAdapter,
+} from "../../testkit/McpToolkitSupport.ts";
+import * as ServerConfig from "../config.ts";
+import { CodexProviderCapabilities } from "../orchestration-v2/Adapters/CodexAdapterSupport.ts";
+import * as EventStore from "../orchestration-v2/EventStore.ts";
+import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
+import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
+import * as ProjectService from "../project/ProjectService.ts";
+import * as DocumentText from "../provider/DocumentText.ts";
+import * as ThreadVm from "./ThreadVm.ts";
+import * as ThreadVmDelegate from "./ThreadVmDelegate.ts";
+import { DELIVERY_SESSION_FILE } from "./ThreadVmImport.ts";
+
+const PROJECT = ProjectId.make("project-1");
+const DELIVERY = AuthSessionId.make("delivery");
+const FOLLOWER = AuthSessionId.make("follower");
+const STARTER = EnvironmentId.make("starter");
+const instanceId = ProviderInstanceId.make("codex");
+const modelSelection = { instanceId, model: "gpt-5.4" };
+const adapter = makeScriptedProviderAdapter({
+  ...modelSelection,
+  driver: ProviderDriverKind.make("codex"),
+  cwd: "/project",
+  capabilities: CodexProviderCapabilities,
+  turns: [],
+});
+
+const layer = ThreadVmDelegate.layer.pipe(
+  Layer.provide(DocumentText.layer),
+  Layer.provideMerge(
+    makeMcpTestBaseLayer({
+      adapterRegistry: ProviderAdapterRegistry.layerFromAdapters([adapter]),
+      settings: { providerInstances: { [instanceId]: { driver: adapter.driver, enabled: true } } },
+    }),
+  ),
+  Layer.provide(
+    Layer.succeed(ThreadVm.ThreadVm, {
+      version: 1,
+      environmentId: EnvironmentId.make("cloud"),
+      project: {
+        id: PROJECT,
+        title: "App",
+        scripts: [],
+        environmentId: STARTER,
+        source: "files",
+        subdirectory: null,
+      },
+    }),
+  ),
+);
+
+const THREAD = ThreadId.make("child");
+const MESSAGE = MessageId.make("launch-1:message");
+const parent = { environmentId: STARTER, threadId: ThreadId.make("parent"), title: "Parent" };
+const delegate: BoatLaunchDelegateInput = {
+  parent,
+  launch: {
+    commandId: CommandId.make("launch-1"),
+    threadId: THREAD,
+    projectId: PROJECT,
+    title: "Review",
+    modelSelection,
+    runtimeMode: "full-access",
+    interactionMode: "default",
+    workspaceStrategy: { type: "root" },
+    initialMessage: { messageId: MESSAGE, text: "Review the changes.", attachments: [] },
+  },
+};
+
+/** The VM's project, and the session that the starter delivers with. */
+const setUp = Effect.gen(function* () {
+  const fs = yield* FileSystem.FileSystem;
+  const { stateDir } = yield* ServerConfig.ServerConfig;
+  yield* fs.writeFileString(`${stateDir}/${DELIVERY_SESSION_FILE}`, DELIVERY);
+  yield* (yield* ProjectService.ProjectService).create({
+    commandId: CommandId.make("create-project"),
+    projectId: PROJECT,
+    title: "App",
+    workspaceRoot: yield* fs.makeTempDirectoryScoped({ prefix: "t3-boat-delegate-" }),
+  });
+  const threads = yield* ThreadManagement.ThreadManagementService;
+  const events = yield* EventStore.EventStoreV2;
+  return {
+    delegates: yield* ThreadVmDelegate.ThreadVmDelegate,
+    threads,
+    runs: threads.getThreadRecords(THREAD, ["runs"]).pipe(Effect.map(({ runs }) => runs)),
+    lastEvent: events.latestApplicationSequence,
+  };
+});
+
+const codeOf = <A, R>(effect: Effect.Effect<A, OrchestratorMcpFailure, R>) =>
+  effect.pipe(
+    Effect.flip,
+    Effect.map(({ code }) => code),
+  );
+
+it.effect("launches a delegated task once and answers a repeat with its first run", () =>
+  Effect.gen(function* () {
+    const { delegates, threads, runs, lastEvent } = yield* setUp;
+    assert.equal(yield* codeOf(delegates.launch(delegate, FOLLOWER)), "capability_denied");
+    assert.isNull(yield* threads.getThreadShell(THREAD));
+
+    const receipt = yield* delegates.launch(delegate, DELIVERY);
+    const [first] = yield* runs;
+    assert.deepStrictEqual(receipt, {
+      threadId: THREAD,
+      messageId: MESSAGE,
+      runId: first!.id,
+      modelSelection,
+    });
+    const child = yield* threads.getThreadShell(THREAD);
+    assert.deepStrictEqual(child?.delegatedFrom, parent);
+    assert.isUndefined(child?.linkOrigin);
+
+    const followUp = yield* delegates.send(
+      { parent, input: { threadId: THREAD, message: "Also the tests.", mode: "queue" } },
+      FOLLOWER,
+    );
+    assert.notEqual(followUp.runId, receipt.runId);
+    const before = yield* lastEvent;
+    assert.deepStrictEqual(yield* delegates.launch(delegate, DELIVERY), receipt);
+
+    const { launch } = delegate;
+    for (const other of [
+      { ...delegate, parent: { ...parent, threadId: ThreadId.make("another") } },
+      { ...delegate, launch: { ...launch, commandId: CommandId.make("launch-2") } },
+      {
+        ...delegate,
+        launch: {
+          ...launch,
+          initialMessage: { ...launch.initialMessage, messageId: MessageId.make("other") },
+        },
+      },
+    ]) {
+      assert.equal(yield* codeOf(delegates.launch(other, DELIVERY)), "invalid_request");
+    }
+    assert.equal(yield* lastEvent, before);
+    assert.lengthOf(yield* runs, 2);
+  }).pipe(Effect.provide(layer)),
+);
+
+it.effect("serves a task to its own parent only, and a look at it is no activity", () =>
+  Effect.gen(function* () {
+    const { delegates, threads, lastEvent } = yield* setUp;
+    const receipt = yield* delegates.launch(delegate, DELIVERY);
+    const followUp = yield* delegates.send(
+      { parent, input: { threadId: THREAD, message: "Also the tests.", mode: "queue" } },
+      FOLLOWER,
+    );
+    const own = ThreadId.make("users-own");
+    yield* threads.dispatch({
+      type: "thread.create",
+      commandId: CommandId.make("create-own"),
+      threadId: own,
+      projectId: PROJECT,
+      title: "The user's own",
+      modelSelection,
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      branch: null,
+      worktreePath: null,
+      createdBy: "user",
+      creationSource: "web",
+    });
+
+    // What `ThreadVmSleep` takes for output is an event.
+    const before = yield* lastEvent;
+    for (const [from, threadId] of [
+      [{ ...parent, threadId: ThreadId.make("another") }, THREAD],
+      [{ ...parent, environmentId: EnvironmentId.make("another") }, THREAD],
+      [parent, own],
+    ] as const) {
+      const calls = [
+        codeOf(delegates.read({ parent: from, input: { threadId } }, FOLLOWER)),
+        codeOf(delegates.wait({ parent: from, input: { threadId, timeoutMs: 1 } }, FOLLOWER)),
+        codeOf(
+          delegates.send({ parent: from, input: { threadId, message: "Stop that." } }, FOLLOWER),
+        ),
+        codeOf(delegates.interrupt({ parent: from, input: { threadId, stop: true } }, FOLLOWER)),
+      ];
+      for (const call of calls) assert.equal(yield* call, "thread_not_found");
+    }
+
+    const read = yield* delegates.read({ parent, input: { threadId: THREAD } }, FOLLOWER);
+    assert.deepStrictEqual(read.thread.delegatedFrom, parent);
+    const wait = (messageId: MessageId) =>
+      delegates.wait({ parent, messageId, input: { threadId: THREAD, timeoutMs: 1000 } }, FOLLOWER);
+    assert.equal(yield* codeOf(wait(MessageId.make("unknown"))), "run_not_found");
+    const waiting = yield* Effect.forkChild(wait(MESSAGE), { startImmediately: true });
+    yield* TestClock.adjust("2 seconds");
+    const waited = yield* Fiber.join(waiting);
+    assert.isTrue(waited.timedOut);
+    assert.equal(waited.runId, receipt.runId);
+    assert.notEqual(waited.runId, followUp.runId);
+    assert.equal(yield* lastEvent, before);
+
+    const stopped = yield* delegates.interrupt(
+      { parent, input: { threadId: THREAD, runId: followUp.runId } },
+      FOLLOWER,
+    );
+    assert.equal(stopped.runId, followUp.runId);
+  }).pipe(Effect.provide(layer)),
+);
