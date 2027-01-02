@@ -230,6 +230,14 @@ const make = Effect.gen(function* () {
     release: sends.release,
     delivery: Effect.fn("CloudTasks.delivery")(function* (child) {
       const outcome = yield* sends.outcomeOf(child);
+      // Without its record nothing is saved that `withdraw` could stop, so it only asks for the VM.
+      if (outcome.state === "lost" && (yield* sends.withdraw(child)) === "mayRun") {
+        return {
+          state: "failed" as const,
+          message: "This server lost its record of the cloud task, so the task may run on its VM.",
+          mayRun: true,
+        };
+      }
       if (outcome.state !== "failed") return outcome;
       const { failure, mayRun } = outcome;
       return { state: "failed" as const, message: deliveryFailure(failure, mayRun), mayRun };
