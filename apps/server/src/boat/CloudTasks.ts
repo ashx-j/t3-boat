@@ -121,7 +121,9 @@ export class CloudTasks extends Context.Service<
      * delivery runs or for a task that `withdraw` took back. Pays for nothing if it cannot save that
      * the task was released, and can then be repeated.
      */
-    readonly release: (child: OrchestrationV2RemoteTaskChild) => Effect.Effect<void>;
+    readonly release: (
+      child: OrchestrationV2RemoteTaskChild,
+    ) => Effect.Effect<void, OrchestratorMcpFailure>;
     /** Waits for the delivery to end. After a restart that needs another `release`. */
     readonly delivery: (child: OrchestrationV2RemoteTaskChild) => Effect.Effect<CloudTaskDelivery>;
     /**
@@ -234,7 +236,15 @@ const make = Effect.gen(function* () {
         },
       };
     }),
-    release: sends.release,
+    release: Effect.fn("CloudTasks.release")((child) =>
+      sends
+        .release(child)
+        .pipe(
+          Effect.mapError(
+            ({ message }) => new OrchestratorMcpFailure({ code: "orchestration_error", message }),
+          ),
+        ),
+    ),
     delivery: Effect.fn("CloudTasks.delivery")(function* (child) {
       const outcome = yield* sends.outcomeOf(child);
       // Without its record nothing is saved that `withdraw` could stop, so it only asks for the VM.

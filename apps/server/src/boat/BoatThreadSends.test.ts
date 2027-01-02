@@ -2032,7 +2032,7 @@ it.effect("neither pays for a delegate nor calls it withdrawn before that is on 
         fs.rename(`${record}.old`, record),
       );
       yield* breakDisk;
-      yield* sends.release(target);
+      assert.equal(yield* reasonOf(sends.release(target)), "not-saved");
       yield* TestClock.adjust("1 minute");
       assert.deepEqual(yield* Queue.clear(calls), []);
       yield* repairDisk;
@@ -2182,9 +2182,11 @@ it.effect.each([true, false])(
         answers = true;
         assert.equal(yield* sends.withdraw(target), arrived ? "mayRun" : "withdrawn");
         if (arrived) {
-          const receipt = receiptOf(request);
-          assert.deepEqual(yield* sends.outcomeOf(target), { state: "launched", receipt });
-          assert.deepEqual(yield* Queue.clear(launches), [request.launch.commandId]);
+          // Another launch would go on with a preparation that is stuck there.
+          assert.deepEqual(yield* Queue.clear(launches), []);
+          const ended = { state: "failed" as const, failure: null, mayRun: true };
+          assert.deepEqual(yield* sends.outcomeOf(target), ended);
+          assert.equal(yield* sends.withdraw(target), "mayRun");
           assert.deepEqual(yield* Queue.clear(removals), []);
         } else {
           assert.equal(yield* Queue.take(removals), request.environmentId);
