@@ -67,18 +67,17 @@ import {
   UnfinishedMerge,
 } from "./CloudLocalWork";
 import {
-  isStartingMoveAtom,
   offersCloud,
   prepareCloudMove,
   remindWhenReady,
   startCloudMove,
+  startingMoveAtom,
   threadMoves,
 } from "./cloudMoveActions";
 import { useHostSetup } from "./CloudSetup";
 import { SetupDialog, type SetupRequest } from "./SetupDialog";
 import { projectStatus } from "./localWork";
 import { cloudHostsAtom } from "./pickCloud";
-import { useSendProgress } from "./useCloudSend";
 
 /** What the thread's own folder has that GitHub lacks. */
 function useThreadWork(thread: EnvironmentThreadShell | null, project: EnvironmentProject | null) {
@@ -239,7 +238,7 @@ export function useCloudMove(
   const [takesChanges, setTakesChanges] = useState(true);
   const [picked, setPicked] = useState<ModelSelection | null>(null);
   const hasOtherMove = useAtomValue(threadMoves.uncertainAtom(scopedThreadKey(threadRef)));
-  const isStarting = useAtomValue(isStartingMoveAtom(scopedThreadKey(threadRef)));
+  const isStarting = useAtomValue(startingMoveAtom(scopedThreadKey(threadRef))) !== null;
   const [waiting, setWaiting] = useState<((current: EnvironmentThreadShell | null) => void) | null>(
     null,
   );
@@ -469,7 +468,7 @@ export function useCloudMove(
   };
 }
 
-/** Where the thread went or is going, for the page of the original. */
+/** Where the thread went, for the page of an original that went on here as well. */
 export function useCloudMoveBanner(
   threadRef: ScopedThreadRef,
   shell: EnvironmentThreadShell | null | undefined,
@@ -482,21 +481,7 @@ export function useCloudMoveBanner(
     threadMoves.wentOnAtom,
     (moves) => move !== null && moves.has(move.original.handoffId),
   );
-  const isStarting = useAtomValue(isStartingMoveAtom(threadKey));
-  const isUnderWay = isMovingToCloud(move);
-  const progress = useSendProgress(
-    isUnderWay && move?.send ? { hostId: move.hostId, send: move.send } : null,
-  );
-  if (isStarting && !isUnderWay) {
-    return {
-      id: "cloud-move",
-      variant: "info",
-      icon: <Spinner size="xs" aria-hidden />,
-      title: gt`Moving to Cloud`,
-    };
-  }
-  if (move === null || shell?.handoff?.state === "departed") return null;
-  if (progress) return { ...progress.item, id: "cloud-move" };
+  if (move === null || isMovingToCloud(move) || shell?.handoff?.state === "departed") return null;
   if (!wentOn) return null;
   const open = (
     <Button

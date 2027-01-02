@@ -64,24 +64,31 @@ cat >"$boat_dir/start-condition" <<'CONDITION'
 # every fork the same identity, so it starts only where Boat was given a thread to run.
 [ ! -e "${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/t3-template" ] || exit 1
 # Boat writes the file at every boot, close to the moment this runs. The agents need it too.
-for _ in {1..40}; do
+for _ in {1..100}; do
   if [ -r /run/ascii-secrets/env.sh ]; then
+    # A spare gets its request here once a thread claims it. A server keeps the one it started with.
+    [ ! -s "$HOME/.t3/userdata/boat-thread-vm-request" ] || exit 0
     request="$(. /run/ascii-secrets/env.sh >/dev/null 2>&1; printf '%s' "${T3_BOAT_VM:-}")"
     [ -z "$request" ] || exit 0
   fi
-  sleep 0.5
+  sleep 0.2
 done
-# The server keeps a copy of the request it once started with.
 [ -s "$HOME/.t3/userdata/boat-thread-vm-request" ] || exit 1
 CONDITION
 chmod 700 "$boat_dir/start-condition"
 
-# The starter can run this as soon as Boat accepts commands, before it restores services.
+# start <port> hosted|host: the starter can run this as soon as Boat accepts commands, before it
+# restores services. T3_BOAT_VM holds the request. Ends once T3 Code answers on the VM.
 cat >"$boat_dir/start" <<'START'
 #!/usr/bin/env bash
 export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
 port="$1"
 mark="$XDG_RUNTIME_DIR/t3-hosted-$port"
+request="$HOME/.t3/userdata/boat-thread-vm-request"
+if [ -n "${T3_BOAT_VM:-}" ] && [ ! -s "$request" ]; then
+  # The service may already be looking for it.
+  (umask 077 && printf '%s\n' "$T3_BOAT_VM" >"$request.new") && mv "$request.new" "$request"
+fi
 if [ "$2" = hosted ]; then
   touch "$mark"
 else
@@ -96,6 +103,10 @@ for file in "$HOME"/.t3/runtime/versions/*/t3; do
   done
 done
 systemctl --user start --no-block t3code.service
+until curl -sf -m 2 -o /dev/null "http://127.0.0.1:$port/.well-known/t3/environment"; do
+  [ "$SECONDS" -lt 45 ] || exit 1
+  sleep 0.1
+done
 wait
 START
 chmod 700 "$boat_dir/start"

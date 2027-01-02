@@ -2919,18 +2919,27 @@ const acceptedByCloud = (result: {
 };
 
 const vmRunId = RunId.make("run:vm-1");
-/** The VM answers for the launch, with a run that is in `status`. */
-const launchOnVm = Effect.fnUntraced(function* (
+/** The VM took the launch, but its answer got lost. */
+const runOnVm = Effect.fnUntraced(function* (
   cloud: CloudVm,
   status: "running" | "completed",
   reply: string | null = null,
 ) {
   const [request] = (yield* Ref.get(cloud.staged)).values();
   if (request === undefined) return yield* Effect.die("Nothing was staged.");
-  const { threadId, messageId } = request.ids;
+  const run = { runId: vmRunId, messageId: request.ids.messageId, status, reply };
+  yield* SubscriptionRef.update(cloud.vm, (state) => ({ ...state, runs: [run] }));
+  return request.ids;
+});
+/** The VM answers for the launch, with a run that is in `status`. */
+const launchOnVm = Effect.fnUntraced(function* (
+  cloud: CloudVm,
+  status: "running" | "completed",
+  reply: string | null = null,
+) {
+  const { threadId, messageId } = yield* runOnVm(cloud, status, reply);
   yield* SubscriptionRef.update(cloud.vm, (state) => ({
     ...state,
-    runs: [{ runId: vmRunId, messageId, status, reply }],
     delivery: {
       state: "launched" as const,
       receipt: {
@@ -3038,25 +3047,31 @@ it.effect("a cloud task that cannot be recorded starts no VM until a repeat reco
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
-it.effect("a cloud task gets its run although its first start could not be recorded", () =>
-  Effect.scoped(
-    Effect.gen(function* () {
-      const { cloud, openLaptop, unreadableRow } = yield* setupCloud;
-      const retries = yield* steppedRetries;
-      const a = yield* openLaptop.pipe(
-        Effect.provideService(RemoteDelegation.FollowRetrySchedule, retries.schedule),
-      );
-      const { taskId } = acceptedByCloud(yield* delegateToCloud(a));
-      const taskNode = yield* unreadableRow("nodes", taskId);
-      yield* taskNode.corrupt;
-      yield* launchOnVm(cloud, "running");
-      yield* Queue.take(retries.failed);
-      yield* taskNode.repair;
-      yield* Queue.offer(retries.retry, undefined);
-      const task = yield* taskWhen(a, ({ status }) => status === "running");
-      expect(task.remoteChild?.runId).toBe(vmRunId);
-    }),
-  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+it.effect(
+  "a cloud task starts although its release and its start could not be saved at first",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { cloud, openLaptop, unreadableRow } = yield* setupCloud;
+        const retries = yield* steppedRetries;
+        const a = yield* openLaptop.pipe(
+          Effect.provideService(RemoteDelegation.FollowRetrySchedule, retries.schedule),
+        );
+        yield* Ref.set(cloud.refusesRelease, true);
+        const { taskId } = acceptedByCloud(yield* delegateToCloud(a));
+        yield* Queue.take(retries.failed);
+        yield* Ref.set(cloud.refusesRelease, false);
+        yield* Queue.offer(retries.retry, undefined);
+        const taskNode = yield* unreadableRow("nodes", taskId);
+        yield* taskNode.corrupt;
+        yield* launchOnVm(cloud, "running");
+        yield* Queue.take(retries.failed);
+        yield* taskNode.repair;
+        yield* Queue.offer(retries.retry, undefined);
+        const task = yield* taskWhen(a, ({ status }) => status === "running");
+        expect(task.remoteChild?.runId).toBe(vmRunId);
+      }),
+    ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
 it.effect("a message to a busy cloud child is a task once, also after a failed record", () =>
@@ -3164,6 +3179,16 @@ it.effect.each([
         yield* Ref.set(cloud.withdraws, withdraws);
         const { taskId } = acceptedByCloud(yield* delegateToCloud(a));
         yield* cloud.awaitCall("release");
+        if (withdraws === "mayRun") {
+          // It ran to its end there, and then the user went on in the same thread.
+          yield* runOnVm(cloud, "completed", "No findings.");
+          const messageId = MessageId.make("message:by-user");
+          const ofUser = { runId: RunId.make("run:by-user"), messageId, reply: null };
+          yield* SubscriptionRef.update(cloud.vm, (state) => ({
+            ...state,
+            runs: [...state.runs, { ...ofUser, status: "running" as const }],
+          }));
+        }
         if (ends === "task_cancel") {
           yield* a.call("task_cancel", { taskId }, cloudScope);
         } else {
@@ -3175,9 +3200,10 @@ it.effect.each([
         const task = yield* taskWhen(a, ({ remoteChild }) => remoteChild?.stoppedThere === true);
         expect(task.status).toBe(status);
         const calls = yield* SubscriptionRef.get(cloud.calls);
-        expect(calls.slice(calls.indexOf("withdraw"))).toEqual(
-          withdraws === "withdrawn" ? ["withdraw"] : ["withdraw", "interrupt"],
-        );
+        expect(calls.filter((call) => call === "withdraw")).toEqual(["withdraw"]);
+        const interrupts = yield* Ref.get(cloud.interrupts);
+        expect(interrupts).toMatchObject(withdraws === "withdrawn" ? [] : [{ runId: vmRunId }]);
+        expect(interrupts.some(({ stop }) => stop)).toBe(false);
 
         // A late answer of the VM and a restart leave it ended.
         yield* launchOnVm(cloud, "running");
@@ -3287,6 +3313,7 @@ it.effect.each([
       const { cloud, a } = yield* setupCloud;
       yield* Ref.set(cloud.withdraws, "mayRun");
       const { taskId } = acceptedByCloud(yield* delegateToCloud(a));
+      yield* runOnVm(cloud, "running");
       yield* SubscriptionRef.update(cloud.vm, (state) => ({ ...state, delivery: ended.delivery }));
       const task = yield* taskWhen(
         a,

@@ -92,31 +92,28 @@ Proposed:
   bounds the cost even if the starter dies or loses its key. A restart cleans up the old spare
   before making another. Changing size, template or setup invalidates an unused spare.
 - The starter serializes creating, claiming and discarding the spare across windows and devices.
-  A spare has its own random Boat variable and no thread request, project, agent files or
-  public port. The starter records its ownership before the fork. It stops the spare in the
-  background so that an exact disk save never delays Send. Boat usually keeps the stopped
-  machine for 10 minutes. Recent user activity can renew it. A send during preparation uses
-  an ordinary fork. The starter checks for 2 free slots before preparing a spare or reserving
-  a claim, leaving the last slot for the user's work. If a concurrent start takes that slot,
-  the starter drops the unused VMs after a definite refusal and forks the thread with the
-  shared key. Deleting a reservation releases the key, so another resume would be unsafe.
-  A fork or wake that runs out of slots can give up an unused spare. The starter retains
-  ownership until Boat confirms deletion, so a caller can share a cleanup already in progress.
-  A wake checks the VM again before its one retry. A failed start on another device must
-  never turn a wake into an unauthorized repair. An unconfirmed claim keeps its reservation.
-  The starter stops the verified unused replacement to free its slot without releasing the key.
-- The replacement fork reserves the thread's account-wide idempotency key before the starter
-  resumes a spare. Its pinned Boat environment id and version tell the starter what a new
-  thread would get. The starter re-pins on a mismatch. A matching version needs only the new
-  per-sandbox variables, which Boat accepts on resume. Boat does not guarantee a warm
-  machine for this operation. An immutable variable name records the Boat environment id and
-  minimum version. Every starter checks that proof before handing over data, including after
-  a restart. A user can still upgrade that same environment to a newer version.
-- After an uncertain resume, a label cannot prove which project a VM belongs to. The starter
-  keeps the reservation across restarts until it sees the new variables or confirms that the
-  old spare stayed stopped and unchanged after a grace period. It leaves an uncertain disk
-  in Boat. If a replacement API key cannot delete the old spare, the next spare waits until
-  Boat confirms the old one has stopped.
+  Until a claim, a spare has no thread request, project, agent files or public port. The starter
+  records its ownership before the fork. Then it reads T3 Code's files into the spare's memory and
+  stops it. Boat usually keeps the stopped machine for 10 minutes. Recent user activity can renew it.
+  The starter checks for 2 free slots before preparing a spare or claiming one, leaving the last
+  slot for the user's work. A fork or wake that runs out of slots can give up an unused spare. The
+  starter retains ownership until Boat confirms deletion, so a caller can share a cleanup already in
+  progress. A wake checks the VM again before its one retry. A failed start on another device must
+  never turn a wake into an unauthorized repair.
+- A resume with new variables always boots another machine, which made a claimed spare slower than a
+  new VM. So the variables of a spare never change. The name of its one variable holds a public key,
+  and only the starter has the private key. To assign the spare, the starter signs its sandbox id and
+  the names of the variables that the thread's own fork would have. The names and the signature are
+  labels. Every starter checks the signature, so a VM can drop its assignment but cannot make one.
+- A claim forks the next spare under the thread's account-wide idempotency key and resumes the old
+  one at the same time. Only the starter that wins the key may assign a VM to the thread. The fork
+  also shows which Boat environment id and version a new thread would get. If the spare has the same
+  ones and Boat accepts its resume within 6 seconds, it goes to the thread and the fork is the next spare. Otherwise the
+  thread gets the fork itself, so a failed claim costs about as much as a start without a spare.
+- The starter saves an assignment before it sends the labels, and the same assignment can be sent
+  again. After a restart or a lost answer, the next try for that thread does so. If none comes, the
+  starter waits 2 minutes, in which both VMs stay, and deletes what has no thread. It leaves a VM
+  that another key made in Boat if it cannot delete it, and waits until Boat has stopped it.
 - A move starts early only when the starter can also delete its VM. Confirming
   uses the same move id. Changing the destination or closing without sending discards the VM
   like a dropped draft. A Web Lock protects the saved reservation while the dialog is open.
@@ -149,6 +146,9 @@ Proposed:
 - Cloud keeps the selected project, including a plain folder, on either kind of server. The draft
   names the machine sending the files and what stays there. A project outside GitHub needs a
   starter and a VM with `boatFileProjects`. An older starter or template needs an update.
+- The draft hides the choice of a worktree, because the VM decides that by the project. It remembers the
+  earlier choice and restores it when the user picks another machine. While a VM starts early, only the
+  machine picker shows it.
 - The check of the tools opens a "No project" draft. For triage the VM prepares its own playbook
   before the first turn and replaces the link to the file on the original machine.
 - `t3_cloud_thread_start` takes a project of the machine it runs on, a GitHub address or no project. An
@@ -253,14 +253,19 @@ Proposed:
   example during an update, every fork would copy its identity. systemd counts a skipped service as
   inactive and not as failed, also with `Restart=always`.
 - The condition fails at once on the template itself, by a mark in memory that is gone after the next
-  boot. Elsewhere it waits up to 20 seconds for Boat's variables, which come about a second before the
-  service starts. It sits in a drop-in, because T3 writes the service file anew at each update.
+  boot. Elsewhere it waits up to 20 seconds for the request, in Boat's variables or in the state
+  folder. A spare has neither, so T3 never runs on it before a claim. The condition sits in a drop-in,
+  because T3 writes the service file anew at each update.
 - Setup runs only the database migrations in a temporary directory, then links the closed database
   into the template. Even listing sessions would give the template an identity and signing key.
   The final check rejects either one. A development server targeting another release leaves the
   migrations to the first boot because the release may lack the migration command.
 - Boat accepts commands before it restores enabled services. At a new fork the starter queues a
-  command that starts the same service through systemd and reads the executable in parallel.
+  command that starts the same service through systemd and reads the executable in parallel. For a
+  claimed spare this command also writes the request, which a running machine cannot get as a variable.
+  The request goes in the command's own environment, which Boat keeps out of its command history.
+  It ends once T3 answers on the VM. Until then the starter leaves the public address alone, because
+  Boat's proxy can refuse a port for about a minute after repeated early tries.
   Boat still restores the service if the command fails. Neither path restarts a running server.
 - The template carries the version of the server that built it, and only a server of that version forks
   it. Setup installs that version from this fork's releases, so a version without a release cannot be
@@ -282,7 +287,8 @@ Proposed:
   T3's has, gets only those.
 - For the same reason, a sandbox counts as the VM of a thread only when one of its variables proves the
   environment id in its label. The name of that variable is a hash of the id, because Boat lists the
-  names of variables and not their values. T3 uses no VM of an id that two of them have.
+  names of variables and not their values. On a VM that was a spare, the starter's signature stands for
+  that variable. T3 uses no VM of an id that two of them have.
 - A fork names the template's Boat environment, so a new thread gets the variables and sign-ins that the
   user has in Boat now. A sandbox keeps its version of the environment for life, so a fork that names
   none gets the one the template was built with. That also happens when Boat no longer knows the name.
@@ -295,8 +301,8 @@ Proposed:
 - An agent can read the state of the setup. Starting it needs full access, like a change to the
   settings, because it creates a VM in the user's account.
 - Everything the VM has to know travels in one variable of the fork request, `T3_BOAT_VM`, as versioned
-  JSON. The VM keeps a copy in its state folder. One schema serves both sides, so a new field changes one
-  file. It stays at version 1 for code that does not come from GitHub, because a server forks only a
+  JSON. The VM keeps a copy in its state folder, and a claimed spare gets only that copy. One schema
+  serves both sides, so a new field changes one file. It stays at version 1 for code that does not come from GitHub, because a server forks only a
   template of its own version and so never meets a VM that is older.
 - The request counts only on a server whose own environment marks it as a thread VM, with
   `T3_BOAT_THREAD_VM=1` and the machine kind `cloud` from the service's settings. Every shell on a VM has
@@ -942,11 +948,18 @@ Proposed:
   a draft that still holds only that is dropped once its thread exists, or it would be sent twice. The
   mark keeps the first version while the machine lists it or cannot be asked, so a later version that the
   machine refuses moves to the thread's composer.
-- While the machine packs a message, a draft for that VM says so and offers to cancel. The draft still
-  has all of the message then, so a crash loses nothing. The machine refuses a repeat of the cancelled
-  call too, because a client sends one after its connection drops. Saving the message before the packing
-  was rejected, because a refused or interrupted packing would then need a state of its own on every
-  client.
+- From Send until the agent starts, the timeline has 1 card. It is the card of T3's worktree setup with the
+  steps that lead to the VM above its stages, so the VM's own report continues it in place. A step is a
+  phase that the starter or the client sees. A time shows only where this client saw the step begin. A move
+  has the same card on both of its threads.
+- A failure shows on the step where it happened, with the reason and the way out. The composer keeps
+  only what the machine refuses before it has the message. Every failure also offers the message or
+  the original thread back.
+- While the machine packs a message, the card says so and offers to cancel. After a reload the draft
+  does that. The draft still has all of the message then, so a crash loses nothing. The machine refuses a
+  repeat of the cancelled call too, because a client sends one after its connection drops. Saving the
+  message before the packing was rejected, because a refused or interrupted packing would then need a
+  state of its own on every client.
 - A send that fails notifies like a turn that failed, in each web or desktop client that watched it wait.
   A phone gets nothing, because its notifications come from the machine that has the thread.
 - The draft sends its attachments to the starter for delivery. With a repository the thread starts in a
@@ -1004,6 +1017,10 @@ Proposed:
   The files could arrive with conflict markers, and the next commit on the VM would lose its second
   parent, because Git there knows nothing about the merge. The send says that the user wanted them, so a
   message that is taken back asks for them again.
+- The composer mentions local work only when there is some, when it could not be read or when something
+  stays that the user may expect to go. The label says what there is and what of it stays. Likely secrets
+  mark it as a warning. The tooltip of the machine picker holds the rule about ignored and `.env` files,
+  which also counts without local work.
 - In the app, everything goes along unless the user switches it off. Unpushed commits have a switch only
   if GitHub has the base, because the thread then can start from GitHub's version. Without them the
   uncommitted changes stay as well, because they were made on top of them. The picker's option to start
@@ -1848,6 +1865,25 @@ yes in a discussion first. That discussion is drafted and not posted.
   the starter's GitHub project, sending just after picking Cloud took 40 seconds to the first visible
   output from Claude Haiku 4.5 and 45 seconds to the answer. A "No project" thread kept its file
   through sleep and answered 14 seconds after the next send. These are single runs.
+- On 2027-01-02, these were the seconds from Send to a message that the VM had accepted. They come from
+  `small` VMs, with the median first and then the range.
+
+  | Start                       | Before           | After            |
+  | --------------------------- | ---------------- | ---------------- |
+  | Claimed spare, "No project" | 33.2 (30.7-34.5) | 8.7 (5.5-16.4)   |
+  | New VM, "No project"        | 28.4 (25.9-36.0) | 25.6 (23.3-28.1) |
+  | New VM, GitHub project      | 28.1 (27.6-29.4) | 23.6 (19.2-26.4) |
+  | VM started while composing  | 5.5 (5.2-6.2)    | 2.9 (2.3-3.6)    |
+
+- The spares in that table were at most a few minutes old, except for the slowest at about 10 minutes.
+  A spare that had waited 7 minutes took 12.7 seconds and one that had waited 8 took 17.1, in single
+  runs. The machine was the same one, but T3 started slower on it.
+- A plain resume within 10 minutes of a stop returned the same machine with its memory in 0.5 to 2
+  seconds. A resume with `env` booted another machine every time, and Boat refused it while the stop
+  was still saving. T3 then needed about 13 seconds to start, as on a new fork.
+- T3 started in 3 seconds with its files in memory and in 10 to 14 seconds on a new fork. Most of the
+  difference is Boat fetching files when they are first read, while the machine still boots. Reading
+  all of T3's files ahead or stopping Boat's desktop services did not make a new fork faster.
 - A `small` VM has 3.9 GB of memory. T3 uses about 400 MB of it, and the whole VM 1.2 GB. 2 VMs ran 8
   threads of Claude and Codex at the same time.
 - `freshMachine` on a resume forces a cold wake, so a test does not have to wait 10 minutes.
@@ -1883,8 +1919,7 @@ yes in a discussion first. That discussion is drafted and not posted.
 
 ### From Boat's docs, not tested
 
-- An update of a sandbox takes no variables. The owner of the account can replace them with
-  `boat resume ID -e`, and a VM's own key cannot.
+- An update of a sandbox takes no variables. A VM's own key cannot replace them with a resume either.
 - A create, a fork and a resume each count as a start. A resume that takes back the kept machine does
   not. A trial has 75 starts a day and 2 running sandboxes, and the $20 plan has 200 and 100. `small`
   costs $0.018 an hour and `default` $0.036.

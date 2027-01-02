@@ -255,7 +255,7 @@ export class BoatThreadSends extends Context.Service<
      * the first one saved. `CloudTasks` says what each of these five promises.
      */
     readonly stage: (input: DelegateInput) => Effect.Effect<DelegateRecord, BoatThreadSendError>;
-    readonly release: (target: DelegateTarget) => Effect.Effect<void>;
+    readonly release: (target: DelegateTarget) => Effect.Effect<void, BoatThreadSendError>;
     readonly outcomeOf: (target: DelegateTarget) => Effect.Effect<DelegateOutcome>;
     readonly withdraw: (target: DelegateTarget) => Effect.Effect<"withdrawn" | "mayRun">;
     readonly reconcile: (open: ReadonlySet<ThreadId>) => Effect.Effect<void>;
@@ -683,14 +683,18 @@ const make = Effect.gen(function* () {
       exists ? isOnVm(record, payload) : Effect.succeed(false),
     );
 
-  /** Ends a delegate that no VM has the message of. Its VM can go once this is saved. */
-  const takeBack = Effect.fn("BoatThreadSends.takeBack")(function* (record: ThreadSendRecord) {
+  /** Ends a withdrawn delegate. Once this is saved, its VM can go unless the message is there. */
+  const takeBack = Effect.fn("BoatThreadSends.takeBack")(function* (
+    record: ThreadSendRecord,
+    mayHaveArrived = false,
+  ) {
     const at = yield* Clock.currentTimeMillis;
     yield* forgetMessage({
       ...record,
       // A staged one never had a VM.
-      ...(record.state.phase !== "staged" && { replacedVms: [record.environmentId] }),
-      state: { phase: "discarded", at, mayHaveArrived: false },
+      ...(record.state.phase !== "staged" &&
+        !mayHaveArrived && { replacedVms: [record.environmentId] }),
+      state: { phase: "discarded", at, mayHaveArrived },
     });
   });
 
@@ -957,8 +961,9 @@ const make = Effect.gen(function* () {
     let ready = false;
     const hasArrived =
       record.delegate !== undefined && payload.launched && (yield* isDelegateOnVm(record, payload));
-    if (record.delegate?.withdrawn && !hasArrived) {
-      return yield* takeBack(record).pipe(
+    if (record.delegate?.withdrawn) {
+      // A launch would go on with what is stuck there, so the caller stops what arrived.
+      return yield* takeBack(record, hasArrived).pipe(
         Effect.tapError((cause) => Effect.logError("Could not take a delegate back", { cause })),
         Effect.mapError(() => new ThreadDeliveryError({ failure: { reason: "no-answer" } })),
       );
@@ -1017,17 +1022,17 @@ const make = Effect.gen(function* () {
     const receipt = yield* ThreadDelivery.deliver({
       session,
       ...(record.delegate && { parent: record.delegate.parent }),
-      handOverSettings: (client) =>
-        needsSettings
-          ? agentFiles.handOverSettings({
-              sandboxId: session.sandboxId,
-              environmentId,
-              projectId,
-              // By the sign-in.
-              projectScope: payload.project ? "external" : "local",
-              connect: Effect.succeed(client),
-            })
-          : Effect.void,
+      ...(needsSettings && {
+        handOverSettings: (client) =>
+          agentFiles.handOverSettings({
+            sandboxId: session.sandboxId,
+            environmentId,
+            projectId,
+            // By the sign-in.
+            projectScope: payload.project ? "external" : "local",
+            connect: Effect.succeed(client),
+          }),
+      }),
       projectId,
       launch,
       ...(payload.conversation && { conversation: payload.conversation }),
@@ -1676,7 +1681,11 @@ const make = Effect.gen(function* () {
           yield* save({ ...record, state: { phase: "pending" } });
         } else if (phase !== "pending" || (yield* FiberMap.has(deliveries, threadId))) return;
         yield* deliverInBackground(threadId);
-      }).pipe(Effect.ignore({ log: true }), Effect.uninterruptible),
+      }).pipe(
+        Effect.tapError((cause) => Effect.logError("Could not release a delegate", { cause })),
+        Effect.mapError(() => failed("not-saved")),
+        Effect.uninterruptible,
+      ),
     );
   });
 
@@ -1700,17 +1709,19 @@ const make = Effect.gen(function* () {
   const stopDelegate = Effect.fn("BoatThreadSends.stopDelegate")(
     function* (target: DelegateTarget) {
       const { environmentId, threadId } = target;
-      if (!(yield* delegateOf(target))) {
-        // Nobody knows what it came to, unless there is no VM either.
-        return (yield* vms.exists(environmentId)) ? "mayRun" : "withdrawn";
-      }
+      const mayRunOnVm = Effect.map(vms.exists(environmentId), (exists) =>
+        exists ? ("mayRun" as const) : ("withdrawn" as const),
+      );
+      // Nobody knows what it came to, unless there is no VM either.
+      if (!(yield* delegateOf(target))) return yield* mayRunOnVm;
       unclaimed.delete(threadId);
       yield* FiberMap.remove(deliveries, threadId);
       yield* saveAgain(threadId);
       const record = yield* delegateOf(target);
-      if (!record || record.state.phase === "sent") return "mayRun";
+      if (!record || record.state.phase === "sent") return yield* mayRunOnVm;
       const { delegate, payload, state } = record;
-      if (state.phase === "discarded") return state.mayHaveArrived ? "mayRun" : "withdrawn";
+      if (state.phase === "discarded")
+        return state.mayHaveArrived ? yield* mayRunOnVm : "withdrawn";
       const withdrawn = { ...record, delegate: { ...delegate, withdrawn: true as const } };
       // Also if the disk is full, so that no `release` pays for it.
       if (payload) yield* put(threadId, (send) => ({ ...send, record: withdrawn }));
