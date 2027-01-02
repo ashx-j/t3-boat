@@ -4,6 +4,7 @@ import { EnvironmentId, MessageId, RunId, RuntimeRequestId, ThreadId } from "../
 import { ModelSelection } from "../modelSelection.ts";
 import {
   OrchestrationV2DelegatedFrom,
+  type OrchestrationV2RemoteTaskChild,
   OrchestrationV2ThreadLaunchInput,
 } from "../orchestrationV2.ts";
 import {
@@ -69,6 +70,10 @@ export const BoatWaitDelegateInput = Schema.Struct({
   approvalCursor: Schema.optionalKey(Schema.NullOr(RuntimeRequestId)),
 });
 export type BoatWaitDelegateInput = typeof BoatWaitDelegateInput.Type;
+
+/** Whether the message of this cloud task started its thread. One that came later has no delivery. */
+export const isCloudLaunch = ({ environmentId, cloud }: OrchestrationV2RemoteTaskChild) =>
+  cloud?.messageId === `cloud-task:launch:${environmentId.slice("cloud-".length)}:message`;
 
 export const BoatSendDelegateInput = Schema.Struct({
   parent: BoatDelegateParent,

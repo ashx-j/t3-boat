@@ -8,6 +8,7 @@ import {
   type RunId,
   type ThreadId,
 } from "@t3tools/contracts/baseSchemas";
+import { isCloudLaunch } from "@t3tools/contracts/boat/delegate";
 import { canonicalJsonDigest } from "@t3tools/contracts/canonicalDigest";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import type {
@@ -1979,7 +1980,7 @@ const isUnbound = (remote: OrchestrationV2RemoteTaskChild) =>
 
 /** One whose message starts the thread, so its delivery decides what happens. */
 const isUndelivered = (remote: OrchestrationV2RemoteTaskChild) =>
-  isUnbound(remote) && CloudTasks.isLaunch(remote);
+  isUnbound(remote) && isCloudLaunch(remote);
 
 const isNotThere = (error: OrchestratorMcpFailure | CloudTaskThreads.CloudVmAway) =>
   error._tag === "CloudVmAway"
