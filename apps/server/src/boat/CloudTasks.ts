@@ -115,20 +115,27 @@ export class CloudTasks extends Context.Service<
     readonly stage: (
       request: CloudTaskRequest,
     ) => Effect.Effect<OrchestrationV2RemoteTaskChild, OrchestratorMcpFailure>;
-    /** Repeated calls do nothing. Does nothing for a task that `withdraw` took back. */
+    /**
+     * Also resumes a delivery after a restart, which waits for this call, so call it once per start
+     * for each open task. It asks the VM again after a failure with `mayRun`. Does nothing while the
+     * delivery runs or for a task that `withdraw` took back. Pays for nothing if it cannot save that
+     * the task was released, and can then be repeated.
+     */
     readonly release: (child: OrchestrationV2RemoteTaskChild) => Effect.Effect<void>;
-    /** Waits for the delivery to end. Survives a restart, as a started delivery goes on then. */
+    /** Waits for the delivery to end. After a restart that needs another `release`. */
     readonly delivery: (child: OrchestrationV2RemoteTaskChild) => Effect.Effect<CloudTaskDelivery>;
     /**
      * Stops a delivery and gives the VM back, if the VM cannot have the message. `mayRun` means that
-     * it can, so the caller still has to stop the thread there.
+     * it can, so the caller still has to stop the thread there. It also means that the withdrawal
+     * could not be saved. The delivery is stopped then. A repeated call or the next hour ends it.
      */
     readonly withdraw: (
       child: OrchestrationV2RemoteTaskChild,
     ) => Effect.Effect<"withdrawn" | "mayRun">;
     /**
      * Once per start of the server, with the threads of the open cloud tasks of every parent log.
-     * Drops what was staged before the start and never recorded.
+     * Drops what was staged before the start and never recorded, and withdraws what was released
+     * before it and is no longer open.
      */
     readonly reconcile: (open: ReadonlySet<ThreadId>) => Effect.Effect<void>;
   }
@@ -243,7 +250,7 @@ const make = Effect.gen(function* () {
       return { state: "failed" as const, message: deliveryFailure(failure, mayRun), mayRun };
     }),
     withdraw: sends.withdraw,
-    reconcile: sends.dropStaged,
+    reconcile: sends.reconcile,
   });
 });
 

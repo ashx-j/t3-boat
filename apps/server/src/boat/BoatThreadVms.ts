@@ -770,21 +770,26 @@ const make = Effect.gen(function* () {
       size,
       ttlSeconds: autoStopSeconds ?? Duration.toSeconds(DEFAULT_AUTO_STOP),
     } as const;
+    // Each step before a payment can take long enough for the thread to be deleted.
+    const isWanted = Effect.map(isForgotten(input.environmentId), (isGone) => !isGone);
+    const forkSandbox = (vm: Parameters<typeof boat.forkSandbox>[0]) =>
+      Effect.flatMap(isWanted, (wanted) => (wanted ? boat.forkSandbox(vm) : Effect.undefined));
+    if (!(yield* isWanted)) return undefined;
     const claimed = yield* spare
-      .claim(template, serverSettings.boat, newVm)
+      .claim(template, serverSettings.boat, { ...newVm, isWanted })
       .pipe(
         Effect.mapError((error) => (error._tag === "BoatThreadVmError" ? error : fromBoat(error))),
       );
     const ordinary = (
       template.environment === null
-        ? boat.forkSandbox(newVm)
-        : boat.forkSandbox({ ...newVm, environment: template.environment })
+        ? forkSandbox(newVm)
+        : forkSandbox({ ...newVm, environment: template.environment })
     ).pipe(
       // The user renamed or deleted it since. Another key, because Boat binds one to its request.
       Effect.catchIf(
         (error) =>
           error._tag === "BoatRequestRejectedError" && error.code === "unknown_environment",
-        () => boat.forkSandbox({ ...newVm, idempotencyKey: `${idempotencyKey}:own-environment` }),
+        () => forkSandbox({ ...newVm, idempotencyKey: `${idempotencyKey}:own-environment` }),
       ),
     );
     const id =
@@ -794,7 +799,8 @@ const make = Effect.gen(function* () {
         Effect.mapError((error) =>
           error._tag === "BoatNotFoundError" ? failed("template-missing") : fromBoat(error),
         ),
-      )).id;
+      ))?.id;
+    if (id === undefined) return undefined;
     yield* forgetList;
     // A fork request takes no name, and a VM works without one.
     yield* boat
@@ -1118,9 +1124,12 @@ const make = Effect.gen(function* () {
         yield* confirmProject(existing, input);
       }
       if (yield* isForgotten(environmentId)) return;
-      // Goes on when the thread is deleted meanwhile, so that `remove` finds the new VM.
+      // Once paid, it goes on when the thread is deleted, so that `remove` finds the new VM.
       const sandboxId = existing?.id ?? (source && (yield* fork(input, source)));
-      if (!sandboxId) return yield* failed("vm-failed");
+      if (!sandboxId) {
+        if (yield* isForgotten(environmentId)) return;
+        return yield* failed("vm-failed");
+      }
       yield* report({ ...input, ...(checkout && { checkout }) }, { phase: "booting" }, sandboxId);
       const existed = existing !== undefined;
       const fallback = yield* unlessForgotten(
