@@ -20,6 +20,7 @@ import * as Context from "effect/Context";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as RcMap from "effect/RcMap";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
@@ -124,19 +125,24 @@ const make = Effect.gen(function* () {
       return RcMap.invalidate(connections, environmentId);
     });
 
-  /** Fails once this server deletes the thread, also if it has before. */
+  /** Fails once this server deletes the thread. Until Boat deleted the VM too, it can come back. */
   const whileKept = <A, E>(environmentId: EnvironmentId, effect: Effect.Effect<A, E>) =>
     Effect.raceFirst(
       vms.forgotten.pipe(
-        Stream.filter((ids) => ids.has(environmentId)),
+        Stream.map((ids) => ids.get(environmentId)),
+        Stream.filter((state) => state !== undefined),
         Stream.runHead,
-        Effect.andThen(Effect.fail(new CloudVmAway({ state: "gone" }))),
+        Effect.flatMap((state) =>
+          Option.contains(state, "gone")
+            ? Effect.fail(new CloudVmAway({ state: "gone" }))
+            : unreachable(),
+        ),
       ),
       effect,
     );
   yield* vms.forgotten.pipe(
     Stream.runForEach((ids) =>
-      Effect.forEach(ids, (id) => RcMap.invalidate(connections, id), {
+      Effect.forEach(ids.keys(), (id) => RcMap.invalidate(connections, id), {
         concurrency: "unbounded",
         discard: true,
       }),
@@ -291,6 +297,13 @@ const make = Effect.gen(function* () {
         Effect.flatMap(Effect.fromOption),
         // The list is open for as long as this service.
         Effect.catch(() => Effect.never),
+        Effect.raceFirst(
+          vms.forgotten.pipe(
+            Stream.filter((ids) => ids.get(environmentId) === "gone"),
+            Stream.runHead,
+            Effect.as("gone" as const),
+          ),
+        ),
       );
     }),
   });
