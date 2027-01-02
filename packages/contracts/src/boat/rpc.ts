@@ -4,6 +4,7 @@ import * as RpcGroup from "effect/rpc/RpcGroup";
 
 import {
   AuthAccessWriteScope,
+  AuthFilesystemReadScope,
   type AuthEnvironmentScope,
   AuthOrchestrationOperateScope,
   AuthProvidersManageScope,
@@ -37,7 +38,16 @@ import {
   BoatTakeThreadWorkResult,
   BoatThreadBranchError,
 } from "./threadBranch.ts";
-import { BoatThreadCopies, BoatThreadCopiesUpdate, BoatThreadCopyError } from "./threadCopy.ts";
+import {
+  BoatSetCopySettlement,
+  BoatSyncStorage,
+  BoatStorageReply,
+  BoatReadWorkChunk,
+  BoatWorkChunk,
+  BoatThreadCopies,
+  BoatThreadCopiesUpdate,
+  BoatThreadCopyError,
+} from "./threadCopy.ts";
 import {
   BoatDeleteThreadCopyInput,
   BoatDeleteThreadError,
@@ -89,6 +99,9 @@ export const BOAT_WS_METHODS = {
   readLocalWork: "boat.readLocalWork",
   subscribeThreadCopies: "boat.subscribeThreadCopies",
   readThreadCopies: "boat.readThreadCopies",
+  setCopySettlement: "boat.setCopySettlement",
+  syncThreadStorage: "boat.syncThreadStorage",
+  readWorkChunk: "boat.readWorkChunk",
   deleteThreadCopy: "boat.deleteThreadCopy",
   deleteThread: "boat.deleteThread",
   readVmOwner: "boat.readVmOwner",
@@ -216,7 +229,7 @@ const BoatSubscribeThreadCopiesRpc = Rpc.make(BOAT_WS_METHODS.subscribeThreadCop
 
 // All copies. `boat.subscribeThreadCopies` has the newest ones and says when one changes.
 const BoatReadThreadCopiesRpc = Rpc.make(BOAT_WS_METHODS.readThreadCopies, {
-  payload: Schema.Struct({}),
+  payload: Schema.Struct({ revision: Schema.optionalKey(Schema.String) }),
   success: BoatThreadCopies,
   error: EnvironmentAuthorizationError,
 });
@@ -308,6 +321,20 @@ export const BoatRpcGroup = RpcGroup.make(
   BoatWakeThreadVmRpc,
   BoatSubscribeThreadCopiesRpc,
   BoatReadThreadCopiesRpc,
+  Rpc.make(BOAT_WS_METHODS.setCopySettlement, {
+    payload: BoatSetCopySettlement,
+    error: Schema.Union([BoatThreadCopyError, EnvironmentAuthorizationError]),
+  }),
+  Rpc.make(BOAT_WS_METHODS.syncThreadStorage, {
+    payload: BoatSyncStorage,
+    success: BoatStorageReply,
+    error: Schema.Union([BoatThreadCopyError, EnvironmentAuthorizationError]),
+  }),
+  Rpc.make(BOAT_WS_METHODS.readWorkChunk, {
+    payload: BoatReadWorkChunk,
+    success: BoatWorkChunk,
+    error: Schema.Union([BoatThreadBranchError, EnvironmentAuthorizationError]),
+  }),
   BoatDeleteThreadCopyRpc,
   BoatDeleteThreadRpc,
   BoatReadVmOwnerRpc,
@@ -350,6 +377,9 @@ export const BOAT_CLIENT_GUARDED_RPC_SCOPES = {
   [BOAT_WS_METHODS.readTransfer]: AuthOrchestrationOperateScope,
   [BOAT_WS_METHODS.retrySend]: AuthOrchestrationOperateScope,
   [BOAT_WS_METHODS.discardSend]: AuthOrchestrationOperateScope,
+  [BOAT_WS_METHODS.setCopySettlement]: AuthOrchestrationOperateScope,
+  [BOAT_WS_METHODS.syncThreadStorage]: AuthAccessWriteScope,
+  [BOAT_WS_METHODS.readWorkChunk]: AuthFilesystemReadScope,
   [BOAT_WS_METHODS.deleteThreadCopy]: AuthOrchestrationOperateScope,
   [BOAT_WS_METHODS.deleteThread]: AuthOrchestrationOperateScope,
   // The answer is a pairing link with full access to the VM.
@@ -359,7 +389,12 @@ export const BOAT_CLIENT_GUARDED_RPC_SCOPES = {
 
 /** Every scope of a call that needs more than the one above, or null for any other call. */
 export function boatClientRpcScopes(method: string): readonly AuthEnvironmentScope[] | null {
-  if (method === BOAT_WS_METHODS.pairThreadVm) return AuthStandardClientScopes;
+  if (
+    method === BOAT_WS_METHODS.pairThreadVm ||
+    method === BOAT_WS_METHODS.syncThreadStorage ||
+    method === BOAT_WS_METHODS.readWorkChunk
+  )
+    return AuthStandardClientScopes;
   // The MCP servers and their secrets go along, which only this scope may change.
   if (method === BOAT_WS_METHODS.setAgentSource) {
     return [AuthSettingsWriteScope, AuthProvidersManageScope];

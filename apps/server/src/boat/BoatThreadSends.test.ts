@@ -1356,8 +1356,13 @@ it.effect("publishes the original after the send expires until the cloud thread 
     yield* TestClock.adjust("31 days");
     yield* Effect.gen(function* () {
       const { changes } = yield* BoatThreadSends.BoatThreadSends;
-      const { sources, moves } = yield* Stream.runHead(changes).pipe(Effect.map(Option.getOrThrow));
+      const { sources, moves, storageThreads } = yield* Stream.runHead(changes).pipe(
+        Effect.map(Option.getOrThrow),
+      );
       assert.deepStrictEqual(sources, []);
+      assert.deepStrictEqual(storageThreads, [
+        { environmentId: ENVIRONMENT, threadId: record.threadId },
+      ]);
       assert.deepStrictEqual(moves, []);
     }).pipe(
       // Boat no longer has the VM.
@@ -1397,6 +1402,7 @@ it.effect("publishes the original after the send expires until the cloud thread 
       yield* sends.end(target, Effect.void);
       assert.deepStrictEqual((yield* read).moves, []);
       assert.deepStrictEqual((yield* read).sources, []);
+      assert.deepStrictEqual((yield* read).storageThreads, []);
     }).pipe(Effect.provide(server(Effect.never, { exists: () => Effect.succeed(present) })));
   }).pipe(Effect.provide(layerServerDisk)),
 );

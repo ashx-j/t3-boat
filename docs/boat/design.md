@@ -1151,7 +1151,7 @@ Every path that starts a VM:
 | Fetching results to the machine the code came from                     | 1 if it sleeps                                                                           |
 | An unfinished send after a restart of the server                       | 0 or 1, on the same VM                                                                   |
 | "Set up Cloud"                                                         | 1                                                                                        |
-| Opening a thread that has nothing saved to read                        | 1 for each time it is opened, and only while the page is visible                         |
+| Opening a thread, even with no saved copy                              | 0                                                                                        |
 | Typing, sending, answering, archiving, renaming, pinning or "Wake"     | 1 if it sleeps. After a wake that failed, typing starts nothing, and the others still do |
 | Taking back a message that may have arrived                            | 1 if it sleeps                                                                           |
 | A due timer                                                            | 1 for all machines together, then with growing waits. 6 a minute                         |
@@ -1254,9 +1254,8 @@ Proposed:
   VM again after every idle stop. A new draft starts its VM for the input, and not because it holds text,
   or looking at an old draft would start one. A picture that a reload puts back into the composer waits
   until the VM is awake.
-- Opening a thread wakes its VM only if there is nothing to read without it. The app shows the messages
-  it has saved or the copy on the user's machine. A user who only looks through finished threads would
-  otherwise start one VM after the other.
+- Opening a Cloud thread only connects to an awake VM. The app shows saved messages or a copy.
+  Without either the user can choose Wake to load the conversation.
 - A VM in `failed` wakes only from the Wake button, after the thread has said what that can lose. A
   message to it goes back to the composer.
 - A request that finds the VM already on still calls the wake, because Boat also counts a booting VM as
@@ -1386,7 +1385,7 @@ Decided:
 - The page of such a thread is the normal one with its composer. It says nothing about the copy unless
   the copy may be old or lacks something that the reader would look for. What only the VM has says so
   where it would be, with the way to wake the VM.
-- Without a VM the thread can only be read, deleted or marked as unread. In place of the composer the
+- Without a VM the user can read, settle, reopen, delete or mark the thread as unread. In place of the composer the
   page offers a new thread in the same project.
 - Moving a whole thread to one of the user's machines is an extra that runs in the background for
   users with an always-on machine. It is not the default.
@@ -1395,13 +1394,63 @@ Decided:
 
 Proposed:
 
+- Cloud settings on the starter choose a storage machine by environment id. The default is the
+  starter itself. The choice is independent of the project and branch destination. Offer connected
+  servers of this fork with a Boat key and the storage capability. Each reads only the stopped
+  disks its own key can see. An explicit selection also lets a client with full access to both
+  machines relay a missing copy after the disk expires. The machines must independently prove
+  ownership of the same Boat template and access to snapshots. Never send a Boat key to another
+  machine. Without proof that a copy belongs to that account, leave it where it is. This includes
+  a pre-upgrade copy after VM loss, and a copy whose template was replaced after the VM vanished.
+  A verified listing of the original sandbox can establish ownership again.
+- Prefer the snapshot on Boat. For a missed disk, relay bounded chunks between already authenticated
+  connections. Recheck the copy identity, the account and any deletion before publishing a receipt.
+  The selected server validates the conversation and work in temporary files and commits the record
+  last. Retry from a keeper on reconnect until the target reports readable files with the matching
+  checksums and save times. Compare each file across current and earlier versions independently,
+  since another machine can still have a complete version that this one missed.
+  Check stored files on demand at sync and read time. Reuse a checksum only while the file
+  is unchanged. A temporary read error delays that thread's receipt on that machine and leaves
+  every recorded file in place. Other threads still sync and each file can be read independently.
+  Verify the conversation before serving it, even when the VM is gone. Earlier bytes can
+  repair a newer record with the same checksum. Keep the newer metadata and complete files
+  if Boat returns an older disk, and report a failed sync if no matching conversation is available.
+- Keep the last complete conversation and work independently alongside any newer partial result.
+  Git must be able to restore a standalone bundle into an empty repository before it replaces a
+  saved version. A partial conversation or bundle is available as well as the complete version.
+  Standalone bundles for file projects and scratch can use the full 200 MiB stop budget, with
+  the same time and file-count limits. A larger checkout still needs a direct fetch while the
+  VM exists. Recover a bundle with `git fetch ./cloud-work.bundle "refs/t3code/boat/*:refs/heads/recovered/*"`.
+  The branch is `recovered/head` or `recovered/unborn` for a GitHub fallback before the first
+  commit. Git checks an incremental pack on arrival. A thin pack can
+  have unresolved deltas until the branch is created with the original base commits.
+- When the storage machine reconnects, check Boat for stopped VMs through the existing collector.
+  The normal background checks and the record of an unfinished download cover failures and restarts.
+  Keep a selection that goes offline, show that it is unavailable, and use other readable copies
+  until it returns. Prefer the selected machine among equally recent copies. Other servers with
+  access still keep their own copies, because the selected one can miss the whole retention period.
+- A missing VM says nothing about a delete. Only an explicit delete adds the VM and thread ids
+  to the deletion notices in the copy subscription. Clients suppress stale rows for that pair.
+  Reconcile a notice only against another copy of that same thread in the same account, without
+  asking Boat to delete a VM. Settle and reopen persist in the existing record while the VM sleeps
+  or is gone. Each change names the conversation the user saw, even when the starter has
+  only the send. A later conversation or VM activity after the change takes precedence.
+  If the starter and selected machine are offline, a single writable keeper of that conversation
+  in the same verified account can record the change until they reconnect.
+- A saved conversation and its work have separate checksums and can arrive separately. Keep the
+  last readable bundle when packing or downloading fails and say when it predates the conversation.
+  Ask before deleting retained work even when the VM now reports an empty folder.
+  The copy is limited to the conversation and checkout described below. Running provider sessions,
+  automatic stops without a manifest, and restoring a replacement VM need separate work. A copy
+  never authorizes deleting a VM, changing a project or starting a replacement.
+
 - The manifest says that nothing ran after the copy. The VM takes that back when its stop fails, when it
   wakes and when its server starts, or deletes the manifest if it cannot change it, as on a full disk. It
   also looks at its threads right before it asks Boat to stop, and again and again until Boat freezes it.
   A copy that counts as current can lack an event between the last look and the freeze. That is usually 2
   seconds, up to 6.5 when Boat answers slowly, and 21 when Boat takes 19 to accept the stop.
 - Only a VM that stops itself writes a copy. After Boat's auto-stop, or a stop in Boat's dashboard, there is
-  none or an older one. If the client has nothing saved either, opening the thread wakes the VM.
+  none or an older one. The user can choose Wake if the client has nothing saved either.
 - Boat must report the stop as completed and not forced, and the snapshot must be no older than the
   request for that stop. Both times come from Boat's clock. The stop that comes with the sandbox has null
   for the time of the request, so it has to come from `GET /sandboxes/{id}/stops/{stopId}`. The copy must
@@ -1450,9 +1499,12 @@ Proposed:
   The Cloud page gets the missing action, and the key does not count as broken.
 - Each machine with the key keeps its own copies. The app deletes a thread on every machine it is
   connected to. It also remembers the thread, because a machine that was away still lists it later. Other
-  devices do not know that, so the app says when a machine could not delete its copy.
-- With copies on several machines the newest counts. The page changes the machine it reads from only when
-  that one is gone or has an older copy, because a change reloads it.
+  devices learn of the deletion from a connected machine with the note. An offline machine can
+  still hold a copy, so the app warns when it could not delete one. A client with both machines
+  connected retries the deletion using the issuing server's notice and the original sandbox id.
+  A browser's cached list of hidden rows can never cause a deletion.
+- With copies on several machines the newest counts. Among machines with the same conversation,
+  use the selected machine when available, then keep the current reader to avoid reloading the page.
 - An archived thread keeps a row with its date in the client's list of the VM, from the copy. The lists
   leave such rows out, and "Unarchive" shows it at once by taking the date away.
 - While a VM is away, the client itself remembers what the user has read there, because telling the VM
@@ -1524,8 +1576,9 @@ Proposed:
   work on it.
 - What T3 keeps about cloud threads on the user's disk ends as follows:
   - The copy and the work with it end when the user deletes the thread, and so does a link to the VM.
-  - The note about a deleted thread ends after 30 days, once Boat's list no longer has the VM. One list
-    without it proves nothing, because the key can belong to another account for a while.
+  - An explicit deletion leaves a note so that a device offline for more than 30 days still learns
+    about it. Older notes without an explicit deletion expire after 30 days once Boat no longer lists
+    the VM. A missing VM alone never creates a note.
   - The message and its attachments end at delivery, a day after the user took the message back, or with
     the thread. So does the conversation of a move. What is left recognises a repeated call for 30 days.
   - The note about which original a cloud thread continues ends when the user deletes the cloud thread.
@@ -1674,9 +1727,13 @@ Proposed:
   If the user made a first local commit meanwhile, the two branches have no common history.
   The VM counts the whole checkout for a repository sent without a commit, even with a GitHub
   remote, because the project lacks the first commit. A plain folder has no branch to receive.
-- After a stop, only the VM has work on code that is not on GitHub. The copy at home has the conversation
-  and not the work. The thread's row and the question before a delete say so, with the date until which Boat promises to keep the
-  disk. Fetching the work wakes the VM.
+- File projects and scratch folders use the same stop budget and mirror as GitHub projects.
+  A plain folder gets a bundle with a single commit of the same files that a direct download
+  would include, without Git history. A Git project sent as files keeps its commits and a commit
+  of the working tree. Git bundles cannot carry shallow boundaries, so a shallow checkout
+  saves the filtered tree as a single commit and reports the missing history. A saved bundle
+  can be downloaded even after the project or VM disappears.
+  Direct retrieval from a live VM still works for newer or larger results.
 - The files come through the same route as on the way out. On a machine with the official server a script
   fetches them, and the machine that started the VM does it itself, under the same rules. The VM can
   answer with anything, so there is a limit for the size. Git follows no redirect, which could

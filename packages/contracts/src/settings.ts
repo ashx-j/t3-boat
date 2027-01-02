@@ -1541,6 +1541,7 @@ export type BoatVmStartup = typeof BoatVmStartup.Type;
 export const BoatSpareIdleMinutes = Schema.Literals([5, 10, 15, 30, 60]);
 
 export const BoatSettings = Schema.Struct({
+  storageEnvironmentId: Schema.optionalKey(Schema.NullOr(EnvironmentId)),
   apiKey: SettingsSecretValue.pipe(Schema.withDecodingDefault(Effect.succeed(""))),
   /** One shell command per line. They install the user's tools on the template at each setup. */
   setupCommands: BoatSetupCommands.pipe(Schema.withDecodingDefault(Effect.succeed(""))),
@@ -2436,6 +2437,7 @@ export const ServerSettingsPatch = Schema.Struct({
       apiKey: Schema.optionalKey(SettingsSecretValue),
       setupCommands: Schema.optionalKey(BoatSetupCommands),
       machineSize: Schema.optionalKey(BoatMachineSize),
+      storageEnvironmentId: Schema.optionalKey(Schema.NullOr(EnvironmentId)),
       vmStartup: Schema.optionalKey(BoatVmStartup),
       spareIdleMinutes: Schema.optionalKey(BoatSpareIdleMinutes),
     }),

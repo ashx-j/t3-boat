@@ -9,6 +9,8 @@ import { makeMcpTestBaseLayer } from "../../testkit/McpToolkitSupport.ts";
 import * as ProcessRunner from "../processRunner.ts";
 import * as BoatThreadBranches from "./BoatThreadBranches.ts";
 import * as BoatThreadCopies from "./BoatThreadCopies.ts";
+import * as CheckoutWork from "./CheckoutWork.ts";
+import { validateBundle } from "./threadBundle.ts";
 import { makeCheckouts, PROJECT } from "./checkouts.testkit.ts";
 import * as ThreadWorkPack from "./ThreadWorkPack.ts";
 import { BUNDLE_REF, startRef, UNBORN_BUNDLE_REF } from "./ThreadVmLocalWork.ts";
@@ -51,6 +53,10 @@ const makeWorld = Effect.gen(function* () {
     changes: Stream.never,
     forcedStops: Stream.never,
     read: notAsked(),
+    setSettlement: notAsked,
+    syncStorage: notAsked,
+    deletionOrigin: notAsked,
+    readWorkChunk: notAsked,
     remove: notAsked,
     forget: notAsked,
     threadOf: notAsked,
@@ -88,7 +94,7 @@ const makeWorld = Effect.gen(function* () {
 
 it.effect("retrieves saved work after a GitHub fallback VM stops without an origin", () =>
   Effect.gen(function* () {
-    const { commit, create, git, mine, stop, vm, write } = yield* makeWorld;
+    const { commit, create, git, held, mine, stop, vm, write } = yield* makeWorld;
     yield* commit(mine, { local: "only on the project machine" });
     yield* git(vm, "remote", "remove", "origin");
     yield* git(vm, "fetch", "--quiet", mine, "main");
@@ -97,6 +103,7 @@ it.effect("retrieves saved work after a GitHub fallback VM stops without an orig
     yield* commit(vm, { committed: "on the VM" });
     yield* write(vm, { edited: "also on the VM" });
     assert.deepInclude((yield* stop).work, { state: "saved", commits: 1 });
+    assert.isTrue(yield* validateBundle(yield* CheckoutWork.make, held.file, false));
     const { branch } = yield* create;
     assert.equal(
       yield* git(mine, "rev-parse", branch + "~2"),
@@ -109,7 +116,7 @@ it.effect("retrieves saved work after a GitHub fallback VM stops without an orig
 
 it.effect("recovers an unborn GitHub fallback without requiring its synthetic base at home", () =>
   Effect.gen(function* () {
-    const { commit, create, git, mine, stop, vm, write } = yield* makeWorld;
+    const { commit, create, git, held, mine, stop, vm, write } = yield* makeWorld;
     yield* git(mine, "switch", "--quiet", "--orphan", "new-project");
     yield* git(mine, "remote", "remove", "origin");
     yield* git(mine, "remote", "add", "origin", "git@github.com:Me/App.git");
@@ -123,11 +130,20 @@ it.effect("recovers an unborn GitHub fallback without requiring its synthetic ba
     assert.notInclude(yield* git(mine, "cat-file", "--batch-check", "--batch-all-objects"), start);
     yield* commit(vm, { added: "on VM" });
     assert.equal((yield* stop).work.state, "saved");
+    assert.isTrue(yield* validateBundle(yield* CheckoutWork.make, held.file, false));
     const { branch } = yield* create;
     assert.equal(yield* git(mine, "rev-parse", branch + "^"), start);
     assert.equal(yield* git(mine, "show", branch + ":original"), "what was sent");
     assert.equal(yield* git(mine, "show", branch + ":added"), "on VM");
     assert.equal(yield* git(mine, "status", "--porcelain"), "?? original");
+
+    yield* git(vm, "reset", "--soft", start);
+    yield* git(vm, "commit", "--amend", "--quiet", "-m", "First commit");
+    const amended = yield* git(vm, "rev-parse", "HEAD");
+    assert.equal((yield* stop).work.state, "saved");
+    assert.isTrue(yield* validateBundle(yield* CheckoutWork.make, held.file, false));
+    const recovered = yield* create;
+    assert.equal(yield* git(mine, "rev-parse", recovered.branch), amended);
   }).pipe(Effect.provide(layerTest)),
 );
 

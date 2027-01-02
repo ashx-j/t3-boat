@@ -15,6 +15,7 @@ import {
   threadSendFailureTitle,
   threadSendProgressText,
 } from "@t3tools/client-runtime/boat/thread-sends";
+import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { BOAT_AGENTS_URL } from "@t3tools/client-runtime/state/boat";
 import {
@@ -149,6 +150,14 @@ export function useSendProgress(entry: CloudThreadSend | null) {
     threadSends.deletedAtom,
     (ids) => entry !== null && ids.includes(entry.send.threadId),
   );
+  const removed = useAtomValue(
+    threadSends.removedAtom,
+    (keys) =>
+      entry !== null &&
+      keys.has(
+        scopedThreadKey({ environmentId: entry.send.environmentId, threadId: entry.send.threadId }),
+      ),
+  );
   const machine = useEnvironmentLabel(
     entry?.send.transfer ? (entry.send.transfer.from ?? entry.hostId) : null,
   );
@@ -159,7 +168,7 @@ export function useSendProgress(entry: CloudThreadSend | null) {
   const isMove = send.original !== undefined;
   const isEnding = isTakingBack || isCancelling;
   const transferring = transfer?.from !== undefined && transfer.phase !== "arrived";
-  const startsOver = failure && (lostSnapshot(failure) || (isMove && wasDeleted));
+  const startsOver = failure && (lostSnapshot(failure) || (isMove && (wasDeleted || removed)));
   const denied = failure && needsGitHubAccess(failure);
   const canUseGitHub = !startsOver && canRetryFromGitHub(send);
 

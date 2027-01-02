@@ -41,6 +41,19 @@ export interface CheckoutStatus {
   readonly submodules: ReadonlyArray<string>;
   readonly nestedRepositories: ReadonlyArray<string>;
 }
+const isEnv = (file: string) => /(^|\/)\.env(?:\.[^/]*)?(\/|$)/i.test(file);
+export const withoutEnv = (status: CheckoutStatus): CheckoutStatus => ({
+  ...status,
+  changed: status.changed.filter((file) => !isEnv(file)),
+  untracked: status.untracked.filter((file) => !isEnv(file)),
+  ignoredFiles: [
+    ...new Set([
+      ...status.changed.filter(isEnv),
+      ...status.untracked.filter(isEnv),
+      ...status.ignoredFiles,
+    ]),
+  ],
+});
 export const NO_STATUS: CheckoutStatus = {
   changed: [],
   untracked: [],
@@ -390,7 +403,7 @@ export const makeWith = Effect.fnUntraced(function* (limits: typeof LIMITS) {
       ...remotes.map((remote) => `refs/remotes/${remote}`),
     ]);
 
-  /** The commits above the starting commit or GitHub’s branches. Returns the bundle size. */
+  /** A bundle excludes its starting commit or remote history, unless it must stand alone. */
   const writeBundle = Effect.fn("CheckoutWork.writeBundle")(function* (input: {
     readonly store: string;
     readonly cwd: string;
@@ -403,11 +416,12 @@ export const makeWith = Effect.fnUntraced(function* (limits: typeof LIMITS) {
     const { cwd, file, head, remotes, store } = input;
     const ref = input.unborn ? UNBORN_BUNDLE_REF : BUNDLE_REF;
     yield* execute(store, [`--git-dir=${store}`, "update-ref", ref, head]);
-    const exclude = input.unborn
-      ? ""
-      : input.start
-        ? `^${input.start}`
-        : yield* readGitHubBranches(cwd, remotes);
+    const exclude =
+      input.unborn || (!input.start && remotes.length === 0)
+        ? ""
+        : input.start
+          ? `^${input.start}`
+          : yield* readGitHubBranches(cwd, remotes);
     yield* execute(
       store,
       [

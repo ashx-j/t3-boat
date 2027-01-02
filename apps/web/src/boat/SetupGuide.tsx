@@ -34,6 +34,7 @@ import { cn } from "../lib/utils";
 import { useEnvironments, type EnvironmentPresentation } from "../state/environments";
 import { resolveServerSelfUpdateCapability, supportsDesktopAppUpdate } from "../versionSkew";
 import { AgentFilesSettings } from "./AgentFilesSettings";
+import { CloudStorageSettings } from "./CloudStorageSettings";
 import { cloudHostsAtom } from "./pickCloud";
 import type { SetupRequest } from "./SetupDialog";
 
@@ -335,6 +336,7 @@ export default function SetupGuide({
   ) : (
     <>
       <DialogTitle>{steps.files}</DialogTitle>
+      {hasKey && <CloudStorageSettings environment={environment} onSavingChange={onSavingChange} />}
       {ready ? (
         <>
           {sources.length > 1 || !source ? (

@@ -100,6 +100,12 @@ export const makeBoatRpcLayer = Effect.gen(function* () {
           }),
         ),
       [BOAT_WS_METHODS.readThreadCopies]: () => copies.read,
+      [BOAT_WS_METHODS.setCopySettlement]: (input) =>
+        Effect.flatMap(sends.threadOf(input.environmentId), (sent) =>
+          copies.setSettlement(input, sent),
+        ),
+      [BOAT_WS_METHODS.syncThreadStorage]: (input) => copies.syncStorage(input),
+      [BOAT_WS_METHODS.readWorkChunk]: (input) => copies.readWorkChunk(input),
       [BOAT_WS_METHODS.deleteThreadCopy]: (input) => deletes.forget(input),
       [BOAT_WS_METHODS.deleteThread]: (input) => deletes.remove(input),
       [BOAT_WS_METHODS.readVmOwner]: (input) => deletes.ownerOf(input),

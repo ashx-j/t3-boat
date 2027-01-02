@@ -11,6 +11,7 @@ import {
   threadDeleteErrorText,
   vmDeleteProblemsText,
 } from "@t3tools/client-runtime/boat/thread-delete";
+import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { isThreadMachine } from "@t3tools/client-runtime/boat/thread-machines";
 import { runAtomCommand, squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
@@ -74,6 +75,9 @@ const readKeepers = (): ReadonlyArray<CopyKeeper> =>
     isConnected ? [{ hostId, canDelete: canDelete(hostId) }] : [],
   );
 
+const couldLeaveCopy = () =>
+  readMachines().some(({ hostId, isConnected }) => !isConnected || !canDelete(hostId));
+
 type DeleteOptions = Pick<BoatDeleteThreadCopyInput, "forgetsVm" | "keepsWork">;
 
 const copiesOf = (
@@ -103,12 +107,13 @@ const refusal = async (why: keyof typeof REFUSED) =>
 export async function deleteThreadCopies(target: ScopedThreadRef) {
   const result = await deleteCopies(copiesOf(target));
   if (result._tag === "Failed") return result.failure;
+  if (result._tag === "Deleted" && couldLeaveCopy()) await warnOfLeftCopy();
   return result._tag === "Deleted" ? AsyncResult.success(undefined) : refusal(result.why);
 }
 
 /** Deletes the copies of a thread that its VM has deleted. */
 export async function deleteCopiesAfterVm(target: ScopedThreadRef) {
-  if (!(await deleteLeftCopies(copiesOf(target)))) await warnOfLeftCopy();
+  if (!(await deleteLeftCopies(copiesOf(target))) || couldLeaveCopy()) await warnOfLeftCopy();
 }
 
 async function warnOfLeftCopy() {
@@ -123,19 +128,22 @@ async function warnOfLeftCopy() {
 }
 
 /**
- * Deletes what the user's machines keep of a thread that somebody deleted on its VM while they were away.
+ * Restores drafts after a deletion elsewhere. Only a VM deletion needs copy cleanup here.
  * A copy with work that GitHub lacks stays, because nobody was asked about losing that.
  */
 export function startForgettingDeletedThreads(): () => void {
   const handled = new Set<string>();
   return appAtomRegistry.subscribe(
-    sentThreads.deletedOnVmAtom(movedThreadKeys),
+    sentThreads.confirmedDeletionsAtom(movedThreadKeys),
     (deleted) => {
       for (const ref of deleted) {
-        if (handled.has(ref.threadId)) continue;
-        handled.add(ref.threadId);
+        const key = scopedThreadKey(ref);
+        if (handled.has(key)) continue;
+        handled.add(key);
         const restoreDraft = restoreDraftOnDelete(ref);
-        void deleteLeftCopies(copiesOf(ref, () => ({ keepsWork: true })));
+        if (!appAtomRegistry.get(threadSends.removedAtom).has(key)) {
+          void deleteLeftCopies(copiesOf(ref, () => ({ keepsWork: true })));
+        }
         restoreDraft?.();
       }
     },
@@ -307,7 +315,10 @@ async function deleteThroughBoat(
   }));
   const keepers = copies.keepers.filter(({ hostId }) => !deletion.doneOn.includes(hostId));
   copies.hideThread();
-  if (keepers.length > 0 && !(await deleteLeftCopies({ ...copies, keepers }))) {
+  if (
+    (keepers.length > 0 && !(await deleteLeftCopies({ ...copies, keepers }))) ||
+    couldLeaveCopy()
+  ) {
     await warnOfLeftCopy();
   }
   if (deletion.result.vm === "kept") await showKeptVm({ title }, keptVmText(deletion.result, m));
@@ -320,7 +331,10 @@ async function deleteInT3(
   forgetsVm: boolean,
 ): Promise<DeleteFailure | null> {
   const result = await deleteCopies(copiesOf(target, () => ({ forgetsVm })));
-  if (result._tag === "Deleted") return null;
+  if (result._tag === "Deleted") {
+    if (couldLeaveCopy()) await warnOfLeftCopy();
+    return null;
+  }
   const m = await getMessages();
   return withoutBoat(
     result._tag === "Failed"

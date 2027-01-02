@@ -343,6 +343,7 @@ interface MoveSources {
   readonly cloudAtom: (hostId: EnvironmentId) => Atom.Atom<BoatCloudState | null>;
   /** The cloud threads that the user deleted here. */
   readonly deletedAtom: Atom.Atom<ReadonlyArray<ThreadId>>;
+  readonly removedAtom?: Atom.Atom<ReadonlySet<string>>;
   readonly cacheMoves?: (
     reported: MoveSources["cloudAtom"],
   ) => (hostId: EnvironmentId) => Atom.Atom<BoatCloudState["moves"]>;
@@ -372,6 +373,7 @@ export function createMoveIndex(input: MoveSources) {
   const indexAtom = Atom.make((get) => {
     const catalog = get(input.catalogValueAtom);
     const deleted = get(input.deletedAtom);
+    const removed = input.removedAtom && get(input.removedAtom);
     const moves = new Map<string, ThreadMove>();
     const originals = new Map<string, BoatOriginal>();
     for (const [hostId, entry] of catalog.entries) {
@@ -391,8 +393,13 @@ export function createMoveIndex(input: MoveSources) {
       for (const target of [...delivered, ...pending]) {
         const { original, threadId } = target;
         // An offline starter still holds the move. Keep its cancellation on the original.
-        if (target.delivered && deleted.includes(threadId)) continue;
-        if (target.delivered) originals.set(scopedThreadKey(target), original);
+        if (target.delivered) {
+          if (deleted.includes(threadId)) continue;
+          const key = scopedThreadKey(target);
+          // Keep the link for draft recovery without following or settling a deleted destination.
+          originals.set(key, original);
+          if (removed?.has(key)) continue;
+        }
         const move = { hostId, ...target, send: sends.get(threadId) ?? null };
         const other = moves.get(scopedThreadKey(original));
         if (!other || isNewer(move, other)) moves.set(scopedThreadKey(original), move);

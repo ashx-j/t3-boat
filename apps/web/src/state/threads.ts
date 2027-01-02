@@ -146,6 +146,7 @@ export const threadMoves = createThreadMoveAtoms({
     Atom.make((get) => get(environmentPresentations.connectionPhaseAtom(id)) === "connected"),
   ),
   deletedAtom: threadSends.deletedAtom,
+  removedAtom: threadSends.removedAtom,
   settleableAtom: Atom.family((ref: ScopedThreadRef) =>
     Atom.make((get) =>
       get(environmentPresentations.connectionPhaseAtom(ref.environmentId)) === "connected" &&

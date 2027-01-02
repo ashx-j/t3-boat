@@ -152,6 +152,10 @@ function setUp() {
   const listAtom = Atom.make<OrchestrationV2ShellSnapshot | null>(null);
   const statusAtom = Atom.make<EnvironmentShellState["status"]>("empty");
   const copiesAtom = Atom.make<CloudThreadCopies>(new Map());
+  const removedAtom = Atom.make(new Set<string>());
+  const settlementsAtom = Atom.make(
+    new Map<string, { settled: boolean; at: string; copyId?: string }>(),
+  );
   const deletedAtom = Atom.make<ReadonlyArray<ThreadId>>([]);
   const familyAtom = Atom.make<AsyncResult.AsyncResult<OrchestrationV2ThreadFamily>>(
     AsyncResult.initial(true),
@@ -177,6 +181,8 @@ function setUp() {
     sendsAtom: () => sendsAtom,
     copiesAtom,
     deletedAtom,
+    removedAtom,
+    settlementsAtom,
     snapshotAtom,
     connectionStateAtom: () => connectionAtom,
     sleepAtom: () => sleepAtom,
@@ -191,7 +197,7 @@ function setUp() {
     lostAtom,
   });
   const movedKeys = Atom.make<readonly string[]>([]);
-  const deletedOnVmAtom = threads.deletedOnVmAtom((get) => get(movedKeys));
+  const confirmedDeletionsAtom = threads.confirmedDeletionsAtom((get) => get(movedKeys));
   registry.mount(threads.snapshotAtom(vmId));
   registry.mount(threads.arrivedIdsAtom);
   registry.mount(threads.lostIdsAtom);
@@ -211,6 +217,8 @@ function setUp() {
       sendsAtom,
       copiesAtom,
       deletedAtom,
+      removedAtom,
+      settlementsAtom,
       listAtom,
       statusAtom,
       familyAtom,
@@ -232,7 +240,7 @@ function setUp() {
       })),
     arrived: () => registry.get(threads.arrivedIdsAtom),
     lost: () => registry.get(threads.lostIdsAtom),
-    deletedOnVm: () => registry.get(deletedOnVmAtom),
+    confirmedDeletions: () => registry.get(confirmedDeletionsAtom),
     pair: () =>
       registry.set(catalogAtom, {
         ...registry.get(catalogAtom),
@@ -408,7 +416,7 @@ describe("a thread that its machine still sends", () => {
   });
 
   it("goes when its VM says that somebody deleted it, and is not lost where the VM cannot tell", () => {
-    const { atoms, deletedOnVm, lost, pair, set, threads } = setUp();
+    const { atoms, confirmedDeletions, lost, pair, set, threads } = setUp();
     set(atoms.sendsAtom, [sent]);
     pair();
     set(atoms.listAtom, listOf());
@@ -417,20 +425,25 @@ describe("a thread that its machine still sends", () => {
     set(atoms.presenceAtom, AsyncResult.failure(Cause.die("Unknown request")));
     expect(threads()).toEqual([]);
     expect(lost()).toEqual([]);
-    expect(deletedOnVm()).toEqual([]);
+    expect(confirmedDeletions()).toEqual([]);
 
     set(atoms.lostAtom, [threadId]);
     expect(threads()).toHaveLength(1);
     set(atoms.presenceAtom, AsyncResult.success("deleted"));
     expect(threads()).toEqual([]);
     const ref = { environmentId: vmId, threadId };
-    expect(deletedOnVm()).toEqual([ref]);
+    expect(confirmedDeletions()).toEqual([ref]);
     set(atoms.movedKeys, [scopedThreadKey(ref)]);
-    expect(deletedOnVm()).toEqual([ref]);
+    expect(confirmedDeletions()).toEqual([ref]);
     set(atoms.sendsAtom, []);
-    expect(deletedOnVm()).toEqual([ref]);
+    expect(confirmedDeletions()).toEqual([ref]);
     set(atoms.presenceAtom, AsyncResult.success("missing"));
-    expect(deletedOnVm()).toEqual([]);
+    expect(confirmedDeletions()).toEqual([]);
+    set(atoms.statusAtom, "empty");
+    set(atoms.removedAtom, new Set([scopedThreadKey({ environmentId: hostId, threadId })]));
+    expect(confirmedDeletions()).toEqual([]);
+    set(atoms.removedAtom, new Set([scopedThreadKey(ref)]));
+    expect(confirmedDeletions()).toEqual([ref]);
   });
 });
 
@@ -507,7 +520,40 @@ describe("a finished thread with a copy", () => {
     expect(threads()[0]).toHaveProperty("lastVisitedAt");
   });
 
-  it("can only be read once Boat has deleted its disk", () => {
+  it("applies storage changes while asleep and after VM loss and hides stale sends and copies after explicit deletion", () => {
+    const { atoms, threads, set, pair } = setUp();
+    set(atoms.sendsAtom, [sent]);
+    set(atoms.copiesAtom, copiesOf());
+
+    const key = `${vmId}:${threadId}`;
+    const at = copy.savedAt;
+    set(atoms.settlementsAtom, new Map([[key, { settled: true, at, copyId: copy.copyId }]]));
+    expect(threads()).toMatchObject([{ id: threadId, settledOverride: "settled" }]);
+    pair();
+    set(atoms.listAtom, listOf(row));
+    set(atoms.copiesAtom, copiesOf({ disk: "not-found" }));
+    set(atoms.settlementsAtom, new Map([[key, { settled: false, at, copyId: copy.copyId }]]));
+    expect(threads()).toMatchObject([{ id: threadId, settledOverride: "active" }]);
+    set(atoms.copiesAtom, copiesOf({ disk: "not-found", copyId: "later" }));
+    expect(threads()[0]?.settledOverride).not.toBe("active");
+    set(atoms.copiesAtom, copiesOf({ disk: "not-found" }));
+    set(
+      atoms.listAtom,
+      listOf({ ...row, updatedAt: DateTime.makeUnsafe("2026-01-02T00:00:00.000Z") }),
+    );
+    expect(threads()[0]?.settledOverride).not.toBe("active");
+    const later = { settled: true, at: "2026-01-03T00:00:00.000Z", copyId: copy.copyId };
+    set(atoms.settlementsAtom, new Map([[key, later]]));
+    expect(threads()[0]?.settledOverride).toBe("settled");
+    set(atoms.settlementsAtom, new Map([[key, { ...later, settled: false }]]));
+    expect(threads()[0]?.settledOverride).toBe("active");
+    set(atoms.removedAtom, new Set([`other:${threadId}`]));
+    expect(threads()).toHaveLength(1);
+    set(atoms.removedAtom, new Set([key]));
+    expect(threads()).toEqual([]);
+  });
+
+  it("cannot wake once Boat has deleted its disk", () => {
     const { atoms, pair, power, registry, sends, set } = setUp();
     set(atoms.copiesAtom, copiesOf());
     expect(power()).toBe("asleep");
