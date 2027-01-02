@@ -206,7 +206,7 @@ export class RemoteDelegation extends Context.Service<
     ) => Effect.Effect<NodeId, Effect.Error<ReturnType<ThreadManagementDispatch>>>;
     /**
      * `followUp` for the thread of `child` on a cloud VM: a task for every run that a message
-     * started or queued there, also while `child` still runs.
+     * started, queued or restarted there, also while `child` still runs.
      */
     readonly followUpOnCloudVm: (
       child: OrchestrationV2Subagent,
@@ -774,8 +774,8 @@ const make = Effect.gen(function* () {
     "RemoteDelegation.followUpOnCloudVm",
   )(function* (child, request, sent) {
     const { model, remoteChild, threadId: parentThreadId } = child;
-    // A steer or a restart goes on with a run that is already some task's, or no one's.
-    if (sent.delivery !== "started" && sent.delivery !== "queued") return sent;
+    // A steer joins a run that is already some task's, or no one's. A restart can be a new run.
+    if (sent.delivery === "steered") return sent;
     const notRecorded = new OrchestratorMcpFailure({
       code: "orchestration_error",
       message: `The cloud VM has the message, but this thread has no task for it, so its answer would not arrive here. Repeat the call with the same message and clientRequestId "${request.clientRequestId}". That records the task and sends nothing twice.`,
@@ -810,7 +810,7 @@ const make = Effect.gen(function* () {
           cloud: { ...remoteChild.cloud, messageId: sent.messageId },
         },
         completionWake: "always",
-        ...(sent.delivery === "queued" ? { queued: true } : {}),
+        ...(sent.delivery === "queued" || sent.status === "queued" ? { queued: true } : {}),
       });
     }).pipe(
       Effect.tapError((cause) =>
@@ -940,6 +940,16 @@ const make = Effect.gen(function* () {
         ),
       );
   };
+
+  /** The run that carries the message of a cloud task whose launch never answered. */
+  const findRunThere = Effect.fn("RemoteDelegation.findRunThere")(function* (
+    scope: ThreadScope,
+    remote: OrchestrationV2RemoteTaskChild,
+  ) {
+    const noQuestions = canonicalJsonDigest([]);
+    const { runId } = yield* onCloudVm.wait(scope, remote, { timeoutMs: 1 }, noQuestions, null);
+    return runId ?? (yield* unsettledDelivery());
+  });
 
   /**
    * Finds the last reply and error of `runId` on the task's thread there, newest page first.
@@ -1363,7 +1373,11 @@ const make = Effect.gen(function* () {
         // A task with a run was launched, so there is no delivery left to take back.
         const undelivered = isUndelivered(remote);
         const withdrawn = undelivered && (yield* cloudTasks.withdraw(remote)) === "withdrawn";
-        const stop = stopTaskThere(scope, remote, key);
+        const stop = undelivered
+          ? findRunThere(scope, remote).pipe(
+              Effect.flatMap((runId) => stopTaskThere(scope, { ...remote, runId }, key)),
+            )
+          : stopTaskThere(scope, remote, key);
         yield* (
           withdrawn
             ? Effect.void
@@ -1873,7 +1887,9 @@ const isUndelivered = (remote: OrchestrationV2RemoteTaskChild) =>
   remote.cloud !== undefined && remote.runId === undefined;
 
 const isNotThere = (error: OrchestratorMcpFailure | CloudTaskThreads.CloudVmAway) =>
-  error._tag === "CloudVmAway" ? error.state === "gone" : error.code === "thread_not_found";
+  error._tag === "CloudVmAway"
+    ? error.state === "gone"
+    : error.code === "thread_not_found" || error.code === "run_not_found";
 
 /** Retried until the delivery counts as taken back: until then, it could still reach a VM. */
 const unsettledDelivery = () =>
