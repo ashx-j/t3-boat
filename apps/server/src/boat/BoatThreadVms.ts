@@ -88,6 +88,12 @@ const LIST_AGE = "3 seconds";
 const LABEL_GRACE_MS = Duration.toMillis("10 minutes");
 /** A sleeping VM lets a request hang. */
 const PROBE_TIMEOUT = "5 seconds";
+/** Boat's proxy refuses every VM to this network for a minute after about 50 failed answers. */
+const REFUSED_PAUSE = "5 seconds";
+/** With these, 6 VMs that run T3 Code behind a closed port stay below that together. */
+const MAX_PROBE_PAUSE_MS = 15_000;
+/** In case the VM says wrongly that nothing answers. */
+const PROBE_ANYWAY_MS = 30_000;
 const COMMAND_TIMEOUT_SECONDS = 30;
 /** A little more than the start command waits for T3 Code. */
 const START_TIMEOUT_SECONDS = 50;
@@ -115,6 +121,8 @@ const RECORD = `"$HOME/.t3/userdata/${THREAD_VM_RECORD_FILE}"`;
 const READ_RECORD = `cat ${RECORD}`;
 /** Waits up to 5 seconds on the VM for what ends the wait, so that it costs one call instead of many. */
 const AWAIT_RECORD = `for _ in {1..50}; do grep -qE '"phase":"(ready|failed)"|"source":"files"' ${RECORD} 2>/dev/null && break; sleep 0.1; done; ${READ_RECORD}`;
+/** Waits up to 5 seconds on the VM, where asking often costs nothing. */
+const AWAIT_T3 = `until curl -sf -m 2 -o /dev/null http://127.0.0.1:${DEFAULT_PORT}/.well-known/t3/environment; do [ "$SECONDS" -lt 5 ] || exit 1; sleep 0.1; done`;
 const HOST_PORT = `"$HOME/.ascii/host" ${DEFAULT_PORT} --public`;
 /** Starts a service that systemd skipped, and leaves a running one and its turns alone. */
 const START_SERVICE = `XDG_RUNTIME_DIR="\${XDG_RUNTIME_DIR:-/run/user/$(id -u)}" systemctl --user start --no-block ${BOOT_SERVICE_UNIT_FILE}`;
@@ -975,25 +983,37 @@ const make = Effect.gen(function* () {
     return Option.some(record?.environmentId === environmentId ? record : undefined);
   });
 
-  const answersAs = (address: string, { environmentId, files }: VmToReach) =>
-    http.get(`${address}/.well-known/t3/environment`, { acceptJson: true }).pipe(
-      Effect.flatMap((response) => {
+  const askPublicly = Effect.fn("BoatThreadVms.askPublicly")(
+    function* (address: string, { environmentId, files }: VmToReach) {
+      const answer = yield* Effect.gen(function* () {
+        const url = `${address}/.well-known/t3/environment`;
+        const response = yield* http.get(url, { acceptJson: true });
+        if (response.status === 429) return "refused";
         let bytes = 0;
-        return response.stream.pipe(
+        const text = yield* response.stream.pipe(
           Stream.takeWhile((chunk) => (bytes += chunk.byteLength) <= MAX_DESCRIPTOR_BYTES),
           Stream.decodeText,
           Stream.mkString,
         );
-      }),
-      Effect.flatMap(decodeDescriptor),
-      Effect.timeout(PROBE_TIMEOUT),
-      Effect.orElseSucceed(() => null),
-      Effect.flatMap((descriptor) =>
-        files && descriptor && !descriptor.capabilities?.boatFileProjects
-          ? Effect.fail(failed("template-outdated"))
-          : Effect.succeed(descriptor?.environmentId === environmentId),
-      ),
-      Effect.provideService(FetchHttpClient.RequestInit, { redirect: "error" }),
+        return yield* decodeDescriptor(text);
+      }).pipe(
+        Effect.timeout(PROBE_TIMEOUT),
+        Effect.orElseSucceed(() => null),
+      );
+      if (answer === "refused") return answer;
+      if (files && answer && !answer.capabilities?.boatFileProjects) {
+        return yield* failed("template-outdated");
+      }
+      return answer?.environmentId === environmentId ? "ready" : "silent";
+    },
+    Effect.provideService(FetchHttpClient.RequestInit, { redirect: "error" }),
+  );
+
+  /** Also true while Boat cannot say, because then only the public address can. */
+  const mayAnswer = (sandboxId: string) =>
+    run(sandboxId, AWAIT_T3, 10).pipe(
+      unlessPassing,
+      Effect.map((answer) => Option.isNone(answer) || answer.value.exitCode === 0),
     );
 
   const hasStopped = (sandboxId: string) =>
@@ -1021,30 +1041,42 @@ const make = Effect.gen(function* () {
         earlier = yield* readRecord(sandboxId, environmentId);
       }
       const since = yield* Clock.currentTimeMillis;
-      // Boat's proxy refuses an address for a minute that is asked too often before it answers.
       if (starting) yield* Fiber.join(starting);
       // An earlier start can have broken off before the VM heard what it is for.
       else if (vm.request && earlier.value === undefined)
         yield* startEarly({ ...vm, claimed: true });
       let hosted = false;
       let started = false;
-      while (!(yield* answersAs(address, vm))) {
-        if (yield* hasStopped(sandboxId)) return undefined;
-        const silentFor = (yield* Clock.currentTimeMillis) - since;
-        if (!hosted && silentFor >= HOST_GRACE_MS) {
-          hosted = true;
-          const record = yield* readRecord(sandboxId, environmentId);
-          if (Option.getOrUndefined(record)?.hosted === false) {
-            yield* run(sandboxId, HOST_PORT).pipe(unlessPassing);
+      for (let asked = 0; ; asked++) {
+        const answer = yield* askPublicly(address, vm);
+        if (answer === "ready") break;
+        if (answer === "refused") {
+          yield* Effect.logWarning("Boat's network refuses this connection for up to a minute");
+          yield* Effect.sleep(REFUSED_PAUSE);
+          continue;
+        }
+        const askedAt = yield* Clock.currentTimeMillis;
+        while (true) {
+          if (yield* hasStopped(sandboxId)) return undefined;
+          const now = yield* Clock.currentTimeMillis;
+          const silentFor = now - since;
+          if (!hosted && silentFor >= HOST_GRACE_MS) {
+            hosted = true;
+            const record = yield* readRecord(sandboxId, environmentId);
+            if (Option.getOrUndefined(record)?.hosted === false) {
+              yield* run(sandboxId, HOST_PORT).pipe(unlessPassing);
+            }
           }
+          if (!started && silentFor >= SERVICE_GRACE_MS) {
+            started = true;
+            yield* vm.request
+              ? startEarly({ ...vm, claimed: true })
+              : run(sandboxId, START_SERVICE).pipe(unlessPassing);
+          }
+          if (now - askedAt >= PROBE_ANYWAY_MS || (yield* mayAnswer(sandboxId))) break;
+          yield* Effect.sleep(POLL_INTERVAL);
         }
-        if (!started && silentFor >= SERVICE_GRACE_MS) {
-          started = true;
-          yield* vm.request
-            ? startEarly({ ...vm, claimed: true })
-            : run(sandboxId, START_SERVICE).pipe(unlessPassing);
-        }
-        yield* Effect.sleep(POLL_INTERVAL);
+        if (asked > 0) yield* Effect.sleep(Math.min(1_000 * 2 ** (asked - 1), MAX_PROBE_PAUSE_MS));
       }
       const woke = hasResumed || resumedAt !== undefined;
       return { sandboxId, environmentId, address, woke, earlier: earlier.value };

@@ -102,6 +102,8 @@ interface FakeVm {
   isOfAnotherKey?: boolean;
   /** It stops right after the next look at the list. */
   stopsAfterList?: boolean;
+  /** Boat's proxy refuses this network after too many failed answers. */
+  isRefused?: boolean;
   readonly commands: Array<string>;
   handOvers: number;
   /** For each hand-over of settings, whether it was for the project that the VM was forked for. */
@@ -147,6 +149,7 @@ const fakeBoat = (options: {
     resumes: new Array<ResumeInput>(),
     stops: new Array<{ exact?: boolean; role?: string | undefined }>(),
     conflicts: 0,
+    publicAsks: 0,
   };
   const account = {
     version: 1,
@@ -392,6 +395,8 @@ const fakeBoat = (options: {
           );
         }
         sandbox.commands.push(command);
+        if (command.startsWith("until curl"))
+          return { ...answer(""), exitCode: sandbox.serving ? 0 : 1 };
         const request = command.includes("/boat/start") && env?.T3_BOAT_VM;
         if (request && !sandbox.request && !sandbox.fork.env?.T3_BOAT_VM) {
           sandbox.request = request;
@@ -415,6 +420,11 @@ const fakeBoat = (options: {
       request.url,
     )?.[1];
     const sandbox = id === undefined ? undefined : sandboxes.get(id);
+    calls.publicAsks++;
+    if (sandbox?.isRefused)
+      return Effect.succeed(
+        HttpClientResponse.fromWeb(request, new Response("error code: 1015", { status: 429 })),
+      );
     return sandbox?.serving && sandbox.state === "ready"
       ? Effect.succeed(
           HttpClientResponse.fromWeb(
@@ -1335,6 +1345,31 @@ it.layer(layerProject)("BoatThreadVms", (it) => {
       yield* within(1, Fiber.join(pairing));
       assert.isTrue(sandbox.commands.some((command) => command.includes("systemctl --user start")));
       assert.isFalse(sandbox.commands.some((command) => command.includes("restart")));
+    }).pipe(Effect.provide(layer));
+  });
+
+  it.effect("does not get this network refused by a VM that never answers", () => {
+    const { sandboxes, calls, layer } = fakeBoat({ onServerStart: becomesReady });
+    return Effect.gen(function* () {
+      const { wake } = yield* BoatThreadVms.BoatThreadVms;
+      yield* startVm("vm-1");
+      const sandbox = sandboxes.get("box-1")!;
+      const request = { environmentId: vm("vm-1"), repairs: true };
+
+      sandbox.serving = false;
+      calls.publicAsks = 0;
+      const stuck = yield* Effect.flip(within(4, wake(request)));
+      assert.deepStrictEqual(stuck.failure, { reason: "timed-out" });
+      assert.isAtMost(calls.publicAsks, 6);
+
+      Object.assign(sandbox, { serving: true, isRefused: true });
+      sandbox.commands.length = 0;
+      const woken = yield* Effect.forkChild(wake(request), { startImmediately: true });
+      yield* TestClock.adjust("1 minute");
+      assert.isUndefined(woken.pollUnsafe());
+      assert.deepStrictEqual(sandbox.commands, []);
+      sandbox.isRefused = false;
+      yield* within(1, Fiber.join(woken));
     }).pipe(Effect.provide(layer));
   });
 
