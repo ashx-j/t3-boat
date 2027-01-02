@@ -10,6 +10,7 @@ import { canonicalJsonDigest } from "@t3tools/contracts/canonicalDigest";
 import type { OrchestrationV2RunStatus } from "@t3tools/contracts/orchestrationV2";
 import {
   OrchestratorMcpFailure,
+  type OrchestratorMcpPendingApproval,
   type OrchestratorMcpThreadReadResult,
 } from "@t3tools/contracts/orchestratorMcp";
 import * as Effect from "effect/Effect";
@@ -45,6 +46,7 @@ interface VmState {
   readonly delivery: CloudTasks.CloudTaskDelivery | null;
   readonly runs: ReadonlyArray<FakeRun>;
   readonly pendingQuestions: ReadonlyArray<RuntimeRequestId>;
+  readonly pendingApproval: OrchestratorMcpPendingApproval | null;
 }
 
 const EPOCH = "1970-01-01T00:00:00.000Z";
@@ -63,7 +65,9 @@ export const make = Effect.fn("CloudVmFake.make")(function* (options?: {
     delivery: null,
     runs: [],
     pendingQuestions: [],
+    pendingApproval: null,
   });
+  const knownApproval = yield* SubscriptionRef.make<RuntimeRequestId | null>(null);
   const staged = yield* Ref.make<ReadonlyMap<ThreadId, CloudTasks.CloudTaskRequest>>(new Map());
   const reconciled = yield* Ref.make<ReadonlyArray<ReadonlySet<ThreadId>>>([]);
   /** Runs inside the call, on the server's fiber. */
@@ -137,7 +141,7 @@ export const make = Effect.fn("CloudVmFake.make")(function* (options?: {
     Layer.succeed(CloudTaskThreads.CloudTaskThreads, {
       read: Effect.fnUntraced(function* (_environmentId, input) {
         const request = yield* onVm("read", input);
-        const { runs, pendingQuestions } = yield* SubscriptionRef.get(vm);
+        const { runs, pendingQuestions, pendingApproval } = yield* SubscriptionRef.get(vm);
         const active = runs.find((run) => !ended(run));
         return {
           thread: {
@@ -163,7 +167,7 @@ export const make = Effect.fn("CloudVmFake.make")(function* (options?: {
             relationshipToParent: null,
             runCount: runs.length,
             itemCount: runs.length,
-            pendingRequestCount: pendingQuestions.length,
+            pendingRequestCount: pendingQuestions.length + (pendingApproval === null ? 0 : 1),
             pendingQuestionRequestIds: pendingQuestions,
             archived: false,
             settled: false,
@@ -212,6 +216,7 @@ export const make = Effect.fn("CloudVmFake.make")(function* (options?: {
       }),
       wait: Effect.fnUntraced(function* (_environmentId, input) {
         yield* onVm("wait", input);
+        yield* SubscriptionRef.set(knownApproval, input.approvalCursor ?? null);
         const { runId, threadId, timeoutMs } = input.input;
         const waitedOn = (state: VmState) =>
           state.runs.find((run) =>
@@ -220,9 +225,17 @@ export const make = Effect.fn("CloudVmFake.make")(function* (options?: {
         const asksAnew = ({ pendingQuestions }: VmState) =>
           input.questionCursor !== undefined &&
           canonicalJsonDigest(pendingQuestions) !== input.questionCursor;
+        const needsOtherApproval = ({ pendingApproval }: VmState) =>
+          input.approvalCursor !== undefined &&
+          (pendingApproval?.requestId ?? null) !== input.approvalCursor;
         const waited = yield* until(vm, (state) => {
           const run = waitedOn(state);
-          return state.away !== null || asksAnew(state) || (run !== undefined && ended(run));
+          return (
+            state.away !== null ||
+            asksAnew(state) ||
+            needsOtherApproval(state) ||
+            (run !== undefined && ended(run))
+          );
         }).pipe(Effect.timeoutOption(timeoutMs ?? 30_000));
         const state = Option.isSome(waited) ? waited.value : yield* SubscriptionRef.get(vm);
         if (state.away !== null) {
@@ -235,6 +248,7 @@ export const make = Effect.fn("CloudVmFake.make")(function* (options?: {
           status: run?.status ?? ("idle" as const),
           timedOut: Option.isNone(waited),
           ...(asksAnew(state) ? { pendingQuestionRequestIds: state.pendingQuestions } : {}),
+          ...(needsOtherApproval(state) ? { pendingApproval: state.pendingApproval } : {}),
         };
       }),
       interrupt: Effect.fnUntraced(function* (_environmentId, input) {
@@ -278,6 +292,9 @@ export const make = Effect.fn("CloudVmFake.make")(function* (options?: {
     reconciled,
     during,
     withdraws,
+    /** Returns once a wait names `requestId` as the approval that its caller knows. */
+    awaitKnownApproval: (requestId: RuntimeRequestId | null) =>
+      until(knownApproval, (known) => known === requestId),
     /** Returns once `name` was called. */
     awaitCall: (name: CallName) => until(calls, (seen) => seen.includes(name)),
   };

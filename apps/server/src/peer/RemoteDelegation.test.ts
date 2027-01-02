@@ -3115,6 +3115,30 @@ it.effect("a restarted laptop goes on with a cloud task that was not launched ye
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
+it.effect("a cloud delivery that may still go on owes its stop until it is taken back", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { cloud, openLaptop } = yield* setupCloud;
+      const retries = yield* steppedRetries;
+      const a = yield* openLaptop.pipe(
+        Effect.provideService(RemoteDelegation.FollowRetrySchedule, retries.schedule),
+      );
+      const { taskId } = acceptedByCloud(yield* delegateToCloud(a));
+      yield* cloud.awaitCall("release");
+      yield* Ref.set(cloud.withdraws, "mayRun");
+      yield* SubscriptionRef.update(cloud.vm, (state) => ({ ...state, away: "gone" as const }));
+      yield* a.call("task_cancel", { taskId }, cloudScope);
+      yield* Queue.take(retries.failed);
+      expect((yield* tasksOf(a))[0]?.remoteChild?.stoppedThere).not.toBe(true);
+
+      yield* Ref.set(cloud.withdraws, "withdrawn");
+      yield* Queue.offer(retries.retry, undefined);
+      const task = yield* taskWhen(a, ({ remoteChild }) => remoteChild?.stoppedThere === true);
+      expect(task.status).toBe("cancelled");
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
 it.effect("a cloud task cancelled right before a crash is taken back, not released again", () =>
   Effect.scoped(
     Effect.gen(function* () {
@@ -3133,7 +3157,9 @@ it.effect("a cloud task cancelled right before a crash is taken back, not releas
       yield* a.remote.start();
       const task = yield* taskWhen(a, (seen) => seen.remoteChild?.stoppedThere === true);
       expect(task.status).toBe("cancelled");
-      expect(yield* SubscriptionRef.get(cloud.calls)).toEqual(["reconcile", "withdraw"]);
+      const calls = yield* SubscriptionRef.get(cloud.calls);
+      expect(calls.slice(0, 2)).toEqual(["withdraw", "reconcile"]);
+      expect(calls).not.toContain("release");
       expect(yield* Ref.get(cloud.reconciled)).toEqual([new Set([remoteChild.threadId])]);
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
@@ -3205,7 +3231,7 @@ it.effect("a sleeping cloud VM holds its task without being asked again", () =>
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
-it.effect("a question of a cloud child wakes its parent, which sends the user there", () =>
+it.effect("a cloud child's question wakes its parent, and task_status shows its approval", () =>
   Effect.scoped(
     Effect.gen(function* () {
       const { cloud, a } = yield* setupCloud;
@@ -3235,8 +3261,28 @@ it.effect("a question of a cloud child wakes its parent, which sends the user th
       expect(status.structuredContent).toMatchObject({
         status: "running",
         hasPendingQuestion: true,
+        pendingApproval: null,
         next: expect.stringContaining("user"),
       });
+
+      const approval = {
+        requestId: RuntimeRequestId.make("request:2"),
+        kind: "command" as const,
+        runId: vmRunId,
+      };
+      const needs = (pendingApproval: typeof approval | null) =>
+        SubscriptionRef.update(cloud.vm, (state) => ({ ...state, pendingApproval }));
+      yield* needs(approval);
+      yield* cloud.awaitKnownApproval(approval.requestId);
+      const blocked = yield* a.call("task_status", { taskId }, cloudScope);
+      expect(blocked.structuredContent).toMatchObject({
+        status: "running",
+        pendingApproval: approval,
+      });
+      yield* needs(null);
+      yield* cloud.awaitKnownApproval(null);
+      const freed = yield* a.call("task_status", { taskId }, cloudScope);
+      expect(freed.structuredContent).toMatchObject({ pendingApproval: null });
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );

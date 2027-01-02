@@ -2826,7 +2826,7 @@ const make = Effect.gen(function* () {
       latestTerminalResultContextTransferId: null,
       // Its questions and approvals are answered in the environment it runs in.
       hasPendingQuestion: (cloud?.pendingQuestions ?? 0) > 0,
-      pendingApproval: null,
+      pendingApproval: cloud?.pendingApproval ?? null,
       waitTimedOut,
       ...(cloud === undefined ? {} : { next: cloudTaskNext(cloud) }),
     } satisfies OrchestratorMcpDelegateTaskResult;
