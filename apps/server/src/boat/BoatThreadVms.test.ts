@@ -1360,12 +1360,14 @@ it.layer(layerProject)("BoatThreadVms", (it) => {
       calls.publicAsks = 0;
       const stuck = yield* Effect.flip(within(4, wake(request)));
       assert.deepStrictEqual(stuck.failure, { reason: "timed-out" });
-      assert.strictEqual(calls.publicAsks, 1);
+      assert.isAtMost(calls.publicAsks, 6);
 
       Object.assign(sandbox, { serving: true, isRefused: true });
+      sandbox.commands.length = 0;
       const woken = yield* Effect.forkChild(wake(request), { startImmediately: true });
       yield* TestClock.adjust("1 minute");
       assert.isUndefined(woken.pollUnsafe());
+      assert.deepStrictEqual(sandbox.commands, []);
       sandbox.isRefused = false;
       yield* within(1, Fiber.join(woken));
     }).pipe(Effect.provide(layer));

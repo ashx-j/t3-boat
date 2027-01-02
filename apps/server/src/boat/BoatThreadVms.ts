@@ -90,7 +90,10 @@ const LABEL_GRACE_MS = Duration.toMillis("10 minutes");
 const PROBE_TIMEOUT = "5 seconds";
 /** Boat's proxy refuses every VM to this network for a minute after about 50 failed answers. */
 const REFUSED_PAUSE = "5 seconds";
-const MAX_PROBE_PAUSE_MS = 10_000;
+/** With these, 6 VMs that run T3 Code behind a closed port stay below that together. */
+const MAX_PROBE_PAUSE_MS = 15_000;
+/** In case the VM says wrongly that nothing answers. */
+const PROBE_ANYWAY_MS = 30_000;
 const COMMAND_TIMEOUT_SECONDS = 30;
 /** A little more than the start command waits for T3 Code. */
 const START_TIMEOUT_SECONDS = 50;
@@ -1008,7 +1011,7 @@ const make = Effect.gen(function* () {
 
   /** Also true while Boat cannot say, because then only the public address can. */
   const mayAnswer = (sandboxId: string) =>
-    run(sandboxId, AWAIT_T3).pipe(
+    run(sandboxId, AWAIT_T3, 10).pipe(
       unlessPassing,
       Effect.map((answer) => Option.isNone(answer) || answer.value.exitCode === 0),
     );
@@ -1052,9 +1055,11 @@ const make = Effect.gen(function* () {
           yield* Effect.sleep(REFUSED_PAUSE);
           continue;
         }
+        const askedAt = yield* Clock.currentTimeMillis;
         while (true) {
           if (yield* hasStopped(sandboxId)) return undefined;
-          const silentFor = (yield* Clock.currentTimeMillis) - since;
+          const now = yield* Clock.currentTimeMillis;
+          const silentFor = now - since;
           if (!hosted && silentFor >= HOST_GRACE_MS) {
             hosted = true;
             const record = yield* readRecord(sandboxId, environmentId);
@@ -1068,7 +1073,7 @@ const make = Effect.gen(function* () {
               ? startEarly({ ...vm, claimed: true })
               : run(sandboxId, START_SERVICE).pipe(unlessPassing);
           }
-          if (yield* mayAnswer(sandboxId)) break;
+          if (now - askedAt >= PROBE_ANYWAY_MS || (yield* mayAnswer(sandboxId))) break;
           yield* Effect.sleep(POLL_INTERVAL);
         }
         if (asked > 0) yield* Effect.sleep(Math.min(1_000 * 2 ** (asked - 1), MAX_PROBE_PAUSE_MS));

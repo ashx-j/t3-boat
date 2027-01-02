@@ -239,7 +239,7 @@ Proposed:
   The request goes in the command's own environment, which Boat keeps out of its command history.
   It ends once T3 answers on the VM. Until then the starter leaves the public address alone, because
   Boat's proxy refuses every VM to this network for about a minute after some 50 failed answers. A wake
-  asks the public address once and then waits on the VM too.
+  asks the public address once, then waits on the VM too and asks outside again every 30 seconds.
   Boat still restores the service if the command fails. Neither path restarts a running server.
 - The template carries the version of the server that built it, and only a server of that version forks
   it. Setup installs that version from this fork's releases, so a version without a release cannot be
