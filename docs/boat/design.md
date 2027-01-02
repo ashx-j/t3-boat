@@ -80,6 +80,10 @@ Proposed:
   without the project. With only `boat` it needs an update, and the draft offers that as the next step.
   Before a VM starts, another machine that finishes setup first can take over. Once the draft requests
   a VM or hands over a message, the starter stays the same through reloads and retries.
+- Only the starter has to be connected to send a draft of a GitHub project. Without the project's machine
+  the thread starts from GitHub, and the composer says that local work stays there. A project outside
+  GitHub has its code only on that machine, so the composer names it and keeps the message until it
+  is back. Permission to send comes from the starter.
 - Cloud settings on the starter decide when to spend a start. “On send” waits for Send or a
   confirmed move. “While composing” is the default. It also starts on user input with content
   or a deliberate pick of Cloud with content. “On selection” includes an empty draft and an
@@ -429,13 +433,17 @@ Proposed:
   branch or worktree that has the same name takes precedence. A partial list cannot rule one out.
   When the status read cannot tell, the client checks the full name against local refs and HEAD
   on the project machine before sending. A branch without a first commit exists only in HEAD.
-  If the check cannot finish, the draft stays in the composer. The composer lists edits on another
+  If the check cannot finish, the draft stays in the composer. While that machine is away, the client
+  uses the branch list it loaded earlier. If the machine disconnects after the user pressed Send, the
+  message goes back to the composer, because the draft never said that local work stays behind.
+  The composer lists edits on another
   branch only when the checkout has confirmed which branch the send uses.
   The starter saves the resolved branch once, including for sends that leave local work behind.
   GitHub, file transfers and retries use it literally. A missing branch needs a fetch on that machine.
 - Only a window with access to the project can pick up an automatic fallback. If no window claims
   the request, the starter explains how to reconnect before the ordinary upload timeout. A window
-  reconnecting in that time can claim once the project and session are available.
+  reconnecting in that time can claim once the project and session are available. A claim
+  that nobody renews before the script starts counts as none.
 - When a user replaces a VM after a failure, the starter checks the saved repository and folder
   before using the replacement, even if it is already running. The starter saves those details
   with the accepted send, before it knows whether the VM can clone. A different remote on the same
@@ -525,18 +533,30 @@ Proposed:
 - `boat.sendThread` takes `localWork.transferFrom`, the environment of the project. Only a client that
   may operate threads can ask `boat.readTransfer` for the URL, bearer token, try id and limit. The URL
   can come before the VM boots. The sending window claims the try with that call. Other windows follow
-  the saved byte count. If the script has not confirmed its start after a minute, a window showing
-  that thread can claim the same try and resume its terminal. Each claim has its own id. Only the newest
-  one can report a failure through `boat.failTransfer`, or a window that comes back late would end a
-  transfer that works. The starter keeps the claim on its disk, so a restart changes none of this.
-  The user can retry with a fresh snapshot or explicitly switch the failed send to the GitHub branch.
+  the saved byte count. Each claim has its own id. Only the newest one can report a failure through
+  `boat.failTransfer`, or a window that comes back late would end a transfer that works. The starter
+  keeps the claim on its disk, so a restart changes none of this. The renewals are only in memory, so a
+  restarted starter gives the claim its full time again.
+- The sending window renews its claim while it works on the transfer. Another window can take the try
+  over once nobody has renewed it for a while and no bytes arrive, also after the script started. A
+  window that closed or reloaded therefore does not leave the transfer to the 10-minute limit. Both
+  windows use the same terminal, so that the new one can follow a script that still runs. A window whose
+  computer slept learns late that it lost the claim. It asks the starter before it opens, types into or
+  closes that terminal.
+- When the project's machine disconnects, the card says that it waits for it by name. The window picks
+  up the same terminal when the machine is back. If T3 Code restarted there, its terminal is gone and
+  the window runs the script again. After 3 minutes the window reports `disconnected`. A try that
+  begins while the machine is away waits only 20 seconds. The starter
+  ignores that report while bytes still arrive, because the machine can reach the VM when this window cannot
+  reach the machine.
+- The user can retry with a fresh snapshot or explicitly switch the failed send to the GitHub branch.
   The starter refuses that switch for a move and when the app knew that GitHub has no such branch.
   The script runs `git ls-remote "$T3B_URL/limit" 'refs/t3b-limit/*' refs/t3b-full-history`
   until it sees the limit in bytes. The VM also advertises `refs/t3b-full-history` on fallback.
   A script that would answer `nothing` then pushes the fetched branch instead. Neither name grants
   access to fetch files. If an older script already answered `nothing` for a new thread, the
   starter asks a compatible window for just that branch on the original machine. It keeps the
-  exclusions the script reported. A move still requires its original snapshot.
+  exclusions the script reported.
 - The starter reports that Cloud is starting until registration on the VM succeeds. A sender can
   already have the address by then. The app reports file preparation only when the sending
   terminal has also started. After registration the starter checks the push once a second and
@@ -859,12 +879,12 @@ Proposed:
   failure, because a start alone can take longer. Every other failure shows at once.
 - A send that waits for files from another machine is in a state of its own, and the VM says how much has
   arrived. A lost reply from Boat leaves the push running. The send fails after 10 minutes without
-  progress and keeps the message. Before launch, "Try again" checks for the pinned commit on the VM.
+  progress, or earlier when a window reports that the machine is gone, and keeps the message. Before launch, "Try again" checks for the pinned commit on the VM.
   Before the first transfer ticket is available, a move can try again on the same VM or another.
   An older VM that failed the clone could not register its ticket and may be replaced. A move
   with a ticket otherwise stays on that VM, including during automatic fallback.
-  If its files are gone, it reports `snapshot-lost`, and "Move again" cancels it and asks once more what to take along. A new thread can
-  take a fresh snapshot.
+  If the files never arrived, another try takes a fresh snapshot. If those of a move had arrived and
+  are gone, it reports `snapshot-lost`, and "Move again" cancels it and asks once more what to take along.
 - A VM that sleeps cannot take a push, and Boat does not wake it for one. So the user's machine wakes it
   before it registers the token.
 - A delivery does not repair a VM that Boat reports as broken when the VM may have the thread. A repair

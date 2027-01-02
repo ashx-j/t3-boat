@@ -122,6 +122,9 @@ const MAX_PAUSE_SECONDS = 30;
 /** The sign-in on the VM has to last for the uploads. This assumes 2 Mbit/s. */
 const SIGN_IN_MINUTES = 5;
 const UPLOAD_BYTES_PER_MINUTE = 15_000_000;
+/** How long a window keeps a transfer without a sign of life. A hidden tab gives one each minute. */
+const STARTED_CLAIM_MS = 90_000;
+const UNSTARTED_CLAIM_MS = 55_000;
 
 type SendInput = BoatStartThreadVmInput & {
   readonly files?: boolean;
@@ -184,6 +187,7 @@ export class BoatThreadSends extends Context.Service<
       threadId: ThreadId,
       options?: {
         claim?: boolean;
+        claimId?: string;
         source?: ScopedProjectRef;
         acceptsFolder?: boolean;
         acceptsGitHubBranch?: boolean;
@@ -360,6 +364,10 @@ function listed(
     }
   }
 }
+
+/** Whether bytes of the files reached the VM after that time. */
+const receivedSince = ({ transfer, payload }: ThreadSendRecord, at: number) =>
+  transfer?.phase === "receiving" && (payload?.transfer?.lastActivity ?? 0) > at;
 
 type OnBoat = Stream.Success<BoatThreadVms.BoatThreadVms["Service"]["onBoat"]>;
 
@@ -727,9 +735,11 @@ const make = Effect.gen(function* () {
       fullHistory: !!payload.fileFallback,
       ...(transfer.from &&
         ticket.githubBranchOnly && {
-          claimed: SubscriptionRef.get(sends).pipe(
-            Effect.map((all) => all.get(threadId)?.claimed?.tryId === transfer.tryId),
-          ),
+          claimed: Effect.gen(function* () {
+            const claim = (yield* SubscriptionRef.get(sends)).get(threadId)?.claimed;
+            if (claim?.tryId !== transfer.tryId) return false;
+            return claim.started || (yield* Clock.currentTimeMillis) - claim.at < STARTED_CLAIM_MS;
+          }),
         }),
       vm,
       ticket,
@@ -737,7 +747,7 @@ const make = Effect.gen(function* () {
       bytes: transfer.bytes,
       ...(previous && {
         previous,
-        fixed: !!record.original && !!transfer.from,
+        fixed: !!record.original && !!transfer.from && previous === pinned?.tryId,
         pinnedHead: previous === pinned?.tryId ? pinned.head : undefined,
       }),
       ...(saved.lastActivity !== undefined && { lastActivity: saved.lastActivity }),
@@ -1983,7 +1993,8 @@ const make = Effect.gen(function* () {
           transfer?.from && state.phase === "pending" ? yield* readClaim(threadId) : undefined;
         const send: Send = {
           record,
-          ...(claimed && { claimed }),
+          // The disk has no renewals, so the window gets its full time from now.
+          ...(claimed && { claimed: { ...claimed, at: now } }),
           delivering: record.payload?.launched ?? false,
           expired: state.phase === "sent" && now - state.at > REMEMBERED_FOR_MS,
         };
@@ -2082,8 +2093,28 @@ const make = Effect.gen(function* () {
     ),
     send,
     readTransfer: Effect.fn("BoatThreadSends.readTransfer")(function* (threadId, options) {
-      const { claim, source, recoverTryId, startedTryId } = options ?? {};
+      const { claim, claimId, source, recoverTryId, startedTryId } = options ?? {};
       yield* Deferred.await(loaded);
+      if (claimId !== undefined) {
+        const at = yield* Clock.currentTimeMillis;
+        const isHeld = yield* SubscriptionRef.modify(sends, (all) => {
+          const send = all.get(threadId);
+          if (
+            send?.claimed?.id !== claimId ||
+            send.claimed.tryId !== send.record.transfer?.tryId ||
+            send.record.state.phase !== "pending"
+          )
+            return [false, all];
+          const claimed = { ...send.claimed, at };
+          return [true, new Map(all).set(threadId, { ...send, claimed })];
+        });
+        if (!isHeld) {
+          const other = (yield* SubscriptionRef.get(sends)).get(threadId)?.claimed;
+          if (!other || other.id === claimId) return null;
+          const { tryId } = other;
+          return { url: "", token: "", tryId, isTaken: true, ready: false, maxBytes: null };
+        }
+      }
       if (startedTryId !== undefined) {
         const claimed = yield* SubscriptionRef.modify(sends, (all) => {
           const send = all.get(threadId);
@@ -2134,9 +2165,9 @@ const make = Effect.gen(function* () {
           send.record.transfer?.tryId !== found.tryId ||
           send.ticket?.tryId !== found.tryId ||
           (send.claimed?.tryId === found.tryId &&
-            (send.claimed.started ||
-              send.record.transfer?.phase === "receiving" ||
-              claimed.at - send.claimed.at < 55_000))
+            (claimed.at - send.claimed.at <
+              (send.claimed.started ? STARTED_CLAIM_MS : UNSTARTED_CLAIM_MS) ||
+              receivedSince(send.record, claimed.at - STARTED_CLAIM_MS)))
         )
           return [false, all];
         return [true, new Map(all).set(threadId, { ...send, claimed })];
@@ -2157,6 +2188,12 @@ const make = Effect.gen(function* () {
             claimed.tryId !== record.transfer.tryId ||
             record.transfer.phase === "arrived" ||
             record.state.phase !== "pending"
+          )
+            return;
+          // Only that window lost the machine, which still sends.
+          if (
+            problem === "disconnected" &&
+            receivedSince(record, (yield* Clock.currentTimeMillis) - STARTED_CLAIM_MS)
           )
             return;
           yield* FiberMap.remove(deliveries, threadId);
