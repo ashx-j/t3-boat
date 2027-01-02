@@ -39,6 +39,18 @@ import * as ThreadVmLocalWork from "./ThreadVmLocalWork.ts";
 import { readThreadPresence } from "./ThreadVmThreads.ts";
 
 export const DELIVERY_SESSION_FILE = "boat-move-session";
+/** Says whether a call comes from the session that the starter registered here for this delivery. */
+export const makeIsDeliverySession = Effect.gen(function* () {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const { stateDir } = yield* ServerConfig.ServerConfig;
+  return (sessionId: AuthSessionId) =>
+    fs.readFileString(path.join(stateDir, DELIVERY_SESSION_FILE)).pipe(
+      Effect.map((registered) => registered === sessionId),
+      Effect.orElseSucceed(() => false),
+    );
+});
+
 const refused = (message: string) => new BoatImportThreadError({ message });
 const failed = ({ message }: { readonly message: string }) => refused(message);
 
@@ -68,6 +80,7 @@ const make = Effect.gen(function* () {
   const setup = yield* ThreadWorktreeRestore;
   const { restore } = yield* ThreadVmLocalWork.make;
   const { execute, read, find, readWorktrees } = yield* CheckoutWork.make;
+  const isDeliverySession = yield* makeIsDeliverySession;
 
   const workspace = Effect.fn("ThreadVmImport.workspace")(
     function* (
@@ -240,9 +253,7 @@ const make = Effect.gen(function* () {
     if (
       !request ||
       request.project.id !== input.projectId ||
-      (yield* fs
-        .readFileString(path.join(stateDir, DELIVERY_SESSION_FILE))
-        .pipe(Effect.orElseSucceed(() => ""))) !== sessionId
+      !(yield* isDeliverySession(sessionId))
     ) {
       return yield* refused("Only the starter's delivery session can move a thread to this VM.");
     }

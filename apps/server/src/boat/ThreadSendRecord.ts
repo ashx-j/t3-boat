@@ -1,5 +1,7 @@
 import { AttachmentCreateUploadUrlInput } from "@t3tools/contracts/assets";
 import { BoatKeptVm } from "@t3tools/contracts/boat/cloudState";
+import { BoatDelegateReceipt } from "@t3tools/contracts/boat/delegate";
+import { BoatMachineSize } from "@t3tools/contracts/boat/machineSize";
 import { BoatConversation } from "@t3tools/contracts/boat/threadMove";
 import { BoatLocalWorkInput } from "@t3tools/contracts/boat/localWork";
 import {
@@ -15,6 +17,7 @@ import {
 } from "@t3tools/contracts/boat/threadVm";
 import { EnvironmentId, GitRefName } from "@t3tools/contracts/baseSchemas";
 import type { ChatAttachment } from "@t3tools/contracts/chatAttachment";
+import { OrchestrationV2DelegatedFrom } from "@t3tools/contracts/orchestrationV2";
 import * as Schema from "effect/Schema";
 
 import { GitHubCheckout } from "./ThreadVmRecord.ts";
@@ -33,9 +36,26 @@ export const UNFINISHED_PREFIX = "new-";
  * attachment `n`, and `attachments/local-work.bundle` the local work if `start` has a bundle.
  */
 export const ThreadSendRecord = Schema.Struct({
-  // Older starters cannot deliver a transfer or a move as a plain first message.
-  version: Schema.Literals([1, 2, 3]),
+  // Older starters cannot deliver a transfer, a move or a delegated task as a plain first message.
+  version: Schema.Literals([1, 2, 3, 4]),
   ...ListedFields,
+  /** For a thread that an agent here delegated. `fingerprint` is then of what that agent asked for. */
+  delegate: Schema.optionalKey(
+    Schema.Struct({
+      parent: OrchestrationV2DelegatedFrom,
+      /** Of the VM, whatever the settings say by the time it starts. */
+      size: BoatMachineSize,
+      isolation: Schema.Literals(["shared", "worktree"]),
+      /** The parent's commit, or one made of the files of a folder without any. Null for No project. */
+      startCommit: Schema.NullOr(Schema.String),
+      /** From the VM, once it has the message. */
+      receipt: Schema.optionalKey(BoatDelegateReceipt),
+      /** Taken back while the VM could have the message, so nothing may bring it there any more. */
+      withdrawn: Schema.optionalKey(Schema.Literal(true)),
+      /** Failed because its files were gone. */
+      lost: Schema.optionalKey(Schema.Literal(true)),
+    }),
+  ),
   /** Survives removal of the payload. A folder merge must use this exact snapshot. */
   files: Schema.optionalKey(
     Schema.Struct({
@@ -58,6 +78,8 @@ export const ThreadSendRecord = Schema.Struct({
   /** Of a discarded one: the branches that its VM can have as they were on this machine. */
   leftBranches: Schema.optionalKey(Schema.Array(Schema.String)),
   state: Schema.Union([
+    /** Saved for a delegate that its parent's log may not have yet. Nothing is paid for. */
+    Schema.Struct({ phase: Schema.Literal("staged") }),
     Schema.Struct({ phase: Schema.Literal("pending") }),
     Schema.Struct({ phase: Schema.Literal("failed"), failure: BoatThreadSendFailure }),
     Schema.Struct({ phase: Schema.Literal("sent"), at: Schema.Number }),
@@ -68,7 +90,10 @@ export const ThreadSendRecord = Schema.Struct({
       cancelledMove: Schema.optionalKey(Schema.Literal(true)),
     }),
   ]),
-  /** Null once the VM has the thread, after its deletion, and a day after a discard. */
+  /**
+   * Null once the VM has the thread, after its deletion, and a day after a discard. Of a delegate, as
+   * soon as it is certain that no VM has the message.
+   */
   payload: Schema.NullOr(
     Schema.Struct({
       launch: BoatKeptLaunch,
@@ -109,9 +134,14 @@ export const ThreadSendRecord = Schema.Struct({
     }),
   ),
 }).check(
-  Schema.makeFilter(({ version, original, payload }) => {
+  Schema.makeFilter(({ version, original, payload, delegate, state }) => {
     const move = version === 3;
-    return move === !!original && (payload === null || move === !!payload.conversation);
+    return (
+      (version === 4) === !!delegate &&
+      (!!delegate || state.phase !== "staged") &&
+      move === !!original &&
+      (payload === null || move === !!payload.conversation)
+    );
   }),
 );
 export type ThreadSendRecord = typeof ThreadSendRecord.Type;

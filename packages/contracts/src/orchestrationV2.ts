@@ -3733,7 +3733,7 @@ export const OrchestrationV2Command = Schema.Union([
     group: Schema.optional(ThreadGroup),
     /** Only the server sets this; a client's thread.create never carries one. */
     linkOrigin: Schema.optional(OrchestrationV2LinkOrigin),
-    /** Only the server sets this, with `linkOrigin`, for a linked environment's delegated task. */
+    /** Only the server sets this, for a task delegated by a linked environment or by the server that started this VM. */
     delegatedFrom: Schema.optional(OrchestrationV2DelegatedFrom),
     /** Only the server sets this, for a thread another thread's agent launched. */
     launchedFrom: Schema.optional(OrchestrationV2ThreadReference),

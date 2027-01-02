@@ -84,6 +84,11 @@ export class LocalWork extends Context.Service<
         readonly files?: boolean;
         readonly repositoryUrl?: string;
         readonly original?: BoatConversation["source"];
+        /**
+         * For a delegated task, which starts at this very commit, also when GitHub has it. `worktree`
+         * is refused for what has no commit.
+         */
+        readonly isolation?: "shared" | "worktree";
       },
     ) => Effect.Effect<PackedLocalWork, BoatThreadSendError, Scope.Scope>;
   }
@@ -847,6 +852,7 @@ const make = Effect.gen(function* () {
     const found = yield* inspect(input, !input.files).pipe(asSendError);
     const identity = found.checkout && !input.files ? { checkout: found.checkout } : {};
     if (found.snapshot !== undefined) {
+      if (input.isolation === "worktree") return yield* failed({ reason: "invalid-workspace" });
       if (found.unborn && !input.includeUncommitted)
         return yield* unreadable(
           "This repository has no commits. Include uncommitted files.",
@@ -859,7 +865,8 @@ const make = Effect.gen(function* () {
       );
       return { ...packed, ...identity, files: found.files };
     }
-    const packed = yield* packFound(found, input.includeUncommitted, !!input.original).pipe(
+    const pinStart = input.original !== undefined || input.isolation !== undefined;
+    const packed = yield* packFound(found, input.includeUncommitted, pinStart).pipe(
       asSendError,
       namesGitHubBranch(found.githubBranch),
     );

@@ -74,11 +74,7 @@ import {
   orchestratorMcpQueueSendNext,
 } from "@t3tools/contracts/orchestratorMcp";
 import { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
-import {
-  type ProviderInteractionMode,
-  type RuntimeMode,
-  ProviderRequestKind,
-} from "@t3tools/contracts/providerPolicy";
+import type { ProviderInteractionMode, RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import {
   type ScheduledTask,
   type ScheduledTaskUpsertInput,
@@ -830,8 +826,6 @@ function endsTaskWait(result: OrchestratorMcpDelegateTaskResult): boolean {
   );
 }
 
-const isApprovalRequestKind = Schema.is(ProviderRequestKind);
-
 function pendingTaskApproval(
   child: Pick<OrchestrationV2ThreadProjection, "runs" | "nodes" | "runtimeRequests">,
   taskId: NodeId,
@@ -848,25 +842,7 @@ function pendingTaskApproval(
       )
       .map((run) => run.id),
   );
-  let approval: OrchestratorMcpDelegateTaskResult["pendingApproval"] = null;
-  let oldestCreatedAt = Infinity;
-  for (const request of child.runtimeRequests) {
-    if (
-      request.status !== "pending" ||
-      request.responseCapability.type !== "live" ||
-      !isApprovalRequestKind(request.kind)
-    ) {
-      continue;
-    }
-    const runId = child.nodes.find((node) => node.id === request.nodeId)?.runId;
-    if (runId === undefined || runId === null || !taskRunIds.has(runId)) continue;
-    const createdAt = DateTime.toEpochMillis(request.createdAt);
-    if (createdAt < oldestCreatedAt) {
-      oldestCreatedAt = createdAt;
-      approval = { requestId: request.id, kind: request.kind, runId };
-    }
-  }
-  return approval;
+  return ThreadManagementService.oldestPendingApproval(child, taskRunIds);
 }
 
 /** Every task `directAppOwnedChildTasks` can return, so callers load only those. */
@@ -4817,6 +4793,7 @@ const make = Effect.gen(function* () {
           threadId: input.threadId,
           ...(input.runId === undefined ? {} : { runId: input.runId }),
           ...(scope.questionCursor !== undefined ? { questionCursor: scope.questionCursor } : {}),
+          ...(scope.approvalCursor !== undefined ? { approvalCursor: scope.approvalCursor } : {}),
           timeoutMs,
           ...(input.untilDelegatedWorkSettled === true ? { untilDelegatedWorkSettled: true } : {}),
           ...(input.untilOutput === true ? { untilOutput: true } : {}),
@@ -4898,6 +4875,9 @@ const make = Effect.gen(function* () {
         ...(result.pendingQuestionRequestIds === undefined
           ? {}
           : { pendingQuestionRequestIds: result.pendingQuestionRequestIds }),
+        ...(result.pendingApproval === undefined
+          ? {}
+          : { pendingApproval: result.pendingApproval }),
         timedOut: result.timedOut,
         ...(wakesCaller ? { next: ORCHESTRATOR_MCP_RUNNING_TASK_NEXT } : {}),
         ...(result.resultRun === undefined

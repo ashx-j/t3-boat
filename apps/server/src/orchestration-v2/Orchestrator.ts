@@ -5354,8 +5354,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               },
             ],
       ...(command.linkOrigin === undefined ? {} : { linkOrigin: command.linkOrigin }),
-      // Only stamped work names a remote parent, so a client cannot claim one.
-      ...(command.linkOrigin !== undefined && command.delegatedFrom !== undefined
+      // `withCreationProvenance` drops a client's, so only the server names a remote parent.
+      ...(command.delegatedFrom !== undefined
         ? { delegatedFrom: command.delegatedFrom }
         : command.launchedFrom === undefined
           ? {}

@@ -372,6 +372,8 @@ const makeWorld = Effect.gen(function* () {
     transferVm: () => wakesOrChanges,
     clearTransfer: () => wakesOrChanges,
     signIn: () => wakesOrChanges,
+    signInIfAwake: () => wakesOrChanges,
+    forgotten: Stream.never,
     remove: () => wakesOrChanges,
     forget: (environmentId, options) =>
       SubscriptionRef.update(onBoat, (known) => {
@@ -443,6 +445,11 @@ const makeWorld = Effect.gen(function* () {
         sourceOf: () => wakesOrChanges,
         threadOf: () => Effect.succeed(THREAD),
         end: (_input, removeVm) => removeVm,
+        stage: () => wakesOrChanges,
+        release: () => wakesOrChanges,
+        outcomeOf: () => wakesOrChanges,
+        withdraw: () => wakesOrChanges,
+        dropStaged: () => wakesOrChanges,
       }),
     ),
     Layer.provideMerge(layerServer),

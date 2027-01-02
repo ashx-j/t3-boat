@@ -111,6 +111,7 @@ import * as TextGeneration from "./textGeneration/TextGeneration.ts";
 import * as BoatLive from "./boat/BoatLive.ts";
 import * as CloudDelegation from "./boat/CloudDelegation.ts";
 import * as CloudTaskCalls from "./boat/CloudTaskCalls.ts";
+import * as ThreadVmDelegate from "./boat/ThreadVmDelegate.ts";
 import * as SecretCheck from "./secrets/SecretCheck.ts";
 import * as SecretResolver from "./secrets/SecretResolver.ts";
 import * as ProviderInstanceRegistryHydration from "./provider/ProviderInstanceRegistryHydration.ts";
@@ -1065,7 +1066,13 @@ const layerMakeRoutes = Layer.mergeAll(
     PreviewTunnel.routeLayer,
     BoatLive.layerTransferRoute,
     ServerHttp.layerStaticAndDevRoute,
-    Ws.layer,
+    Ws.layer.pipe(
+      Layer.provide(
+        ThreadVmDelegate.layer.pipe(
+          Layer.provide(ProviderAdapterRegistry.layerFromProviderInstanceRegistry),
+        ),
+      ),
+    ),
     speechStreamRouteLayer,
     SpeechSynthesisStreams.speechSynthesisAudioRouteLayer,
   ),

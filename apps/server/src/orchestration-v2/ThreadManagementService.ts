@@ -44,7 +44,9 @@ import {
   OrchestrationV2StopWorkflowError,
   OrchestrationV2ForceStopThreadError,
 } from "@t3tools/contracts/orchestrationV2";
+import type { OrchestratorMcpPendingApproval } from "@t3tools/contracts/orchestratorMcp";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { ProviderRequestKind } from "@t3tools/contracts/providerPolicy";
 import { resolveProjectProviderInstanceEnabled } from "@t3tools/contracts/settings";
 import type {
   ActiveThreadListEntry,
@@ -246,6 +248,8 @@ export interface ThreadManagementSendResult {
 
 export interface ThreadManagementWaitInput {
   readonly questionCursor?: string;
+  /** The pending approval that the caller knows, or null for none. Another one ends the wait. */
+  readonly approvalCursor?: RuntimeRequestId | null;
   readonly projectId: ProjectId;
   readonly threadId: ThreadId;
   readonly runId?: RunId;
@@ -267,6 +271,7 @@ export interface ThreadManagementWaitInput {
 
 export interface ThreadManagementWaitResult {
   readonly pendingQuestionRequestIds?: ReadonlyArray<RuntimeRequestId>;
+  readonly pendingApproval?: OrchestratorMcpPendingApproval | null;
   readonly threadId: ThreadId;
   readonly run: OrchestrationV2Run | null;
   readonly timedOut: boolean;
@@ -777,6 +782,33 @@ const FORCE_STOP_REASON = "Force stopped by user";
 const FORCE_STOP_RELEASE_WAIT = "10 seconds";
 const isForceStopThreadError = Schema.is(OrchestrationV2ForceStopThreadError);
 const isRuntimeRequestId = Schema.is(RuntimeRequestId);
+const isApprovalRequestKind = Schema.is(ProviderRequestKind);
+
+/** The approval that holds up one of these runs the longest. */
+export function oldestPendingApproval(
+  { runtimeRequests, nodes }: Pick<OrchestrationV2ThreadProjection, "runtimeRequests" | "nodes">,
+  runIds: ReadonlySet<RunId>,
+): OrchestratorMcpPendingApproval | null {
+  let approval: OrchestratorMcpPendingApproval | null = null;
+  let oldestCreatedAt = Infinity;
+  for (const request of runtimeRequests) {
+    if (
+      request.status !== "pending" ||
+      request.responseCapability.type !== "live" ||
+      !isApprovalRequestKind(request.kind)
+    ) {
+      continue;
+    }
+    const runId = nodes.find((node) => node.id === request.nodeId)?.runId;
+    if (runId === undefined || runId === null || !runIds.has(runId)) continue;
+    const createdAt = DateTime.toEpochMillis(request.createdAt);
+    if (createdAt < oldestCreatedAt) {
+      oldestCreatedAt = createdAt;
+      approval = { requestId: request.id, kind: request.kind, runId };
+    }
+  }
+  return approval;
+}
 
 const make = Effect.gen(function* () {
   const observe = yield* HistoryReads.HistoryReads;
@@ -1844,34 +1876,32 @@ const make = Effect.gen(function* () {
         runs: records.runs,
       };
     });
-    const blockingQuestions = Effect.fnUntraced(function* (
-      runs: ReadonlyArray<OrchestrationV2Run>,
-    ) {
+    const blockingRequests = Effect.fnUntraced(function* (runs: ReadonlyArray<OrchestrationV2Run>) {
       const active = runs.filter(
         (run) => !isTerminalRunStatus(run.status) && run.status !== "queued",
       );
-      if (active.length === 0) return [];
+      if (active.length === 0) return { questionIds: [], approval: null };
       const { runtimeRequests } = yield* getProjectThreadRecords(input, ["runtimeRequests"], {
         runtimeRequestStatuses: ["pending"],
       });
-      const questions = runtimeRequests.filter(
-        (request) => request.kind === "user_input" && request.responseCapability.type === "live",
+      const live = runtimeRequests.filter((request) => request.responseCapability.type === "live");
+      if (live.length === 0) return { questionIds: [], approval: null };
+      const { nodes } = yield* getProjectThreadRecords(input, ["nodes"], {
+        nodeIds: live.map((request) => request.nodeId),
+      });
+      const activeNodes = new Set(
+        nodes.filter((node) => active.some((run) => run.id === node.runId)).map((node) => node.id),
       );
-      const ids: RuntimeRequestId[] = [];
-      if (questions.length > 0) {
-        const { nodes } = yield* getProjectThreadRecords(input, ["nodes"], {
-          nodeIds: questions.map((question) => question.nodeId),
-        });
-        const activeNodes = new Set(
-          nodes
-            .filter((node) => active.some((run) => run.id === node.runId))
-            .map((node) => node.id),
-        );
-        for (const question of questions) {
-          if (activeNodes.has(question.nodeId)) ids.push(question.id);
-        }
-      }
-      return ids.toSorted();
+      return {
+        questionIds: live
+          .filter((request) => request.kind === "user_input" && activeNodes.has(request.nodeId))
+          .map((request) => request.id)
+          .toSorted(),
+        approval: oldestPendingApproval(
+          { runtimeRequests: live, nodes },
+          new Set(active.map((run) => run.id)),
+        ),
+      };
     });
     const evaluate = Effect.fn("orchestrationV2.threadManagement.evaluate")(function* (
       runs: ReadonlyArray<OrchestrationV2Run>,
@@ -1882,12 +1912,25 @@ const make = Effect.gen(function* () {
         current.settled && untilDelegatedWorkSettled
           ? yield* delegatedWorkResult(current.run)
           : undefined;
-      if (input.questionCursor !== undefined && !current.held) {
-        const pendingQuestionRequestIds = yield* blockingQuestions(
-          delegated?.runs ?? [current.run],
-        );
-        if (canonicalJsonDigest(pendingQuestionRequestIds) !== input.questionCursor) {
-          return { ...current, settled: true, resultRun: undefined, pendingQuestionRequestIds };
+      if (
+        (input.questionCursor !== undefined || input.approvalCursor !== undefined) &&
+        !current.held
+      ) {
+        const { questionIds, approval } = yield* blockingRequests(delegated?.runs ?? [current.run]);
+        const asksElse =
+          input.questionCursor !== undefined &&
+          canonicalJsonDigest(questionIds) !== input.questionCursor;
+        const needsOtherApproval =
+          input.approvalCursor !== undefined &&
+          (approval?.requestId ?? null) !== input.approvalCursor;
+        if (asksElse || needsOtherApproval) {
+          return {
+            ...current,
+            settled: true,
+            resultRun: undefined,
+            ...(asksElse && { pendingQuestionRequestIds: questionIds }),
+            ...(needsOtherApproval && { pendingApproval: approval }),
+          };
         }
       }
       if (!delegated) return { ...current, resultRun: undefined };
@@ -1904,6 +1947,7 @@ const make = Effect.gen(function* () {
       ...("pendingQuestionRequestIds" in current
         ? { pendingQuestionRequestIds: current.pendingQuestionRequestIds }
         : {}),
+      ...("pendingApproval" in current ? { pendingApproval: current.pendingApproval } : {}),
       ...(current.resultRun === undefined ? {} : { resultRun: current.resultRun }),
     });
     const initial = yield* evaluate(runs);
@@ -1940,7 +1984,10 @@ const make = Effect.gen(function* () {
           [
             "run.updated",
             "thread.deleted",
-            ...(input.questionCursor === undefined && !untilDelegatedWorkSettled && !followsAnswers
+            ...(input.questionCursor === undefined &&
+            input.approvalCursor === undefined &&
+            !untilDelegatedWorkSettled &&
+            !followsAnswers
               ? []
               : (["runtime-request.updated"] as const)),
             ...(input.untilOutput === true ? (["run.output-submitted"] as const) : []),

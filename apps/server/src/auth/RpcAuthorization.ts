@@ -23,6 +23,10 @@ import {
   clientRpcRequiredScopes,
 } from "@t3tools/contracts/clientRpcPermissions";
 import type { DeviceListInput } from "@t3tools/contracts/device";
+import type {
+  BoatLaunchDelegateInput,
+  BoatSendDelegateInput,
+} from "@t3tools/contracts/boat/delegate";
 import { BOAT_WS_METHODS } from "@t3tools/contracts/boat/rpc";
 import {
   ORCHESTRATION_V2_WS_METHODS,
@@ -328,6 +332,13 @@ const sendsProviderSignOutPrompt = (method: string, payload: unknown): boolean =
   if (method === ORCHESTRATION_V2_WS_METHODS.launchThread) {
     const message = (payload as OrchestrationV2ThreadLaunchInput).initialMessage;
     return message !== undefined && isProviderSignOutPrompt(message);
+  }
+  if (method === BOAT_WS_METHODS.launchDelegate) {
+    return isProviderSignOutPrompt((payload as BoatLaunchDelegateInput).launch.initialMessage);
+  }
+  if (method === BOAT_WS_METHODS.sendDelegate) {
+    const { message } = (payload as BoatSendDelegateInput).input;
+    return isProviderSignOutPrompt({ text: message, attachments: [] });
   }
   if (method !== ORCHESTRATION_V2_WS_METHODS.dispatchCommand) return false;
   const command = payload as OrchestrationV2Command;
