@@ -142,7 +142,12 @@ export function useCloudStartup(input: {
   readonly isSending: boolean;
   readonly draftId: DraftId | null;
   readonly controls: SendControls | null;
-}): { readonly setup: WorktreeSetupSnapshot; readonly lead: SetupLead } | null {
+}): {
+  readonly setup: WorktreeSetupSnapshot;
+  readonly lead: SetupLead;
+  /** Whether the card shows that the VM connects. */
+  readonly isConnecting: boolean;
+} | null {
   const { controls, draftId, runStatus, setup, threadId, vmId } = input;
   const m = useMessages();
   const startup = useAtomValue(startupAtom(vmId));
@@ -173,6 +178,7 @@ export function useCloudStartup(input: {
   const isOver = setup !== null && setup.phase !== "running" && setup.phase !== "done";
   return {
     setup: setup ?? placeholder(threadId, startup, failure ? "failed" : "running"),
+    isConnecting: startup.steps.some(({ id, status }) => id === "connect" && status === "running"),
     lead: {
       label: m(msg("Cloud startup")),
       title: isOver ? null : (failure?.title ?? startupTitle(startup, m)),

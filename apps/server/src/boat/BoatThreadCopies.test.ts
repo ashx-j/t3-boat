@@ -1651,8 +1651,10 @@ it.layer(Layer.merge(NodeServices.layer, NodeCryptoLayer.layer))("BoatThreadCopi
         const refused = yield* copies.follow(INPUT).pipe(Stream.runHead, Effect.flip);
         assert.strictEqual(refused.reason, "key-not-allowed");
         assert.strictEqual(world.reads.length, 1);
+        assert.isNull((yield* copies.syncStorage({ kind: "probe" })).owner);
 
         world.isRefused = false;
+        assert.isNotNull((yield* copies.syncStorage({ kind: "probe" })).owner);
         yield* settings.updateSettings({ boat: { apiKey: "another-key" } });
         yield* copies.follow(INPUT).pipe(Stream.runHead);
         assert.isNull((yield* copies.read).problem);

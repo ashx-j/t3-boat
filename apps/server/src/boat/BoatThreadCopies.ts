@@ -385,9 +385,13 @@ const make = Effect.gen(function* () {
       ids: new Set(listed.map(({ id }) => id)),
     };
   }).pipe(Effect.orElseSucceed(() => null));
-  const [verified, invalidateOwnership] = yield* Effect.cachedInvalidateWithTTL(
+  const [cachedOwnership, invalidateOwnership] = yield* Effect.cachedInvalidateWithTTL(
     ownership,
     "1 minute",
+  );
+  // A template that is made after a look without one has to count at once.
+  const verified = Effect.tap(cachedOwnership, (account) =>
+    account === null ? invalidateOwnership : Effect.void,
   );
 
   const locks = yield* KeyedLock.make<EnvironmentId>();

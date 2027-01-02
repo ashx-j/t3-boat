@@ -1804,6 +1804,17 @@ it.effect("retries a missing project machine and returns the original draft on c
       const retry = yield* sends.readTransfer(THREAD, claim);
       assert.notEqual(ticket?.tryId, retry?.tryId);
       assert.isTrue(retry?.githubBranchOnly);
+      yield* sends.failTransfer({
+        threadId: THREAD,
+        claimId: retry!.claimId!,
+        problem: "missing-checkout",
+      });
+      const gone = (yield* awaitSend("failed"))!.state;
+      assert.include(gone.phase === "failed" && gone.failure, {
+        reason: "project-failed",
+        githubAccess: true,
+        folderGone: true,
+      });
       const draft = yield* sends.discard({
         environmentId: ENVIRONMENT,
         acceptsThreadProjects: true,

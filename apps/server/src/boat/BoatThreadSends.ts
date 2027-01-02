@@ -276,6 +276,15 @@ const canUseGitHub = (record: ThreadSendRecord) =>
   !!record.transfer?.from &&
   !record.payload?.localWork?.notOnGitHub;
 
+/** GitHub refused the VM, and the machine that could send the files instead lost them. */
+const noSourceLeft = (repositoryUrl: string): BoatThreadSendFailure => ({
+  reason: "project-failed",
+  message: "Boat cannot read this GitHub repository, and the project's folder is gone.",
+  githubAccess: true,
+  folderGone: true,
+  repositoryUrl,
+});
+
 /** Starts from GitHub instead. `localWork` is what the user gets to read about it. */
 function withoutTransfer(
   { transfer: _transfer, ...record }: ThreadSendRecord & { readonly payload: Payload },
@@ -636,7 +645,7 @@ const make = Effect.gen(function* () {
           .pipe(
             Effect.mapError(({ failure }) => {
               if (failure.reason === "project-not-found")
-                return new ThreadDeliveryError({ failure: { reason: "project-not-found" } });
+                return new ThreadDeliveryError({ failure: noSourceLeft(checkout.repositoryUrl) });
               if (failure.reason === "local-work-too-large")
                 return ThreadTransfer.failure("too-large", failure.bytes, failure.maxBytes);
               if (failure.reason === "local-work-unreadable")
@@ -2148,7 +2157,13 @@ const make = Effect.gen(function* () {
             yield* deliverInBackground(threadId, false);
             return;
           }
-          yield* fail(threadId, ThreadTransfer.failure(problem).failure);
+          const refusedUrl = record.payload?.fileFallback && record.repositoryUrl;
+          yield* fail(
+            threadId,
+            refusedUrl && problem === "missing-checkout"
+              ? noSourceLeft(refusedUrl)
+              : ThreadTransfer.failure(problem).failure,
+          );
         }).pipe(Effect.uninterruptible),
       ),
     ),
