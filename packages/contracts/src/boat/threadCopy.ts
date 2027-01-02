@@ -9,7 +9,11 @@ import {
   ThreadId,
 } from "../baseSchemas.ts";
 import { ModelSelection } from "../modelSelection.ts";
-import { OrchestrationV2DelegatedFrom, ThreadGroup } from "../orchestrationV2.ts";
+import {
+  OrchestrationV2DelegatedFrom,
+  OrchestrationV2RuntimeRequest,
+  ThreadGroup,
+} from "../orchestrationV2.ts";
 import { BoatProblem } from "./account.ts";
 import { readUnknownAs } from "./unknown.ts";
 
@@ -158,6 +162,8 @@ export const BoatThreadCopy = Schema.Struct({
   ),
   /** The thread has a question or an approval that only the user can answer. */
   needsAnswer: Schema.Boolean,
+  /** What kind of request waits. Absent in older copies, and when only background work waits. */
+  requestKind: ForwardCompatibleOptional(OrchestrationV2RuntimeRequest.fields.kind),
   /** When the last run ended. Null when it did not end. */
   endedAt: Schema.NullOr(IsoDateTime),
   /** When the user started the thread. Absent when this version cannot read what the VM wrote. */

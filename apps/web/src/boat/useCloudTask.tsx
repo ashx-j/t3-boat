@@ -2,7 +2,8 @@ import { useAtomValue } from "@effect/atom-react";
 import { describeCloudProject } from "@t3tools/client-runtime/boat/cloud-draft";
 import { cloudTaskThread } from "@t3tools/client-runtime/boat/cloud-task";
 import { scopeProjectRef, scopeThreadRef } from "@t3tools/client-runtime/environment";
-import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { EnvironmentId, NodeId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import {
   isOrchestrationV2WorkActive,
   type OrchestrationV2RemoteTaskChild,
@@ -13,7 +14,7 @@ import { msg, useGT, useMessages } from "gt-react";
 
 import { threadRelationshipStatusLabel } from "../components/chat/ThreadRelationshipIcon";
 import { useMachineSleepLabel } from "../components/machineSleep";
-import { useQuietThreadShellSelector } from "../state/entities";
+import { useQuietThreadShellSelector, useReopenedRemoteTasks } from "../state/entities";
 import { useEnvironmentLabel } from "../state/environments";
 import { environmentProjects } from "../state/projects";
 import { textDirection } from "../textDirection";
@@ -63,8 +64,9 @@ const requestOf = (shell: Shell) =>
 
 /** What the row of a delegated task says about its cloud VM. Null for a task that runs elsewhere. */
 export function useCloudTask(
-  starterId: EnvironmentId,
+  parentRef: ScopedThreadRef,
   task: {
+    readonly id: NodeId;
     readonly remoteChild: OrchestrationV2RemoteTaskChild | undefined;
     readonly status: OrchestrationV2Subagent["status"];
     readonly result: string | null | undefined;
@@ -72,12 +74,14 @@ export function useCloudTask(
 ) {
   const gt = useGT();
   const m = useMessages();
+  const starterId = parentRef.environmentId;
   const remoteChild = task.remoteChild?.cloud ? task.remoteChild : undefined;
   const childRef = remoteChild
     ? scopeThreadRef(remoteChild.environmentId, remoteChild.threadId)
     : null;
   const isListed = useQuietThreadShellSelector(childRef, isShell);
   const request = useQuietThreadShellSelector(childRef, requestOf);
+  const reopened = useReopenedRemoteTasks(remoteChild ? parentRef : null);
   const isGone = useAtomValue(
     remoteChild ? isVmGoneAtom(starterId)(remoteChild.environmentId) : NOT_GONE_ATOM,
   );
@@ -110,14 +114,15 @@ export function useCloudTask(
     },
     m,
   );
-  const wasStopped = task.status === "interrupted" || task.status === "cancelled";
+  const isActive = isOrchestrationV2WorkActive(task.status);
+  // Follow-ups share the thread, so its request is not about a task that is over.
   const attention =
-    request === null || wasStopped
+    request === null || !(isActive || reopened.has(task.id))
       ? null
       : request === "approval"
         ? gt`Needs approval`
         : gt`Needs input`;
-  const isHeldUp = !isStarting && sleepLabel !== null && isOrchestrationV2WorkActive(task.status);
+  const isHeldUp = !isStarting && sleepLabel !== null && isActive;
   return {
     attention,
     /** Whether the task is open but its VM does nothing for it now. */

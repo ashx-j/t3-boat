@@ -502,8 +502,12 @@ describe("a finished thread with a copy", () => {
     set(atoms.copiesAtom, copiesOf({ delegatedFrom, needsAnswer: true }));
     expect(children()).toEqual(one);
     expect(threads().map(subagentRequest)).toEqual(["user_input"]);
+    set(atoms.copiesAtom, copiesOf({ delegatedFrom, needsAnswer: true, requestKind: "command" }));
+    expect(threads().map(subagentRequest)).toEqual(["approval"]);
     parentWith([]);
     expect(threads().map(subagentRequest)).toEqual([null]);
+    set(atoms.listAtom, listOf(row));
+    expect(children()).toEqual(one);
     set(atoms.sendsAtom, []);
     set(atoms.listAtom, null);
     expect(children()).toEqual(one);

@@ -365,7 +365,7 @@ function RemoteSubagentRow(props: {
     title: childTitle ?? titles.data?.[childRef.threadId] ?? props.agent.title ?? gt`Subagent`,
     isSubagent: true,
   });
-  const cloud = useCloudTask(props.parentRef.environmentId, props.agent);
+  const cloud = useCloudTask(props.parentRef, props.agent);
   const closedNote = cloud?.closedNote ?? null;
   const stateLabel = cloud?.attention ?? cloud?.stateLabel;
   const opener = useLinkedThreadOpener(

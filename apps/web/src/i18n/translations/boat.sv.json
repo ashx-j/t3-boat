@@ -462,6 +462,7 @@
   "dce2de441ca46a73": ["Appen är för gammal för att visa orsaken från ", ["machine"], ". Uppdatera den."],
   "f6ad5b0c85830e22": "det här repot",
   "9938614809468dc6": ["Boat har inte åtkomst till ", ["repository"], ". En dator kan skicka grenen och dess historik i stället. Ignorerade filer och ändringar i .env-filer som inte ingår i en commit stannar där."],
+  "a5475b750abe138b": ["Cloud har inte åtkomst till ", ["repository"], "."],
   "6860b2bdae94edcb": ["Boat har inte åtkomst till ", ["repository"], ". En ansluten dator har det, men den här anslutningen saknar behörighet att använda dess terminaler."],
   "ff94fa7f920fea23": ["Boat har inte åtkomst till ", ["repository"], ", och ingen ansluten dator har projektet."],
   "24f7e5328293e85b": ["Öppna ”Environment” i Boat, aktivera ”GitHub repositories”, välj ”Connect GitHub” och ge åtkomst till ", ["repository"], " för att klona det."],

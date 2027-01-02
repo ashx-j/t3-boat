@@ -253,6 +253,22 @@ function sortedAs(row: OrchestrationV2ThreadShell, copy: BoatThreadCopy) {
 export const isNewerThanCopy = (row: OrchestrationV2ThreadShell, copy: BoatThreadCopy) =>
   DateTime.toEpochMillis(row.updatedAt) >= Date.parse(copy.savedAt);
 
+function requestOfCopy(
+  row: OrchestrationV2ThreadShell | null,
+  { needsAnswer, requestKind, savedAt, threadId }: BoatThreadCopy,
+): OrchestrationV2ThreadShell["pendingRuntimeRequest"] {
+  if (!needsAnswer) return null;
+  // A sign-in that refreshes itself is not what waits for the user.
+  const kind = requestKind === "auth_refresh" ? undefined : requestKind;
+  const known = row?.pendingRuntimeRequest;
+  if (known && (kind === undefined || kind === known.kind)) return known;
+  return {
+    id: RuntimeRequestId.make(`boat-copy:${threadId}`),
+    kind: kind ?? "user_input",
+    createdAt: DateTime.makeUnsafe(savedAt),
+  };
+}
+
 /**
  * The thread's row with what the copy knows. `row` is what this client knew before, null if it never
  * saw the thread. It stays as it is when it is newer than the copy.
@@ -279,15 +295,17 @@ export function withThreadCopy(
   const known = {
     ...base,
     ...sortedAs(base, copy),
+    ...(!base.delegatedFrom && copy.delegatedFrom && { delegatedFrom: copy.delegatedFrom }),
     title: copy.title,
     modelSelection,
     providerInstanceId: modelSelection.instanceId,
   };
+  const pendingRuntimeRequest = requestOfCopy(row, copy);
   const isSameRun =
     row !== null &&
     millis(row.latestRunCompletedAt) === millis(endedAt) &&
     (row.activityRunStatus ?? null) === null &&
-    (row.pendingRuntimeRequest !== null) === copy.needsAnswer;
+    row.pendingRuntimeRequest === pendingRuntimeRequest;
   if (isSameRun) return known;
   const status =
     copy.outcome === "none" || copy.outcome === "unfinished" ? null : RUN_STATUS[copy.outcome];
@@ -299,13 +317,7 @@ export function withThreadCopy(
     activeRunId: null,
     activityRunStatus: null,
     status: status ?? "idle",
-    pendingRuntimeRequest: copy.needsAnswer
-      ? (base.pendingRuntimeRequest ?? {
-          id: RuntimeRequestId.make(`boat-copy:${copy.threadId}`),
-          kind: "user_input",
-          createdAt: savedAt,
-        })
-      : null,
+    pendingRuntimeRequest,
     updatedAt: endedAt ?? savedAt,
   };
 }

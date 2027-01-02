@@ -102,8 +102,9 @@ const ROW_CLASS =
   "group/subagent-row relative flex w-full items-center gap-2.5 rounded-md py-1.5 pr-1.5 text-left transition-colors hover:bg-accent/60";
 const HOVER_HIDE_CLASS =
   "transition-opacity group-hover/subagent-row:opacity-0 group-has-[[data-subagent-action]:focus-visible]/subagent-row:opacity-0 pointer-coarse:opacity-0";
-const TRIGGER_CLASS =
-  "flex min-w-0 flex-1 cursor-pointer items-center gap-2.5 text-left outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70";
+const FOCUSABLE_CLASS =
+  "flex min-w-0 flex-1 items-center gap-2.5 text-left outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70";
+const TRIGGER_CLASS = `${FOCUSABLE_CLASS} cursor-pointer`;
 
 interface PanelCtxValue {
   readonly threadRef: ScopedThreadRef;
@@ -324,7 +325,7 @@ function SubagentRowLayout(props: {
               props.triggerProps ? (
                 <button type="button" {...props.triggerProps} className={TRIGGER_CLASS} />
               ) : (
-                <div className="flex min-w-0 flex-1 items-center gap-2.5 text-left" />
+                <div tabIndex={0} className={FOCUSABLE_CLASS} />
               )
             }
           >
@@ -387,7 +388,7 @@ function RemoteSubagentRow(props: {
       nonEmptyTitle(subagent.title) ??
       gt`Subagent`,
   );
-  const cloud = useCloudTask(ctx.threadRef.environmentId, { ...subagent, status: row.status });
+  const cloud = useCloudTask(ctx.threadRef, { ...subagent, status: row.status });
   const closedNote = cloud?.closedNote ?? null;
   const opener = useLinkedThreadOpener(
     ctx.threadRef,
@@ -440,7 +441,7 @@ function RemoteSubagentRow(props: {
               dir="auto"
               className={cn(
                 "min-w-0 flex-1",
-                cloud?.failure ? "line-clamp-3" : "truncate",
+                cloud?.failure ? "wrap-anywhere" : "truncate",
                 row.status === "failed" ? "text-destructive/90" : "text-muted-foreground/85",
               )}
             >

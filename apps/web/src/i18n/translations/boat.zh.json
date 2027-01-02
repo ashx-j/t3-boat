@@ -462,6 +462,7 @@
   "dce2de441ca46a73": ["此应用版本过旧，无法显示来自 ", ["machine"], " 的原因。请更新应用。"],
   "f6ad5b0c85830e22": "此仓库",
   "9938614809468dc6": ["Boat 无权访问 ", ["repository"], "。可以改由一台机器发送分支及其历史记录。已忽略的文件和 .env 文件中未提交的更改会留在该机器上。"],
+  "a5475b750abe138b": ["Cloud 无权访问 ", ["repository"], "。"],
   "6860b2bdae94edcb": ["Boat 无权访问 ", ["repository"], "。一台已连接的机器上有该仓库，但此连接无权使用其终端。"],
   "ff94fa7f920fea23": ["Boat 无权访问 ", ["repository"], "，且没有任何已连接的机器拥有此项目。"],
   "24f7e5328293e85b": ["要克隆它，请在 Boat 中打开“Environment”，启用“GitHub repositories”，选择“Connect GitHub”，并授予对 ", ["repository"], " 的访问权限。"],

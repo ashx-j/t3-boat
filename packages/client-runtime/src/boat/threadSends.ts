@@ -974,7 +974,11 @@ export function threadSendFailureText(
       );
     case "project-failed":
       return failure.githubAccess
-        ? githubAccessText(names.repositoryUrl ?? failure.repositoryUrl, names.sources, resolve)
+        ? githubAccessText(
+            names.repositoryUrl ?? failure.repositoryUrl,
+            names.isTask ? "not-asked" : names.sources,
+            resolve,
+          )
         : failure.message;
     case "refused":
       return failure.transferProblem === undefined
@@ -985,7 +989,7 @@ export function threadSendFailureText(
 
 function githubAccessText(
   url: string | undefined,
-  sources: SendNames["sources"],
+  sources: SendNames["sources"] | "not-asked",
   resolve: M,
 ): string {
   const repository = url ? repositoryName(url) : resolve(msg("this repository"));
@@ -995,13 +999,15 @@ function githubAccessText(
     );
   }
   const reason =
-    sources === "no-permission"
-      ? resolve(
-          msg`Boat has no access to ${{ repository }}. A connected machine has it, but this connection lacks permission to use its terminals.`,
-        )
-      : resolve(
-          msg`Boat has no access to ${{ repository }}, and no connected machine has the project.`,
-        );
+    sources === "not-asked"
+      ? resolve(msg`Cloud has no access to ${{ repository }}.`)
+      : sources === "no-permission"
+        ? resolve(
+            msg`Boat has no access to ${{ repository }}. A connected machine has it, but this connection lacks permission to use its terminals.`,
+          )
+        : resolve(
+            msg`Boat has no access to ${{ repository }}, and no connected machine has the project.`,
+          );
   const access = resolve(
     msg`To clone it, open Environment in Boat, enable GitHub repositories, choose Connect GitHub and grant access to ${{ repository }}.`,
   );

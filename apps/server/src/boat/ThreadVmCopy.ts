@@ -239,6 +239,7 @@ export const make = Effect.fn("ThreadVmCopy.make")(function* (request: ThreadVmR
         title: thread.title,
         outcome: outcomeOf(thread),
         needsAnswer: needsAnswer(thread),
+        requestKind: thread.pendingRuntimeRequest?.kind,
         endedAt: thread.latestRunCompletedAt ?? null,
         createdAt: thread.createdAt,
         modelSelection: thread.modelSelection,

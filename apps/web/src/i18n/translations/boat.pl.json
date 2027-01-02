@@ -462,6 +462,7 @@
   "dce2de441ca46a73": ["Ta aplikacja jest za stara, aby pokazać przyczynę z komputera ", ["machine"], ". Zaktualizuj ją."],
   "f6ad5b0c85830e22": "tego repozytorium",
   "9938614809468dc6": ["Boat nie ma dostępu do ", ["repository"], ". Zamiast tego komputer może wysłać gałąź wraz z historią. Ignorowane pliki i niezatwierdzone zmiany w plikach .env pozostaną na nim."],
+  "a5475b750abe138b": ["Cloud nie ma dostępu do ", ["repository"], "."],
   "6860b2bdae94edcb": ["Boat nie ma dostępu do ", ["repository"], ". Ma je połączony komputer, ale to połączenie nie ma uprawnień do używania jego terminali."],
   "ff94fa7f920fea23": ["Boat nie ma dostępu do ", ["repository"], ", a żaden połączony komputer nie ma tego projektu."],
   "24f7e5328293e85b": ["Aby je sklonować, otwórz „Environment” w Boat, włącz „GitHub repositories”, wybierz „Connect GitHub” i przyznaj dostęp do ", ["repository"], "."],

@@ -548,7 +548,8 @@ function SubagentTimelineLink(props: {
   const m = useMessages();
   const threadId = props.threadId ?? agent?.childThreadId ?? null;
   // A task in a linked environment opens there, or read-only through this one.
-  const cloud = useCloudTask(props.parentRef.environmentId, {
+  const cloud = useCloudTask(props.parentRef, {
+    id: props.subagentId,
     remoteChild: remote,
     status: agent?.status ?? props.status,
     result: agent?.result ?? props.result,
@@ -639,7 +640,7 @@ function SubagentTimelineLink(props: {
                     },
                     { panel },
                   )
-                : { render: <div /> })}
+                : { render: <div tabIndex={0} /> })}
             />
           }
         >

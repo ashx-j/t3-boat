@@ -69,6 +69,7 @@ export function cloudTaskThread(
             starter,
             machine: starter,
             isTask: true,
+            repositoryUrl: startup.repositoryUrl ?? repositoryUrl ?? undefined,
           })
         : result?.trim() || null,
   };

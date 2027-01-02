@@ -462,6 +462,7 @@
   "dce2de441ca46a73": ["Este app é antigo demais para mostrar o motivo de ", ["machine"], ". Atualize-o."],
   "f6ad5b0c85830e22": "este repositório",
   "9938614809468dc6": ["O Boat não tem acesso a ", ["repository"], ". Uma máquina pode enviar a branch e seu histórico. Arquivos ignorados e alterações sem commit em arquivos .env ficam lá."],
+  "a5475b750abe138b": ["O Cloud não tem acesso a ", ["repository"], "."],
   "6860b2bdae94edcb": ["O Boat não tem acesso a ", ["repository"], ". Uma máquina conectada tem o repositório, mas esta conexão não tem permissão para usar os terminais dela."],
   "ff94fa7f920fea23": ["O Boat não tem acesso a ", ["repository"], ", e nenhuma máquina conectada tem o projeto."],
   "24f7e5328293e85b": ["Para cloná-lo, abra “Environment” no Boat, ative “GitHub repositories”, selecione “Connect GitHub” e dê acesso a ", ["repository"], "."],

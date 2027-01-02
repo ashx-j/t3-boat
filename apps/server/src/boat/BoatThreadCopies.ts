@@ -759,6 +759,7 @@ const make = Effect.gen(function* () {
     repository: shown(repository, MAX_TITLE_LENGTH),
     outcome: thread.outcome,
     needsAnswer: thread.needsAnswer,
+    requestKind: thread.requestKind,
     endedAt: thread.endedAt && DateTime.formatIso(DateTime.min(thread.endedAt, savedAt)),
     createdAt: thread.createdAt && DateTime.formatIso(DateTime.min(thread.createdAt, savedAt)),
     modelSelection: unlessLarge(thread.modelSelection),

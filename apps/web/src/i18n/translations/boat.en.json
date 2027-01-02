@@ -462,6 +462,7 @@
   "dce2de441ca46a73": ["This app is too old to show the reason from ", ["machine"], ". Update it."],
   "f6ad5b0c85830e22": "this repository",
   "9938614809468dc6": ["Boat has no access to ", ["repository"], ". A machine can send the branch and its history instead. Ignored files and uncommitted changes to .env files stay there."],
+  "a5475b750abe138b": ["Cloud has no access to ", ["repository"], "."],
   "6860b2bdae94edcb": ["Boat has no access to ", ["repository"], ". A connected machine has it, but this connection lacks permission to use its terminals."],
   "ff94fa7f920fea23": ["Boat has no access to ", ["repository"], ", and no connected machine has the project."],
   "24f7e5328293e85b": ["To clone it, open Environment in Boat, enable GitHub repositories, choose Connect GitHub and grant access to ", ["repository"], "."],
