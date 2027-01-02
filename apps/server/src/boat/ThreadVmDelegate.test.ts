@@ -16,6 +16,7 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
+import * as Latch from "effect/Latch";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
@@ -41,6 +42,7 @@ import * as ThreadVm from "./ThreadVm.ts";
 import * as ThreadVmDelegate from "./ThreadVmDelegate.ts";
 import { DELIVERY_SESSION_FILE } from "./ThreadVmImport.ts";
 import { startRef } from "./ThreadVmLocalWork.ts";
+import { ThreadVmNewWork } from "./ThreadVmNewWork.ts";
 
 const PROJECT = ProjectId.make("project-1");
 const DELIVERY = AuthSessionId.make("delivery");
@@ -295,6 +297,38 @@ it.effect("serves a task to its own parent only, and a look at it is no activity
     );
     assert.equal(stopped.runId, followUp.runId);
   }).pipe(Effect.provide(layer)),
+);
+
+it.effect("a look for a message waits while the VM still handles it", () =>
+  Effect.gen(function* () {
+    const { delegates } = yield* setUp;
+    yield* delegates.launch(delegate, DELIVERY);
+    yield* (yield* ThreadVmNewWork).close;
+    const clientRequestId = "follow-up";
+    const input = { threadId: THREAD, message: "Also the tests.", clientRequestId } as const;
+    const sending = yield* Effect.forkChild(
+      delegates.send({ parent, input: { ...input, mode: "queue" } }, FOLLOWER),
+      { startImmediately: true },
+    );
+    const messageId = stableOperationMessageId({
+      scope: { requestNamespace: requestNamespaceOf(parent, THREAD) },
+      requestKey: clientRequestId,
+      operation: "thread-send",
+    });
+    const look = delegates.wait(
+      { parent, messageId, input: { threadId: THREAD, timeoutMs: 1000 } },
+      FOLLOWER,
+    );
+    const early = yield* Effect.forkChild(look, { startImmediately: true });
+    yield* TestClock.adjust("1 second");
+    assert.deepInclude(yield* Fiber.join(early), { runId: null, timedOut: true });
+
+    yield* (yield* ThreadVmNewWork).open;
+    const sent = yield* Fiber.join(sending);
+    const late = yield* Effect.forkChild(look, { startImmediately: true });
+    yield* TestClock.adjust("1 second");
+    assert.equal((yield* Fiber.join(late)).runId, sent.runId);
+  }).pipe(Effect.provide(layer), Effect.provideServiceEffect(ThreadVmNewWork, Latch.make(true))),
 );
 
 it.effect("prepares a launch that stopped after its run, and ends a wait when that fails", () =>

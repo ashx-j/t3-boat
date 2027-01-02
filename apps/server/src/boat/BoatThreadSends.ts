@@ -3,6 +3,7 @@ import {
   EnvironmentId,
   type MessageId,
   type ProjectId,
+  type RunId,
   type ThreadId,
 } from "@t3tools/contracts/baseSchemas";
 import type {
@@ -260,12 +261,13 @@ export class BoatThreadSends extends Context.Service<
     ) => Effect.Effect<void, E | BoatThreadSendError>;
     /**
      * Saves a delegate with the files of its parent, and starts nothing. A repeated call gives what
-     * the first one saved. `CloudTasks` says what each of these five promises.
+     * the first one saved. `CloudTasks` says what each of these six promises.
      */
     readonly stage: (input: DelegateInput) => Effect.Effect<DelegateRecord, BoatThreadSendError>;
     readonly release: (target: DelegateTarget) => Effect.Effect<void, BoatThreadSendError>;
     readonly outcomeOf: (target: DelegateTarget) => Effect.Effect<DelegateOutcome>;
     readonly withdraw: (target: DelegateTarget) => Effect.Effect<"withdrawn" | "mayRun">;
+    readonly confirm: (target: DelegateTarget, runId: RunId) => Effect.Effect<void>;
     readonly reconcile: (open: ReadonlySet<ThreadId>) => Effect.Effect<void>;
     /** Replaces an earlier one of the same message. Keeps nothing for a delegate without a record. */
     readonly saveFollowUp: (open: OpenFollowUp) => Effect.Effect<void, BoatThreadSendError>;
@@ -595,6 +597,22 @@ const make = Effect.gen(function* () {
       Effect.flatMap((at) => forgetMessage({ ...record, state: { phase: "sent", at } })),
       Effect.andThen(cleanTransfer(record)),
     );
+
+  const markDelegateSent = Effect.fn("BoatThreadSends.markDelegateSent")(function* (
+    record: ThreadSendRecord,
+    delegate: DelegateRecord["delegate"],
+    receipt: BoatDelegateReceipt,
+  ) {
+    const at = yield* Clock.currentTimeMillis;
+    const next = {
+      ...record,
+      delegate: { ...delegate, receipt },
+      payload: null,
+      state: { phase: "sent" as const, at },
+    };
+    yield* forgetMessage(next).pipe(orHold(next));
+    yield* cleanTransfer(record);
+  });
 
   const current = (threadId: ThreadId) =>
     SubscriptionRef.get(sends).pipe(Effect.map((all) => all.get(threadId)?.record));
@@ -1099,15 +1117,7 @@ const make = Effect.gen(function* () {
     if (sent.delegate) {
       if (receipt?.threadId !== threadId || receipt.messageId !== launch.initialMessage.messageId)
         return yield* new ThreadDeliveryError({ failure: { reason: "no-answer" } });
-      const at = yield* Clock.currentTimeMillis;
-      const next = {
-        ...sent,
-        delegate: { ...sent.delegate, receipt },
-        payload: null,
-        state: { phase: "sent" as const, at },
-      };
-      yield* forgetMessage(next).pipe(orHold(next));
-      return yield* cleanTransfer(sent);
+      return yield* markDelegateSent(sent, sent.delegate, receipt);
     }
     // Before the sign-in ends, which takes another command on the VM.
     yield* markSent(sent).pipe(Effect.orDie);
@@ -1780,6 +1790,32 @@ const make = Effect.gen(function* () {
       (ended) => ended.state === "lost" || (ended.state === "failed" && !ended.mayRun),
     );
     return isCertain && !unsaved.has(threadId) ? "withdrawn" : "mayRun";
+  });
+
+  const confirm = Effect.fn("BoatThreadSends.confirm")(function* (
+    target: DelegateTarget,
+    runId: RunId,
+  ) {
+    const { threadId } = target;
+    yield* Deferred.await(loaded);
+    yield* locks.withLock(
+      threadId,
+      Effect.gen(function* () {
+        yield* FiberMap.remove(deliveries, threadId);
+        const record = yield* delegateOf(target);
+        // Without a payload nothing delivers it again. Every delegate has a model.
+        if (!record?.payload?.launch.modelSelection) return;
+        unclaimed.delete(threadId);
+        const { initialMessage, modelSelection } = record.payload.launch;
+        const { messageId } = initialMessage;
+        yield* markDelegateSent(record, record.delegate, {
+          threadId,
+          messageId,
+          runId,
+          modelSelection,
+        });
+      }).pipe(Effect.uninterruptible),
+    );
   });
 
   const reconcile = Effect.fn("BoatThreadSends.reconcile")(function* (open: ReadonlySet<ThreadId>) {
@@ -2671,6 +2707,7 @@ const make = Effect.gen(function* () {
     release,
     outcomeOf: awaitOutcome,
     withdraw,
+    confirm,
     reconcile,
     saveFollowUp: Effect.fn("BoatThreadSends.saveFollowUp")((open) =>
       changeFollowUps(open, (current) => [

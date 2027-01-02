@@ -3151,10 +3151,11 @@ it.effect("a message to a busy cloud child is a task once, also after a failed r
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
-/** A cloud child that ended, and a laptop that stops while it sends the child another message. */
+/** A cloud child that ended, and a laptop that stops while it sends the child other messages. */
 const crashDuringSend = Effect.fnUntraced(function* (
   { cloud, openLaptop }: Effect.Success<typeof setupCloud>,
   at: "send" | "answer",
+  messages = ["Check the tests."],
 ) {
   const first = yield* Scope.fork(yield* Effect.scope);
   const before = yield* openLaptop.pipe(Scope.provide(first));
@@ -3163,10 +3164,13 @@ const crashDuringSend = Effect.fnUntraced(function* (
   yield* taskResult(before, taskId);
   yield* Ref.set(cloud.during, { [at]: Effect.never });
   const { environmentId, threadId } = remoteChild;
-  yield* before
-    .call("t3_thread_send", { environmentId, threadId, message: "Check the tests." }, cloudScope)
-    .pipe(Effect.forkIn(first));
-  yield* cloud.awaitCall(at);
+  for (const [index, message] of messages.entries()) {
+    const clientRequestId = `message-${index + 1}`;
+    yield* before
+      .call("t3_thread_send", { environmentId, threadId, message, clientRequestId }, cloudScope)
+      .pipe(Effect.forkIn(first));
+    yield* cloud.awaitCall(at, index + 1);
+  }
   yield* Scope.close(first, Exit.void);
   yield* Ref.set(cloud.during, {});
   yield* SubscriptionRef.set(cloud.calls, []);
@@ -3195,7 +3199,7 @@ it.effect("a message that the cloud child got right before a crash still gets it
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
-it.effect("a message that never left before a crash is reported without asking the VM", () =>
+it.effect("a message that never left before a crash is reported as lost", () =>
   Effect.scoped(
     Effect.gen(function* () {
       const setup = yield* setupCloud;
@@ -3207,7 +3211,7 @@ it.effect("a message that never left before a crash is reported without asking t
       );
       expect(lost).toMatchObject({ status: "failed", prompt: "Check the tests." });
       expect(lost.result).toContain("did not get the message");
-      expect(yield* SubscriptionRef.get(setup.cloud.calls)).toEqual([]);
+      expect((yield* SubscriptionRef.get(setup.cloud.calls)).includes("send")).toBe(false);
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
@@ -3242,19 +3246,155 @@ it.effect.each([true, false])(
         expect(ended?.status).toBe(arrived ? "completed" : "failed");
         expect(ended?.result).toContain(arrived ? "The tests pass." : "did not get the message");
         if (arrived) return;
-        // The id of the message is free again, and its run needs a task that is still open.
-        const [clientRequestId] = (yield* Ref.get(cloud.sends)).keys();
+        // A lost message has its answer. Another attempt is another message, with its own task.
         yield* Ref.set(cloud.sends, new Map());
         const { environmentId, threadId } = remoteChild;
-        const repeated = yield* after.call(
-          "t3_thread_send",
-          { environmentId, threadId, message: "Check the tests.", clientRequestId },
-          cloudScope,
-        );
-        expect(repeated.isError, JSON.stringify(repeated.content)).toBe(false);
-        expect(repeated.structuredContent).not.toMatchObject({ taskId: followUp.id });
+        const send = (clientRequestId: string) =>
+          after.call(
+            "t3_thread_send",
+            { environmentId, threadId, message: "Check the tests.", clientRequestId },
+            cloudScope,
+          );
+        expect(JSON.stringify((yield* send("message-1")).content)).toContain("ended as failed");
+        const again = yield* send("message-2");
+        expect(again.isError, JSON.stringify(again.content)).toBe(false);
+        expect(yield* tasksOf(after)).toHaveLength(3);
       }),
     ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect("messages cancelled while the VM sleeps are not sent again, and each run ends", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const setup = yield* setupCloud;
+      const { cloud, openLaptop } = setup;
+      const messages = ["Check the tests.", "And the docs."];
+      const { taskId, remoteChild } = yield* crashDuringSend(setup, "answer", messages);
+      yield* SubscriptionRef.update(cloud.vm, (state) => ({ ...state, away: "asleep" as const }));
+      const after = yield* openLaptop;
+      const followUps = yield* Effect.forEach(messages, (message) =>
+        taskWhen(after, ({ prompt }) => prompt === message),
+      );
+      const { environmentId, threadId } = remoteChild;
+      const send = (message: string, clientRequestId: string) =>
+        after.call(
+          "t3_thread_send",
+          { environmentId, threadId, message, clientRequestId },
+          cloudScope,
+        );
+      const other = yield* send("Check the types.", "message-1");
+      expect(JSON.stringify(other.content)).toContain("already used for another message");
+      for (const { id } of followUps) yield* after.call("task_cancel", { taskId: id }, cloudScope);
+      const repeated = yield* send("Check the tests.", "message-1");
+      expect(JSON.stringify(repeated.content)).toContain("ended as cancelled");
+      expect((yield* SubscriptionRef.get(cloud.calls)).includes("send")).toBe(false);
+
+      yield* SubscriptionRef.update(cloud.vm, (state) => ({ ...state, away: null }));
+      for (const { id } of followUps) {
+        yield* taskWhen(after, (task) => task.id === id && task.remoteChild?.stoppedThere === true);
+      }
+      const stopped = (yield* Ref.get(cloud.interrupts)).map(({ runId }) => runId);
+      expect(stopped.toSorted()).toEqual(["run:vm-2", "run:vm-3"]);
+      expect((yield* tasksOf(after)).filter(isFollowUpOf(taskId))).toHaveLength(2);
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect("a crash during the repeat of a delivered message leaves its task alone", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { cloud, openLaptop } = yield* setupCloud;
+      const first = yield* Scope.fork(yield* Effect.scope);
+      const before = yield* openLaptop.pipe(Scope.provide(first));
+      const { remoteChild } = acceptedByCloud(yield* delegateToCloud(before));
+      yield* launchOnVm(cloud, "running");
+      yield* taskWhen(before, ({ status }) => status === "running");
+      const { environmentId, threadId } = remoteChild;
+      const message = "Check the tests.";
+      const send = before.call(
+        "t3_thread_send",
+        { environmentId, threadId, message, mode: "queue", clientRequestId: "message-1" },
+        cloudScope,
+      );
+      expect((yield* send).isError).toBe(false);
+      // Recovery cannot ask the VM either, so only the log knows that the message arrived.
+      yield* SubscriptionRef.update(cloud.vm, (state) => ({ ...state, away: "asleep" as const }));
+      yield* Ref.set(cloud.during, { send: Effect.never });
+      yield* send.pipe(Effect.forkIn(first));
+      yield* cloud.awaitCall("send", 2);
+      yield* Scope.close(first, Exit.void);
+      yield* Ref.set(cloud.during, {});
+
+      const after = yield* openLaptop;
+      yield* cloud.followUpsSettled;
+      const followUp = yield* taskWhen(after, ({ prompt }) => prompt === message);
+      yield* SubscriptionRef.update(cloud.vm, (state) => ({
+        ...state,
+        away: null,
+        runs: state.runs.map((run) => ({ ...run, status: "completed" as const, reply: "Passed." })),
+      }));
+      yield* after.remote.start();
+      expect(yield* taskResult(after, followUp.id)).toMatchObject({ result: "Passed." });
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect("a parent deleted while its message looks at a sleeping VM does not wake it", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { cloud, a } = yield* setupCloud;
+      const { taskId, remoteChild } = acceptedByCloud(yield* delegateToCloud(a));
+      yield* launchOnVm(cloud, "completed", "No findings.");
+      yield* taskResult(a, taskId);
+      yield* SubscriptionRef.update(cloud.vm, (state) => ({ ...state, away: "asleep" as const }));
+      const deleteParent = a.threads.dispatch({
+        type: "thread.delete",
+        commandId: CommandId.make("command:delete-parent"),
+        threadId: parentThreadId,
+      });
+      yield* Ref.set(cloud.during, { send: deleteParent.pipe(Effect.orDie) });
+      const { environmentId, threadId } = remoteChild;
+      const sent = yield* a.call(
+        "t3_thread_send",
+        { environmentId, threadId, message: "Check the tests." },
+        cloudScope,
+      );
+      expect(sent.isError).toBe(true);
+      const calls = yield* SubscriptionRef.get(cloud.calls);
+      expect(calls).toContain("send");
+      expect(calls).not.toContain("wake");
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect("a stopped parent leaves a run alone that its message may have steered", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { cloud, a } = yield* setupCloud;
+      const { taskId, remoteChild } = acceptedByCloud(yield* delegateToCloud(a));
+      yield* launchOnVm(cloud, "completed", "No findings.");
+      yield* taskResult(a, taskId);
+      const stop = a.threads.dispatch({
+        type: "thread.stop",
+        commandId: CommandId.make("command:stop-parent"),
+        threadId: parentThreadId,
+      });
+      // The thread there was archived since, so it no longer repeats its first answer.
+      const archive = Ref.set(cloud.sends, new Map());
+      yield* Ref.set(cloud.during, {
+        answer: archive.pipe(Effect.andThen(stop), Effect.orDie, Effect.andThen(Effect.never)),
+      });
+      const { environmentId, threadId } = remoteChild;
+      yield* a.call(
+        "t3_thread_send",
+        { environmentId, threadId, message: "Check the tests." },
+        cloudScope,
+      );
+      yield* cloud.followUpsSettled;
+      expect(yield* SubscriptionRef.get(cloud.calls)).toContain("sendAgain");
+      expect(yield* Ref.get(cloud.interrupts)).toEqual([]);
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
 it.effect("nothing goes on in the cloud child for a parent that was stopped during its send", () =>
@@ -3589,6 +3729,7 @@ it.effect("an approval on a cloud VM ends the parent's waits with the way to the
         link: expect.stringContaining(remoteChild.threadId),
       });
       const { environmentId, threadId } = remoteChild;
+      yield* cloud.awaitKnownApproval(approval.requestId);
       const waited = yield* a.call(
         "t3_thread_wait",
         { environmentId, threadId, runId: vmRunId },
@@ -3599,6 +3740,12 @@ it.effect("an approval on a cloud VM ends the parent's waits with the way to the
         pendingApproval: approval,
         next: expect.stringContaining(threadId),
       });
+      yield* SubscriptionRef.update(cloud.vm, (state) => ({
+        ...state,
+        away: "unreachable" as const,
+      }));
+      const unread = yield* a.call("task_status", { taskId: running.id }, cloudScope);
+      expect(unread.structuredContent).toMatchObject({ pendingApproval: approval });
       const other = yield* a.call("t3_thread_list", { environmentId }, cloudScope);
       expect(JSON.stringify(other.content)).toContain("does not work on the VM");
     }),
@@ -3610,8 +3757,10 @@ it.effect("a cloud child's question reaches its parent although the log refused 
     Effect.gen(function* () {
       const { cloud, openLaptop, unreadableRow } = yield* setupCloud;
       const retries = yield* steppedRetries;
+      const first = yield* Scope.fork(yield* Effect.scope);
       const a = yield* openLaptop.pipe(
         Effect.provideService(RemoteDelegation.FollowRetrySchedule, retries.schedule),
+        Scope.provide(first),
       );
       const { taskId } = acceptedByCloud(yield* delegateToCloud(a));
       yield* launchOnVm(cloud, "running");
@@ -3638,6 +3787,24 @@ it.effect("a cloud child's question reaches its parent although the log refused 
           Stream.runHead,
         );
       expect(Option.isSome(asked)).toBe(true);
+
+      // Once the parent no longer waits with it, a restart does not ask it again.
+      yield* Scope.close(first, Exit.void);
+      const after = yield* openLaptop;
+      const { runs } = yield* after.projections.getThreadRecords(parentThreadId, ["runs"], {
+        runStatuses: ["queued"],
+      });
+      yield* after.threads.dispatch({
+        type: "queued-run.cancel",
+        commandId: CommandId.make("command:drop-question"),
+        threadId: parentThreadId,
+        runId: runs[0]!.id,
+      });
+      const before = yield* after.threads.getThreadEventSequence(parentThreadId);
+      yield* SubscriptionRef.set(cloud.calls, []);
+      yield* after.remote.start();
+      yield* cloud.awaitCall("wait", 2);
+      expect(yield* after.threads.getThreadEventSequence(parentThreadId)).toBe(before);
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
@@ -3744,7 +3911,7 @@ it.effect("a cloud task whose launch never answered takes its saved result after
         remoteChild: { runId: vmRunId },
       });
       // A delivery would wake the VM.
-      expect(yield* SubscriptionRef.get(cloud.calls)).toEqual(["reconcile", "look"]);
+      expect(yield* SubscriptionRef.get(cloud.calls)).toEqual(["reconcile", "look", "confirm"]);
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );

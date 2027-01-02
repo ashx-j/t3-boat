@@ -23,6 +23,7 @@ import type {
 import { BoatThreadVmError } from "@t3tools/contracts/boat/threadVm";
 import { ChatAttachmentId, type ChatAttachment } from "@t3tools/contracts/chatAttachment";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
@@ -2114,6 +2115,42 @@ it.effect("asks the VM for the receipt after a failure, also when the files are 
       assert.deepEqual(yield* sends.outcomeOf(target), { state: "launched", receipt });
     }).pipe(Effect.provide(server(Effect.never, options)));
     assert.lengthOf(delivered.mock.calls, 2);
+  }).pipe(Effect.provide(layerServerDisk)),
+);
+
+it.effect("delivers a delegate no more once the VM's disk shows that it arrived", () =>
+  Effect.gen(function* () {
+    const { server } = yield* fakeVms;
+    const request = delegateRequest();
+    const target = targetOf(request);
+    const left = yield* Deferred.make<void>();
+    // The reply to the launch never comes.
+    using delivered = vi
+      .spyOn(ThreadDelivery, "deliver")
+      .mockImplementation(({ beforeLaunch }) =>
+        beforeLaunch().pipe(
+          Effect.andThen(Deferred.succeed(left, undefined)),
+          Effect.andThen(Effect.never),
+        ),
+      );
+    const options = { ready: Effect.void, signIn: Effect.succeed(session) };
+    const runId = RunId.make("run:vm");
+    const launched = { state: "launched" as const, receipt: { ...receiptOf(request), runId } };
+    yield* Effect.gen(function* () {
+      const sends = yield* BoatThreadSends.BoatThreadSends;
+      yield* sends.stage(request);
+      yield* sends.release(target);
+      yield* Deferred.await(left);
+      yield* sends.confirm(target, runId);
+      assert.deepEqual(yield* sends.outcomeOf(target), launched);
+    }).pipe(Effect.provide(server(Effect.never, options)));
+    yield* Effect.gen(function* () {
+      const sends = yield* BoatThreadSends.BoatThreadSends;
+      yield* sends.release(target);
+      assert.deepEqual(yield* sends.outcomeOf(target), launched);
+      yield* awaitSend("sent");
+    }).pipe(Effect.provide(server(Effect.never, options)));
+    assert.lengthOf(delivered.mock.calls, 1);
   }).pipe(Effect.provide(layerServerDisk)),
 );
 

@@ -16,6 +16,7 @@ import {
   OrchestratorMcpThreadReadResult,
   type OrchestratorMcpThreadSendResult,
 } from "@t3tools/contracts/orchestratorMcp";
+import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -98,6 +99,8 @@ const make = Effect.gen(function* () {
   const receipts = yield* CommandReceiptStore.CommandReceiptStoreV2;
   const orchestrator = yield* OrchestratorMcp.OrchestratorMcpService;
   const isDeliverySession = yield* makeIsDeliverySession;
+  /** Held while a message is handled, which a starter that lost the connection can ask for. */
+  const sending = yield* KeyedLock.make<MessageId>();
   const intake = yield* Effect.context<
     | ThreadManagement.ThreadManagementService
     | ThreadLaunch.ThreadLaunchService
@@ -317,7 +320,13 @@ const make = Effect.gen(function* () {
       if (runId === undefined && messageId !== undefined) {
         timeoutMs = Math.min(MAX_WAIT_TIMEOUT_MS, Math.max(1, timeoutMs));
         const until = (yield* Clock.currentTimeMillis) + timeoutMs;
-        runId = yield* awaitRunOf(input.threadId, messageId, timeoutMs);
+        const isHandled = yield* sending
+          .withLock(messageId, Effect.void)
+          .pipe(Effect.timeoutOption(timeoutMs), Effect.map(Option.isSome));
+        if (isHandled) {
+          const left = Math.max(1, until - (yield* Clock.currentTimeMillis));
+          runId = yield* awaitRunOf(input.threadId, messageId, left);
+        }
         if (runId === undefined) {
           return { threadId: input.threadId, runId: null, status: "queued", timedOut: true };
         }
@@ -335,13 +344,22 @@ const make = Effect.gen(function* () {
     }),
     send: Effect.fn("ThreadVmDelegate.send")(function* ({ parent, input }, sessionId) {
       const scope = yield* authorize(parent, input.threadId, sessionId);
-      yield* newWork.await;
-      const sent = yield* orchestrator.sendToThread(scope, input);
-      // A repeated call can be about a run that ended long ago.
-      if (checkouts && !ThreadManagement.isTerminalRunStatus(sent.status)) {
-        yield* checkouts.watch(input.threadId, sent.runId);
-      }
-      return sent;
+      const sent = Effect.gen(function* () {
+        yield* newWork.await;
+        const result = yield* orchestrator.sendToThread(scope, input);
+        // A repeated call can be about a run that ended long ago.
+        if (checkouts && !ThreadManagement.isTerminalRunStatus(result.status)) {
+          yield* checkouts.watch(input.threadId, result.runId);
+        }
+        return result;
+      });
+      if (input.clientRequestId === undefined) return yield* sent;
+      const messageId = OrchestratorMcp.stableOperationMessageId({
+        scope,
+        requestKey: input.clientRequestId,
+        operation: "thread-send",
+      });
+      return yield* sending.withLock(messageId, sent);
     }),
     interrupt: Effect.fn("ThreadVmDelegate.interrupt")(function* ({ parent, input }, sessionId) {
       const scope = yield* authorize(parent, input.threadId, sessionId);
