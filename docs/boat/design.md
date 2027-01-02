@@ -167,6 +167,8 @@ cloud threads. The plan calls out which decisions would change for delegates.
 - A parent can choose Cloud in `delegate_task`. It gets a task and the reserved environment id
   before the VM is ready, so it can keep working. Each new Cloud request gets a separate VM.
   The parent can choose its size or use the starter's setting.
+- An agent asks the user before it starts a VM, unless the user or their instructions asked for Cloud or
+  allow it. This is a rule in the tool's text, not a check in the server, which sets no limit either.
 - To put siblings on the same VM, the parent names the environment it got back. Choose the
   checkout separately. Starting a VM with a shared checkout includes the parent's eligible
   local edits. Each independent worktree starts at the captured commit.

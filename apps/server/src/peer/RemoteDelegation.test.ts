@@ -31,7 +31,6 @@ import type { Project } from "@t3tools/contracts/project";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { ServerProvider } from "@t3tools/contracts/server";
 import { expect, it } from "@effect/vitest";
-import * as ConfigProvider from "effect/ConfigProvider";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
@@ -1022,11 +1021,6 @@ const makeLaptop = (
         ),
       ),
       Layer.provide(McpToolkitSupport.layerMcpToolkitSupport),
-      Layer.provide(
-        ConfigProvider.layer(
-          ConfigProvider.fromUnknown(cloud === undefined ? {} : { T3CODE_BOAT_DELEGATION: "1" }),
-        ),
-      ),
       Layer.provide(FetchHttpClient.layer),
       Layer.provide(Layer.succeedContext(linking)),
       Layer.provide(NodeCrypto.layer),

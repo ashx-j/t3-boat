@@ -13,7 +13,6 @@ import type {
 import { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
 import type { ProviderInteractionMode, RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
-import * as Config from "effect/Config";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -31,18 +30,8 @@ import * as RemoteDelegation from "../peer/RemoteDelegation.ts";
 import * as CloudTasks from "./CloudTasks.ts";
 import { ThreadVm } from "./ThreadVm.ts";
 
-/**
- * Whether agents here may ask for a cloud child. Off until the apps show such a child. See
- * docs/boat/delegation.md.
- */
-export const enabled = Effect.gen(function* () {
-  // A VM has no Boat key, so it cannot start another one.
-  if ((yield* ThreadVm) !== undefined) return false;
-  return yield* Config.Boolean("T3CODE_BOAT_DELEGATION").pipe(
-    Config.withDefault(false),
-    Effect.orElseSucceed(() => false),
-  );
-});
+/** Whether agents here may ask for a cloud child. A VM has no Boat key, so it cannot start another one. */
+export const enabled = Effect.map(ThreadVm, (vm) => vm === undefined);
 
 const invalid = (message: string) =>
   new OrchestratorMcpFailure({ code: "invalid_request", message });
@@ -153,9 +142,10 @@ const make = Effect.gen(function* () {
     "CloudDelegation.capability",
   )(function* (scope) {
     if (!isEnabled || scope.thread === undefined) return undefined;
-    if (!(yield* mayUse(scope).pipe(Effect.isSuccess))) return undefined;
     const offered = yield* cloudTasks.capability;
-    return offered === null ? undefined : { ...offered, canJoin: false };
+    // Reads the caller, so only where a Boat key is saved.
+    if (offered === null || !(yield* mayUse(scope).pipe(Effect.isSuccess))) return undefined;
+    return { ...offered, canJoin: false };
   });
 
   const delegate: CloudDelegation["Service"]["delegate"] = Effect.fn("CloudDelegation.delegate")(

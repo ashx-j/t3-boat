@@ -160,8 +160,6 @@ Use the cheapest test that can show the behaviour.
    stopped, and `--help` lists the options, such as another repository or an outdated template.
    With `--without-setup` a new starter has no key or template. Pick Cloud to set both up in the draft.
    With `--without-project` a new starter has no project and clones nothing.
-   Start it with `T3CODE_BOAT_DELEGATION=1` to let agents use `delegate_task` with Cloud. A server
-   without that variable refuses Cloud as a target and does not tell agents about it.
    With `--idle-seconds 30` a VM goes to sleep half a minute after its last work. After
    `touch <folder>/boat/break-next-start` the next VM breaks while it starts.
    Its `agent-home` folder stands in for your home folder. The dev server is the source of the agent
