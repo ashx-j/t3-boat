@@ -1907,7 +1907,7 @@ it.effect("pays for a delegate only once its parent recorded it, and drops any o
       yield* sends.reconcile(new Set());
       assert.isTrue(yield* fs.exists(sendFolder));
       const listed = yield* sends.changes.pipe(Stream.runHead, Effect.map(Option.getOrThrow));
-      assert.deepEqual(listed.sends, []);
+      assert.deepEqual([listed.sends, listed.delegates], [[], []]);
     }).pipe(Effect.provide(server(Effect.never)));
     yield* Effect.gen(function* () {
       const sends = yield* BoatThreadSends.BoatThreadSends;
@@ -1939,6 +1939,12 @@ it.effect("delivers a released delegate once across a restart, also if GitHub de
       yield* sends.reconcile(new Set([target.threadId]));
       yield* sends.release(target);
       assert.equal(yield* Queue.take(calls), "start");
+      const waiting = yield* Effect.flatMap(Stream.runHead(sends.changes), Effect.fromOption);
+      assert.deepEqual(waiting.sends, []);
+      assert.deepEqual(
+        waiting.delegates?.map(({ delegatedFrom, state }) => [delegatedFrom, state.phase]),
+        [[PARENT, "waiting"]],
+      );
     }).pipe(Effect.provide(server(Effect.never)));
     assert.isEmpty(delivered.mock.calls);
 
@@ -1980,6 +1986,14 @@ it.effect("delivers a released delegate once across a restart, also if GitHub de
       assert.equal(yield* sends.withdraw(target), "mayRun");
       yield* sends.saveFollowUp(followUp(false));
       yield* sends.saveFollowUp(followUp(true));
+      const { sends: listed } = yield* Effect.flatMap(
+        Stream.runHead(sends.changes),
+        Effect.fromOption,
+      );
+      assert.deepEqual(
+        listed.map((send) => send.delegatedFrom),
+        [PARENT],
+      );
     }).pipe(Effect.provide(restarted));
     yield* Effect.gen(function* () {
       const sends = yield* BoatThreadSends.BoatThreadSends;

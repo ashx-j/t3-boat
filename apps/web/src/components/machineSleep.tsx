@@ -24,6 +24,7 @@ import { Button } from "./ui/button";
 import { Spinner } from "./ui/spinner";
 
 const NOT_NEW_ATOM = Atom.make(false);
+const NO_CONNECTION_ATOM = Atom.make(null);
 
 export async function wake(input: {
   readonly environmentId: EnvironmentId;
@@ -173,10 +174,13 @@ export function useMachineSleepBanner(
 }
 
 /** What a thread's row says while its machine sleeps or wakes. */
-export function useMachineSleepLabel(environmentId: EnvironmentId): string | null {
+export function useMachineSleepLabel(environmentId: EnvironmentId | null): string | null {
   const gt = useGT();
-  const power = useAtomValue(environmentPresentations.connectionAtom(environmentId), (connection) =>
-    connection?.phase === "connected" ? undefined : connection?.sleep?.power,
+  const power = useAtomValue(
+    environmentId === null
+      ? NO_CONNECTION_ATOM
+      : environmentPresentations.connectionAtom(environmentId),
+    (connection) => (connection?.phase === "connected" ? undefined : connection?.sleep?.power),
   );
   if (power === "asleep" || power === "stopping" || power === "failed") {
     return gt({ context: "thread status: its machine sleeps" })`Asleep`;

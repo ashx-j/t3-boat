@@ -11,7 +11,11 @@ import {
   TrimmedNonEmptyString,
 } from "../baseSchemas.ts";
 import { ModelSelection } from "../modelSelection.ts";
-import { OrchestrationV2ThreadLaunchInput, ThreadGroup } from "../orchestrationV2.ts";
+import {
+  OrchestrationV2DelegatedFrom,
+  OrchestrationV2ThreadLaunchInput,
+  ThreadGroup,
+} from "../orchestrationV2.ts";
 import { RuntimeMode } from "../providerPolicy.ts";
 import { ThreadPullRequestKey } from "../threadPullRequest.ts";
 import { BoatLocalWork, BoatLocalWorkInput } from "./localWork.ts";
@@ -100,6 +104,8 @@ export const BoatThreadSend = Schema.Struct({
   runtimeMode: Schema.NullOr(RuntimeMode),
   /** The group that the thread starts in. */
   group: Schema.NullOr(ThreadGroup),
+  /** The thread whose agent delegated this one. */
+  delegatedFrom: Schema.optionalKey(OrchestrationV2DelegatedFrom),
   /** Null when the send did not ask for it. */
   localWork: Schema.NullOr(BoatLocalWork),
   transfer: Schema.optionalKey(

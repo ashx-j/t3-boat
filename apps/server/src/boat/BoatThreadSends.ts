@@ -192,6 +192,7 @@ export class BoatThreadSends extends Context.Service<
         BoatCloudState,
         | "threadVms"
         | "sends"
+        | "delegates"
         | "packing"
         | "moves"
         | "cancelledMoves"
@@ -369,10 +370,9 @@ function listed(
     files: _files,
     payload: _payload,
     state,
-    ...send
+    ...rest
   } = record;
-  // Until the VM has the thread, only its parent shows it, and only that one can take it back.
-  if (delegate && state.phase !== "sent") return undefined;
+  const send = { ...rest, ...(delegate && { delegatedFrom: delegate.parent }) };
   switch (state.phase) {
     case "staged":
     case "discarded":
@@ -400,6 +400,10 @@ function listed(
     }
   }
 }
+
+/** Until the VM has its thread, only its parent shows it, and only that one can take it back. */
+const isUnsentDelegate = ({ delegatedFrom, state }: BoatThreadSend) =>
+  delegatedFrom !== undefined && state.phase !== "sent";
 
 const isDelegate = (record: ThreadSendRecord | undefined): record is DelegateRecord =>
   record?.delegate !== undefined;
@@ -442,6 +446,18 @@ function shown(all: ReadonlyMap<ThreadId, Send>, onBoat: OnBoat): ReadonlyArray<
   const sent = sends.filter(({ record }) => record.state.phase === "sent");
   const hidden = new Set(sent.toSorted((a, b) => sentAt(b) - sentAt(a)).slice(MAX_LISTED_SENT));
   return sends.filter((send) => !hidden.has(send));
+}
+
+function sendsOf(
+  all: ReadonlyMap<ThreadId, Send>,
+  threadVms: ReadonlyArray<BoatThreadVm>,
+  onBoat: OnBoat,
+) {
+  const sends = shown(all, onBoat).flatMap((send) => listed(send, threadVms) ?? []);
+  return {
+    sends: sends.filter((send) => !isUnsentDelegate(send)),
+    delegates: sends.filter(isUnsentDelegate),
+  };
 }
 
 const make = Effect.gen(function* () {
@@ -2405,7 +2421,7 @@ const make = Effect.gen(function* () {
             Stream.zipLatest(vms.onBoat),
             Stream.zipLatestWith(SubscriptionRef.changes(sends), ([threadVms, onBoat], all) => ({
               threadVms,
-              sends: shown(all, onBoat).flatMap((send) => listed(send, threadVms) ?? []),
+              ...sendsOf(all, threadVms, onBoat),
               storageThreads: [...all.values()].flatMap(({ record }) =>
                 record.state.phase === "sent"
                   ? [{ environmentId: record.environmentId, threadId: record.threadId }]
