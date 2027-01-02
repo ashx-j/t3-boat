@@ -34,7 +34,8 @@ type CallName =
   | "wait"
   | "send"
   | "interrupt"
-  | "awaitAwake";
+  | "awaitAwake"
+  | "look";
 
 interface FakeRun {
   readonly runId: RunId;
@@ -126,7 +127,10 @@ export const make = Effect.fn("CloudVmFake.make")(function* (options?: {
   const layer = Layer.mergeAll(
     Layer.succeed(
       CloudTaskResults.CloudTaskResults,
-      CloudTaskResults.make({ delegatedResults: () => SubscriptionRef.changes(left) }),
+      CloudTaskResults.make({
+        delegatedResults: () => SubscriptionRef.changes(left),
+        look: () => called("look"),
+      }),
     ),
     Layer.succeed(CloudTasks.CloudTasks, {
       capability: Effect.succeed(

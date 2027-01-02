@@ -3230,7 +3230,7 @@ it.effect("a restarted laptop goes on with a cloud task that was not launched ye
       yield* SubscriptionRef.set(cloud.calls, []);
       yield* a.remote.start();
       yield* cloud.awaitCall("release");
-      expect(yield* SubscriptionRef.get(cloud.calls)).toEqual(["reconcile", "release"]);
+      expect(yield* SubscriptionRef.get(cloud.calls)).toEqual(["reconcile", "look", "release"]);
       expect(yield* Ref.get(cloud.reconciled)).toEqual([new Set([remoteChild.threadId])]);
       yield* launchOnVm(cloud, "completed", "No findings.");
       expect(yield* taskResult(a, taskId)).toMatchObject({ result: "No findings." });
@@ -3479,6 +3479,37 @@ it.effect(
         ]);
       }),
     ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect("a cloud task whose launch never answered takes its saved result after a restart", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { cloud, openLaptop, a } = yield* setupCloud;
+      const first = yield* Scope.fork(yield* Effect.scope);
+      const before = yield* openLaptop.pipe(Scope.provide(first));
+      const { taskId, remoteChild } = acceptedByCloud(yield* delegateToCloud(before));
+      yield* cloud.awaitCall("release");
+      yield* Scope.close(first, Exit.void);
+
+      const [request] = (yield* Ref.get(cloud.staged)).values();
+      // Nothing of the disk is here until this server looks at it.
+      const arrives = SubscriptionRef.update(cloud.left, (left) => ({
+        ...left,
+        results: [leftOnVm(remoteChild, request!.ids.messageId, "No findings.")],
+      }));
+      yield* Ref.set(cloud.during, { look: arrives });
+      yield* SubscriptionRef.set(cloud.calls, []);
+      yield* a.remote.start();
+      expect(yield* taskResult(a, taskId)).toMatchObject({
+        status: "completed",
+        result: "No findings.",
+        remoteResultRunId: vmRunId,
+        remoteChild: { runId: vmRunId },
+      });
+      // A delivery would wake the VM.
+      expect(yield* SubscriptionRef.get(cloud.calls)).toEqual(["reconcile", "look"]);
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
 it.effect.each([

@@ -646,6 +646,42 @@ it.layer(Layer.merge(NodeServices.layer, NodeCryptoLayer.layer))("BoatThreadCopi
     }),
   );
 
+  it.effect("asks again only for the results when they alone arrived cut, and waits longer", () =>
+    Effect.gen(function* () {
+      const { layerServer, stop, world } = yield* makeWorld;
+      yield* Effect.gen(function* () {
+        const copies = yield* BoatThreadCopies.BoatThreadCopies;
+        const reads = (name: string) => world.reads.filter((read) => read === name).length;
+        const resultsWhen = (done: (now: BoatThreadCopies.DelegatedResults) => boolean) =>
+          copies
+            .delegatedResults(INPUT)
+            .pipe(Stream.filter(done), Stream.runHead, Effect.flatMap(Effect.fromOption));
+
+        world.result = "No findings.";
+        world.answer = (bytes, name) =>
+          Stream.make(name === "results.json" ? bytes.slice(0, 3) : bytes);
+        yield* stop("vm-1", "first");
+        yield* awaitCopy(isCurrent);
+        assert.strictEqual((yield* resultsWhen(() => true)).missing, "not-read");
+
+        yield* copies.look(INPUT.environmentId);
+        const asked = reads("results.json");
+        world.answer = (bytes) => Stream.make(bytes);
+        yield* TestClock.adjust("4 minutes");
+        yield* copies.look(INPUT.environmentId);
+        assert.strictEqual(reads("results.json"), asked);
+        yield* TestClock.adjust("1 minute");
+        yield* copies.look(INPUT.environmentId);
+        const { results } = yield* resultsWhen((now) => now.results.length > 0);
+        assert.deepStrictEqual(
+          results.map(({ text }) => text),
+          ["No findings."],
+        );
+        assert.strictEqual(reads("conversation.ndjson"), 1);
+      }).pipe(Effect.provide(layerServer));
+    }),
+  );
+
   it.effect.each([
     ["of another thread", snapshotLine("second", ThreadId.make("thread-2"))],
     ["without its earlier turns", snapshotLine("second", THREAD, "cursor-1")],

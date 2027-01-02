@@ -263,6 +263,8 @@ const make = Effect.gen(function* () {
   const recordLocks = yield* KeyedLock.make<string>();
   /** What a cloud child waits for. Only its own follower, which reports it, changes it. */
   const approvals = new Map<NodeId, OrchestratorMcpPendingApproval>();
+  /** The cloud tasks of an earlier start of this server that nobody followed yet. */
+  const foundOpen = new Set<NodeId>();
   const cloudTasks = yield* CloudTasks.CloudTasks;
   const cloudThreads = yield* CloudTaskThreads.CloudTaskThreads;
   const cloudResults = yield* CloudTaskResults.CloudTaskResults;
@@ -1504,6 +1506,14 @@ const make = Effect.gen(function* () {
     const unbound = isUndelivered(remote);
     let launchedWith: ModelSelection | undefined;
     if (unbound) {
+      // The VM can have the message although this server stopped before it knew. A delivery wakes it.
+      if (foundOpen.delete(taskId)) {
+        const left = yield* cloudResults.findOnDisk(remote).pipe(Effect.raceFirst(endedHere));
+        if ("endedHere" in left) return false;
+        if (left.state === "verified") {
+          return yield* completeRecovered(parentThreadId, taskId, remote, left.result);
+        }
+      }
       yield* cloudTasks.release(remote);
       const delivery = yield* cloudTasks.delivery(remote).pipe(Effect.raceFirst(endedHere));
       if ("endedHere" in delivery) return false;
@@ -1918,6 +1928,7 @@ const make = Effect.gen(function* () {
         const cloud = yield* readCloudTasks(open);
         if (cloud === undefined) return yield* followOpen(open);
         const cloudIds = new Set(cloud.map(({ id }) => id));
+        for (const id of cloudIds) foundOpen.add(id);
         yield* Effect.all(
           [
             // A VM that does not answer must not hold up the linked environments.
